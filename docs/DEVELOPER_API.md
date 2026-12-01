@@ -1,6 +1,6 @@
 # Mingshen Harness 开发者接口
 
-适用版本：1.3.8 · Windows 10/11 x64
+适用版本：1.3.81 · Windows 10/11 x64
 
 本文说明本机 `/v1` API、随包 JavaScript SDK、CLI 和 ACP bridge。接口用于连接已经运行的 Mingshen Harness 桌面或托盘进程，不会启动独立后台服务，也不提供公网托管。
 
@@ -22,7 +22,7 @@
 
 ```json
 {
-  "version": "1.3.8",
+  "version": "1.3.81",
   "apiVersion": "v1",
   "runtimeEvents": true,
   "eventReplay": true,

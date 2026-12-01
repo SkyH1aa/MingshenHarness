@@ -26,7 +26,7 @@ function manifest(baseUrl = "http://127.0.0.1:3425/v1") {
         native_endpoints: ["/v1/chat/completions"],
       },
       { id: "other/responses", native_endpoints: ["/v1/responses"] },
-    ],
+    ] as Record<string, unknown>[],
   };
 }
 
@@ -70,6 +70,8 @@ describe("Magpie local import", () => {
     expect(chat?.apiKey).toBe(key);
     expect(chat?.models[0]).toMatchObject({
       modelId: "provider/model",
+      contextWindow: 131072,
+      contextWindowDeclared: true,
       inputModalities: ["text", "image"],
       outputModalities: ["text"],
       toolCalls: false,
@@ -77,6 +79,58 @@ describe("Magpie local import", () => {
     });
     expect(chat?.warnings.length).toBeGreaterThan(0);
     expect(responses?.models[0]?.modelId).toBe("other/responses");
+    expect(responses?.models[0]?.contextWindowDeclared).toBe(false);
+  });
+
+  it("rereads the effective 200K agent window after Magpie changes its handshake", async () => {
+    const value = manifest();
+    value.models[0] = { ...value.models[0], id: "provider/model", context: 922000 };
+    await storeManifest(value);
+    const before = await collectMagpieSource({ sources: ["magpie"] }, { homeDir: home });
+    expect(before.candidates[0]?.models[0]?.contextWindow).toBe(922000);
+    value.models[0] = { ...value.models[0], id: "provider/model", context: 200000 };
+    await storeManifest(value);
+    const after = await collectMagpieSource({ sources: ["magpie"] }, { homeDir: home });
+    expect(after.candidates[0]?.models[0]).toMatchObject({
+      contextWindow: 200000,
+      contextWindowDeclared: true,
+    });
+  });
+
+  it("reads the gateway context_window field instead of falling back to 32K", async () => {
+    const baseUrl = await listen((_req, res) => {
+      res.end(JSON.stringify({ data: [{ id: "provider/model", context_window: 200000 }] }));
+    });
+    const result = await collectMagpieSource(
+      { sources: ["magpie"], magpieGateway: { baseUrl, apiKey: key } },
+      { homeDir: home },
+    );
+    expect(result.candidates[0]?.models[0]).toMatchObject({
+      contextWindow: 200000,
+      contextWindowDeclared: true,
+    });
+  });
+
+  it("prefers matching agent windows over generic gateway metadata, but not another key", async () => {
+    const baseUrl = await listen((_req, res) => {
+      res.end(
+        JSON.stringify({
+          data: [{ id: "provider/model", context_window: 922000, max_output_tokens: 128000 }],
+        }),
+      );
+    });
+    const value = manifest(baseUrl);
+    value.models[0] = { ...value.models[0], id: "provider/model", context: 200000 };
+    await storeManifest(value);
+    const scan = (apiKey: string) =>
+      collectMagpieSource(
+        { sources: ["magpie"], magpieGateway: { baseUrl, apiKey } },
+        { homeDir: home },
+      );
+    expect((await scan(key)).candidates[0]?.models[0]?.contextWindow).toBe(200000);
+    expect((await scan("another-fixture-key")).candidates[0]?.models[0]?.contextWindow).toBe(
+      922000,
+    );
   });
 
   it("never reuses a manifest credential for a different gateway", async () => {

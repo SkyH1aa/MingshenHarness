@@ -93,6 +93,8 @@ const EN_SOURCE_TEXT: Record<string, string> = {
     "Undeclared model capabilities and context limits use conservative defaults. Verify them after import.",
   "部分模型未提供完整能力或接口信息；未知能力未启用，接口兼容性及默认上下文长度需自行验证。":
     "Some models lack capability or interface details. Unknown capabilities are disabled; verify compatibility and default context limits.",
+  "再次导入已存在的 Magpie 模型会同步明确声明的上下文窗口；保留名称和能力设置，最大输出仅在超过新窗口时下调。":
+    "Reimporting existing Magpie models updates their declared context windows. Names and capabilities are kept; output limits are only reduced when they exceed the new window.",
   "部分 Magpie 连接清单无法读取或格式无效，请检查文件。":
     "Some Magpie connection manifests could not be read or are invalid. Check the files.",
   "模型数量超出单次扫描上限，部分模型未显示。":
@@ -612,8 +614,8 @@ export function LocalModelImport({ onChanged }: { onChanged: () => Promise<void>
               data-testid="local-model-result"
             >
               {en
-                ? `Imported ${notice.createdModels} models in ${notice.createdProviders} providers; ${notice.skippedModels} skipped.`
-                : `已导入 ${notice.createdProviders} 个供应商、${notice.createdModels} 个模型；跳过 ${notice.skippedModels} 个模型。`}
+                ? `Imported ${notice.createdModels} models in ${notice.createdProviders} providers; ${notice.updatedModels ?? 0} context windows updated; ${notice.skippedModels} skipped.`
+                : `已导入 ${notice.createdProviders} 个供应商、${notice.createdModels} 个模型；更新 ${notice.updatedModels ?? 0} 个上下文窗口；跳过 ${notice.skippedModels} 个模型。`}
             </p>
           ) : null}
           {scan ? (

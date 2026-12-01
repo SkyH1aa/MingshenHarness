@@ -123,7 +123,10 @@ function modelInfo(value: unknown): {
     return null;
   const rawName = typeof value.name === "string" ? value.name.trim() : "";
   const displayName = rawName && rawName.length <= 256 ? rawName : modelId;
-  const context = positiveInt(value.context) ?? positiveInt(value.context_length);
+  const context =
+    positiveInt(value.context) ??
+    positiveInt(value.context_window) ??
+    positiveInt(value.context_length);
   const output = positiveInt(value.output) ?? positiveInt(value.max_output_tokens);
   const contextWindow = context ?? 32_768;
   const maxOutputTokens = Math.min(output ?? 4096, contextWindow);
@@ -146,6 +149,7 @@ function modelInfo(value: unknown): {
       modelId,
       displayName,
       contextWindow,
+      contextWindowDeclared: context !== null,
       maxOutputTokens,
       inputModalities: image ? ["text", "image"] : ["text"],
       outputModalities: ["text"],
@@ -188,9 +192,14 @@ function candidatesForManifest(manifest: Manifest, origin: string): DetectedLoca
     protocol,
     origin,
     models: group.models,
-    warnings: group.uncertain
-      ? ["部分模型未提供完整能力或接口信息；未知能力未启用，接口兼容性及默认上下文长度需自行验证。"]
-      : [],
+    warnings: [
+      "重启时自动同步匹配 Magpie 连接清单的已有模型窗口，也可再次导入刷新；保留名称和能力，最大输出仅在超过新窗口时下调。",
+      ...(group.uncertain
+        ? [
+            "部分模型未提供完整能力或接口信息；未知能力未启用，接口兼容性及默认上下文长度需自行验证。",
+          ]
+        : []),
+    ],
   }));
 }
 
@@ -235,6 +244,29 @@ async function fetchModels(baseUrl: string, apiKey: string): Promise<unknown[]> 
       });
     });
     req.end();
+  });
+}
+
+function withAgentContexts(
+  models: unknown[],
+  manifests: Manifest[],
+  baseUrl: string,
+  apiKey: string,
+): unknown[] {
+  const contexts = new Map<string, number>();
+  for (const manifest of manifests) {
+    if (manifest.baseUrl !== baseUrl || manifest.apiKey !== apiKey) continue;
+    for (const value of manifest.models) {
+      const parsed = modelInfo(value);
+      if (parsed?.model.contextWindowDeclared && !contexts.has(parsed.model.modelId))
+        contexts.set(parsed.model.modelId, parsed.model.contextWindow);
+    }
+  }
+  // /models lists the gateway catalog; the matching handshake has agent-specific windows.
+  return models.map((value) => {
+    if (!record(value) || typeof value.id !== "string") return value;
+    const context = contexts.get(value.id.trim());
+    return context ? { ...value, context } : value;
   });
 }
 
@@ -294,7 +326,12 @@ export async function collectMagpieSource(
       options.managedPolicy?.assertOperational("local-model-import");
       options.managedPolicy?.assertCapability("network.request", { approved: true });
       try {
-        const models = await fetchModels(baseUrl, suppliedKey);
+        const models = withAgentContexts(
+          await fetchModels(baseUrl, suppliedKey),
+          manifests,
+          baseUrl,
+          suppliedKey,
+        );
         candidates = candidatesForManifest(
           { baseUrl, apiKey: suppliedKey, models },
           "Magpie 本机网关",

@@ -1,6 +1,6 @@
 # Mingshen Harness User Guide
 
-Version 1.3.8 · Windows 10/11 x64 · 新哲文院算法社
+Version 1.3.81 · Windows 10/11 x64 · 新哲文院算法社
 
 ## Workspace layouts
 
@@ -318,7 +318,7 @@ Settings, usage totals, latest optimization metadata, summary estimates and cach
 
 Choose Start using or close the guide to finish onboarding. Subsequent normal launches do not automatically show policies or the guide. If the application closes or reloads after consent but before this step, it restores the guide without repeating the checkboxes. First use is based on complete consent records in the current Windows user data directory. Reinstalling while retaining data keeps that consent; a different installation folder is not a new profile. Do not delete existing data to test onboarding.
 
-The titlebar book button switches between User guide and [Changelog](CHANGELOG.en.md). Both documents are embedded and available offline. The changelog covers versions 1.2.1 through 1.3.8.
+The titlebar book button switches between User guide and [Changelog](CHANGELOG.en.md). Both documents are embedded and available offline. The changelog covers versions 1.2.1 through 1.3.81.
 
 ## Automatic retries
 
@@ -440,6 +440,8 @@ Do not edit files yet. Identify three issues with file references.
 ## Providers and models
 
 ### Discover and import local models
+
+Version 1.3.81 includes Magpie connector **1.3.8_2**. After the initial import, change the window in Magpie and let it update the connection manifest, then fully exit Harness including its tray process and restart. All matching existing models automatically follow the latest effective windows without another import; 200K is not a fixed value. Startup matches gateway, protocol, authentication and active key, independently of provider display names, while preserving model IDs, conversation references and other capabilities. Maximum output is only lowered when above the new window. Missing/invalid manifests or policy denial preserve existing values without network access. New models, custom offline manifests and immediate manual refresh still use explicit scan/import. This is not background polling; see the [local model guide](LOCAL_MODEL_IMPORT.md#安装-magpie-连接插件).
 
 Open **Import local models** from the initial provider setup or **Settings → Providers and models**. Select sources and explicitly start a scan; use the file picker beside a source to choose a compatible configuration file when needed. For Magpie, a gateway address and optional scan key can also be entered. Review each source status, search and select the desired models, and edit the name of the provider to be created. Supply an API key when none is available from the source. Scan candidates stay in main-process memory for at most about 10 minutes and must then be scanned again. The result reports actual created and skipped counts. Rescanning, successful import, expiry or application exit clears the main-process candidates.
 

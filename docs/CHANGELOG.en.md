@@ -1,6 +1,14 @@
 # Mingshen Harness Changelog
 
-Current version: 1.3.8.
+Current version: 1.3.81.
+
+## 1.3.81
+
+- Bundles Magpie connector **1.3.8_2** (standard package version `1.3.8-2`). After initial import, a window change in Magpie updates its manifest; fully exit Harness including the tray and restart to automatically follow the latest effective windows without another import or a fixed 200K value. Gateway, protocol, authentication and active key identify existing models even after a provider rename. No models are added/deleted, no background polling or model calls occur, and unavailable/invalid manifests or policy denial retain existing values with diagnostic warnings for failures.
+- Fixes reimport skipping the windows of existing Magpie models. Matching provider name, normalized connection, protocol, authentication and active key allow explicitly declared context updates without replacing model IDs, conversation references, names or vision, tool and reasoning capabilities. Output limits are lowered only when above the new window.
+- Recognizes `context_window` in manual gateway discovery. An effective manifest with the same address and key takes precedence for Agent-specific windows. Magpie's uniform 200K ceiling does not enlarge smaller models, and unknown-window defaults do not overwrite saved settings.
+- Updates Magpie installation, connection, reimport and troubleshooting documentation, adds the QunaAPI illustrated setup and sponsorship information to README, and synchronizes embedded document headers and the standalone ACP fallback version.
+- Retains 1.3.8 continuous long-history scrolling, task-plan layout, collaboration, snapshots and image compatibility. Schema 11, policy revision and the atom icon remain unchanged. See the [1.3.81 validation record](VALIDATION_1.3.81.md) for actual checks and limitations.
 
 ## 1.3.8
 

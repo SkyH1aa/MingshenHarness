@@ -1,10 +1,10 @@
 # Mingshen Harness 开发交接与维护记录
 
-最后核对日期：2026-12-01（Asia/Shanghai）。适用工作区版本：1.3.8。
+最后核对日期：2026-12-01（Asia/Shanghai）。适用工作区版本：1.3.81。
 
-README 的 Magpie 安装、连接、模型导入及使用说明见第107节；QunaAPI 图文接入与赞助信息见第115节。当前随包资源复核见第114节。
+README 的 Magpie 安装、连接、模型导入及使用说明见第107节，插件 1.3.8_2 与窗口刷新修复见第116节；QunaAPI 图文接入与赞助信息见第115节。用户最新要求将主程序更新并打包为1.3.81、生成真实新包元数据的发布SQL，交付状态见第117节；第114节的1.3.8旧包不含第115、116节的新内容。
 
-**最新工作入口：第114节，长会话自由滚动与任务计划窄栏。** 第112、113节保留 CTX、协作、快照和主页工作流的历史验收。旧 EXE/ZIP、SQL 元数据和测试统计不得用作新构建结果。仍为 1.3.8、schema 11、协议 `2026-11-04.3`。
+**最新工作入口：第117节，主程序1.3.81正式打包与发布SQL。** 第116节记录Magpie修复，第114节为1.3.8客户端历史交付；保留第112、113节的CTX、协作、快照和主页工作流历史验收。旧EXE/ZIP、SQL元数据和测试统计不得用作新构建结果。当前为1.3.81、schema 11、协议 `2026-11-04.3`，插件独立保持1.3.8_2。
 
 本文供其他智能体、开发者和新对话接续工作，记录开发经过、已确认约束、实际代码位置、验证边界和打包方法。它不是功能全部完成、无漏洞或安装包已验收的证明。任何接续工作先核对当前源码、用户最新指令和 `git status`，不要直接照搬早期计划。
 
@@ -16,9 +16,9 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节；Qu
 4. 先阅读 [1.3.8验证记录](docs/VALIDATION_1.3.8.md)及[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md)。历史行为参考[1.3.7验证记录](docs/VALIDATION_1.3.7.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)、[1.3.5验证记录](docs/VALIDATION_1.3.5.md)、[1.3.4验证记录](docs/VALIDATION_1.3.4.md)、[1.3.3验证记录](docs/VALIDATION_1.3.3.md)、[1.3.2验证记录](docs/VALIDATION_1.3.2.md)、[1.3.1验证记录](docs/VALIDATION_1.3.1.md)、[1.3.0验证记录](docs/VALIDATION_1.3.0.md)、[1.2.9验证记录](docs/VALIDATION_1.2.9.md)、[1.2.8验证](docs/VALIDATION_1.2.8.md)、[1.2.7验证](docs/VALIDATION_1.2.7.md)、[1.2.6验证](docs/VALIDATION_1.2.6.md)、[1.2.5验证](docs/VALIDATION_1.2.5.md)、[1.2.4验证](docs/VALIDATION_1.2.4.md)、[1.2.3验证](docs/VALIDATION_1.2.3.md)、[1.2.2验证](docs/VALIDATION_1.2.2.md)和[1.2.1全量记录](docs/FULL_VALIDATION_1.2.1.md)，区分历史结果、模拟验证、真实集成和未验证项目。
 5. 完成后记录改了什么、执行了什么、结果及剩余边界；变更协议、打包、数据结构或安全边界时同步本文和对应文档。
 
-**当前交付说明：** 最新源码、正式产物与范围见第114节及[1.3.8验证记录](docs/VALIDATION_1.3.8.md)。保留第107至113节历史交接。同版本安装器不会自动替换已有 1.3.8；未经用户授权不安装、发布或执行 SQL。
+**当前交付说明：** 1.3.81检查与正式打包状态见第117节及[1.3.81验证记录](docs/VALIDATION_1.3.81.md)，第114节旧包不含后续修复。保留第107至116节历史交接。1.3.81高于1.3.8，但未发布云端更新记录前不会自动取得新包；未经用户授权不安装、发布或执行SQL。
 
-当前工作区版本为 **1.3.8**。本地模型来源已扩至十二类，历史导入覆盖八类，保留只读 SQLite、Magpie 连接插件及诊断，支持划词引用与独立 Chat 侧聊、分支会话分页和 Code/Work 受控网页下载。生图默认 Images，旧值 `provider` 同样恢复 Images，可显式选择 Chat Completions 或 Responses。原子图标、双主题、用户数据、运行治理、三并发生图和 15 MiB 日志保留。真实安装、升级、卸载及真实付费模型请求不属于本轮验收。
+当前工作区版本为 **1.3.81**。本地模型来源已扩至十二类，历史导入覆盖八类，保留只读 SQLite、Magpie 连接插件及诊断，支持划词引用与独立 Chat 侧聊、分支会话分页和 Code/Work 受控网页下载。生图默认 Images，旧值 `provider` 同样恢复 Images，可显式选择 Chat Completions 或 Responses。原子图标、双主题、用户数据、运行治理、三并发生图和 15 MiB 日志保留。真实安装、升级、卸载及真实付费模型请求不属于本轮验收。
 
 1.3.0 包含内置 DOCX/PPTX/PDF、按 profile 配置子模型、原生 Responses 状态、图片工具、管道命令、分页读取/受控并发、父会话验证转交与 Token Saver 质量默认值；随后补充模型首次预填、K/M 数值输入、供应商连接编辑和 TencentDB 记忆库。最新工作区记忆设置及模型语义提取见第30节，取代历史离线规则摘录；官方提示词逐字对齐与真实请求核验见第31节。第二套“光轨”界面保留默认“简约”，按已确认预览重构为独立工作台，独立结构见第26节，最新材质打磨及主界面模型/供应商标签见第27节；第24节为首次接入历史。选择自动保存、重载或重启生效，共用全部业务功能。运行信息展开/收起、完整诊断与命令详情见第25节，并在独立结构中回归。各轮实际结果和未验证边界见 [1.3.0 验证记录](docs/VALIDATION_1.3.0.md)。主会话窗口15%的压缩输出预算及触顶恢复、TencentDB 本地记忆核心及项目二选一、工具参数流与 UTF-16 读写修复、缓存前缀优化与诊断、供应商缓存配置、同模型压缩复用、提问/修改冲突通知、Token Saver、执行链、项目记忆、自动重试及剪贴板图片附件见 [1.2.9 验证记录](docs/VALIDATION_1.2.9.md)；下方历史版本结果不能替代本轮验证。
 
@@ -51,7 +51,7 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节；Qu
 - 不擅自重建项目、迁移框架、移动模块、创建替代仓库或改变包管理器。
 - 不执行 `git reset --hard`、`git checkout --`、`git clean -fd` 等丢弃现有工作的命令；不把已有未跟踪源码当临时文件删除。
 - 未经明确请求不提交、推送、发布 GitHub Release、不执行云端 SQL、不生成或安装正式安装包。`--dir` 解包验证与正式 NSIS 安装包是两个不同操作。
-- 用户最新指定版本为 **1.3.8**，授权大历史性能修复、项目显示名、最多20项问题导航、文档与Release简介更新、本地正式重打包及生成使用本轮真实产物元数据的发布SQL。下载直链尚待填写，不执行SQL。旧版本产物及SQL保留历史，不得拿旧SHA/大小用于当前版本。尚未安装、验收升级/卸载、上传或发布；执行这些操作仍须用户明确要求。
+- 用户最新指定主程序版本为 **1.3.81**，授权保留此前修复、本地正式打包及生成使用本轮真实产物元数据的发布SQL。Magpie插件保持独立1.3.8_2。下载直链尚待填写，不执行SQL。旧版本产物及SQL保留历史，不得拿旧SHA/大小用于当前版本。尚未安装、验收升级/卸载、上传或发布；执行这些操作仍须用户明确要求。
 - 保留用户已确定的水青色原子图标。不要替换成旧红色 M 或 Electron 默认图标。
 - 不将真实 API Key、OAuth Secret、Token、Cookie、个人数据库、日志、截图或会话内容加入代码、文档和测试夹具。历史对话中的测试 Key 不得再次使用。
 - 不通过关闭防护、加白名单、改系统 ACL、删除 DLL、修改官方二进制或跳过哈希校验来“修复”打包与隔离。
@@ -65,7 +65,7 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节；Qu
 | 产品名 / Agent 名 | Mingshen Harness / Mingshen |
 | 发布者 / 维护主体 | Ming / 新哲文院算法社 |
 | 平台 | Windows 10/11 x64 桌面 GUI；原生 MXC 需要兼容的较新 Windows 11，旧系统选择 Docker |
-| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.8 |
+| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.81 |
 | 协议修订号 | `apps/desktop/src/shared/release.ts` 中的 `2026-11-04.3`，与应用版本分别管理；新增备用审批/压缩供应商的数据发送说明，旧版用户重新同意 |
 | 分发 | 当前用户 x64 NSIS、首版不签名；1.2.6起确认后后台下载/校验ZIP并在会话结束后启动安装器，旧网页链接手动打开 |
 | 语言与外观 | 默认简体中文，支持 English；默认“简约”保留白色日间/近黑石墨夜间，第二风格“光轨”为冰白矿青/深墨青；风格重载或重启生效，日夜即时切换，原子图标保留 |
@@ -252,25 +252,25 @@ Set-Location -LiteralPath 'C:\Users\ASUS\Desktop\MingshenHarness'
 | `.\package-win.cmd` | 同上并创建 NSIS 安装包；复制最终发布文件回项目 |
 | `pnpm package:win` | pnpm 已可用时的正式安装包等效入口，同样使用仓库打包包装脚本 |
 
-版本 1.3.8 的预期输出（旧版本发布材料保留；本轮实际构建与核验记录见第106节）：
+版本 1.3.81 的预期输出（旧版本发布材料保留；本轮实际构建与核验记录见第117节）：
 
 ```text
-apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.exe
-apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.exe.blockmap
-apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip
-apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip.sha256
-apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip.json
-apps\desktop\release-artifacts\MingshenHarness-Magpie-Agent-1.3.8.zip
+apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.exe
+apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.exe.blockmap
+apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip
+apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip.sha256
+apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip.json
+apps\desktop\release-artifacts\MingshenHarness-Magpie-Agent-1.3.8_2.zip
 ```
 
 实际构建目录由脚本创建：
 
 ```text
-%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.8-<random>\
+%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.81-<random>\
   electron\                  临时原版运行时，结束后受限清理
   temp\                      构建子进程的 TEMP/TMP
   output\win-unpacked\      完整应用目录
-  output\MingshenHarness-1.3.8-x64.exe
+  output\MingshenHarness-1.3.81-x64.exe
 ```
 
 `--dir` 是可选的解包验证，不是生成安装包前必须单独执行的步骤。它会打印可运行 EXE 的绝对路径；正式打包会打印项目输出及 `Cached installer:`。如果安装包构建成功、只是复制回项目输出目录失败，使用控制台提示的缓存文件。ZIP、SHA256 及 JSON 各自复制失败时会显示 `Update artifact retained in build cache:`，需分别核对实际路径，不能仅凭退出0断定所有文件已复制回项目。构建失败时打印 `Build files retained for diagnostics:`；该目录不一定有成功安装包，先看构建退出码及目标文件，不要再次全盘清理重装。
@@ -3139,3 +3139,47 @@ README、双语手册/日志、Release、治理和开发者API同步；[公开�
 用户提供的六张图片整理到 `docs/images/qunaapi/`。API 密钥页仅保留标题与创建入口，创建弹窗移除浏览器及账户背景，保留其余无凭据操作示例及原尺寸 Logo；不提交含密钥片段、余额或个人浏览器信息的原始截图。不读取真实 Key，不登录／充值或发起收费模型调用。本轮仅更新文档与插图，版本仍为 1.3.8，不改业务代码、协议、schema 或用户数据；没有重建安装包，既有第114节产物不包含本轮新增 README 内容。
 
 文档专项核对：README 的51个不同本地文件／目录目标存在，两项新增目录锚点对应标题存在，六张 PNG 均完整解码且无 EXIF／XMP／IPTC 元数据，总计222916字节；逐张目检裁切后的图片，`git -c core.autocrlf=false diff --check`通过。首轮链接脚本误将已有的 Magpie 目录链接当作文件，修正为允许实际存在的文件或目录后通过，未改动原链接。本轮未执行外站在线验证或全量业务测试，不沿用第114节测试结果证明文档外的新行为。
+
+## 116. 2026-12-01 Magpie 连接插件 1.3.8_2 与已有窗口更新
+
+用户反馈在 Magpie 的 Mingshen Harness Agent 设置统一200K，Harness仍按922K工作。只读核对上游固定提交 `1b4c40009ef9dc094ea96b28a7c75f56e8cf1d67` 的 `agentwindow.go`、`route.go`、`plugged.go` 和接口参考：`connect.models[].context` 已由 Magpie 计算专属窗口，不应发明额外 settings/options 参数。明确根因在 Harness：已有同ID模型一律跳过；手动网关未识别 `context_window`，通用 `/models` 还可能绕过 Agent 专属窗口。
+
+插件新增展示标记 `1.3.8_2`，包版本使用标准SemVer `1.3.8-2`，notice/清单带标记；保留输入的有效 context，输出不超过该窗口。应用版本仍1.3.8，不变schema/协议。导入端保留“是否明确声明窗口”，仅在用户重新勾选导入、同名/规范化连接/协议/鉴权/活动Key匹配时刷新已有Magpie模型的窗口；不新建替代ID、不改会话引用、名称、工具/视觉/思考能力，最大输出仅在超过新窗口时下调。未知的32768默认值及其他来源不能覆盖已有配置。手动网关识别 `context_window`，同地址同Key的有效清单优先使用Agent窗口，不借其他Key的清单覆盖。仍是手动确认导入，不承诺实时后台同步或更改已发出的请求。
+
+独立插件ZIP位于 `apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.3.8_2.zip`，3929字节，SHA-256 `80b869d675dd31e5bf078e4d43bfc4fb970a38f2359f15432b28f0fbe64779a0`；.NET逐项流读取确认唯一三根成员 `package.json`、`agent.js`、`README.md` 的哈希与源码一致，旧插件ZIP保留。没有重建完整客户端或改动第114节EXE/更新ZIP/SQL。仅安装新版插件不能修复已安装旧客户端的跳过逻辑；README、本地导入和插件说明均写明需配套主程序构建后重新导入，旧安装版可先手改200000，无需删模型或历史。
+
+本轮验证：插件Node3/3；导入/供应商/CTX六文件116通过、1个Windows源符号链接条件跳过；Node/Web类型和Biome696文件通过；生产构建208main/2403renderer/三份preload；源资源预检13893项通过。第一次类型检查有新增测试的exactOptional/union标注错误，第一次Biome有一处换行，精确修正后重跑，未禁用规则。真实Magpie0.1.5255在完全独立临时home/XDG/AppData、合成供应商下验证重复注册、连接、统一窗口922000→200000、128000保持、断开重连；账号发现/统计/自动更新关闭，外部请求经不可用代理阻断，伙伴列表有预期拒绝警告。CLI脚本及收据为 `.impeccable/review/magpie-context-cli-smoke.mjs` / `magpie-context-cli-result.json`，不读取或写入真实配置，不发付费请求。
+
+扩展既有 `scripts/v138-local-model-import-smoke.mjs`，源码Electron18/18组、进程退出0，收据 `.impeccable/review/v138-local-model-1796109175195/result.json`。真实UI重导显示更新1个窗口；已有模型ID/会话引用不变，实际会话 `getContextUsage` 为200000，随后回环SSE成功。十二来源/四类Windows junction/WAL拒绝、脱敏、三次回环请求、0异常/夹具错误、SQLite integrity/FK均通过；根只目检窗口更新截图，其余14张不声称逐张查看。owned应用自然退出，runner清理临时目录期间等待较久，最后自然退出0，无强退。本轮未执行完整Vitest、安装升级卸载、Magpie GUI或真实上游请求；未提交、推送、上传、发布或执行SQL。今后完整打包须重新运行验证和元数据核对，不复用旧包证明此修复。
+
+最终4份变更说明的95个行内相对文件/目录目标存在，diff空白检查通过；不包括页内锚点和外链。首个链接检查命令误用不兼容的 `Split-Path -LiteralPath -Parent` 参数组合，改用 `.NET Path.GetDirectoryName` 后通过，未据检查脚本错误改文档内容。独立Magpie CLI的合成目录 `C:\Users\ASUS\AppData\Local\Temp\mingshen-magpie138-2-iBmbOc` 清理命令被宿主策略拒绝，保留不绕过；源码Electron自己的临时目录已清理。最终进程核对未见两个本轮runner或上述CLI profile进程残留。
+
+## 117. 2026-12-01 Magpie 动态窗口启动同步及 1.3.81 正式交付
+
+用户明确要求不是固定200K，也不是每次重导：在Magpie修改上下文后，完全退出含托盘的Harness并重启，所有匹配的已导入模型自动跟随最新有效值。第116节仅手动导入的阶段现由本节补齐。主程序版本按用户指定为 **1.3.81**，不是1.3.8.1；连接插件独立保持展示标记 **1.3.8_2**、标准包版本 `1.3.8-2`。保留schema11、协议 `2026-11-04.3`、图标、用户目录及历史版本产物，不操作真实供应商配置或用户数据库。
+
+**实现。** `LocalModelImportService.syncMagpieContextsOnStartup`在同一服务生命周期合并并发启动调用。已同意协议的首次桌面bootstrap先同步，再启动后台任务并返回供应商快照。仅调用Magpie默认清单采集，不读取其他Agent、自定义离线文件或访问网关；原2MiB/5000模型/拒绝链接约束保留。以规范化网关、协议、bearer鉴权和活动Key匹配，兼容旧版没有来源标记、供应商后来改名的模型。事务更新所有匹配的已存在modelId，只接受明确声明窗口，不新增/删除模型、不改ID、会话引用、连接、Key、名称或能力；最大输出仅在超过新窗口时下调，不自动上调。数值取Magpie每个模型的有效结果，不自行扩大较小窗口或越过其单模型覆盖。未知窗口、断开、缺少或损坏清单保留原值；保存失败回滚。自动读取及等待后的写入前重查管理策略，使用 `approved:false`，拒绝或异常记通用脱敏诊断而不阻止查看历史。同步不是实时轮询，不改变已经发送的请求；新增模型仍需用户手动选择导入。
+
+README、插件说明、本地模型导入、中英文手册/日志、随包版本头和ACP备用版本同步1.3.81；[发布简介](docs/RELEASE_1.3.81.md)与[验证记录](docs/VALIDATION_1.3.81.md)为本版新文档。历史第116节插件ZIP和第114节客户端包不用于证明本次交付。
+
+**源码检查。** Node/Web TypeScript、Biome696文件及生产构建通过，208main/2403renderer/三份preload；13,893项资源预检通过。Node/插件/打包167/167，插件4/4覆盖64K/128K/256K/512K/1M等值，ACP10/10。完整串行Vitest为310文件、4,298通过、18环境跳过、2项超时，报告 `v1381-full-vitest.json` SHA-256 `ffdbf7833e84bcd383f4c500810aeab5ac44cd6fd847947011ca564ec6b89048`；Git无首次提交恢复和单运行快照上限原两文件未改代码/断言/超时，独立复跑15/15，`v1381-filesystem-rerun-vitest.json` SHA `8e85b5b1cef4b1229462547698decc1db831323fa3aafe24254b7eeccf968547`，不将首轮写成全绿。Magpie导入/解析/更新服务定向54/54。启动单元覆盖多个模型、64K→512K→922K、重复调用、改名、不同连接/Key、未知窗口、策略拒绝、损坏来源和退出时不落盘；已有手动导入事务回滚保留。
+
+源码Electron专项19/19，三次实际进程启动，收据 `.impeccable/review/v138-local-model-1796111883135/result.json` SHA `8d70acdc9ffe856e6af9adfd6900ef6be5f62d5983cf2c5c381d2fd47fdebee8`。UI重导922K→200K后，另两次完全重启自动跟随64K、512K，无再次扫描/导入、无额外模型/网关请求；同一模型ID、已有会话及实际 `getContextUsage` 一致。十二来源/真实Windows junction及WAL拒绝/诊断脱敏/双主题双语三宽度/SQLite integrity与FK均通过，目检窗口刷新截图，其他截图保留测量不宣称逐张查看。源码runner自然退出0。
+
+**正式打包。** 根 `package-win.cmd` 退出0，新缓存 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.81-rz3Yin`，发布副本位于 `apps/desktop/release-artifacts`。输入冻结15,094项，`v1381-source-freeze.json` SHA `55e363962e9ce2712379f07dd8e6530d6bf5fc83d58a7530e7887e37ec10c3f1`，包后未修改任何冻结源或随包文档。官方Electron45.2.1与原生哈希校验保留，可选app-local sharp README缺失提示不影响workspace许可副本。安装器FileVersion/ProductVersion均为1.3.81，Authenticode `NotSigned`，未运行安装器。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.81-x64.exe` | 374966950 | `a65cbdc36ec979dd244316d707beba00daf8836de5429210f02f4963f7bf974a` |
+| `MingshenHarness-1.3.81-x64.zip` | 374923689 | `b30172d9c9859a9d572a9ee46efb48817a2f00a5803e75f8a3e500bc59d3f429` |
+| `MingshenHarness-Magpie-Agent-1.3.8_2.zip` | 4178 | `a2f7b5b93cbf1e270d3f410258f8066682a57fe10f92743e561671feae158ca2` |
+
+`.impeccable/review/v1381-artifacts.json` SHA `13739f4c644ac3798611e3989a57f64b068944be13e000a52b5f4264ff78cef7`：发布与缓存五件大小/哈希一致，更新ZIP唯一根EXE与独立安装器一致，JSON/SHA sidecar准确；独立插件三个根成员与源码一致。ASAR SHA `ee70904c490d3f02eeeadfce5644625bd44ad647669babd950cc6a38e4d260ac`，113份编译文件、13,842份提示资源、583份unpacked及66份文档、SDK/worker/native/插件逐项一致。以已安装7-Zip有界展开NSIS，841份应用resources全部与win-unpacked一致。blockmap只核对缓存/发布副本，未独立验证算法语义。
+
+**新包专项。** 显式使用新缓存 `output\win-unpacked\MingshenHarness.exe`及独立临时profile，不运行安装器。原脚本正式包精简分支6/6通过，`v138-local-model-1796112535731/result.json`。为不回写冻结源码，另以ignored `.impeccable/review/v1381-magpie-packaged-smoke.mjs`载入冻结脚本，保留正式包worker与所有完整UI/重启断言，改为两分支依次执行；原脚本SHA `c08981f538766e34853cff9fc7bc372812352c66e6f2beace54dc3ee01d1bf29`、转换SHA `c24cd4b2400928d2422d8a4a6c86cd4de1d407c2b508a0bb8cd40189eb6afab5`，overlay自身SHA `4c78825fb06a2cee1478ec45072aa33e1ef610e56c04d5aa95d4ddee3ccb16ce`。完整新包23/23、三次启动，收据 `v138-local-model-1796112744972/result.json` SHA `21bfdfc7876a4b77fd7445324db4eb9f9e44c93c2aaca0a8635070fac380353d`；包内YAML依赖、历史worker、实际UI导入及两次重启自动64K/512K全部通过，0异常、0夹具错误、0非夹具fetch，SQLite integrity/FK通过。使用合成配置与回环请求，不能外推所有真实供应商、网络API或第三方版本。
+
+**发布SQL。** 新建 `supabase/publish-release-1.3.81.sql`，使用上表真实ZIP元数据，notes586字符低于1000，SHA `f8863aebad40ab973f1568e4fda8df515de9cdc6f94d9aa75c31da3e29d2e230`。独立对照0001/0003字段、版本格式/唯一索引、UPSERT及sidecar；`v_download_url := ''`在INSERT之前明确阻断，等待维护者填写公开HTTPS直链。Supabase README同步本版并保留旧SQL。未执行SQL、安装、上传、发布、提交或推送。真实安装/升级/卸载、Magpie GUI账号及付费模型仍未验收；既有18条件跳过和Windows CLM限制保留，不声称零Bug。
+
+最终再次执行完整产物审计退出0，收据SHA未变；所有本轮exec runner已结束，包后完整专项自然退出0。Win32_Process核对未见本轮smoke、审计或新cache程序残留；不清理其他进程及第116节被策略拒绝的旧临时目录。Git空白检查通过，包后仅更新根交接、Supabase发布文件及ignored测试证据，没有改动冻结的随包输入。
+
+**后续 README 提醒。** 按用户追加要求，在“使用 Magpie 模型”安装步骤前明确提醒下载最新版连接插件，提供 Releases 核对入口，说明不要沿用旧安装包或旧解压目录，主程序与插件版本独立维护。本次仅更新 README 与本交接，不改版本、业务代码或插件，不重新打包；上述已完成产物不包含这条后补文案，原有哈希及发布 SQL 保持不变。

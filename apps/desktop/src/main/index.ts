@@ -1418,8 +1418,10 @@ function registerIpcHandlers(): void {
       _event,
       options?: { paged?: boolean; selectedId?: string | null },
     ): Promise<BootstrapData> => {
-      startBackgroundServices();
       const current = requireServices();
+      if (desktop?.state().accepted)
+        await current.localModelImportService.syncMagpieContextsOnStartup();
+      startBackgroundServices();
       current.scheduledTaskService.start();
       const workspaces = options?.paged ? [] : current.repository.sessionWorkspacePaths();
       for (const workspace of workspaces) {

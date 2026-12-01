@@ -8,9 +8,9 @@
 
 连接自己的模型供应商，把编程任务、Office 交付、普通对话、工具执行和并行 Agent 放在同一个桌面工作台中。会话与项目记忆保存在本机，模型和扩展服务由你选择。
 
-**版本 1.3.8** · **Windows 10/11 x64** · **简体中文 / English**
+**版本 1.3.81** · **Windows 10/11 x64** · **简体中文 / English**
 
-[版本亮点](#138-本地模型发现与导入) · [快速开始](#快速开始) · [QunaAPI 接入](#使用-qunaapi) · [Magpie 接入](#使用-magpie-模型) · [Agent 模式](#agent-模式) · [技能与插件](#技能与本地插件) · [开发与构建](#开发与构建) · [文档](#文档) · [赞助商](#赞助商)
+[版本亮点](#1381-magpie-窗口同步修复) · [快速开始](#快速开始) · [QunaAPI 接入](#使用-qunaapi) · [Magpie 接入](#使用-magpie-模型) · [Agent 模式](#agent-模式) · [技能与插件](#技能与本地插件) · [开发与构建](#开发与构建) · [文档](#文档) · [赞助商](#赞助商)
 
 由新哲文院算法社维护，发布者 Ming。
 
@@ -42,6 +42,12 @@
 | 运行治理 | 持久运行记录、幂等发送、事件游标续接、人工恢复、准确 `runId` 停止、模型等待检测，以及机器策略与应用策略叠加 |
 | 开发者接口 | 本机 `/v1` 能力发现、幂等接纳、会话快照、运行查询/停止、事件 SSE 续接、有效策略、计划认领与办公回执查询/受控写入；随包提供 SDK、CLI 与 ACP bridge |
 | 日常使用 | 项目自定义显示名、项目选择框与分支/worktree 会话视图、统一命令搜索、草稿润色、临时指令、项目语气、批量归档、双界面、托盘与原生通知 |
+
+### 1.3.81 Magpie 窗口同步修复
+
+本版附带 Magpie 连接插件 **1.3.8_2**。Magpie 修改上下文窗口并更新连接清单后，**完全退出含托盘的 Harness 再启动，已有 Magpie 模型会自动沿用最新有效窗口，无需重新勾选导入**。不固定为 200K，可切换到 Magpie 支持的其他窗口；保留模型 ID、会话引用、名称和其他能力，最大输出只在超过新窗口时下调。统一上限和更具体的模型设置等优先级由 Magpie 计算，Harness 不自行扩大更小的原始窗口；也保留手动扫描导入的刷新入口。
+
+安装、更新与使用步骤见[Magpie 接入](#使用-magpie-模型)，发布文案见 [1.3.81 Release](docs/RELEASE_1.3.81.md)，本版检查见 [1.3.81 验证记录](docs/VALIDATION_1.3.81.md)。1.3.8 的长会话自由滚动、任务计划布局、协作、目录快照和生图能力继续保留；schema 11、协议修订号和用户数据目录不变。
 
 ### 1.3.8 本地模型发现与导入
 
@@ -89,7 +95,7 @@ CodeAgent 和 WorkAgent 可通过 `web_download` 将公开网页文件下载到�
 
 Images 另有可手动选择的“白名单兼容”参数模式，用于尝试适配仅接受少量字段的网关；每次最多 4 张，可选 `auto`、`1024x1024`、`1536x1024`、`1:1`、`16:9`、`1K`、`2K` 或 `4K`。请求只发送 `model`、`prompt`、`n`、`size`，参考图编辑请求另附图片文件；负面提示词合并进 `prompt`，素材仍分别保存原始正负提示词。原有质量、背景、宽高和返回格式设置会保留，但该模式不发送这些参数。网关返回 `Unsupported image request` 时，界面提示可能存在字段白名单限制，可手动切换并确认设置后再次生成，不会自动重发；具体支持范围仍需向供应商确认。
 
-同版本 1.3.8 安装包重新构建后，已安装 1.3.8 的用户需要手动运行新版安装器；不能依靠版本号相同的自动更新检测获得新包。安装、升级和卸载的实际验证范围见本版本验证记录。
+1.3.81 高于 1.3.8；发布有效更新记录并提供 ZIP 直链后，旧版可按现有更新流程检测。手动升级前请先备份并完全退出含托盘的旧进程。安装、升级和卸载的实际验证范围见本版验证记录。
 
 ### 1.3.7 运行治理与远程生图确认
 
@@ -169,7 +175,7 @@ Images 另有可手动选择的“白名单兼容”参数模式，用于尝试�
 - **光轨工作台升级**：统一布局、信息密度、焦点态与状态动效；Work 提供办公起始草稿，并加强未保存计划保护。修复顶部警示图标撑高和输入时自行跳转格式预览的问题。当前任务视图入口见下方“工作区与项目记忆”。
 - **快捷 Chat 与自定义快捷键**：默认 `Ctrl+M` 打开或收起聊天小窗，`Ctrl+Alt+L` 切换主界面与托盘。支持小窗持久置顶、10 分钟会话续期，以及设置中的多修饰键录制和占用检测。
 
-发布文案见 [1.3.8 Release](docs/RELEASE_1.3.8.md)，完整变更见[更新日志](docs/CHANGELOG.md)。Code / Work / Chat 三模式、Office 交付、本地插件、Work 专属技能、十条自动队列、快捷 Chat 与全局快捷键等历史能力继续保留。实际测试、构建和未覆盖范围见 [1.3.8 验证记录](docs/VALIDATION_1.3.8.md)；更早版本另见[历史验证记录](docs/VALIDATION_1.3.7.md)。验证记录会区分源码/夹具检查与正式安装、升级、卸载验收，不以预检结果代替 Windows 安装器运行证据。
+发布文案见 [1.3.81 Release](docs/RELEASE_1.3.81.md)，完整变更见[更新日志](docs/CHANGELOG.md)。Code / Work / Chat 三模式、Office 交付、本地插件、Work 专属技能、十条自动队列、快捷 Chat 与全局快捷键等历史能力继续保留。本次检查见 [1.3.81 验证记录](docs/VALIDATION_1.3.81.md)，功能历次验证见 [1.3.8 验证记录](docs/VALIDATION_1.3.8.md)；更早版本另见[历史验证记录](docs/VALIDATION_1.3.7.md)。验证记录会区分源码/夹具检查与正式安装、升级、卸载验收，不以预检结果代替 Windows 安装器运行证据。
 
 ## 快速开始
 
@@ -247,8 +253,10 @@ Base URL 只填到 `/v1`，**不要再追加 `/responses` 或 `/chat/completions
 
 随包提供的 **Mingshen Harness 连接插件安装在 Magpie 中**，不是安装到 Mingshen Harness 的“本地插件开发市场”。它把 Magpie 本机网关的连接信息和模型列表提供给 Mingshen Harness，模型请求仍经 Magpie 转发到其上游供应商。
 
+**安装前请确认：请确保下载的是最新版的 Magpie 连接插件。** 下载前请在 [GitHub Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对最新插件附件及版本标记，不要沿用旧安装包中的插件或以前解压的旧目录；主程序和插件的版本独立维护。
+
 1. **准备 Magpie**：先在 Magpie 中配置可用的上游供应商和模型，并启动本机网关。使用这些模型期间，Magpie 网关需要保持运行。
-2. **找到插件目录**：安装版位于 `<Mingshen Harness 安装目录>\resources\magpie-agent-mingshen-harness`；源码位于 [`integrations/magpie-agent-mingshen-harness/`](integrations/magpie-agent-mingshen-harness/)。若使用单独分发的 `MingshenHarness-Magpie-Agent-1.3.8.zip`，先解压，选择包含 `package.json` 和 `agent.js` 的目录，不要直接选择 ZIP。
+2. **找到插件目录**：安装版位于 `<Mingshen Harness 安装目录>\resources\magpie-agent-mingshen-harness`；源码位于 [`integrations/magpie-agent-mingshen-harness/`](integrations/magpie-agent-mingshen-harness/)。最新连接插件标记为 **1.3.8_2**，包版本为标准 SemVer `1.3.8-2`；旧安装包不因此自动更新。若使用单独分发的 `MingshenHarness-Magpie-Agent-1.3.8_2.zip`，先解压，选择包含 `package.json` 和 `agent.js` 的目录，不要直接选择 ZIP。
 3. **安装并启用连接**：在 Magpie 的 **Plugins** 页面安装上述本地目录，再到 **Agents** 页面找到 **Mingshen Harness** 并启用连接。也可使用下方命令行方式；启用后 Magpie 会生成 `%USERPROFILE%\.mingshen-harness\magpie.json` 连接清单。
 4. **扫描并导入模型**：打开 Mingshen Harness 的 **设置 → 供应商与模型 → 导入本地模型**，保留 **Magpie** 勾选并取消不需要扫描的其他来源，点击 **扫描**。扫描后核对默认勾选，只保留所需模型；检查供应商地址、协议和警告，按需修改供应商名称，再点击 **导入所选模型**。首次供应商配置页也提供同一导入入口；没有有效连接清单时，按下方“扫描不到时”说明在扫描前配置手动网关和 Key。
 5. **选择模型使用**：在供应商设置检查模型的上下文、输出上限、视觉和工具能力，再在新建会话或已有会话的模型选择器中选择导入的供应商与模型。Magpie 未声明工具能力时默认关闭；用于 CodeAgent / WorkAgent 前，请根据模型真实能力按需开启“支持工具调用”和“支持并行工具调用”，不要仅凭模型名称开启。
@@ -261,11 +269,15 @@ magpie agents
 magpie mingshen-harness provider magpie
 ```
 
-**模型更新或断开连接：** Magpie 中的模型发生变化后，回到 Mingshen Harness 重新扫描并选择导入；导入不会覆盖已有模型配置，旧条目需自行检查和管理。在 Magpie 中关闭连接，或执行 `magpie mingshen-harness default`，可恢复连接前的配置，但不会自动删除 Mingshen Harness 已导入的供应商和模型。
+**更新插件与上下文窗口：** 对更新后的插件目录再次执行 `magpie plugin add`，无需先删除，并启用 Mingshen Harness 连接。之后在 Magpie 修改全局或 Mingshen Harness Agent 的窗口，等待 Magpie 写入有效连接清单，**完全退出含托盘的 Harness 后重启即可自动同步，不需要重新导入**。同步按网关、协议、鉴权和活动 Key 匹配，不依赖供应商显示名，覆盖清单里所有匹配的已有模型，不新增或删除模型。只更新明确声明的上下文，保留 ID、会话关联与其他能力；最大输出仅在超过新窗口时下调。数值可随时切换，不是固定 200K；更具体的覆盖和小窗口模型以 Magpie 实际输出为准。清单断开、损坏、凭据不匹配或管理策略拒绝时保留原值，错误记入运行日志。也可手动重导刷新；清单未及时更新时可执行 `magpie mingshen-harness provider magpie` 刷新连接。
+
+**旧安装版注意：** 主程序 **1.3.81** 已包含启动同步和重导修复。仅更新插件不能改变旧客户端行为，请同时升级主程序；尚未更新时，可在模型编辑中手动填写当前需要的窗口。启动同步只读取插件默认连接清单 `%USERPROFILE%\.mingshen-harness\magpie.json`，不轮询后台、不扫描其他 Agent、不调用供应商模型，也不改变已发出的请求。自定义离线清单未进入该默认连接时仍需手动导入。完整 PowerShell 命令见[插件说明](integrations/magpie-agent-mingshen-harness/README.md#更新与上下文窗口)。
+
+**断开连接：** 在 Magpie 中关闭连接，或执行 `magpie mingshen-harness default`，可恢复连接前的配置，但不会自动删除 Mingshen Harness 已导入的供应商和模型。
 
 **扫描不到时：** 先确认 Magpie 连接已启用、模型列表非空且连接清单已生成。也可在导入面板展开 **Magpie 网关**，勾选 **使用手动网关**，填入 Magpie 实际的本机 HTTP `/v1` 地址和网关 Key 后扫描；当前仅接受数字 IPv4 `127.*` 或 IPv6 `[::1]` 回环地址，不支持 `localhost` 或远程网关。未填扫描 Key 时只读取地址匹配的本地连接清单，不在线查询模型列表。扫描成功不代表上游模型已经连通或获得授权，实际调用仍需核对网关状态、模型能力及用量。
 
-连接清单可能包含网关密钥，不要分享或提交到 Git。CLI 安装与连接启停已在隔离环境中的 Magpie 0.1.4971 验证；不同版本的页面入口可能变化，页面操作与真实账号调用仍需现场核对。更多配置、策略限制和排错说明见[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md#安装-magpie-连接插件)及[插件说明](integrations/magpie-agent-mingshen-harness/README.md)。
+连接清单可能包含网关密钥，不要分享或提交到 Git。1.3.8_2 在隔离环境中的 Magpie 0.1.5255 验证了重复安装、连接启停、非空合成模型的统一 200K 和重连；不同版本的页面入口可能变化，页面操作与真实账号调用仍需现场核对。更多配置、策略限制和排错说明见[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md#安装-magpie-连接插件)及[插件说明](integrations/magpie-agent-mingshen-harness/README.md)。
 
 ### 从源码运行
 
@@ -485,13 +497,13 @@ pnpm build
 当前目标为未签名、当前用户安装的 x64 NSIS，输出目录为 `apps/desktop/release-artifacts/`：
 
 ```text
-MingshenHarness-1.3.8-x64.exe
-MingshenHarness-1.3.8-x64.zip
-MingshenHarness-1.3.8-x64.zip.sha256
-MingshenHarness-1.3.8-x64.zip.json
+MingshenHarness-1.3.81-x64.exe
+MingshenHarness-1.3.81-x64.zip
+MingshenHarness-1.3.81-x64.zip.sha256
+MingshenHarness-1.3.81-x64.zip.json
 ```
 
-构建缓存位于 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.8-*`。如果构建成功但文件复制回项目失败，控制台会打印 `Cached installer:` 或 `Update artifact retained in build cache:`，可按提示在缓存的 `output/` 中核对并取得对应 EXE、ZIP、SHA256 和 JSON；这些文件分别复制，不能只凭退出码认定项目目录中的材料已齐全。遇到 `EPERM`、`EACCES`、`EBUSY` 时，排查方法见[开发交接与打包指南](AGENT.md)。
+构建缓存位于 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.81-*`。如果构建成功但文件复制回项目失败，控制台会打印 `Cached installer:` 或 `Update artifact retained in build cache:`，可按提示在缓存的 `output/` 中核对并取得对应 EXE、ZIP、SHA256 和 JSON；这些文件分别复制，不能只凭退出码认定项目目录中的材料已齐全。遇到 `EPERM`、`EACCES`、`EBUSY` 时，排查方法见[开发交接与打包指南](AGENT.md)。
 
 自行分发时需核对 [release.ts](apps/desktop/src/shared/release.ts)、GitHub OAuth 和 Supabase 更新服务配置。发布材料使用本次 ZIP 实际生成的哈希与大小；`supabase/` 中的历史发布 SQL 只适用于对应旧包。配置方法见[GitHub OAuth 指南](docs/GITHUB_OAUTH_SETUP.md)和[更新服务部署指南](docs/SUPABASE_DEPLOY.md)。
 
@@ -519,7 +531,7 @@ third_party/            固定 TencentDB 上游源码、适配及许可
 
 提交 Issue 时请提供应用版本、Windows 版本、复现步骤、预期行为和实际结果。供应商兼容问题请同时注明协议和模型 ID，可附脱敏日志或截图；请移除 API Key、账户信息、私人路径及对话内容。
 
-验证记录区分本地合成服务、真实集成和未覆盖范围，源码检查通过不代表所有供应商、Windows 配置或安装升级流程已经验收。当前版本证据见[1.3.8 验证记录](docs/VALIDATION_1.3.8.md)，更早的历史验证见[1.3.7 验证记录](docs/VALIDATION_1.3.7.md)及[1.3.6 验证记录](docs/VALIDATION_1.3.6.md)。
+验证记录区分本地合成服务、真实集成和未覆盖范围，源码检查通过不代表所有供应商、Windows 配置或安装升级流程已经验收。当前版本检查见[1.3.81 验证记录](docs/VALIDATION_1.3.81.md)，功能历次验证见[1.3.8 验证记录](docs/VALIDATION_1.3.8.md)，更早的历史验证见[1.3.7 验证记录](docs/VALIDATION_1.3.7.md)及[1.3.6 验证记录](docs/VALIDATION_1.3.6.md)。
 
 ## 文档
 
@@ -530,8 +542,8 @@ third_party/            固定 TencentDB 上游源码、适配及许可
 | [更新日志](docs/CHANGELOG.md) / [English](docs/CHANGELOG.en.md) | 各版本完整变更 |
 | [本地模型发现与导入](docs/LOCAL_MODEL_IMPORT.md) | 来源支持、操作步骤、凭据及兼容边界 |
 | [其他 Agent 会话导入](docs/LOCAL_HISTORY_IMPORT.md) | 本地历史选择、隐私、格式及兼容边界 |
-| [1.3.8 Release 文案](docs/RELEASE_1.3.8.md) / [1.3.7](docs/RELEASE_1.3.7.md) | 当前发布草案与历史发布文案 |
-| [1.3.8 验证](docs/VALIDATION_1.3.8.md) / [1.3.7 验证](docs/VALIDATION_1.3.7.md) | 当前源码验证、未覆盖范围与历史证据 |
+| [1.3.81 Release 文案](docs/RELEASE_1.3.81.md) / [1.3.8](docs/RELEASE_1.3.8.md) | 当前发布草案与历史发布文案 |
+| [1.3.81 验证](docs/VALIDATION_1.3.81.md) / [1.3.8 验证](docs/VALIDATION_1.3.8.md) | 当前检查、未覆盖范围与历史证据 |
 | [生图画布库调研](docs/IMAGE_STUDIO_RESEARCH_1.3.6.md) | 成熟产品的工程、素材与打开标签分层，以及本轮取舍 |
 | [三模式与办公调研](docs/AGENT_MODES_RESEARCH_1.3.3.md) | CodeAgent / WorkAgent / ChatAgent 边界、办公与开发能力来源及安全取舍 |
 | [Crow5 功能对比](docs/CROW5_COMPARISON_1.3.4.md) | 基于公开资料的 Crow5 与 MingshenHarness 1.3.4 功能差异研究；不代表实测或实施计划 |

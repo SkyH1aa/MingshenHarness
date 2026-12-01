@@ -177,6 +177,7 @@ function normalizeModel(
     modelId,
     displayName: redactText(displayName, secrets),
     contextWindow: model.contextWindow,
+    ...(model.contextWindowDeclared === true ? { contextWindowDeclared: true } : {}),
     maxOutputTokens: model.maxOutputTokens,
     inputModalities: [...new Set(model.inputModalities)],
     outputModalities: [...new Set(model.outputModalities)],
@@ -199,6 +200,7 @@ function providerIdentity(
 
 export class LocalModelImportService {
   private current: StoredScan | null = null;
+  private startupSync: Promise<number> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private scanning = false;
   private disposed = false;
@@ -212,6 +214,84 @@ export class LocalModelImportService {
       managedPolicy?: ManagedPolicyService;
     },
   ) {}
+
+  syncMagpieContextsOnStartup(): Promise<number> {
+    this.startupSync ??= this.syncMagpieContexts().catch(() => {
+      recordRuntimeWarning("local-model-import", new Error("MAGPIE_CONTEXT_SYNC_FAILED"), {
+        operation: "startup-context-sync",
+      });
+      return 0;
+    });
+    return this.startupSync;
+  }
+
+  private async syncMagpieContexts(): Promise<number> {
+    const assertPolicy = () => {
+      if (this.disposed) throw new Error("LOCAL_MODEL_IMPORT_DISPOSED");
+      this.options.managedPolicy?.assertOperational("magpie-context-sync");
+      this.options.managedPolicy?.assertCapability("file.read", { approved: false });
+    };
+    assertPolicy();
+    const result = await this.options.collector({ sources: ["magpie"] });
+    assertPolicy();
+    if (
+      !Array.isArray(result.candidates) ||
+      result.candidates.length > MAX_CANDIDATES ||
+      result.sources.some((source) => source.source === "magpie" && source.status === "error")
+    )
+      throw new Error("MAGPIE_CONTEXT_SOURCE_INVALID");
+    const candidates = result.candidates.filter((candidate) => candidate.source === "magpie");
+    const secrets = candidates.flatMap((candidate) => {
+      const key = candidate.apiKey?.trim();
+      if (key) registerRuntimeSecret(key);
+      return key ? [key] : [];
+    });
+    if (candidates.reduce((count, candidate) => count + candidate.models.length, 0) > MAX_MODELS)
+      throw new Error("MAGPIE_CONTEXT_SOURCE_LIMIT");
+    return this.repository.runInSavepoint(() => {
+      let updated = 0;
+      for (const provider of this.repository.listProviders()) {
+        if (
+          provider.authMode !== "bearer" ||
+          !["openai_chat_completions", "openai_responses"].includes(provider.protocol)
+        )
+          continue;
+        const matches = candidates.filter(
+          (candidate) =>
+            candidate.authMode === "bearer" &&
+            candidate.apiKey &&
+            providerIdentity({ ...candidate, customHeaderName: null }) ===
+              providerIdentity(provider),
+        );
+        if (!matches.length) continue;
+        const key = this.providerService.getActiveApiKey(provider.id, { approved: false });
+        const windows = new Map<string, number>();
+        for (const candidate of matches) {
+          if (candidate.apiKey !== key) continue;
+          for (const raw of candidate.models) {
+            const model = normalizeModel(raw, secrets);
+            if (!model?.contextWindowDeclared) continue;
+            const previous = windows.get(model.modelId);
+            if (previous !== undefined && previous !== model.contextWindow)
+              throw new Error("MAGPIE_CONTEXT_SOURCE_CONFLICT");
+            windows.set(model.modelId, model.contextWindow);
+          }
+        }
+        for (const model of provider.models) {
+          const contextWindow = windows.get(model.modelId);
+          if (contextWindow === undefined || contextWindow === model.contextWindow) continue;
+          assertPolicy();
+          this.providerService.updateModel({
+            ...model,
+            contextWindow,
+            maxOutputTokens: Math.min(model.maxOutputTokens, contextWindow),
+          });
+          updated++;
+        }
+      }
+      return updated;
+    });
+  }
 
   async scan(input: LocalModelScanInput): Promise<LocalModelScanResult> {
     this.assertPolicy();
@@ -461,7 +541,16 @@ export class LocalModelImportService {
       } else if (selection.baseUrl !== undefined || selection.protocol !== undefined) {
         throw new Error("此扫描结果不允许覆盖连接配置。");
       }
-      return { models, name, apiKey, baseUrl, protocol, authMode, customHeaderName };
+      return {
+        models,
+        source: candidate.preview.source,
+        name,
+        apiKey,
+        baseUrl,
+        protocol,
+        authMode,
+        customHeaderName,
+      };
     });
     let result: LocalModelImportResult;
     try {
@@ -470,6 +559,7 @@ export class LocalModelImportService {
         let createdProviders = 0;
         let createdModels = 0;
         let skippedModels = 0;
+        let updatedModels = 0;
         const providerIds = new Set<string>();
         for (const selection of selections) {
           const identity = providerIdentity({
@@ -516,6 +606,21 @@ export class LocalModelImportService {
           const modelIds = new Set(provider.models.map((model) => model.modelId));
           for (const model of selection.models) {
             if (modelIds.has(model.modelId)) {
+              const existing = provider.models.find((item) => item.modelId === model.modelId);
+              if (
+                selection.source === "magpie" &&
+                model.contextWindowDeclared === true &&
+                existing &&
+                existing.contextWindow !== model.contextWindow
+              ) {
+                provider = this.providerService.updateModel({
+                  ...existing,
+                  contextWindow: model.contextWindow,
+                  maxOutputTokens: Math.min(existing.maxOutputTokens, model.contextWindow),
+                });
+                updatedModels++;
+                continue;
+              }
               skippedModels++;
               continue;
             }
@@ -530,7 +635,13 @@ export class LocalModelImportService {
           const index = providers.findIndex((item) => item.id === provider?.id);
           if (index >= 0) providers[index] = provider;
         }
-        return { createdProviders, createdModels, skippedModels, providerIds: [...providerIds] };
+        return {
+          createdProviders,
+          createdModels,
+          updatedModels,
+          skippedModels,
+          providerIds: [...providerIds],
+        };
       });
     } catch (error) {
       recordRuntimeWarning("local-model-import", new Error("LOCAL_MODEL_IMPORT_FAILED"), {

@@ -333,7 +333,7 @@ async function createFixtures() {
       { id: "v138-origin", name: "V138 Codex++ Origin", upstreamBaseUrl: fixtureOrigin, relayMode: "pureApi", protocol: "responses", modelList: "v138-codexpp-origin", apiKeys: [{ id: "fixture", apiKey: secret }], activeApiKeyId: "fixture" },
     ] })),
     writeFile(paths.magpie, json({ schemaVersion: 1, id: "mingshen-harness", name: "Mingshen Harness", magpie: { baseUrl: `${fixtureOrigin}/v1`, apiKey: secret, apiStyle: "chat_completions" }, models: [
-      { id: "v138-magpie-one", name: "V138 Magpie One", context: 131072, output: 8192, images: true, efforts: ["low", "high"] },
+      { id: "v138-magpie-one", name: "V138 Magpie One", context: 922000, output: 8192, images: true, efforts: ["low", "high"] },
       { id: "v138-magpie-two", name: "V138 Magpie Two", context: 64000, output: 4096 },
     ] })),
     writeFile(paths.commandcode, json({ provider: { fixture: { name: "V138 CommandCode", baseURL: `${fixtureOrigin}/command/v1`, models: { "v138-command": {} } } } })),
@@ -398,7 +398,7 @@ function modelSelector(source, id) {
   return `[data-testid=local-model-candidate][data-source=${source}] [data-testid=local-model-model][data-model-id=${quote(id)}]`;
 }
 
-async function launch() {
+async function launch(restarting = false) {
   const mainPort = await freePort();
   let rendererPort = await freePort();
   while (rendererPort === mainPort) rendererPort = await freePort();
@@ -469,6 +469,11 @@ async function launch() {
     assert.ok(["app.asar/node_modules/yaml/", "app.asar.unpacked/node_modules/yaml/"].some((segment) =>
       yaml.startsWith(normalized(bundle.resources) + "/" + segment)), `YAML resolved outside the packaged application: ${yaml}`);
     record("The real packaged executable uses the isolated profile, an actual app.asar YAML dependency, and its packaged history worker.");
+  }
+  if (restarting) {
+    await until("Boolean(window.mingshen?.bootstrap)");
+    await renderer.evaluate("window.mingshen.bootstrap({paged:true})");
+    return;
   }
   await acceptPolicies();
   await renderer.evaluate(`(async()=>{
@@ -865,9 +870,33 @@ try {
     const session=await window.mingshen.createSession({title:'V138 imported Magpie test',providerId:${quote(gateway.id)},
       modelId:${quote(magpieModel.id)},workspacePath:${quote(workspace)},reasoningLevel:null,permissionMode:'full_access',executionMode:'host'});
     await window.mingshen.setProjectMemoryEnabled(session.id,false);
-    await window.mingshen.sendChat({sessionId:session.id,text:'Reply briefly to the local V138 fixture.'});
     return session.id;
   })()`);
+  assert.equal(magpieModel.contextWindow, 922000);
+  const originalHandshake = await readFile(fixtures.magpie, "utf8");
+  try {
+    const handshake = JSON.parse(originalHandshake);
+    handshake.models.find((model) => model.id === "v138-magpie-one").context = 200000;
+    await writeFile(fixtures.magpie, JSON.stringify(handshake));
+    await scanUi();
+    await clearSelection();
+    await click(modelSelector("magpie", "v138-magpie-one"));
+    await fill(`${magpieCandidate} [data-testid=local-model-alias]`, "V138 Magpie UI");
+    await click("[data-testid=local-model-import]");
+    await until('Boolean(document.querySelector("[data-testid=local-model-result]"))', 60_000);
+    assert.match(await renderer.evaluate('document.querySelector("[data-testid=local-model-result]").textContent'), /更新 1 个上下文窗口/);
+    const refreshed = await renderer.evaluate("window.mingshen.bootstrap()");
+    const updated = refreshed.providers.find((provider) => provider.id === gateway.id);
+    assert.equal(updated.models.find((model) => model.id === magpieModel.id)?.contextWindow, 200000);
+    assert.equal(updated.models.length, gateway.models.length);
+    assert.equal((await renderer.evaluate(`window.mingshen.getSession(${quote(chatSession)})`)).modelId, magpieModel.id);
+    assert.equal((await renderer.evaluate(`window.mingshen.getContextUsage(${quote(chatSession)})`)).contextWindow, 200000);
+    await capture("magpie-200k-context-refresh");
+    record("Reimport through the real UI refreshes 922K to 200K, reports the update, retains model IDs and existing session links, and supplies the new window to session context accounting.");
+  } finally {
+    await writeFile(fixtures.magpie, originalHandshake);
+  }
+  await renderer.evaluate(`window.mingshen.sendChat({sessionId:${quote(chatSession)},text:'Reply briefly to the local V138 fixture.'})`);
   await until(`(async()=>{const messages=await window.mingshen.getSessionMessages(${quote(chatSession)});const session=await window.mingshen.getSession(${quote(chatSession)});return session?.status==='idle'&&JSON.stringify(messages).includes('V138 synthetic gateway response.')})()`, 60_000);
   assert.ok(providerRequests.some((request) => request.path === "/v1/chat/completions" && request.model === "v138-magpie-one"));
   record("A session using the imported Magpie model made an authenticated real OpenAI-compatible streaming request to the local gateway and persisted its answer.");
@@ -910,6 +939,31 @@ try {
   assert.deepEqual(fixtureErrors, []);
   assert.deepEqual(await main.evaluate("globalThis.__v138BlockedNetwork"), []);
   record("Exported diagnostics do not expose either synthetic key; the fixture recorded no nonlocal fetch, uncaught exception or local-provider error.");
+
+  const beforeRestart = await renderer.evaluate("window.mingshen.bootstrap({paged:true})");
+  const requestsBeforeRestart = providerRequests.length;
+  try {
+    for (const contextWindow of [64000, 512000]) {
+      await stop();
+      const handshake = JSON.parse(originalHandshake);
+      handshake.models.find((model) => model.id === "v138-magpie-one").context = contextWindow;
+      await writeFile(fixtures.magpie, JSON.stringify(handshake));
+      await launch(true);
+      const state = await renderer.evaluate("window.mingshen.bootstrap({paged:true})");
+      assert.equal(state.providers.length, beforeRestart.providers.length);
+      const saved = state.providers.find((provider) => provider.id === gateway.id);
+      assert.equal(saved.models.length, gateway.models.length);
+      assert.equal(saved.models.find((model) => model.id === magpieModel.id)?.contextWindow, contextWindow);
+      assert.equal((await renderer.evaluate(`window.mingshen.getSession(${quote(chatSession)})`)).modelId, magpieModel.id);
+      assert.equal((await renderer.evaluate(`window.mingshen.getContextUsage(${quote(chatSession)})`)).contextWindow, contextWindow);
+      assert.equal(providerRequests.length, requestsBeforeRestart, "Startup context synchronization must not call a model or gateway");
+      assert.deepEqual(await main.evaluate("globalThis.__v138BlockedNetwork"), []);
+    }
+    assert.deepEqual(exceptions, []);
+    record("Two real process restarts automatically follow changed Magpie windows (64K then 512K) without scanning/importing again or making network requests; existing model IDs, conversation links and effective CTX stay consistent.");
+  } finally {
+    await writeFile(fixtures.magpie, originalHandshake);
+  }
   }
   await stop();
   const db = new DatabaseSync(join(profile, "mingshen.db"), { readOnly: true });

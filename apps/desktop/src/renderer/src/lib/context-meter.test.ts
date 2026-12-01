@@ -37,6 +37,16 @@ describe("context meter source and window", () => {
     );
   });
 
+  it("uses the refreshed 200K model window even when the saved usage had a 922K window", () => {
+    expect(
+      contextMeterValue(
+        { ...context, usedTokens: 69300, contextWindow: 922000 },
+        { ...model, contextWindow: 200000 },
+        provider,
+      ),
+    ).toEqual({ used: 69300, percent: 34, source: "local" });
+  });
+
   it("does not display a stale or invalid value as the selected model's usage", () => {
     const empty = { used: null, percent: null, source: null };
     expect(contextMeterValue(context, { ...model, id: "other" }, provider)).toEqual(empty);

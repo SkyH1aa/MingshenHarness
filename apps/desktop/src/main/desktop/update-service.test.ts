@@ -83,6 +83,8 @@ afterEach(async () => {
 describe("Release checks", () => {
   it("compares numeric components and rejects invalid versions and download schemes", () => {
     expect(isNewerVersion("1.10.0", "1.9.999")).toBe(true);
+    expect(isNewerVersion("1.3.81", "1.3.8")).toBe(true);
+    expect(isNewerVersion("1.3.8", "1.3.81")).toBe(false);
     expect(isNewerVersion("1.2.1", "1.2.1")).toBe(false);
     expect(() => isNewerVersion("1.1000.0", "1.2.1")).toThrow();
     expect(() =>

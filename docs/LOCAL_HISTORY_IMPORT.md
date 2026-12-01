@@ -1,6 +1,6 @@
 # 导入其他 Agent 的会话
 
-适用版本：1.3.8 · Windows 10/11 x64
+适用版本：1.3.81 · Windows 10/11 x64
 
 在 **设置 → 会话与数据 → 导入其他 Agent 的会话**，可以主动扫描本机受支持的第三方历史，预览后选择需要的会话导入。功能当前支持 WorkBuddy、Zcode、Codex、Claude Code、CommandCode、DeepSeek Harness、OpenCode 和 Qoder 的部分本地格式；第三方软件版本、配置位置和保存方式可能变化，扫描结果不代表找到了全部历史。
 

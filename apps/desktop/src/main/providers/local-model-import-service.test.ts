@@ -279,6 +279,276 @@ describe("LocalModelImportService", () => {
     expect(database.prepare("select count(*) as count from secrets").get()?.count).toBe(1);
   });
 
+  it("refreshes declared Magpie windows on reimport without replacing model identity or custom settings", async () => {
+    const detected = candidate({
+      source: "magpie",
+      name: "Magpie",
+      baseUrl: "http://127.0.0.1:3425/v1",
+      models: [{ ...model("provider/large"), contextWindow: 922000, contextWindowDeclared: true }],
+    });
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, {
+      collector: collector([detected]),
+    });
+    const importSelected = async () => {
+      const scan = await service.scan({ sources: ["magpie"] });
+      return service.import({
+        scanId: scan.scanId,
+        selections: [{ candidateId: scan.candidates[0]?.id ?? "", modelIds: ["provider/large"] }],
+      });
+    };
+    await importSelected();
+    const saved = repository.listProviders()[0];
+    const original = saved?.models[0];
+    if (!saved || !original) throw new Error("fixture model missing");
+    const customized = providerService.updateModel({
+      ...original,
+      displayName: "My model",
+      maxOutputTokens: 128000,
+      toolCalls: true,
+      parallelToolCalls: true,
+      inputModalities: ["text", "image"],
+      reasoningLevels: ["medium", "high"],
+    }).models[0];
+    detected.models[0] = {
+      ...model("provider/large"),
+      contextWindow: 200000,
+      contextWindowDeclared: true,
+    };
+    expect(await importSelected()).toMatchObject({
+      createdProviders: 0,
+      createdModels: 0,
+      updatedModels: 1,
+      skippedModels: 0,
+      providerIds: [saved.id],
+    });
+    expect(repository.getModel(original.id)).toEqual({ ...customized, contextWindow: 200000 });
+    expect(await importSelected()).toMatchObject({ updatedModels: 0, skippedModels: 1 });
+    expect(repository.listProviders()).toHaveLength(1);
+    expect(database.prepare("select count(*) as count from secrets").get()?.count).toBe(1);
+
+    detected.models[0] = { ...detected.models[0], contextWindow: 64000 };
+    await importSelected();
+    expect(repository.getModel(original.id)).toMatchObject({
+      contextWindow: 64000,
+      maxOutputTokens: 64000,
+    });
+    detected.models[0] = { ...detected.models[0], contextWindow: 922000 };
+    await importSelected();
+    expect(repository.getModel(original.id)).toMatchObject({
+      contextWindow: 922000,
+      maxOutputTokens: 64000,
+    });
+  });
+
+  it.each([
+    { source: "magpie" as const, contextWindowDeclared: undefined },
+    { source: "magpie" as const, contextWindowDeclared: false },
+    { source: "codex" as const, contextWindowDeclared: true },
+  ])("does not overwrite existing windows from defaults or other sources: %j", async (metadata) => {
+    const detected = candidate({
+      source: metadata.source,
+      models: [{ ...model("one"), contextWindow: 922000 }],
+    });
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, {
+      collector: collector([detected]),
+    });
+    const scan = await service.scan({ sources: [metadata.source] });
+    service.import({
+      scanId: scan.scanId,
+      selections: [{ candidateId: scan.candidates[0]?.id ?? "", modelIds: ["one"] }],
+    });
+    const original = repository.listProviders()[0]?.models[0];
+    detected.models[0] = {
+      ...model("one"),
+      contextWindow: 32768,
+      ...(metadata.contextWindowDeclared !== undefined
+        ? { contextWindowDeclared: metadata.contextWindowDeclared }
+        : {}),
+    };
+    const next = await service.scan({ sources: [metadata.source] });
+    expect(
+      service.import({
+        scanId: next.scanId,
+        selections: [{ candidateId: next.candidates[0]?.id ?? "", modelIds: ["one"] }],
+      }),
+    ).toMatchObject({ updatedModels: 0, skippedModels: 1 });
+    expect(repository.listProviders()[0]?.models[0]).toEqual(original);
+  });
+
+  it("rolls back a Magpie context refresh if a later model cannot be saved", async () => {
+    const detected = candidate({
+      source: "magpie",
+      models: [{ ...model("one"), contextWindow: 922000, contextWindowDeclared: true }],
+    });
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, {
+      collector: collector([detected]),
+    });
+    const scan = await service.scan({ sources: ["magpie"] });
+    service.import({
+      scanId: scan.scanId,
+      selections: [{ candidateId: scan.candidates[0]?.id ?? "", modelIds: ["one"] }],
+    });
+    const before = repository.listProviders();
+    detected.models = [
+      { ...model("one"), contextWindow: 200000, contextWindowDeclared: true },
+      model("two"),
+    ];
+    const next = await service.scan({ sources: ["magpie"] });
+    vi.spyOn(providerService, "createModel").mockImplementation(() => {
+      throw new Error("fixture save failure");
+    });
+    expect(() =>
+      service.import({
+        scanId: next.scanId,
+        selections: [{ candidateId: next.candidates[0]?.id ?? "", modelIds: ["one", "two"] }],
+      }),
+    ).toThrow("所有更改已回滚");
+    expect(repository.listProviders()).toEqual(before);
+  });
+
+  it("syncs all matching existing Magpie windows on each restart without importing again", async () => {
+    const detected = candidate({
+      source: "magpie",
+      baseUrl: "http://127.0.0.1:3425/v1",
+      models: ["first", "second"].map((id) => ({
+        ...model(id),
+        contextWindow: 922000,
+        contextWindowDeclared: true,
+      })),
+    });
+    const collect = vi.fn(collector([detected]));
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, { collector: collect });
+    const scan = await service.scan({ sources: ["magpie"] });
+    service.import({
+      scanId: scan.scanId,
+      selections: [{ candidateId: scan.candidates[0]?.id ?? "", modelIds: ["first", "second"] }],
+    });
+    const saved = repository.listProviders()[0];
+    if (!saved) throw new Error("fixture missing");
+    providerService.updateProvider({
+      providerId: saved.id,
+      name: "Renamed gateway",
+      baseUrl: saved.baseUrl,
+      protocol: saved.protocol,
+      authMode: saved.authMode,
+    });
+    const before = repository.getProvider(saved.id);
+    for (const contextWindow of [64000, 512000, 922000]) {
+      detected.models = detected.models.map((item) => ({ ...item, contextWindow }));
+      service.dispose();
+      service = new LocalModelImportService(repository, providerService, { collector: collect });
+      const calls = collect.mock.calls.length;
+      expect(
+        await Promise.all([
+          service.syncMagpieContextsOnStartup(),
+          service.syncMagpieContextsOnStartup(),
+        ]),
+      ).toEqual([2, 2]);
+      expect(collect.mock.calls.length).toBe(calls + 1);
+      expect(collect).toHaveBeenLastCalledWith({ sources: ["magpie"] });
+      expect(repository.getProvider(saved.id)?.models).toEqual(
+        before?.models.map((item) => ({ ...item, contextWindow })),
+      );
+    }
+    expect(repository.listProviders()).toHaveLength(1);
+  });
+
+  it("startup matches connection and key, never creates models or uses unknown window defaults", async () => {
+    const detected = candidate({
+      source: "magpie",
+      baseUrl: "http://127.0.0.1:3425/v1",
+      models: [{ ...model("one"), contextWindow: 200000, contextWindowDeclared: true }],
+    });
+    const create = (apiKey: string, baseUrl = detected.baseUrl) => {
+      const provider = providerService.createProvider({
+        name: "Any name",
+        baseUrl,
+        protocol: detected.protocol,
+        authMode: "bearer",
+        apiKey,
+        keyLabel: "Imported",
+        neverReveal: true,
+      });
+      for (const id of ["one", "unknown", "manual"])
+        providerService.createModel({
+          ...model(id),
+          providerId: provider.id,
+          anthropicNoneBehavior: "disabled",
+          contextWindow: 922000,
+          maxOutputTokens: 128000,
+        });
+      return provider.id;
+    };
+    const matching = create(syntheticKey);
+    const wrongKey = create(alternateKey);
+    const wrongAddress = create(syntheticKey, "http://127.0.0.1:4444/v1");
+    const untouched = [repository.getProvider(wrongKey), repository.getProvider(wrongAddress)];
+    detected.models.push(model("unknown"), { ...model("new"), contextWindowDeclared: true });
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, {
+      collector: collector([detected]),
+    });
+    expect(await service.syncMagpieContextsOnStartup()).toBe(1);
+    expect(repository.getProvider(matching)?.models).toHaveLength(3);
+    expect(
+      repository.getProvider(matching)?.models.find((item) => item.modelId === "one"),
+    ).toMatchObject({ contextWindow: 200000, maxOutputTokens: 128000 });
+    expect(
+      repository.getProvider(matching)?.models.find((item) => item.modelId === "unknown"),
+    ).toMatchObject({ contextWindow: 922000 });
+    expect([repository.getProvider(wrongKey), repository.getProvider(wrongAddress)]).toEqual(
+      untouched,
+    );
+  });
+
+  it("startup checks automatic policy before reading and retains configuration on denial", async () => {
+    const collect = vi.fn(collector([]));
+    const policy = {
+      assertOperational: vi.fn(),
+      assertCapability: vi.fn(() => {
+        throw new Error("policy ask");
+      }),
+    } as unknown as ManagedPolicyService;
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, {
+      collector: collect,
+      managedPolicy: policy,
+    });
+    expect(await service.syncMagpieContextsOnStartup()).toBe(0);
+    expect(policy.assertCapability).toHaveBeenCalledWith("file.read", { approved: false });
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it("does not apply a partial or damaged startup manifest", async () => {
+    const collect: LocalModelCollector = async () => ({
+      candidates: [candidate({ source: "magpie" })],
+      sources: [{ source: "magpie", status: "error", candidates: 1, message: "damaged" }],
+    });
+    const update = vi.spyOn(providerService, "updateModel");
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, { collector: collect });
+    expect(await service.syncMagpieContextsOnStartup()).toBe(0);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("does not finish startup synchronization after disposal", async () => {
+    let resolve!: (value: Awaited<ReturnType<LocalModelCollector>>) => void;
+    const collect: LocalModelCollector = () =>
+      new Promise((done) => {
+        resolve = done;
+      });
+    service.dispose();
+    service = new LocalModelImportService(repository, providerService, { collector: collect });
+    const pending = service.syncMagpieContextsOnStartup();
+    service.dispose();
+    resolve({ candidates: [], sources: [] });
+    expect(await pending).toBe(0);
+  });
+
   it("keeps different accounts for the same name and connection separate and refuses keyless reuse", async () => {
     service.dispose();
     service = new LocalModelImportService(repository, providerService, {

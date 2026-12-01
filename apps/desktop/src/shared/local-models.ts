@@ -21,6 +21,7 @@ export interface LocalModelPreview {
   modelId: string;
   displayName: string;
   contextWindow: number;
+  contextWindowDeclared?: boolean;
   maxOutputTokens: number;
   inputModalities: InputModality[];
   outputModalities: InputModality[];
@@ -80,5 +81,6 @@ export interface LocalModelImportResult {
   createdProviders: number;
   createdModels: number;
   skippedModels: number;
+  updatedModels?: number;
   providerIds: string[];
 }

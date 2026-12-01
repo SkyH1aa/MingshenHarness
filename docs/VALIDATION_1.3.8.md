@@ -4,6 +4,20 @@
 
 本记录区分本轮实际检查、本地夹具、第三方现场验证与安装验收。1.3.7 及更早版本的测试数字、安装器、ZIP、文件大小和 SHA-256 均为历史证据，不能代替 1.3.8 的结果。
 
+## 2026-12-01 Magpie 连接插件 1.3.8_2
+
+应用仍为 1.3.8、schema 11，插件展示标记 `1.3.8_2`，标准包版本 `1.3.8-2`。Magpie 已把专属有效窗口传入 `connect`，旧插件并未自行把 200K 还原成 922K；已确认的 Harness 问题是重复导入直接跳过同 ID 模型，手动网关还未读取 `context_window`，且通用 `/models` 不能替代 Agent 专属窗口。修复在用户确认重导后刷新明确声明的 Magpie 窗口，保留模型 ID、会话引用、名称、视觉、工具及思考档位；输出仅在超过新窗口时下调。未知窗口默认值和其他来源不会改写既有模型。
+
+| 检查 | 本轮结果与边界 |
+| --- | --- |
+| 插件单元测试 | `node --test integrations/magpie-agent-mingshen-harness/agent.test.mjs`：3/3。版本标记、原型安全去重、模型能力字段和 Magpie 已计算的 200K/128K/单模型覆盖均保留，输出上限不超过有效窗口。单元测试不代替 Magpie 的窗口计算。 |
+| 实际 Magpie CLI | 安装的 Magpie 0.1.5255、独立临时 HOME/USERPROFILE/XDG/APPDATA，无真实账号。重复 `plugin add`、Agent 可见、连接、设置专属统一 200000 后重连、断开/重连均成功；原 922000 变为 200000，原 128000 保持。使用合成供应商、禁用账号发现及统计，外网经不可用回环代理拒绝，合作伙伴列表读取出现预期连接拒绝警告；没有付费请求或真实 GUI 操作。证据 `magpie-context-cli-result.json`。 |
+| 导入、供应商与 CTX 定向回归 | 6 文件，116 通过、1 项 Windows 源符号链接环境跳过、0 失败。覆盖重导窗口变化/恢复、保留配置、未知窗口不覆盖、其他来源不覆盖、失败整批回滚、手动 `/models` 的 `context_window`、同地址同 Key 专属清单优先及 CTX 使用新模型窗口。未把跳过项当成通过。 |
+| Electron 实际入口 | `node scripts/v138-local-model-import-smoke.mjs` 退出 0，18/18 组；新生产构建、隔离 profile、合成模型和回环网关。真实 UI 重导从 922K 改为 200K，显示更新 1 个窗口，原模型 ID、已有会话引用不变，`getContextUsage` 返回 200000，随后 SSE 对话持久化成功。另覆盖十二类来源、四类真实 Windows junction、活动 WAL 拒绝、脱敏与 SQLite integrity/FK；不是对任意第三方版本或付费供应商的保证。收据 `v138-local-model-1796109175195/result.json`；根任务目检窗口更新结果截图，未逐张人工检查其余 14 张。 |
+| 类型、Lint、构建与资源 | Node/Web TypeScript 通过；`pnpm lint` 696 文件通过；`pnpm build` main 208、renderer 2403 模块及三份 preload 通过；`pnpm package:check` 13893 资源、生产依赖及应用版本检查通过。首次类型检查发现新增测试的可选属性/联合类型标注错误，首次定向 Biome 发现一处换行，修正后重跑通过，未改弱业务规则。 |
+
+仅生成独立 `MingshenHarness-Magpie-Agent-1.3.8_2.zip`，三个根成员的大小/内容哈希与当前插件源码一致；未重建或安装完整客户端，既有 EXE/更新 ZIP 不包含本轮导入端修复。插件单独更新不能更改旧客户端“跳过已有模型”的行为；需配套新构建后重导，旧安装版可先在模型设置手动设为 `200000`。未执行完整 Vitest、真实账号调用、安装升级、发布或 SQL。更新命令及兼容范围见[插件说明](../integrations/magpie-agent-mingshen-harness/README.md#更新与上下文窗口)。证据位于仓库忽略的 `.impeccable/review/`。
+
 ## 2026-12-01 长对话滚动与窄栏任务计划
 
 此轮保持 1.3.8、schema 11 和既有协议，没有迁移、裁剪或压缩用户的数据库。此前同版本的打包哈希和测试结果不代表本次重打包。
