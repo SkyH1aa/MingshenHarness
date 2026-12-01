@@ -1,5 +1,6 @@
 import type { SessionView } from "../../../shared/domain";
 import type { SessionProjectContexts } from "../../../shared/project-navigation";
+import type { SessionWorkspaceGroup } from "../../../shared/session-catalog";
 import { sessionRecency } from "./recent-sessions";
 
 export interface NavigationGroup {
@@ -18,6 +19,52 @@ export interface NavigationGroup {
 
 export function workspaceKey(path: string | null): string {
   return path ? path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() : "__none__";
+}
+
+export function appendWorkspaceCatalogGroups(
+  groups: readonly NavigationGroup[],
+  catalog: readonly SessionWorkspaceGroup[],
+): NavigationGroup[] {
+  const result = [...groups];
+  const keys = new Set(result.map((group) => group.key));
+  for (const summary of catalog) {
+    const key = workspaceKey(summary.path);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    result.push({
+      key,
+      workspaceKey: key,
+      path: summary.path,
+      label: summary.path?.split(/[\\/]/).at(-1) ?? "",
+      branch: null,
+      branchRecorded: false,
+      worktree: false,
+      roots: [],
+      children: new Map(),
+      sessions: [],
+      updatedAt: Date.parse(summary.latest),
+    });
+  }
+  return result;
+}
+
+export function indexWorkspaceGroups(
+  groups: readonly NavigationGroup[],
+  catalog: readonly SessionWorkspaceGroup[],
+): {
+  workspaces: Map<string, NavigationGroup>;
+  summaries: Map<string, SessionWorkspaceGroup>;
+} {
+  const workspaces = new Map<string, NavigationGroup>();
+  const summaries = new Map<string, SessionWorkspaceGroup>();
+  for (const group of groups) {
+    if (!workspaces.has(group.workspaceKey)) workspaces.set(group.workspaceKey, group);
+  }
+  for (const summary of catalog) {
+    const key = workspaceKey(summary.path);
+    if (!summaries.has(key)) summaries.set(key, summary);
+  }
+  return { workspaces, summaries };
 }
 
 interface NavigationEntry {

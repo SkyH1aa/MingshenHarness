@@ -7,6 +7,7 @@ import {
   FolderOpen,
   GitBranch,
   Globe2,
+  ListTodo,
   LoaderCircle,
   RefreshCw,
   Save,
@@ -14,7 +15,15 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   ActivityEvent,
   BrowserProvider,
@@ -29,6 +38,7 @@ import type {
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { activityDetailsText, collectToolDetails } from "../lib/activity-details";
+import { combineFileChangeCounts } from "../lib/file-change-counts";
 import { formatCount } from "../lib/format";
 import { BrowserDock } from "./BrowserDock";
 import { CopyButton } from "./CopyButton";
@@ -38,7 +48,7 @@ import { InteractiveTerminal } from "./InteractiveTerminal";
 import { LocalReview } from "./LocalReview";
 import { useUiPreferences } from "./UiPreferences";
 
-type WorkspaceTab = "files" | "git" | "terminal" | "browser" | "review";
+type WorkspaceTab = "files" | "git" | "terminal" | "browser" | "review" | "tasks";
 
 export interface WorkspaceTabRequest {
   tab: WorkspaceTab;
@@ -55,6 +65,7 @@ interface WorkspaceBrowserRequest {
 interface WorkspacePanelProps {
   sessionId: string | null;
   messages: SessionMessage[];
+  historyPartial?: boolean;
   activities: ActivityEvent[];
   runState: SessionRunState | null;
   root: string | null;
@@ -65,6 +76,8 @@ interface WorkspacePanelProps {
   onReviewComment: (text: string) => Promise<void> | void;
   onChooseRoot: () => Promise<void>;
   onClose: () => void;
+  taskContent: ReactNode;
+  active: boolean;
 }
 
 export interface WorkspaceFileRequest {
@@ -92,6 +105,7 @@ function workspaceRelativePath(root: string, target: string): string | null {
 export function WorkspacePanel({
   sessionId,
   messages,
+  historyPartial = false,
   activities,
   runState,
   root,
@@ -102,6 +116,8 @@ export function WorkspacePanel({
   onReviewComment,
   onChooseRoot,
   onClose,
+  taskContent,
+  active,
 }: WorkspacePanelProps) {
   const { confirm } = useDialog();
   const en = useLocale() === "en";
@@ -122,38 +138,64 @@ export function WorkspacePanel({
   const handledFileRequestRef = useRef(0);
   const rootRequest = useRef(0);
   const fileRequestVersion = useRef(0);
-  const [commandDock, setCommandDock] = useState(false);
+  const [terminalMode, setTerminalMode] = useState<"shell" | "command">("shell");
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [visitedTerminal, setVisitedTerminal] = useState<string | null>(null);
+  const [visitedTasks, setVisitedTasks] = useState<string | null>(null);
+  const workspaceKey = `${sessionId ?? ""}:${root ?? ""}`;
+  useEffect(() => {
+    if (!active) return;
+    if (tab === "terminal") setVisitedTerminal(workspaceKey);
+    if (tab === "tasks") setVisitedTasks(sessionId);
+  }, [active, tab, workspaceKey, sessionId]);
   const [restoredActivities, setRestoredActivities] = useState<ActivityEvent[]>([]);
   const [commandLimit, setCommandLimit] = useState(100);
-  const toolDetails = useMemo(() => collectToolDetails(messages), [messages]);
-  const lastSummary = messages
-    .flatMap((message) => message.parts)
-    .filter((part) => part.type === "run_summary")
-    .at(-1);
-  const changes = new Map<string, FileChange>();
+  const showReviewData = active && (orbit || tab === "review");
+  const toolDetails = useMemo(
+    () => (active && tab === "review" && checksOpen ? collectToolDetails(messages) : new Map()),
+    [active, tab, checksOpen, messages],
+  );
+  const lastSummary = useMemo(() => {
+    if (!showReviewData) return undefined;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const parts = messages[index]?.parts ?? [];
+      for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
+        const part = parts[partIndex];
+        if (part?.type === "run_summary") return part;
+      }
+    }
+    return undefined;
+  }, [messages, showReviewData]);
   const savedSummary = lastSummary?.type === "run_summary" ? lastSummary.summary : null;
   const reviewRunId = runState?.runId ?? savedSummary?.runId;
-  const currentActivities = [
-    ...new Map(
-      [...restoredActivities, ...activities]
-        .filter((item) => item.runId === reviewRunId)
-        .map((item) => [item.id, item]),
-    ).values(),
-  ];
-  const commandActivities = currentActivities.filter(
-    (item) => item.kind === "command" || item.status === "failed",
+  const currentActivities = useMemo(
+    () =>
+      showReviewData
+        ? [
+            ...new Map(
+              [...restoredActivities, ...activities]
+                .filter((item) => item.runId === reviewRunId)
+                .map((item) => [item.id, item]),
+            ).values(),
+          ]
+        : [],
+    [restoredActivities, activities, reviewRunId, showReviewData],
+  );
+  const commandActivities = useMemo(
+    () => currentActivities.filter((item) => item.kind === "command" || item.status === "failed"),
+    [currentActivities],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: A new session/turn resets only its local disclosure limits.
   useEffect(() => {
     setCommandLimit(100);
   }, [sessionId, reviewRunId]);
   useEffect(() => {
-    if (tab !== "review" || !sessionId || !reviewRunId) return;
-    let active = true;
+    if (!active || tab !== "review" || !checksOpen || !sessionId || !reviewRunId) return;
+    let alive = true;
     void window.mingshen
       .listTrajectories(sessionId, reviewRunId)
       .then((runs) => {
-        if (!active) return;
+        if (!alive) return;
         setRestoredActivities(
           runs.flatMap((run) =>
             run.events.flatMap((event) => {
@@ -165,24 +207,27 @@ export function WorkspacePanel({
         );
       })
       .catch((cause) => {
-        if (active) setTreeError(errorText(cause));
+        if (alive) setTreeError(errorText(cause));
       });
     return () => {
-      active = false;
+      alive = false;
     };
-  }, [tab, sessionId, reviewRunId]);
-  const reviewChanges =
-    savedSummary && (!runState || savedSummary.runId === runState.runId)
-      ? savedSummary.fileChanges
-      : currentActivities.flatMap((item) => (item.fileChange ? [item.fileChange] : []));
-  for (const change of reviewChanges) {
-    const previous = changes.get(change.path);
-    changes.set(change.path, {
-      ...change,
-      additions: (previous?.additions ?? 0) + change.additions,
-      deletions: (previous?.deletions ?? 0) + change.deletions,
-    });
-  }
+  }, [active, tab, checksOpen, sessionId, reviewRunId]);
+  const reviewChanges = useMemo(
+    () =>
+      savedSummary && (!runState || savedSummary.runId === runState.runId)
+        ? savedSummary.fileChanges
+        : currentActivities.flatMap((item) => (item.fileChange ? [item.fileChange] : [])),
+    [savedSummary, runState, currentActivities],
+  );
+  const changes = useMemo(() => {
+    const result = new Map<string, FileChange>();
+    for (const change of reviewChanges) {
+      const previous = result.get(change.path);
+      result.set(change.path, { ...change, ...combineFileChangeCounts(previous, change) });
+    }
+    return result;
+  }, [reviewChanges]);
   useEffect(() => {
     if (!preferencesReady || initializedStyle.current) return;
     initializedStyle.current = true;
@@ -213,18 +258,25 @@ export function WorkspacePanel({
     }
   }, [root]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A workspace change resets the file editor and pending requests.
   useEffect(() => {
     fileRequestVersion.current += 1;
     setSelectedFile(null);
     setEditorValue("");
     setExternalFilePath(null);
     setTreeVersion(0);
-    void loadRoot();
     return () => {
       rootRequest.current += 1;
       fileRequestVersion.current += 1;
     };
   }, [loadRoot]);
+
+  useEffect(() => {
+    if (active && tab === "files") void loadRoot();
+    return () => {
+      rootRequest.current += 1;
+    };
+  }, [active, tab, loadRoot]);
 
   useEffect(() => {
     if (browserRequest) {
@@ -355,6 +407,26 @@ export function WorkspacePanel({
           className="workspace-tabs"
           role="tablist"
           aria-label={tr("\u5DE5\u4F5C\u533A\u89C6\u56FE")}
+          onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            const buttons = [
+              ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            ];
+            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            if (index < 0 || buttons.length === 0) return;
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) %
+                    buttons.length;
+            const button = buttons[next];
+            if (!button) return;
+            event.preventDefault();
+            button.focus();
+            button.click();
+          }}
         >
           <button
             className={tab === "review" ? "workspace-tab workspace-tab--active" : "workspace-tab"}
@@ -383,19 +455,6 @@ export function WorkspacePanel({
             <Files aria-hidden="true" size={14} />
             {tr("\u6587\u4EF6")}
           </button>
-          {!orbit ? (
-            <button
-              className={tab === "git" ? "workspace-tab workspace-tab--active" : "workspace-tab"}
-              type="button"
-              role="tab"
-              aria-selected={tab === "git"}
-              data-workspace-tab="git"
-              onClick={() => setTab("git")}
-            >
-              <GitBranch aria-hidden="true" size={14} />
-              Git
-            </button>
-          ) : null}
           <button
             className={tab === "terminal" ? "workspace-tab workspace-tab--active" : "workspace-tab"}
             type="button"
@@ -408,22 +467,32 @@ export function WorkspacePanel({
             <SquareTerminal aria-hidden="true" size={14} />
             {tr("\u7EC8\u7AEF")}
           </button>
-          {orbit ? (
-            <button
-              className={`workspace-tab workspace-tab--auxiliary${tab === "git" ? " workspace-tab--active" : ""}`}
-              type="button"
-              role="tab"
-              aria-selected={tab === "git"}
-              data-workspace-tab="git"
-              aria-label="Git"
-              title="Git"
-              onClick={() => setTab("git")}
-            >
-              <GitBranch aria-hidden="true" size={14} />
-            </button>
-          ) : null}
           <button
-            className={`workspace-tab${orbit ? " workspace-tab--auxiliary" : ""}${tab === "browser" ? " workspace-tab--active" : ""}`}
+            className={tab === "tasks" ? "workspace-tab workspace-tab--active" : "workspace-tab"}
+            type="button"
+            role="tab"
+            aria-selected={tab === "tasks"}
+            data-workspace-tab="tasks"
+            title={en ? "Tasks" : "任务"}
+            onClick={() => setTab("tasks")}
+          >
+            <ListTodo aria-hidden="true" size={14} />
+            {en ? "Tasks" : "任务"}
+          </button>
+          <button
+            className={`workspace-tab workspace-tab--auxiliary${tab === "git" ? " workspace-tab--active" : ""}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === "git"}
+            data-workspace-tab="git"
+            aria-label="Git"
+            title="Git"
+            onClick={() => setTab("git")}
+          >
+            <GitBranch aria-hidden="true" size={14} />
+          </button>
+          <button
+            className={`workspace-tab workspace-tab--auxiliary${tab === "browser" ? " workspace-tab--active" : ""}`}
             type="button"
             role="tab"
             aria-selected={tab === "browser"}
@@ -433,7 +502,6 @@ export function WorkspacePanel({
             onClick={() => setTab("browser")}
           >
             <Globe2 aria-hidden="true" size={14} />
-            {!orbit ? tr("\u6D4F\u89C8\u5668") : null}
           </button>
         </div>
         <button
@@ -447,71 +515,73 @@ export function WorkspacePanel({
         </button>
       </header>
 
-      {tab === "review" ? (
-        <section className="review-panel">
-          {treeError ? (
-            <p className="form-error" role="alert">
-              {treeError}
+      <section className="review-panel" hidden={tab !== "review"}>
+        {treeError ? (
+          <p className="form-error" role="alert">
+            {treeError}
+          </p>
+        ) : null}
+        <LocalReview
+          key={`${sessionId ?? "none"}:${root ?? "none"}`}
+          sessionId={sessionId}
+          root={root}
+          active={active && tab === "review"}
+          onOpenFile={(path) => {
+            const relative = root ? workspaceRelativePath(root, path) : null;
+            if (relative) void openRelativeFile(relative);
+            else void openAbsoluteFile(path);
+          }}
+          onComment={onReviewComment}
+        />
+        <details
+          className="review-checks"
+          onToggle={(event) => setChecksOpen(event.currentTarget.open)}
+        >
+          <summary>{en ? "Execution & verification" : "执行与验证"}</summary>
+          {historyPartial ? (
+            <p className="conversation-history-note">
+              {tr("执行详情基于当前加载的会话记录，可能不完整。")}
             </p>
           ) : null}
-          <LocalReview
-            key={`${sessionId ?? "none"}:${root ?? "none"}`}
-            sessionId={sessionId}
-            root={root}
-            onOpenFile={(path) => {
-              const relative = root ? workspaceRelativePath(root, path) : null;
-              if (relative) void openRelativeFile(relative);
-              else void openAbsoluteFile(path);
-            }}
-            onComment={onReviewComment}
-          />
-          <div className="review-checks">
-            <strong>{en ? "Execution & verification" : "执行与验证"}</strong>
-            {commandActivities.slice(0, commandLimit).map((item) => (
-              <ExpandableText
-                key={item.id}
-                label={`${item.title} · ${tr(
-                  item.status === "running"
-                    ? "运行中"
-                    : item.status === "failed"
-                      ? "失败"
-                      : "已完成",
-                )}`}
-                preview={item.detail}
-                text={activityDetailsText(item, toolDetails)}
-                tone={item.status === "failed" ? "error" : undefined}
-              />
-            ))}
-            {commandLimit < commandActivities.length ? (
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => setCommandLimit((value) => value + 100)}
-              >
-                {tr("显示更多步骤")}
-              </button>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
+          {checksOpen
+            ? commandActivities
+                .slice(0, commandLimit)
+                .map((item) => (
+                  <ExpandableText
+                    key={item.id}
+                    label={`${item.title} · ${tr(
+                      item.status === "running"
+                        ? "运行中"
+                        : item.status === "failed"
+                          ? "失败"
+                          : "已完成",
+                    )}`}
+                    preview={item.detail}
+                    text={activityDetailsText(item, toolDetails)}
+                    tone={item.status === "failed" ? "error" : undefined}
+                  />
+                ))
+            : null}
+          {checksOpen && commandLimit < commandActivities.length ? (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => setCommandLimit((value) => value + 100)}
+            >
+              {tr("显示更多步骤")}
+            </button>
+          ) : null}
+        </details>
+      </section>
 
-      {root ? (
-        <button
-          className="command-dock-toggle"
-          type="button"
-          aria-pressed={commandDock}
-          onClick={() => setCommandDock((value) => !value)}
-          title={en ? "Dock command panel" : "停靠命令面板"}
-        >
-          <SquareTerminal size={14} />
-          {en ? "Commands" : "命令"}
-          <ChevronDown size={12} />
-        </button>
-      ) : null}
+      <div className="workspace-tasks" hidden={tab !== "tasks"}>
+        {visitedTasks === sessionId || (active && tab === "tasks") ? taskContent : null}
+      </div>
 
       {!root &&
       tab !== "browser" &&
       tab !== "review" &&
+      tab !== "tasks" &&
       !(tab === "files" && externalFilePath && selectedFile) ? (
         <div className="workspace-empty">
           <p>{tr("\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u5DE5\u4F5C\u76EE\u5F55\u3002")}</p>
@@ -639,18 +709,34 @@ export function WorkspacePanel({
       ) : null}
 
       {root && tab === "git" ? <GitPanel root={root} /> : null}
-      {root && sessionId ? (
-        <div className="interactive-terminal-host" hidden={tab !== "terminal"}>
-          <InteractiveTerminal
-            active={tab === "terminal"}
-            key={`${sessionId}:${root}`}
-            sessionId={sessionId}
-          />
-        </div>
-      ) : null}
-      {root && commandDock && tab !== "terminal" ? (
-        <div className="command-dock">
-          <TerminalPanel root={root} />
+      {root && sessionId && (visitedTerminal === workspaceKey || (active && tab === "terminal")) ? (
+        <div className="workspace-terminal" hidden={tab !== "terminal"}>
+          <div className="workspace-terminal__modes">
+            <button
+              type="button"
+              aria-pressed={terminalMode === "shell"}
+              onClick={() => setTerminalMode("shell")}
+            >
+              {en ? "Shell" : "交互终端"}
+            </button>
+            <button
+              type="button"
+              aria-pressed={terminalMode === "command"}
+              onClick={() => setTerminalMode("command")}
+            >
+              {en ? "Commands" : "命令"}
+            </button>
+          </div>
+          <div className="interactive-terminal-host" hidden={terminalMode !== "shell"}>
+            <InteractiveTerminal
+              active={active && tab === "terminal" && terminalMode === "shell"}
+              key={`${sessionId}:${root}`}
+              sessionId={sessionId}
+            />
+          </div>
+          <div className="workspace-terminal__command" hidden={terminalMode !== "command"}>
+            <TerminalPanel key={root} root={root} />
+          </div>
         </div>
       ) : null}
       {browserRequest ? (

@@ -1,9 +1,9 @@
-import { History, Pause, Play, RotateCcw } from "lucide-react";
+import { History, Pause, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SessionView, SnapshotView, TrajectoryView } from "../../../shared/domain";
+import type { SessionView, TrajectoryView } from "../../../shared/domain";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
-import { useDialog } from "./DialogProvider";
+import { SnapshotSettings } from "./SnapshotSettings";
 
 function summaryEntries(summaries: string[]) {
   const occurrences = new Map<string, number>();
@@ -21,14 +21,11 @@ export function RuntimeHistorySettings({
   sessions: SessionView[];
   activeSessionId: string | null;
 }) {
-  const { confirm } = useDialog();
   const [sessionId, setSessionId] = useState(activeSessionId ?? sessions[0]?.id ?? "");
-  const [snapshots, setSnapshots] = useState<SnapshotView[]>([]);
   const [trajectories, setTrajectories] = useState<TrajectoryView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [playbackRunId, setPlaybackRunId] = useState<string | null>(null);
   const [playbackIndex, setPlaybackIndex] = useState(0);
-  const [redoSnapshotId, setRedoSnapshotId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [expandedRuns, setExpandedRuns] = useState<Set<string>>(new Set());
@@ -39,19 +36,14 @@ export function RuntimeHistorySettings({
   const refresh = useCallback(async () => {
     const request = ++requestId.current;
     if (!sessionId) {
-      setSnapshots([]);
       setTrajectories([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const [nextSnapshots, nextTrajectories] = await Promise.all([
-        window.mingshen.listSnapshots(sessionId),
-        window.mingshen.listTrajectories(sessionId),
-      ]);
+      const nextTrajectories = await window.mingshen.listTrajectories(sessionId);
       if (request !== requestId.current) return;
-      setSnapshots(nextSnapshots);
       setTrajectories(nextTrajectories);
       setError(null);
     } catch (cause) {
@@ -63,14 +55,12 @@ export function RuntimeHistorySettings({
   }, [sessionId]);
 
   useEffect(() => {
-    setSnapshots([]);
     setTrajectories([]);
     setPlaybackRunId(null);
     setPlaybackIndex(0);
     setExpandedRuns(new Set());
     setExpandedSummaries(new Set());
     setEventLimits({});
-    setRedoSnapshotId(null);
     void refresh();
     return () => {
       requestId.current += 1;
@@ -88,34 +78,6 @@ export function RuntimeHistorySettings({
     const timer = window.setTimeout(() => setPlaybackIndex((current) => current + 1), 700);
     return () => window.clearTimeout(timer);
   }, [playbackIndex, playbackRunId, trajectories]);
-
-  const restore = async (snapshot: SnapshotView) => {
-    const accepted = await confirm({
-      title: tr("\u6062\u590D\u6587\u4EF6\u5FEB\u7167"),
-      description: tr(
-        "\u8FD9\u4F1A\u628A\u5DE5\u4F5C\u533A\u6062\u590D\u4E3A\u8BE5\u8F6E\u5F00\u59CB\u524D\u7684\u6587\u4EF6\u72B6\u6001\uFF0C\u5E76\u79FB\u9664\u8BE5\u8F6E\u65B0\u5EFA\u7684\u6587\u4EF6\u3002\u5DE5\u4F5C\u533A\u4E4B\u5916\u7684\u8DEF\u5F84\u4E0D\u4F1A\u53D7\u5F71\u54CD\u3002",
-      ),
-
-      confirmLabel: tr("\u6062\u590D\u5FEB\u7167"),
-      tone: "danger",
-    });
-    if (!accepted) {
-      return;
-    }
-    try {
-      const result = await window.mingshen.restoreSnapshot(snapshot.id, snapshot.workspacePath);
-      setRedoSnapshotId(result.safetySnapshotId);
-      await refresh();
-      setError(
-        tr(
-          "\u5DF2\u6062\u590D {0} \u4E2A\u6587\u4EF6\uFF0C\u79FB\u9664 {1} \u4E2A\u65B0\u6587\u4EF6\u3002\u53EF\u64A4\u9500\u672C\u6B21\u6062\u590D\u3002",
-          [result.restored, result.removed],
-        ),
-      );
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  };
 
   const exportRun = async (runId: string, format: "markdown" | "json") => {
     const request = requestId.current;
@@ -135,100 +97,45 @@ export function RuntimeHistorySettings({
           <div>
             <h3>{tr("\u8FD0\u884C\u8F68\u8FF9\u4E0E\u6587\u4EF6\u5FEB\u7167")}</h3>
             <p>
-              {tr(
-                "\u6BCF\u8F6E Agent \u8FD0\u884C\u90FD\u4F1A\u8BB0\u5F55\u771F\u5B9E\u4E8B\u4EF6\uFF0C\u5E76\u5728\u5F00\u59CB\u65F6\u521B\u5EFA\u672C\u5730\u5DE5\u4F5C\u533A\u5FEB\u7167\u3002",
-              )}
+              {tr("每轮 Agent 运行记录真实事件；首次获授权且可能修改工作区时尝试创建本地快照。")}
             </p>
           </div>
         </div>
-        <label className="field runtime-history-session">
-          <span>{tr("选择会话")}</span>
-          <select
-            value={sessionId}
-            onChange={(event) => setSessionId(event.target.value)}
-            disabled={sessions.length === 0}
-          >
-            {sessions.map((session) => (
-              <option value={session.id} key={session.id}>
-                {session.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        {loading ? (
-          <p className="quiet-copy" role="status">
-            {tr("正在加载记录")}
-          </p>
-        ) : null}
-        {error ? <p className="form-error">{error}</p> : null}
-        <label className="field catalog-search">
-          <span>{tr("筛选记录")}</span>
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
-        </label>
-        {redoSnapshotId ? (
-          <div className="runtime-undo-bar">
-            <span>
-              {tr(
-                "\u6700\u8FD1\u4E00\u6B21\u5FEB\u7167\u6062\u590D\u5DF2\u521B\u5EFA\u5B89\u5168\u5FEB\u7167\u3002",
-              )}
-            </span>
-            <button
-              className="btn btn--secondary"
-              type="button"
-              onClick={async () => {
-                const restored = snapshots.find((snapshot) => snapshot.id === redoSnapshotId);
-                if (restored) {
-                  await restore(restored);
-                  setRedoSnapshotId(null);
-                }
-              }}
-            >
-              {tr("\u64A4\u9500\u672C\u6B21\u6062\u590D")}
-            </button>
-          </div>
-        ) : null}
         <div className="runtime-history-split">
-          <div>
-            <h4>
-              <RotateCcw aria-hidden="true" size={14} />
-              {tr("\u6587\u4EF6\u5FEB\u7167")}
-            </h4>
-            <div className="runtime-history-list">
-              {snapshots
-                .filter((snapshot) =>
-                  `${snapshot.runId} ${snapshot.createdAt}`.includes(query.trim()),
-                )
-                .map((snapshot) => (
-                  <article className="runtime-history-row" key={snapshot.id}>
-                    <div>
-                      <strong>{new Date(snapshot.createdAt).toLocaleString()}</strong>
-                      <span>
-                        {snapshot.fileCount}
-                        {tr("\u4E2A\u6587\u4EF6 \xB7")}
-                        {snapshot.runId.slice(0, 8)}
-                      </span>
-                    </div>
-                    <button
-                      className="btn btn--secondary"
-                      type="button"
-                      onClick={() => void restore(snapshot)}
-                    >
-                      {tr("\u6062\u590D")}
-                    </button>
-                  </article>
-                ))}
-              {!loading && snapshots.length === 0 ? (
-                <p className="quiet-copy">
-                  {tr("\u8FD8\u6CA1\u6709\u6587\u4EF6\u5FEB\u7167\u3002")}
-                </p>
-              ) : null}
-            </div>
-          </div>
+          <SnapshotSettings />
           <div>
             <h4>
               <History aria-hidden="true" size={14} />
               {tr("\u8FD0\u884C\u8F68\u8FF9")}
             </h4>
+            <label className="field runtime-history-session">
+              <span>{tr("选择会话")}</span>
+              <select
+                value={sessionId}
+                onChange={(event) => setSessionId(event.target.value)}
+                disabled={sessions.length === 0}
+              >
+                {sessions.map((session) => (
+                  <option value={session.id} key={session.id}>
+                    {session.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {loading ? (
+              <p className="quiet-copy" role="status">
+                {tr("正在加载记录")}
+              </p>
+            ) : null}
+            {error ? <p className="form-error">{error}</p> : null}
+            <label className="field catalog-search">
+              <span>{tr("筛选记录")}</span>
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
             <div className="runtime-history-list">
               {trajectories
                 .filter((trajectory) =>

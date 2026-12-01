@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_TOOL_ROUNDS, toolRoundLimit } from "../../shared/agent-limits";
 import type { ChatStreamEvent, SessionView } from "../../shared/domain";
+import type { StreamTurnInput } from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ChatService } from "./chat-service";
@@ -80,6 +81,7 @@ describe("tool round limits", () => {
       });
       const chat = new ChatService({
         repository,
+        promptDirectory: `${process.cwd()}/resources/prompts`,
         providerService: { getActiveApiKey: () => "local" },
         toolRegistry: {
           hasRunningCommands: () => false,
@@ -106,7 +108,27 @@ describe("tool round limits", () => {
       internal.buildSystemPrompt = vi.fn(async () => "Fixture");
       internal.executeToolCall = vi.fn(async () => ({ output: "done", isError: false }));
       let rounds = 0;
-      modelStream.mockImplementation(async function* () {
+      let summaryRequests = 0;
+      modelStream.mockImplementation(async function* (request: StreamTurnInput) {
+        const isSummary =
+          request.toolChoice === "none" ||
+          request.messages
+            .at(-1)
+            ?.parts.some(
+              (part) =>
+                part.type === "text" &&
+                part.text.startsWith(
+                  "Merge the earlier summary and the following chronological history fragment",
+                ),
+            );
+        if (isSummary) {
+          summaryRequests++;
+          yield {
+            type: "text_delta",
+            text: "Completed fixture tool calls succeeded. Continue the remaining work.",
+          };
+          return;
+        }
         rounds++;
         if (rounds <= calls) {
           yield {
@@ -128,6 +150,12 @@ describe("tool round limits", () => {
           generateTitle: false,
         });
         expect(internal.executeToolCall).toHaveBeenCalledTimes(executed);
+        expect(internal.executeToolCall.mock.calls.map(([input]) => input.toolCall.callId)).toEqual(
+          Array.from({ length: executed }, (_, index) => `call-${index + 1}`),
+        );
+        expect(modelStream).toHaveBeenCalledTimes(rounds + summaryRequests);
+        if (executed === 750) expect(summaryRequests).toBeGreaterThan(0);
+        else expect(summaryRequests).toBe(0);
         expect(events.some((event) => event.type === "run_completed")).toBe(completed);
         if (!completed)
           expect(

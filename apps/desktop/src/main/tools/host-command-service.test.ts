@@ -47,9 +47,28 @@ describe("HostCommandService", () => {
       output: "exit_code: 0\nhello",
       capturedOutput: "hello",
       isError: false,
+      commandExecutionSettled: true,
     });
     expect(service.hasRunningCommands("run")).toBe(false);
   });
+
+  it.each([7, 125])(
+    "marks a natural host exit %i as settled while retaining failure",
+    async (code) => {
+      const child = fakeChild();
+      const service = new HostCommandService({
+        spawn: vi.fn(() => {
+          queueMicrotask(() => child.emit("close", code));
+          return child;
+        }),
+      });
+      await expect(service.run(launch(new AbortController().signal))).resolves.toMatchObject({
+        isError: true,
+        commandExecutionSettled: true,
+        output: expect.stringContaining(`exit_code: ${code}`),
+      });
+    },
+  );
 
   it("settles an aborted command after confirmed process close", async () => {
     const child = fakeChild();
@@ -74,6 +93,7 @@ describe("HostCommandService", () => {
     expect(result.output).toContain("命令已取消");
     expect(result.capturedOutput).toBe("partial output");
     expect(result.cleanupUnconfirmed).toBeUndefined();
+    expect(result.commandExecutionSettled).toBeUndefined();
     expect(service.hasRunningCommands("run")).toBe(false);
   });
 
@@ -89,9 +109,13 @@ describe("HostCommandService", () => {
       }),
     });
 
-    const result = await service.run(launch(new AbortController().signal, 1));
+    expect(service.runCleanupState("run")).toBe("clear");
+    const pending = service.run(launch(new AbortController().signal, 1));
+    expect(service.runCleanupState("run")).toBe("active");
+    const result = await pending;
 
     expect(result).toMatchObject({ isError: true, cleanupUnconfirmed: true });
+    expect(result.commandExecutionSettled).toBeUndefined();
     expect(result.output).toContain("COMMAND_CLEANUP_UNCONFIRMED");
     expect(result.output).toContain("Access is denied.");
     expect(result.capturedOutput).toBe("partial output");
@@ -100,8 +124,37 @@ describe("HostCommandService", () => {
     await expect(service.cancelRun("run")).rejects.toBeInstanceOf(
       HostCommandCleanupUnconfirmedError,
     );
+    expect(service.runCleanupState("run")).toBe("uncertain");
+    expect(service.runCleanupState("run")).toBe("uncertain");
+    expect(service.hasUnconfirmedCleanup("run")).toBe(true);
     expect(service.confirmRunStopped("run")).toBe(1);
     expect(service.hasUnconfirmedCleanup("run")).toBe(false);
+    expect(service.runCleanupState("run")).toBe("clear");
+  });
+
+  it("does not confirm a retained failure while termination is being retried", async () => {
+    const child = fakeChild();
+    let rejectRetry!: (error: Error) => void;
+    const retryResult = new Promise<void>((_resolve, reject) => {
+      rejectRetry = reject;
+    });
+    const terminate = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("first termination failed"))
+      .mockImplementationOnce(() => retryResult);
+    const service = new HostCommandService({ spawn: vi.fn(() => child), terminate });
+    expect((await service.run(launch(new AbortController().signal, 1))).cleanupUnconfirmed).toBe(
+      true,
+    );
+
+    const retry = service.cancelRun("run");
+    expect(service.runCleanupState("run")).toBe("active");
+    expect(() => service.confirmRunStopped("run")).toThrow("COMMAND_RUN_STILL_ACTIVE");
+    expect(service.hasUnconfirmedCleanup("run")).toBe(true);
+    rejectRetry(new Error("retry termination failed"));
+    await expect(retry).rejects.toBeInstanceOf(HostCommandCleanupUnconfirmedError);
+    expect(service.runCleanupState("run")).toBe("uncertain");
+    expect(service.confirmRunStopped("run")).toBe(1);
   });
 
   it("does not wait forever when taskkill succeeds but close never arrives", async () => {
@@ -191,6 +244,7 @@ describe("HostCommandService", () => {
       output: "exit_code: 0\nrecovered",
       capturedOutput: "recovered",
       isError: false,
+      commandExecutionSettled: true,
     });
   });
 

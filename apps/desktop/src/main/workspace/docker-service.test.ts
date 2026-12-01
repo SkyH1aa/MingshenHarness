@@ -1,7 +1,11 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
-import { DOCKER_SECURITY_ARGS, DockerService } from "./docker-service";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DOCKER_SECURITY_ARGS,
+  DockerCleanupUnconfirmedError,
+  DockerService,
+} from "./docker-service";
 
 const fake = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock("node:child_process", async (original) => ({
@@ -11,6 +15,40 @@ vi.mock("node:child_process", async (original) => ({
 }));
 
 describe("Docker file worker protocol", () => {
+  beforeEach(() => {
+    fake.spawn.mockReset();
+    fake.execFile.mockReset();
+    fake.execFile.mockImplementation((_command, _args, _options, callback) => {
+      callback(null, "removed", "");
+      return new EventEmitter();
+    });
+  });
+
+  it("preserves a typed unconfirmed cleanup failure when the Docker client fails", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(),
+    });
+    fake.spawn.mockImplementation(() => {
+      setImmediate(() => child.emit("close", 125));
+      return child;
+    });
+    fake.execFile.mockImplementation((_command, _args, _options, callback) => {
+      callback(new Error("daemon unavailable"), "", "");
+      return new EventEmitter();
+    });
+    const pending = new DockerService().fileOperation(
+      "image",
+      "C:\\project",
+      { operation: "write", path: "a.txt", content: "x" },
+      new AbortController().signal,
+    );
+    await expect(pending).rejects.toBeInstanceOf(DockerCleanupUnconfirmedError);
+    await expect(pending).rejects.toMatchObject({ cleanupUnconfirmed: true });
+  });
+
   it("does not resolve cancellation until the CLI exits and container removal is confirmed", async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),

@@ -148,7 +148,7 @@ export function SessionManagementSettings({
           description:
             action === "delete"
               ? tr(
-                  "将永久删除 {0} 个主会话及 {1} 个子会话的消息、草稿、附件和快照，无法撤销。运行中的任务会先停止；工作文件夹中的项目文件会保留。",
+                  "将永久删除 {0} 个主会话及 {1} 个子会话的消息、草稿和附件，无法撤销。运行中的任务会先停止；工作区快照及工作文件夹中的项目文件会保留。",
                   [plan.roots.length, plan.sessions.length - plan.roots.length],
                 )
               : tr(

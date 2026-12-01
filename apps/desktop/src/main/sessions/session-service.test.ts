@@ -62,7 +62,11 @@ describe("Workspace conversation creation", () => {
     });
     const archived = service.create({ ...input, systemPrompt: "Archived" });
     repository.updateSession(archived.id, { archived: true });
-    service.create({ ...input, workspacePath: "C:\\Other", systemPrompt: "Other folder" });
+    const other = service.create({
+      ...input,
+      workspacePath: "C:\\Other",
+      systemPrompt: "Other folder",
+    });
     database
       .prepare("update sessions set updated_at = ? where id = ?")
       .run("2026-01-01T00:00:00Z", old.id);
@@ -72,6 +76,9 @@ describe("Workspace conversation creation", () => {
     database
       .prepare("update sessions set updated_at = ? where id = ?")
       .run("2026-03-01T00:00:00Z", child.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2099-01-01T00:00:00Z", other.id);
     repository.insertExtension({
       id: "skill",
       type: "skill",
@@ -83,7 +90,11 @@ describe("Workspace conversation creation", () => {
       contentHash: "fixture",
     });
     repository.setSessionExtension(source.id, "skill", true);
+    const fullScan = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
     const created = service.createInWorkspace("c:/project/");
+    expect(fullScan).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalledWith(other.id);
     expect(created).toMatchObject({
       ...input,
       title: "新会话",
@@ -471,7 +482,7 @@ describe("Workspace conversation creation", () => {
       reasoningLevel: "low",
       permissionMode: "request_approval",
     });
-    service.create({
+    const other = service.create({
       title: "Newest elsewhere",
       providerId,
       modelId,
@@ -499,8 +510,15 @@ describe("Workspace conversation creation", () => {
     database
       .prepare("update sessions set updated_at = ? where id = ?")
       .run("2026-06-01T00:00:00Z", source.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2099-01-01T00:00:00Z", other.id);
 
+    const fullScan = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
     const created = service.createChatSessionInGroup(group.id);
+    expect(fullScan).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalledWith(other.id);
     expect(created).toMatchObject({
       title: "新会话",
       agentMode: "chat",
@@ -581,6 +599,46 @@ describe("Workspace conversation creation", () => {
       reasoningLevel: "high",
       permissionMode: "request_approval",
     });
+  });
+
+  it("prefers the latest ungrouped chat over newer chats in other groups", () => {
+    const group = service.createChatGroup("Grouped");
+    const ungrouped = service.create({
+      providerId,
+      modelId,
+      agentMode: "chat",
+      chatGroupId: null,
+      workspacePath: null,
+      systemPrompt: "Ungrouped source",
+      reasoningLevel: "high",
+      permissionMode: "request_approval",
+    });
+    const grouped = service.create({
+      providerId,
+      modelId,
+      agentMode: "chat",
+      chatGroupId: group.id,
+      workspacePath: null,
+      systemPrompt: "Newer grouped source",
+      reasoningLevel: "low",
+      permissionMode: "request_approval",
+    });
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2026-01-01T00:00:00Z", ungrouped.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2099-01-01T00:00:00Z", grouped.id);
+
+    const fullScan = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
+    expect(service.createChatSessionInGroup(null)).toMatchObject({
+      chatGroupId: null,
+      systemPrompt: "Ungrouped source",
+      reasoningLevel: "high",
+    });
+    expect(fullScan).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalledWith(grouped.id);
   });
 
   it("uses the first enabled text model when no chat exists yet", () => {

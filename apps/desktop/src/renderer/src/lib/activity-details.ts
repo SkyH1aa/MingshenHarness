@@ -1,6 +1,7 @@
 import type { ActivityEvent, SessionMessage } from "../../../shared/domain";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
+import { fileChangeActivityDetail } from "./file-change-counts";
 
 interface ToolDetails {
   name?: string;
@@ -146,7 +147,7 @@ export function activityDetailsText(activity: ActivityEvent, tools: ToolDetailsI
   return [
     runtimeText(activity.title),
     activity.fileChange?.path,
-    activity.detail,
+    fileChangeActivityDetail(activity.detail, activity.fileChange),
     call?.name ? `${tr("工具")}: ${call.name}` : "",
     call?.arguments ? `${tr("参数")}\n${formatToolArguments(call.arguments)}` : "",
     call?.output !== undefined ? `${tr("输出")}\n${call.output}` : "",

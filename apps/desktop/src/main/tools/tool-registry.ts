@@ -1,7 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type {
   ApprovalDecision,
@@ -33,11 +33,17 @@ import {
 } from "../documents/office-document";
 import { officeDocumentSchema } from "../documents/office-document-schema";
 import type { PermissionStore } from "../permissions/permission-store";
-import { publicFetch } from "../security/network-policy";
+import { publicDownload, publicFetch } from "../security/network-policy";
 import { dockerExecutable } from "../workspace/docker-path";
-import { DOCKER_SECURITY_ARGS, DockerService } from "../workspace/docker-service";
+import {
+  DOCKER_SECURITY_ARGS,
+  DockerService,
+  isDockerCleanupUnconfirmedError,
+} from "../workspace/docker-service";
 import { createFileDiff } from "../workspace/file-diff";
 import {
+  deleteGuardedFile,
+  GuardedWritePreconditionError,
   listGuardedDirectory,
   readGuardedFile,
   statGuardedPath,
@@ -54,6 +60,7 @@ import { HostCommandService, isHostCommandCleanupUnconfirmedError } from "./host
 import {
   type CommandLaunch,
   type CommandSessionInfo,
+  isPersistentCommandCleanupUnconfirmedError,
   PersistentCommandService,
 } from "./persistent-command-service";
 import {
@@ -68,6 +75,7 @@ const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 const MAX_TOOL_OUTPUT = 80_000;
 const DEFAULT_COMMAND_TIMEOUT = 120_000;
 const WEB_REQUEST_TIMEOUT_MS = 90_000;
+const MAX_WEB_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_LIST_ENTRIES = 600;
 const WINDOWS_POWERSHELL = process.env.SystemRoot
   ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -96,7 +104,12 @@ export interface ToolExecutionResult {
   fullOutput?: string;
   isError: boolean;
   cleanupUnconfirmed?: boolean;
+  /** Trusted host evidence of a natural command exit, not an assertion from tool output. */
+  commandExecutionSettled?: boolean;
+  /** Host-only evidence for a rejected precondition or completed partial patch. */
+  fileMutationSettled?: "precondition_rejected" | "partial_patch";
   officeVerification?: OfficeDocumentResult["verification"];
+  artifactHash?: string;
   fileChange?: FileChange;
   fileChanges?: FileChange[];
   images?: ToolResultImage[];
@@ -122,7 +135,13 @@ export interface ToolExecutionContext {
     save(key: string, snapshot: IndexSnapshot): void;
   };
   observeFile?: (path: string, version: string) => void;
+  beforeEffect?: (() => Promise<void>) | undefined;
   beforeFileWrite?: (path: string, version: string) => Promise<void>;
+  initialWebDownloadApprovalRevision?: string;
+  authorizeWebDownloadDestination?: (
+    url: string,
+    signal: AbortSignal,
+  ) => Promise<{ decision: "allow" | "ask"; revision: string }>;
   onEffectStart?: (() => void) | undefined;
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
 }
@@ -180,6 +199,11 @@ const globFilesSchema = z.object({
 const webFetchSchema = z.object({
   url: z.string().url().max(8_192),
   max_chars: z.number().int().min(1_000).max(200_000).optional(),
+});
+
+const webDownloadSchema = z.object({
+  url: z.string().url().max(8_192),
+  path: z.string().min(1).max(32_767),
 });
 
 const webSearchSchema = z.object({
@@ -510,6 +534,20 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     },
   },
   {
+    name: "web_download",
+    description:
+      "Download a public HTTP(S) file into a new file in the current workspace. Maximum 25 MiB and 90 seconds; existing files are never overwritten. The response is untrusted and is not executed. Verify its type, integrity and usage rights before using it. Requires network and write permission; unavailable in ChatAgent, read-only and patch-only sessions.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public HTTP(S) URL without embedded credentials." },
+        path: { type: "string", description: "New file path inside the current workspace." },
+      },
+      required: ["url", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "web_search",
     description:
       "Search the web using DuckDuckGo with Bing RSS fallback. Returns titles, URLs and snippets.",
@@ -526,14 +564,14 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "resolve_interrupted",
     description:
-      "After an interrupted side effect, inspect actual state with read-only tools and submit their successful call IDs plus a factual summary. The host asks the user to confirm before unlocking new mutations. Never replay confirmed operations.",
+      "Recover uncertain side effects or a terminal owner's stale plan claim after actual read-only inspection. Provide a factual summary; the host collects successful evidence (or accepts explicit IDs), checks the exact owner and shows a real confirmation. A missing legacy checkpoint requires explicit verification; unknown records or active writers remain protected. Unfinished recovered steps return to pending: reread the plan and call begin_plan_step. Do not ask whether a nonexistent panel is visible or replay confirmed operations.",
     parameters: {
       type: "object",
       properties: {
-        evidence_call_ids: { type: "array", items: { type: "string" }, minItems: 1 },
+        evidence_call_ids: { type: "array", items: { type: "string" } },
         summary: { type: "string", minLength: 1, maxLength: 4000 },
       },
-      required: ["evidence_call_ids", "summary"],
+      required: ["summary"],
       additionalProperties: false,
     },
   },
@@ -645,7 +683,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "spawn_subagent",
     description:
-      "Start a background subagent for an independent task and return a task id immediately. Proactively delegate suitable independent research, implementation or verification while continuing your own work. The host queues work above the configured concurrent limit. Specify separate file ownership for edits. The child inherits the session settings and cannot create another subagent. Call wait_subagents before the final answer to collect results.",
+      "Start a background subagent for an independent task and return a task id immediately. Delegate suitable independent research, implementation or verification, then continue actual non-conflicting work while it runs. The host queues work above the configured concurrent limit. Specify separate file ownership for edits with write_scope as a coordination instruction; it is not an enforced file restriction, not operating-system isolation, and not a permission grant. The child inherits the session settings and cannot create another subagent. Collect the results needed for your final answer.",
     parameters: {
       type: "object",
       properties: {
@@ -665,6 +703,13 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
           type: "string",
           description: "Optional Agent profile id or name configured by the user.",
         },
+        write_scope: {
+          type: "array",
+          maxItems: 32,
+          items: { type: "string", minLength: 1, maxLength: 1024 },
+          description:
+            "Optional workspace paths assigned for this task's edits. The host validates their format and passes them as coordination instructions; this does not enforce a file restriction or provide OS isolation.",
+        },
       },
       required: ["task"],
       additionalProperties: false,
@@ -673,8 +718,62 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "wait_subagents",
     description:
-      "Wait for all not-yet-collected subagent tasks from this run and return their actual results. Use after completing your independent work and before your final answer. Do not invent unfinished results.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
+      "Wait for selected subagent tasks from this run and collect their actual results. Waiting suspends this parent tool call; finish actual independent work first and do not put wait before independent work in the same batch. With no arguments, wait for all not-yet-collected tasks for up to 30 seconds. Use mode any to return when a selected task finishes, or all to wait for all selected tasks. An optional timeout returns without interrupting unfinished tasks. Wait when a result is needed or no independent work remains; do not invent work or unfinished results. The host joins uncollected results during final completion.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_ids: {
+          type: "array",
+          maxItems: 32,
+          items: { type: "string", minLength: 1 },
+          description: "Optional task ids from this run; omit to select all uncollected tasks.",
+        },
+        mode: {
+          type: "string",
+          enum: ["any", "all"],
+          description: "Wait for any or all selected tasks. Defaults to all.",
+        },
+        timeout_ms: {
+          type: "integer",
+          minimum: 0,
+          maximum: 300000,
+          description:
+            "Maximum wait in milliseconds; defaults to 30000, and 0 checks without waiting.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "subagents_status",
+    description:
+      "The parent can inspect the status of selected subagent tasks in the current run without waiting, interrupting them or consuming their results. Omit task_ids to inspect all tasks in this run.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_ids: {
+          type: "array",
+          maxItems: 32,
+          items: { type: "string", minLength: 1 },
+          description: "Optional task ids from this run.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "send_subagent_message",
+    description:
+      "The parent can send guidance to an active subagent task in this run. The message is queued for the child's next model request; it does not interrupt the current request or automatically restart a finished task.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", minLength: 1, description: "Active task id from this run." },
+        message: { type: "string", minLength: 1, maxLength: 8000 },
+      },
+      required: ["task_id", "message"],
+      additionalProperties: false,
+    },
   },
   {
     name: "review_plan",
@@ -1052,7 +1151,7 @@ function awaitWithSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise
 
 function webRequestFailure(
   error: unknown,
-  action: "网页读取" | "网页搜索",
+  action: "网页读取" | "网页搜索" | "网页下载",
   parentSignal: AbortSignal,
   timedOutSignal: AbortSignal,
 ): string {
@@ -1377,6 +1476,100 @@ interface PatchBlock {
   body: string[];
 }
 
+class PatchPreconditionError extends Error {}
+
+async function fileMatchesVersion(target: string, expected: string): Promise<boolean> {
+  try {
+    const metadata = await stat(target);
+    if (!metadata.isFile() || expected === "missing") return false;
+    const buffer = await readFile(target);
+    return createHash("sha256").update(buffer).digest("hex") === expected;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return expected === "missing";
+    throw error;
+  }
+}
+
+function externalFileChanged(target: string): string {
+  return `EXTERNAL_FILE_CHANGED: ${target} changed before the write. Read its current contents before retrying.`;
+}
+
+async function writeHostFile(
+  target: string,
+  content: string,
+  expected: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (process.platform === "win32") {
+    try {
+      await writeGuardedFile(
+        dirname(target),
+        basename(target),
+        Buffer.from(content, "utf8"),
+        expected,
+        { signal },
+      );
+    } catch (error) {
+      if (error instanceof GuardedWritePreconditionError)
+        throw new PatchPreconditionError(externalFileChanged(target));
+      throw error;
+    }
+  } else {
+    // The portable path checks immediately before writing but has no handle-level CAS.
+    await writeFile(target, content, "utf8");
+  }
+}
+
+async function deleteHostFile(
+  target: string,
+  expected: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (process.platform === "win32") {
+    const result = await deleteGuardedFile(dirname(target), basename(target), expected, { signal });
+    if (result.status === "conflict") throw new PatchPreconditionError(externalFileChanged(target));
+  } else {
+    await rm(target);
+  }
+}
+
+function patchPreconditionFailure(message: string, changes: FileChange[]): ToolExecutionResult {
+  if (changes.length === 0)
+    return { output: message, isError: true, fileMutationSettled: "precondition_rejected" };
+  return {
+    output: `${message}\nEarlier patch blocks were completed. Inspect the listed changes before preparing another patch; do not replay the entire patch.`,
+    isError: true,
+    fileChanges: changes,
+    fileMutationSettled: "partial_patch",
+  };
+}
+
+function patchBlockFailure(
+  error: unknown,
+  changes: FileChange[],
+  blockStarted: boolean,
+  signal: AbortSignal,
+): ToolExecutionResult | undefined {
+  const cleanupUnconfirmed =
+    isNativeSandboxCleanupUnconfirmedError(error) ||
+    isHostCommandCleanupUnconfirmedError(error) ||
+    isPersistentCommandCleanupUnconfirmedError(error) ||
+    isDockerCleanupUnconfirmedError(error);
+  if (
+    !signal.aborted &&
+    !cleanupUnconfirmed &&
+    (error instanceof PatchPreconditionError || (!blockStarted && changes.length > 0))
+  )
+    return patchPreconditionFailure(errorText(error), changes);
+  if (changes.length === 0) return undefined;
+  return {
+    output: `${errorText(error)}\nEarlier patch blocks completed, but the current block or its cleanup may be uncertain. Inspect the listed changes and current files; do not replay the entire patch.`,
+    isError: true,
+    fileChanges: changes,
+    ...(cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
+  };
+}
+
 function parsePatchBlocks(patch: string): PatchBlock[] {
   const lines = patch.replaceAll("\r\n", "\n").split("\n");
   if (lines[0]?.trim() !== "*** Begin Patch") {
@@ -1454,10 +1647,10 @@ function applyUpdatePatch(content: string, body: string[]): string {
     const first = next.indexOf(hunk.oldText);
     const last = next.lastIndexOf(hunk.oldText);
     if (first === -1) {
-      throw new Error(`Patch 找不到待替换内容：${hunk.oldText.slice(0, 120)}`);
+      throw new PatchPreconditionError(`Patch 找不到待替换内容：${hunk.oldText.slice(0, 120)}`);
     }
     if (first !== last) {
-      throw new Error("Patch 的待替换内容出现多次，无法安全定位。");
+      throw new PatchPreconditionError("Patch 的待替换内容出现多次，无法安全定位。");
     }
     next = next.slice(0, first) + hunk.newText + next.slice(first + hunk.oldText.length);
   }
@@ -1488,6 +1681,23 @@ export class ToolRegistry {
       this.commandSessions(runId).some((command) => command.running) ||
       this.hostCommands.hasRunningCommands(runId)
     );
+  }
+
+  runCleanupState(runId: string): "clear" | "active" | "uncertain" {
+    if (!runId.trim()) throw new Error("Tool cleanup runId is required.");
+    const backends = [this.commands, this.nativeSandbox, this.hostCommands];
+    const states = backends.map((backend) => {
+      if (typeof backend.runCleanupState !== "function")
+        throw new Error("TOOL_CLEANUP_STATE_UNAVAILABLE: a cleanup backend has no state query.");
+      const state: unknown = backend.runCleanupState(runId);
+      if (state !== "clear" && state !== "active" && state !== "uncertain")
+        throw new Error(
+          "TOOL_CLEANUP_STATE_UNAVAILABLE: a cleanup backend returned an invalid state.",
+        );
+      return state;
+    });
+    if (states.includes("active")) return "active";
+    return states.includes("uncertain") ? "uncertain" : "clear";
   }
 
   async cancelRun(runId: string): Promise<void> {
@@ -1563,6 +1773,7 @@ export class ToolRegistry {
           "apply_patch",
           "create_document",
           "office_document",
+          "web_download",
         ].includes(name)
       ) {
         const args = rawArguments as Record<string, unknown>;
@@ -1602,6 +1813,7 @@ export class ToolRegistry {
           "apply_patch",
           "delete_file",
           "create_document",
+          "web_download",
           "run_command",
           "exec_command",
           "write_stdin",
@@ -1657,6 +1869,8 @@ export class ToolRegistry {
           return await this.globFiles(rawArguments, context);
         case "web_fetch":
           return await this.webFetch(rawArguments, context);
+        case "web_download":
+          return await this.webDownload(rawArguments, context);
         case "web_search":
           return await this.webSearch(rawArguments, context);
         case "lsp":
@@ -1675,6 +1889,8 @@ export class ToolRegistry {
           return { output: `未知工具：${name}`, isError: true };
       }
     } catch (error) {
+      if (error instanceof PatchPreconditionError)
+        return patchPreconditionFailure(error.message, []);
       if (error instanceof z.ZodError) {
         const descriptor = TOOL_DESCRIPTORS.find((tool) => tool.name === name);
         const required = descriptor?.parameters.required;
@@ -1692,7 +1908,9 @@ export class ToolRegistry {
           : undefined;
       const cleanupUnconfirmed =
         isNativeSandboxCleanupUnconfirmedError(error) ||
-        isHostCommandCleanupUnconfirmedError(error);
+        isHostCommandCleanupUnconfirmedError(error) ||
+        isPersistentCommandCleanupUnconfirmedError(error) ||
+        isDockerCleanupUnconfirmedError(error);
       return {
         output: errorText(error),
         isError: true,
@@ -1837,10 +2055,11 @@ export class ToolRegistry {
       return { target, local: local.replaceAll("\\", "/") || "." };
     };
     const perform = async (
-      operation: "read" | "write" | "delete" | "list",
+      operation: "read" | "write" | "write_binary" | "delete" | "list",
       path: string,
       content?: string,
       depth?: number,
+      expectedHash?: string,
     ) =>
       native
         ? await this.nativeSandbox.fileOperation(
@@ -1850,6 +2069,7 @@ export class ToolRegistry {
               path,
               ...(content !== undefined ? { content } : {}),
               ...(depth ? { depth } : {}),
+              ...(expectedHash !== undefined ? { expectedHash } : {}),
             },
             context.signal,
             this.nativeScope(context),
@@ -1862,6 +2082,7 @@ export class ToolRegistry {
               path,
               ...(content !== undefined ? { content } : {}),
               ...(depth ? { depth } : {}),
+              ...(expectedHash !== undefined ? { expectedHash } : {}),
             },
             context.signal,
           );
@@ -1869,6 +2090,8 @@ export class ToolRegistry {
       path: string,
       after: string | null,
       mustExist = false,
+      expectedBefore?: string | null,
+      onMutationStart?: () => void,
     ): Promise<FileChange> => {
       const { target, local } = locate(path);
       const approval = await approveWrite(target);
@@ -1878,14 +2101,42 @@ export class ToolRegistry {
       try {
         before = String(await perform("read", local));
       } catch (error) {
+        if (isNativeSandboxCleanupUnconfirmedError(error) || isDockerCleanupUnconfirmedError(error))
+          throw error;
         if (mustExist || !String(error).includes("FILE_NOT_FOUND")) throw error;
         existed = false;
       }
-      await context.beforeFileWrite?.(
-        target,
-        existed ? createHash("sha256").update(before).digest("hex") : "missing",
-      );
-      await perform(after === null ? "delete" : "write", local, after ?? undefined);
+      if (
+        expectedBefore !== undefined &&
+        (expectedBefore === null ? existed : !existed || before !== expectedBefore)
+      )
+        throw new PatchPreconditionError(externalFileChanged(target));
+      const version = existed ? createHash("sha256").update(before).digest("hex") : "missing";
+      await context.beforeEffect?.();
+      await context.beforeFileWrite?.(target, version);
+      let current: string | null;
+      try {
+        current = String(await perform("read", local));
+      } catch (error) {
+        if (isNativeSandboxCleanupUnconfirmedError(error) || isDockerCleanupUnconfirmedError(error))
+          throw error;
+        if (!String(error).includes("FILE_NOT_FOUND")) throw error;
+        current = null;
+      }
+      if (current !== (existed ? before : null))
+        throw new PatchPreconditionError(externalFileChanged(target));
+      context.signal.throwIfAborted();
+      onMutationStart?.();
+      context.onEffectStart?.();
+      if (after === null) await perform("delete", local);
+      else
+        await perform(
+          "write_binary",
+          local,
+          Buffer.from(after, "utf8").toString("base64"),
+          undefined,
+          version,
+        );
       context.observeFile?.(
         target,
         after === null ? "missing" : createHash("sha256").update(after).digest("hex"),
@@ -1993,38 +2244,65 @@ export class ToolRegistry {
         before.indexOf(args.old_text) < 0 ||
         before.indexOf(args.old_text) !== before.lastIndexOf(args.old_text)
       )
-        throw new Error("替换原文不存在或不唯一。");
+        return patchPreconditionFailure("替换原文不存在或不唯一。", []);
       return {
         output: "已在 Docker 中更新文件。",
         isError: false,
-        fileChange: await change(args.path, before.replace(args.old_text, args.new_text), true),
+        fileChange: await change(
+          args.path,
+          before.replace(args.old_text, args.new_text),
+          true,
+          before,
+        ),
       };
     }
     if (name === "apply_patch") {
       const args = applyPatchSchema.parse(raw);
       const changes: FileChange[] = [];
       for (const block of parsePatchBlocks(args.patch)) {
-        const { local, target } = locate(block.path);
-        const approval = await approveWrite(target);
-        if (!approval.allowed) return { output: approval.reason, isError: true };
-        if (block.operation === "add") {
-          try {
-            await perform("read", local);
-            throw new Error("新增目标已存在。");
-          } catch (error) {
-            if (!String(error).includes("FILE_NOT_FOUND")) throw error;
+        let blockStarted = false;
+        try {
+          const { local, target } = locate(block.path);
+          const approval = await approveWrite(target);
+          if (!approval.allowed) return patchPreconditionFailure(approval.reason, changes);
+          if (block.operation === "add") {
+            let exists = true;
+            try {
+              await perform("read", local);
+            } catch (error) {
+              if (
+                isNativeSandboxCleanupUnconfirmedError(error) ||
+                isDockerCleanupUnconfirmedError(error)
+              )
+                throw error;
+              if (!String(error).includes("FILE_NOT_FOUND")) throw error;
+              exists = false;
+            }
+            if (exists) return patchPreconditionFailure("新增目标已存在。", changes);
           }
+          let after: string | null;
+          let expectedBefore: string | null | undefined;
+          if (block.operation === "delete") after = null;
+          else if (block.operation === "add") {
+            expectedBefore = null;
+            after = block.body
+              .filter((line) => line.startsWith("+"))
+              .map((line) => line.slice(1))
+              .join("\n");
+          } else {
+            expectedBefore = String(await perform("read", local));
+            after = applyUpdatePatch(expectedBefore, block.body);
+          }
+          changes.push(
+            await change(block.path, after, block.operation !== "add", expectedBefore, () => {
+              blockStarted = true;
+            }),
+          );
+        } catch (error) {
+          const failure = patchBlockFailure(error, changes, blockStarted, context.signal);
+          if (failure) return failure;
+          throw error;
         }
-        const after =
-          block.operation === "delete"
-            ? null
-            : block.operation === "add"
-              ? block.body
-                  .filter((line) => line.startsWith("+"))
-                  .map((line) => line.slice(1))
-                  .join("\n")
-              : applyUpdatePatch(String(await perform("read", local)), block.body);
-        changes.push(await change(block.path, after, block.operation !== "add"));
       }
       return {
         output: `已在 Docker 中应用 ${changes.length} 个文件变更。`,
@@ -2445,6 +2723,7 @@ export class ToolRegistry {
       if (!target) throw new Error("Office 输出未经过路径和权限预检。");
       const { path: outputPath, local, expectedHash } = target;
       const existing = expectedHash !== "missing";
+      await context.beforeEffect?.();
       await context.beforeFileWrite?.(outputPath, expectedHash);
       context.signal.throwIfAborted();
       context.onEffectStart?.();
@@ -2622,6 +2901,7 @@ export class ToolRegistry {
     if (content.length > MAX_AUTHORED_DOCUMENT_BYTES) throw new Error("生成文档超过 25 MiB 限制。");
     context.signal.throwIfAborted();
 
+    await context.beforeEffect?.();
     await context.beforeFileWrite?.(target, expectedHash);
     context.signal.throwIfAborted();
     context.onEffectStart?.();
@@ -2672,8 +2952,13 @@ export class ToolRegistry {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       existed = false;
     }
+    await context.beforeEffect?.();
     await context.beforeFileWrite?.(target, version);
-    await writeFile(target, args.content, "utf8");
+    if (!(await fileMatchesVersion(target, version)))
+      return patchPreconditionFailure(externalFileChanged(target), []);
+    context.signal.throwIfAborted();
+    context.onEffectStart?.();
+    await writeHostFile(target, args.content, version, context.signal);
     context.observeFile?.(target, createHash("sha256").update(args.content).digest("hex"));
     const delta = createFileDiff(before, args.content);
     return {
@@ -2705,18 +2990,24 @@ export class ToolRegistry {
     }
     const buffer = await readFile(target);
     const current = editableText(buffer, target);
-    await context.beforeFileWrite?.(target, createHash("sha256").update(buffer).digest("hex"));
     const first = current.indexOf(args.old_text);
     const last = current.lastIndexOf(args.old_text);
     if (first === -1) {
-      return { output: "old_text 在文件中不存在。", isError: true };
+      return patchPreconditionFailure("old_text 在文件中不存在。", []);
     }
     if (first !== last) {
-      return { output: "old_text 在文件中出现多次，请提供更精确的原文。", isError: true };
+      return patchPreconditionFailure("old_text 在文件中出现多次，请提供更精确的原文。", []);
     }
     const next =
       current.slice(0, first) + args.new_text + current.slice(first + args.old_text.length);
-    await writeFile(target, next, "utf8");
+    const version = createHash("sha256").update(buffer).digest("hex");
+    await context.beforeEffect?.();
+    await context.beforeFileWrite?.(target, version);
+    if (!(await fileMatchesVersion(target, version)))
+      return patchPreconditionFailure(externalFileChanged(target), []);
+    context.signal.throwIfAborted();
+    context.onEffectStart?.();
+    await writeHostFile(target, next, version, context.signal);
     context.observeFile?.(target, createHash("sha256").update(next).digest("hex"));
     const delta = createFileDiff(current, next);
     return {
@@ -2752,8 +3043,14 @@ export class ToolRegistry {
     }
     const buffer = await readFile(target);
     const content = isProbablyText(buffer) ? decodeText(buffer) : "";
-    await context.beforeFileWrite?.(target, createHash("sha256").update(buffer).digest("hex"));
-    await rm(target);
+    const version = createHash("sha256").update(buffer).digest("hex");
+    await context.beforeEffect?.();
+    await context.beforeFileWrite?.(target, version);
+    if (!(await fileMatchesVersion(target, version)))
+      return patchPreconditionFailure(externalFileChanged(target), []);
+    context.signal.throwIfAborted();
+    context.onEffectStart?.();
+    await deleteHostFile(target, version, context.signal);
     context.observeFile?.(target, "missing");
     const delta = createFileDiff(content, "");
     return {
@@ -2778,70 +3075,90 @@ export class ToolRegistry {
     const changes: FileChange[] = [];
 
     for (const block of blocks) {
-      const target = resolveToolPath(block.path, context.session.workspacePath);
-      const approval = await this.approvePath(
-        context,
-        target,
-        block.operation === "delete" ? "write" : "write",
-      );
-      if (!approval.allowed) {
-        return { output: approval.reason, isError: true, fileChanges: changes };
-      }
-
-      let before = "";
-      let existed = false;
-      let version = "missing";
+      let blockStarted = false;
       try {
-        const buffer = await readFile(target);
-        before =
+        const target = resolveToolPath(block.path, context.session.workspacePath);
+        const approval = await this.approvePath(
+          context,
+          target,
+          block.operation === "delete" ? "write" : "write",
+        );
+        if (!approval.allowed) {
+          return patchPreconditionFailure(approval.reason, changes);
+        }
+
+        let before = "";
+        let existed = false;
+        let version = "missing";
+        try {
+          const buffer = await readFile(target);
+          before =
+            block.operation === "delete"
+              ? isProbablyText(buffer)
+                ? decodeText(buffer)
+                : ""
+              : editableText(buffer, target);
+          version = createHash("sha256").update(buffer).digest("hex");
+          existed = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          existed = false;
+        }
+
+        let after = "";
+        if (block.operation === "delete") {
+          if (!existed) {
+            return patchPreconditionFailure(`要删除的文件不存在：${target}`, changes);
+          }
+        } else if (block.operation === "add") {
+          if (existed) {
+            return patchPreconditionFailure(`要新增的文件已存在：${target}`, changes);
+          }
+          after = block.body
+            .filter((line) => line.startsWith("+"))
+            .map((line) => line.slice(1))
+            .join("\n");
+        } else {
+          if (!existed) {
+            return patchPreconditionFailure(`要修改的文件不存在：${target}`, changes);
+          }
+          try {
+            after = applyUpdatePatch(before, block.body);
+          } catch (error) {
+            if (error instanceof PatchPreconditionError)
+              return patchPreconditionFailure(error.message, changes);
+            throw error;
+          }
+        }
+        await context.beforeEffect?.();
+        await context.beforeFileWrite?.(target, version);
+        if (!(await fileMatchesVersion(target, version)))
+          return patchPreconditionFailure(externalFileChanged(target), changes);
+        context.signal.throwIfAborted();
+        blockStarted = true;
+        context.onEffectStart?.();
+        if (block.operation === "delete") await deleteHostFile(target, version, context.signal);
+        else await writeHostFile(target, after, version, context.signal);
+        context.observeFile?.(
+          target,
           block.operation === "delete"
-            ? isProbablyText(buffer)
-              ? decodeText(buffer)
-              : ""
-            : editableText(buffer, target);
-        version = createHash("sha256").update(buffer).digest("hex");
-        existed = true;
+            ? "missing"
+            : createHash("sha256").update(after).digest("hex"),
+        );
+
+        const delta = createFileDiff(before, after);
+        changes.push({
+          path: target,
+          changeType: block.operation === "delete" ? "deleted" : existed ? "modified" : "created",
+          additions: delta.additions,
+          deletions: delta.deletions,
+          ...(delta.diff ? { diff: delta.diff } : {}),
+        });
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        existed = false;
+        const failure = patchBlockFailure(error, changes, blockStarted, context.signal);
+        if (failure) return failure;
+        throw error;
       }
-
-      let after = "";
-      await context.beforeFileWrite?.(target, version);
-      if (block.operation === "delete") {
-        if (!existed) {
-          return { output: `要删除的文件不存在：${target}`, isError: true, fileChanges: changes };
-        }
-        await rm(target);
-      } else if (block.operation === "add") {
-        if (existed) {
-          return { output: `要新增的文件已存在：${target}`, isError: true, fileChanges: changes };
-        }
-        after = block.body
-          .filter((line) => line.startsWith("+"))
-          .map((line) => line.slice(1))
-          .join("\n");
-        await writeFile(target, after, "utf8");
-      } else {
-        if (!existed) {
-          return { output: `要修改的文件不存在：${target}`, isError: true, fileChanges: changes };
-        }
-        after = applyUpdatePatch(before, block.body);
-        await writeFile(target, after, "utf8");
-      }
-      context.observeFile?.(
-        target,
-        block.operation === "delete" ? "missing" : createHash("sha256").update(after).digest("hex"),
-      );
-
-      const delta = createFileDiff(before, after);
-      changes.push({
-        path: target,
-        changeType: block.operation === "delete" ? "deleted" : existed ? "modified" : "created",
-        additions: delta.additions,
-        deletions: delta.deletions,
-        ...(delta.diff ? { diff: delta.diff } : {}),
-      });
     }
 
     return {
@@ -2960,6 +3277,245 @@ export class ToolRegistry {
         ? matches.map((match) => match.path).join("\n")
         : `没有文件匹配 ${args.pattern}。`,
       isError: false,
+    };
+  }
+
+  private async webDownload(
+    rawArguments: unknown,
+    context: ToolExecutionContext,
+  ): Promise<ToolExecutionResult> {
+    const args = webDownloadSchema.parse(rawArguments);
+    context.signal.throwIfAborted();
+    if (context.session.patchOnly) throw new Error("Patch-only 会话不能下载文件。");
+    const root = context.session.workspacePath;
+    if (!root) throw new Error("下载文件需要先选择工作目录。");
+    const url = new URL(args.url);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
+      throw new Error("网页下载只接受不含凭据的 HTTP 或 HTTPS URL。");
+    const localInput =
+      context.session.executionMode === "docker" && args.path.startsWith("/workspace/")
+        ? args.path.slice(11)
+        : args.path;
+    const target = await safeFilePath(root, resolveToolPath(localInput, root));
+    const local = relative(root, target).replaceAll("\\", "/");
+    const approval = await this.approvePath(context, target, "write");
+    if (!approval.allowed) return { output: approval.reason, isError: true };
+
+    const isolated =
+      context.session.parentSessionId ||
+      context.session.executionMode === "docker" ||
+      context.session.permissionMode === "request_approval";
+    const gateway = async (request: {
+      operation: "exists" | "write_binary";
+      path: string;
+      content?: string;
+      expectedHash?: string;
+    }): Promise<unknown> =>
+      context.session.executionMode === "docker"
+        ? await new DockerService().fileOperation(
+            context.dockerImage ?? "mcr.microsoft.com/powershell:lts-alpine",
+            root,
+            request,
+            context.signal,
+          )
+        : await this.nativeSandbox.fileOperation(
+            root,
+            request,
+            context.signal,
+            this.nativeScope(context),
+          );
+    const exists = isolated
+      ? Boolean(await gateway({ operation: "exists", path: local }))
+      : (await statGuardedPath(root, local, { signal: context.signal })).state !== "missing";
+    if (exists)
+      return {
+        output: `下载目标已存在：${target}。请选择新的文件路径，不会覆盖已有文件。`,
+        isError: true,
+      };
+
+    const requestNetworkApproval = async (source: URL, signal: AbortSignal, manual: boolean) => {
+      const request: ApprovalRequest = {
+        id: randomUUID(),
+        sessionId: context.session.id,
+        runId: context.runId,
+        toolCallId: context.toolCallId,
+        toolName: context.toolName,
+        summary: `从 ${source.hostname} 下载文件`,
+        detail: `来源：${source.origin}\n保存到：${target}\n查询参数未显示。`,
+        pathScope: `web:${source.origin}`,
+        commandPrefix: null,
+        ...(manual ? { manualOnly: true } : {}),
+        risk: "normal",
+        createdAt: new Date().toISOString(),
+      };
+      const decision = await context.requestApproval(request, signal);
+      context.permissions.remember(context.session.id, request, decision);
+      return decision;
+    };
+    const initialApproval =
+      context.session.permissionMode === "request_approval" || context.forceApproval;
+    if (initialApproval) {
+      const decision = await requestNetworkApproval(
+        url,
+        context.signal,
+        Boolean(context.forceApproval),
+      );
+      if (decision.decision === "deny")
+        return {
+          output: decision.feedback ? `用户拒绝：${decision.feedback}` : "用户拒绝了网页下载。",
+          isError: true,
+        };
+    }
+
+    const budget = createWebRequestBudget(context.signal);
+    let bytes: Buffer;
+    let contentType: string;
+    let lastDestination = url;
+    let lastAuthorization: { decision: "allow" | "ask"; revision: string } | undefined;
+    try {
+      const response = await awaitWithSignal(
+        publicDownload(
+          url,
+          budget.signal,
+          `Mingshen-Harness/${APP_VERSION}`,
+          async (previous, next) => {
+            let authorization = await context.authorizeWebDownloadDestination?.(
+              next.href,
+              budget.signal,
+            );
+            const crossOrigin = previous !== null && previous.origin !== next.origin;
+            const initialManualStillApplies =
+              previous === null &&
+              context.forceApproval &&
+              authorization?.revision === context.initialWebDownloadApprovalRevision;
+            const requiresApproval = previous
+              ? authorization?.decision === "ask" || (crossOrigin && Boolean(initialApproval))
+              : authorization?.decision === "ask" && !initialManualStillApplies;
+            if (requiresApproval) {
+              const manual = authorization?.decision === "ask" || Boolean(context.forceApproval);
+              const decision = await requestNetworkApproval(next, budget.signal, manual);
+              if (decision.decision === "deny")
+                throw new Error(
+                  decision.feedback ? `用户拒绝：${decision.feedback}` : "用户拒绝了网页下载。",
+                );
+              const approvedRevision = authorization?.revision;
+              authorization = await context.authorizeWebDownloadDestination?.(
+                next.href,
+                budget.signal,
+              );
+              if (
+                authorization?.decision === "ask" &&
+                (!manual || authorization.revision !== approvedRevision)
+              ) {
+                const manualDecision = await requestNetworkApproval(next, budget.signal, true);
+                if (manualDecision.decision === "deny")
+                  throw new Error(
+                    manualDecision.feedback
+                      ? `用户拒绝：${manualDecision.feedback}`
+                      : "用户拒绝了网页下载。",
+                  );
+                const manualRevision = authorization.revision;
+                authorization = await context.authorizeWebDownloadDestination?.(
+                  next.href,
+                  budget.signal,
+                );
+                if (authorization?.decision === "ask" && authorization.revision !== manualRevision)
+                  throw new Error("网页下载权限再次变化，请重新发起。");
+              }
+            }
+            lastDestination = next;
+            lastAuthorization = authorization;
+          },
+        ),
+        budget.signal,
+      );
+      if (response.status !== 200 || response.headers.has("content-range"))
+        return {
+          output: `网页下载未保存：服务器返回 HTTP ${response.status} 或不完整的分段响应。`,
+          isError: true,
+        };
+      const encoding = response.headers.get("content-encoding")?.trim().toLowerCase();
+      if (encoding && encoding !== "identity")
+        throw new Error(`服务器使用不受支持的传输编码：${encoding.slice(0, 80)}。`);
+      const declaredLength = response.headers.get("content-length");
+      if (
+        declaredLength &&
+        /^\d+$/.test(declaredLength) &&
+        Number(declaredLength) > MAX_WEB_DOWNLOAD_BYTES
+      )
+        throw new Error("下载内容超过 25 MiB 限制。");
+      bytes = Buffer.from(await awaitWithSignal(response.arrayBuffer(), budget.signal));
+      if (bytes.length > MAX_WEB_DOWNLOAD_BYTES) throw new Error("下载内容超过 25 MiB 限制。");
+      if (declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) !== bytes.length)
+        throw new Error("网页下载的长度与服务器声明不一致。");
+      contentType = response.headers.get("content-type")?.slice(0, 200) ?? "unknown";
+    } catch (error) {
+      return {
+        output: webRequestFailure(error, "网页下载", context.signal, budget.timedOut),
+        isError: true,
+      };
+    } finally {
+      budget.dispose();
+    }
+
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    context.signal.throwIfAborted();
+    const ensureCurrentAuthorization = async () => {
+      const finalAuthorization = await context.authorizeWebDownloadDestination?.(
+        lastDestination.href,
+        context.signal,
+      );
+      if (
+        finalAuthorization?.decision === "ask" &&
+        (lastAuthorization?.decision !== "ask" ||
+          finalAuthorization.revision !== lastAuthorization.revision)
+      ) {
+        const decision = await requestNetworkApproval(lastDestination, context.signal, true);
+        if (decision.decision === "deny")
+          return decision.feedback ? `用户拒绝：${decision.feedback}` : "用户拒绝了网页下载。";
+        const checked = await context.authorizeWebDownloadDestination?.(
+          lastDestination.href,
+          context.signal,
+        );
+        if (checked?.decision === "ask" && checked.revision !== finalAuthorization.revision)
+          throw new Error("网页下载权限再次变化，请重新发起。");
+        lastAuthorization = checked;
+      } else {
+        lastAuthorization = finalAuthorization;
+      }
+      return null;
+    };
+    let authorizationFailure = await ensureCurrentAuthorization();
+    if (authorizationFailure) return { output: authorizationFailure, isError: true };
+    context.signal.throwIfAborted();
+    await context.beforeEffect?.();
+    await context.beforeFileWrite?.(target, "missing");
+    context.signal.throwIfAborted();
+    authorizationFailure = await ensureCurrentAuthorization();
+    if (authorizationFailure) return { output: authorizationFailure, isError: true };
+    context.signal.throwIfAborted();
+    context.onEffectStart?.();
+    if (isolated) {
+      await gateway({
+        operation: "write_binary",
+        path: local,
+        content: bytes.toString("base64"),
+        expectedHash: "missing",
+      });
+    } else {
+      const written = await writeGuardedFile(root, local, bytes, "missing", {
+        signal: context.signal,
+        createParents: true,
+      });
+      if (written.size !== bytes.length || written.sha256 !== sha256)
+        throw new Error("下载写入后的文件大小或 SHA-256 与请求内容不匹配，请检查文件。");
+    }
+    context.observeFile?.(target, sha256);
+    return {
+      output: `已下载到 ${target}\nBytes: ${bytes.length}\nSHA-256: ${sha256}\nContent-Type: ${contentType}\n文件来自网络，使用前请核实其类型、完整性及使用权限。`,
+      isError: false,
+      artifactHash: sha256,
+      fileChange: { path: target, changeType: "created", additions: 0, deletions: 0 },
     };
   }
 
@@ -3156,6 +3712,8 @@ export class ToolRegistry {
     context.signal.throwIfAborted();
     const launch = await this.preparePersistentCommand(args.command, cwd, context);
     context.signal.throwIfAborted();
+    await context.beforeEffect?.();
+    context.signal.throwIfAborted();
     context.onEffectStart?.();
     const snapshot = await this.commands.start(
       { sessionId: context.session.id, runId: context.runId },
@@ -3172,6 +3730,8 @@ export class ToolRegistry {
       output: snapshot.output,
       ...(snapshot.fullOutput ? { fullOutput: snapshot.fullOutput } : {}),
       isError: snapshot.isError,
+      ...(snapshot.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
+      ...(snapshot.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
       commandSession: {
         id: snapshot.id,
         running: snapshot.running,
@@ -3238,6 +3798,10 @@ export class ToolRegistry {
         "COMMAND_SCOPE_CHANGED: permissions changed while waiting for input approval.",
       );
     }
+    if (chars || args.close_stdin) {
+      await context.beforeEffect?.();
+      context.signal.throwIfAborted();
+    }
     if (chars || args.close_stdin || terminate) context.onEffectStart?.();
     const snapshot = await this.commands.interact(args.session_id, owner, {
       ...(chars ? { chars } : {}),
@@ -3250,6 +3814,8 @@ export class ToolRegistry {
       output: snapshot.output,
       ...(snapshot.fullOutput ? { fullOutput: snapshot.fullOutput } : {}),
       isError: snapshot.isError,
+      ...(snapshot.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
+      ...(snapshot.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
       commandSession: {
         id: snapshot.id,
         running: snapshot.running,
@@ -3342,6 +3908,7 @@ export class ToolRegistry {
         ).toString("base64"),
       ],
       cwd: process.cwd(),
+      unverifiedExitCodes: [125],
       cleanup: () =>
         new Promise<void>((resolveCleanup, rejectCleanup) => {
           execFile(
@@ -3456,6 +4023,8 @@ export class ToolRegistry {
           .deduplicate(depKey, async () => JSON.stringify(await read()), context.signal)
           .then((value) => JSON.parse(value) as unknown);
       } catch (error) {
+        if (isNativeSandboxCleanupUnconfirmedError(error) || isDockerCleanupUnconfirmedError(error))
+          throw error;
         if (
           String(error).includes("FILE_NOT_FOUND") ||
           (error as NodeJS.ErrnoException).code === "ENOENT"
@@ -3498,6 +4067,8 @@ export class ToolRegistry {
           output: "Protected commands require a workspace. Host fallback is disabled.",
           isError: true,
         };
+      if (!cacheableCommand(args.command)) await context.beforeEffect?.();
+      context.signal.throwIfAborted();
       context.onEffectStart?.();
       const result = await this.nativeSandbox.run(
         context.session.workspacePath,
@@ -3524,10 +4095,13 @@ export class ToolRegistry {
           ? { fullOutput: `exit_code: ${result.exitCode}\n${result.output}` }
           : {}),
         isError: result.exitCode !== 0,
+        ...(typeof result.exitCode === "number" ? { commandExecutionSettled: true } : {}),
       };
     }
 
     if (context.session.executionMode !== "docker") {
+      if (!cacheableCommand(args.command)) await context.beforeEffect?.();
+      context.signal.throwIfAborted();
       context.onEffectStart?.();
       const result = await this.hostCommands.run({
         sessionId: context.session.id,
@@ -3558,6 +4132,7 @@ export class ToolRegistry {
           : {}),
         isError: result.isError,
         ...(result.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
+        ...(result.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
       };
     }
 
@@ -3567,25 +4142,26 @@ export class ToolRegistry {
       context.session.workspacePath
         ? await existingMemoryPaths(context.session.workspacePath)
         : [];
+    const dockerWorkspace = context.session.workspacePath
+      ? resolve(context.session.workspacePath)
+      : cwd;
+    const localCwd = relative(dockerWorkspace, cwd);
+    if (localCwd.startsWith("..") || isAbsolute(localCwd))
+      return { output: "Docker 命令目录必须位于挂载工作区内。", isError: true };
+    if (!cacheableCommand(args.command)) await context.beforeEffect?.();
+    context.signal.throwIfAborted();
     return await new Promise<ToolExecutionResult>((resolveResult) => {
       const useDocker = context.session.executionMode === "docker";
-      const dockerWorkspace = context.session.workspacePath
-        ? resolve(context.session.workspacePath)
-        : cwd;
       const command = useDocker
         ? args.command.replaceAll(dockerWorkspace, "/workspace")
         : args.command;
-      const localCwd = relative(dockerWorkspace, cwd);
-      if (useDocker && (localCwd.startsWith("..") || isAbsolute(localCwd))) {
-        resolveResult({ output: "Docker 命令目录必须位于挂载工作区内。", isError: true });
-        return;
-      }
       const executable = useDocker ? dockerExecutable() : WINDOWS_POWERSHELL;
       const containerName = `mingshen-command-${randomUUID()}`;
       let cleanupFailure = "";
+      let cleanupPromise: Promise<void> | undefined;
       const cleanupContainer = (): Promise<void> => {
         if (!useDocker) return Promise.resolve();
-        return new Promise((done) =>
+        cleanupPromise ??= new Promise((done) =>
           execFile(
             dockerExecutable(),
             ["rm", "-f", containerName],
@@ -3597,6 +4173,7 @@ export class ToolRegistry {
             },
           ),
         );
+        return cleanupPromise;
       };
       const spawnArgs = useDocker
         ? [
@@ -3668,6 +4245,8 @@ export class ToolRegistry {
               }
             : {}),
           isError: result.isError,
+          ...(result.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
+          ...(result.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
         });
       };
 
@@ -3703,8 +4282,13 @@ export class ToolRegistry {
         captured.append(chunk);
         stderr = (stderr + chunk).slice(-MAX_TOOL_OUTPUT);
       });
-      child.on("error", (error) => {
-        finish({ output: error.message, isError: true });
+      child.on("error", async (error) => {
+        await cleanupContainer();
+        finish({
+          output: cleanupFailure ? `${cleanupFailure}\n${error.message}` : error.message,
+          isError: true,
+          ...(cleanupFailure ? { cleanupUnconfirmed: true } : {}),
+        });
       });
       child.on("close", async (code) => {
         if (terminating && terminatedResult) {
@@ -3714,13 +4298,30 @@ export class ToolRegistry {
           finish({
             ...result,
             output: cleanupFailure ? `${cleanupFailure}\n${result.output}` : result.output,
+            ...(cleanupFailure ? { cleanupUnconfirmed: true } : {}),
           });
           return;
         }
         const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+        await cleanupContainer();
+        if (terminating && terminatedResult) {
+          await terminating;
+          finish({
+            ...terminatedResult,
+            output: cleanupFailure
+              ? `${cleanupFailure}\n${terminatedResult.output}`
+              : terminatedResult.output,
+            ...(cleanupFailure ? { cleanupUnconfirmed: true } : {}),
+          });
+          return;
+        }
         finish({
-          output: `exit_code: ${code ?? "null"}\n${combined || "(no output)"}`,
-          isError: (code ?? 1) !== 0,
+          output: `${cleanupFailure ? `${cleanupFailure}\n` : ""}exit_code: ${code ?? "null"}\n${combined || "(no output)"}`,
+          isError: Boolean(cleanupFailure) || (code ?? 1) !== 0,
+          ...(cleanupFailure ? { cleanupUnconfirmed: true } : {}),
+          ...(!cleanupFailure && typeof code === "number" && code !== 125
+            ? { commandExecutionSettled: true }
+            : {}),
         });
       });
     });

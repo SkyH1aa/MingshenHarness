@@ -324,9 +324,9 @@ Mingshen Harness is arranged as a calm command surface for sustained technical w
 The product should read as a polished desktop instrument, not a terminal costume or a web dashboard. Chinese typography leads. English is reserved for protocol names, model IDs, shell commands, metrics, and other technical identifiers.
 
 Light Trails is a distinct working composition for reading conversation, evidence
-and task progress together. It has a separate tool rail and session column, a
-workspace breadcrumb above the conversation, simultaneous review and task panes,
-and a bottom status strip. Its continuous workplane is built from aligned tonal
+and task progress. It has a separate tool rail and session column, a workspace
+breadcrumb above the conversation, one selectable right workspace view and a bottom
+status strip. Its continuous workplane is built from aligned tonal
 planes, 1px hairlines and a restrained state line rather than floating cards. Day
 uses a white conversation pane on a pale gray-green shell; night uses a low-saturation
 ink-teal shell and pane with slightly raised work surfaces. The original bitmap atom
@@ -344,7 +344,7 @@ records or decorative metrics are part of this world.
 **Light Trails Characteristics:**
 
 - An independent tool rail, workspace sidebar and breadcrumb composition.
-- Conversation, review evidence and task progress visible together.
+- Conversation stays visible alongside the selected review, task or other workspace view.
 - White or ink-teal planes with silver-green hairlines and one restrained composer lift.
 - The same real sessions, tools, permissions, settings and project memory as Simple.
 
@@ -437,9 +437,9 @@ supporting-text minimum. The breadcrumb title uses the 15px/600
 
 ## Layout
 
-The desktop shell is a continuous workbench below one 48px custom title bar. Three modes share component identities: focused chat opens the right inspector on demand, code workbench opens files and review, and collaboration docks the task tree on the right. Layout and panel preferences persist per normalized project path in app_settings. Mode changes preserve draft, reading position, unsaved editor content and running work.
+The desktop shell is a continuous workbench below one 48px custom title bar. Three modes share component identities: focused chat opens the right inspector on demand, code workbench opens files and review, and collaboration can reveal the task tree on the right. Layout and panel preferences persist per normalized project path in app_settings. Mode changes preserve draft, reading position, unsaved editor content and running work.
 
-The left sidebar defaults to 260px (220–320px), the inspector to 460px (360–720px). Pointer and keyboard splitters persist sizes on commit. The chat retains at least 480px; insufficient width converts the inspector to a drawer, then the sidebar, with mutually exclusive overlays. The conversation measure is at most 880px; the composer is at most 920px. Model and Agent selectors live only in the composer. A compact plan summary sits above chat only when work exists; collaboration can reveal the full task workspace.
+The left sidebar defaults to 260px (220–320px), the inspector to 460px (360–720px). Pointer and keyboard splitters persist sizes on commit. The chat retains at least 480px; insufficient width converts the inspector to a drawer, then the sidebar, with mutually exclusive overlays. The conversation measure is at most 880px; the composer is at most 920px. Model and Agent selectors live only in the composer. The right workspace offers Review, Files, Terminal, Tasks, Git and Browser as peer views, showing one at a time.
 
 Spacing follows a 4px base scale. Groups use 8px and 12px, sections 24px, and major layout breaks 32px. Panel borders are 1px. The main content ground is continuous; regions are divided by hairlines and tonal steps, not by separate rounded cards.
 
@@ -451,36 +451,25 @@ The full-width caption is 56px tall, uses the shell ground and has no outer fram
 or gradient. Beneath it, the workbench uses a separate 48px tool rail, 12px side
 and bottom insets, and 8px gaps between aligned regions. The breadcrumb spans the
 conversation and right column at 44px; the bottom status strip spans the same
-columns at 24px. Both rows are square-cornered. The right column shows workspace
-review/files/terminal above a task/Agent dock whose default height is
-`clamp(224px, 28dvh, 304px)`. The conversation spans both middle rows. These are
-aligned regions within one shell, not repeated dashboard cards.
-
-The task dock has its own horizontal splitter. Pointer dragging changes its height;
-the focused splitter accepts Up/Down in 16px steps and Home/End at its bounds;
-Escape cancels an active drag. Enter or double-click restores the responsive default. The
-effective expanded height is constrained to the available window height and at
-most 640px; a 40px collapsed header leaves more room for the upper workspace.
-The header can reopen the dock, and task-tree navigation reveals it automatically.
+columns at 24px. Both rows are square-cornered. The right column shows the selected
+workspace view, including Tasks when the user opens plans or the Agent tree. These
+are aligned regions within one shell, not repeated dashboard cards.
 
 New Orbit project layouts default to a 228px sidebar and a 360px right column,
 with the right column open. The shared resize ranges remain 220-320px and
-360-720px. Layout keys use the `@orbit:` prefix so mode, widths, task height and
-collapsed state, and panel visibility remain independent from Simple for the same
-normalized project path. Switching the three modes retains mounted conversation
-and editor components.
+360-720px. Layout keys use the `@orbit:` prefix so mode, widths and panel
+visibility remain independent from Simple for the same normalized project path.
+Switching the three modes retains mounted conversation and editor components.
 
 Orbit keeps the shared 480px minimum chat calculation, with its additional rail
-and insets included in drawer thresholds. The upper workspace and lower task pane
-open and close as one right drawer group; sidebar and right overlays remain
+and insets included in drawer thresholds. The right workspace becomes a drawer
+when space is limited; sidebar and right overlays remain
 mutually exclusive. Conversation measure is at most 960px with 64px total side
 space. The composer fits its conversation pane.
 
 At 1100px and below, layout mode labels yield to their icons. At 900px and below,
-the task dock defaults to 160px and conversation side space becomes 48px. When a
-file editor opens at 760px height or below, the dock also defaults to 160px. A
-saved custom height still applies within the available window bounds. The
-composer's own container query changes its context grid at 600px or below: the
+conversation side space becomes 48px. The composer's own container query changes
+its context grid at 600px or below: the
 model selector takes the first row, while Agent and workspace controls share the
 second row. At 700px height or below, rail controls and the textarea compress to
 36px and 56px respectively. Responsive drawers retain access to the same live
@@ -684,7 +673,7 @@ Clarification uses an inline form above the composer, separate from tool authori
 
 ### Task Workbench
 
-The conversation's compact top band contains Task plan and Agent task tree views, sharing existing ground colors, hairlines and typography. Its body scrolls within 240px or 30dvh and can collapse completely. Steps show actual persisted status, dependencies and breakpoint controls; editing uses normal inputs and selectors, with explicit save/cancel. Concurrent edits produce a visible version conflict rather than silently replacing the plan. The tree links real parent/child sessions and displays queued, running, waiting, interrupted and failed state without decorative graph animation. Writer conflicts use the existing themed question panel for a human decision.
+The right workspace's Tasks view contains the task plan and Agent task tree, sharing existing ground colors, hairlines and typography. Steps show actual persisted status, dependencies and breakpoint controls; editing uses normal inputs and selectors, with explicit save/cancel. Concurrent edits produce a visible version conflict rather than silently replacing the plan. The tree links real parent/child sessions and displays queued, running, waiting, interrupted and failed state without decorative graph animation. Writer conflicts between independent sessions use the existing themed question panel for a human decision; ordinary contention inside a collaboration group follows its coordination rules.
 
 While a plan edit is open, navigation to another conversation or ChatAgent and
 new-conversation actions are blocked; the task workbench reveals the Plan tab and
@@ -704,14 +693,12 @@ Session titles reserve 36px on the right for the menu, or 65px when the child
 disclosure is present. The 28px menu and 26px disclosure remain separate hit
 targets in both styles. Truncated titles retain their complete hover text.
 
-**Light Trails:** the task workbench occupies the lower right pane beside the
-conversation, simultaneously with the upper workspace pane. Plan, Agent task
-tree and project plan library tabs retain real persisted data and the same
-editing/conflict behavior. The plan view includes a compact list of actual
-child tasks, linking to their task tree and expandable output. Its independently
-scrolling body shrinks within the dock and cannot cover the composer. Compact
-32px controls remain distinct targets. The header collapse control retains the
-current task contents and can restore them without closing the upper workspace.
+**Light Trails:** Tasks is a full-height selectable view in the right workspace.
+Plan, Agent task tree and project plan library tabs retain real persisted data
+and the same editing/conflict behavior. The plan view includes a compact list of
+actual child tasks, linking to their task tree and expandable output. Its
+independently scrolling body shrinks within the workspace and cannot cover the
+composer. Compact 32px controls remain distinct targets.
 
 ### Tabs and Panels
 
@@ -720,8 +707,8 @@ Workspace tabs are 32px tall with a restrained 4px radius. The active tab uses t
 The inspector host owns workspace positioning in both wide and drawer layouts.
 The file tree scrolls within a constrained grid track and accepts keyboard
 scrolling through a named, focusable region. Opening an editor retains at least
-a 42px tree track. A file-page command dock uses 30% of the panel height, reducing
-to 20% with an editor; other workspace tabs keep their existing command sizing.
+a 42px tree track. The Terminal view switches between the interactive Shell and
+single commands; Review exposes execution and verification under a disclosure.
 
 Runtime details use native `details`/`summary` controls with a Lucide chevron and visible keyboard focus. Closed records show one compact preview; open records expose complete stored text with preserved newlines, wrapped long lines, independent scrolling and a full-content copy action. Tool records distinguish command, arguments and output. Error tone follows the shared danger token. Disclosure interaction pauses chat following before the layout grows; bounded child previews link to their full conversation. These rules apply to both interface styles and do not replace execution or response capacity limits.
 
@@ -731,15 +718,20 @@ Chat history and the composer occupy one explicitly shrinkable grid column in bo
 styles. Long closed summaries cannot change that column's width when toggled.
 Closed tool records mount their complete detail body only when opened; history
 does not reformat stored arguments on each draft, streaming or timer update.
+The main, Quick Chat and selection-side timelines load adjacent history as the
+user reaches a loaded boundary and preserve the visible reading position. Main
+and Quick Chat failures offer retry; in selection-side chat a later user scroll
+retries. Avoid rendering the entire stored history at once; saved messages remain
+available independently of the currently loaded range.
 
-**Light Trails:** review, files and terminal tabs share the upper right workspace,
-with existing Git and browser access preserved. Review lists actual changed files
+**Light Trails:** review, files, terminal, tasks, Git and browser are peer views
+in the right workspace. Review lists actual changed files
 before the selected file's saved numbered diff. Rows show the file name and, when
 present, its containing directory; the preview header shows its workspace-relative
 path when available, and full-path tooltips remain available. Open-file and
 copy-diff commands remain accessible. Tab selection uses a brand-soft fill and
 mint underline; the breadcrumb and rail reflect the actual selected view. Closing
-the right panel hides both upper workspace and lower task panes.
+the right panel hides the workspace view.
 
 ### Embedded Browser
 
@@ -808,8 +800,8 @@ status and Stop reachable at narrow widths.
 ### Interface Style Picker
 
 The native radio group uses fixed-ratio layout thumbnails and current/pending
-labels. Simple's thumbnail keeps its continuous shell; Orbit's shows the distinct
-tool rail, session column, conversation, stacked right panes and status strip.
+labels. Simple's thumbnail keeps its continuous shell; Orbit's depicts its distinct
+tool rail, session column, conversation, right workspace and status strip.
 Selecting a style auto-saves without immediately changing the active world.
 Reload and apply waits for preference writes and composer draft persistence;
 save failures cancel reload. Unsaved file, message and plan edits still block it.
@@ -891,9 +883,13 @@ separate from image-model requests.
 
 ### Project Navigation and Editing (1.3.4)
 
-The project icon column is a navigation control, with project names available in
-tooltips and accessible labels. Its unread state comes from completion events.
-The sidebar can group root conversations by recorded Git branch or worktree;
+The Code/Work sidebar uses a native project selector in place of a horizontal
+project icon column. Options include project names and counts of loaded unread
+conversations; they are scoped to matching groups during search and are not a
+complete directory-wide unread count. Project-row Rename and New controls appear
+on hover or keyboard focus and remain visible on touch devices. Non-running rows
+show relative time; running rows retain their actual status and duration. The
+independent ChatAgent sidebar is unchanged. The sidebar can group root conversations by recorded Git branch or worktree;
 unrecorded history uses an explicit unknown label. It never invents historical
 branch information from the current checkout.
 

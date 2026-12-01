@@ -26,7 +26,8 @@ export const runtimeContextSchema = z.object({
   available_tools: z.array(z.string().min(1).max(128)).max(256),
   subagents: z
     .object({
-      max_concurrent: z.number().int().min(1).max(8),
+      max_concurrent: z.number().int().min(0).max(8),
+      disabled: z.boolean().optional(),
       profiles: z.array(
         z.object({
           id: z.string(),

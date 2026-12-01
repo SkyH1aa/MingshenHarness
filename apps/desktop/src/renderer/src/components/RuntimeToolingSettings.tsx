@@ -9,7 +9,7 @@ import {
   Square,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentRuntimeSettings,
   CustomToolView,
@@ -19,8 +19,9 @@ import type {
   SessionView,
   ToolingServerStatus,
 } from "../../../shared/domain";
+import { localizeError } from "../../../shared/localized-errors";
 import { DEFAULT_MODEL_RETRIES, MAX_MODEL_RETRIES } from "../../../shared/model-retry";
-import { tr } from "../i18n/index";
+import { getLocale, tr } from "../i18n/index";
 import { useDialog } from "./DialogProvider";
 import { ExpandableText } from "./ExpandableText";
 import {
@@ -54,6 +55,8 @@ export function RuntimeToolingSettings({
   const [agentRuntime, setAgentRuntime] = useState<AgentRuntimeSettings>({
     maxConcurrentSubagents: 3,
   });
+  const [agentRuntimeDraft, setAgentRuntimeDraft] = useState("3");
+  const agentRuntimeRevision = useRef(0);
   const [agentSaving, setAgentSaving] = useState(false);
   const [agentNotice, setAgentNotice] = useState<{ error: boolean; text: string } | null>(null);
   const [server, setServer] = useState<HeadlessServerStatus | null>(null);
@@ -121,6 +124,7 @@ export function RuntimeToolingSettings({
   };
 
   const refresh = useCallback(async () => {
+    const runtimeRevision = ++agentRuntimeRevision.current;
     const [nextDocker, nextServer, nextTooling, nextAgentRuntime, nextCustomTools] =
       await Promise.all([
         window.mingshen.getDockerSettings(),
@@ -133,7 +137,10 @@ export function RuntimeToolingSettings({
       ]);
     setDocker(nextDocker);
     setServer(nextServer);
-    setAgentRuntime(nextAgentRuntime);
+    if (runtimeRevision === agentRuntimeRevision.current) {
+      setAgentRuntime(nextAgentRuntime);
+      setAgentRuntimeDraft(String(nextAgentRuntime.maxConcurrentSubagents));
+    }
     setCustomTools(nextCustomTools);
     if (nextServer.running) {
       setHost(nextServer.host);
@@ -144,6 +151,9 @@ export function RuntimeToolingSettings({
 
   useEffect(() => {
     void refresh();
+    return () => {
+      agentRuntimeRevision.current++;
+    };
   }, [refresh]);
 
   const saveDocker = async () => {
@@ -152,14 +162,38 @@ export function RuntimeToolingSettings({
   };
 
   const saveAgentRuntime = async () => {
+    const draft = agentRuntimeDraft.trim();
+    if (!/^[0-8]$/.test(draft)) {
+      setAgentNotice({ error: true, text: tr("请输入 0 到 8 的整数。") });
+      return;
+    }
+    agentRuntimeRevision.current++;
     setAgentSaving(true);
     setAgentNotice(null);
     try {
-      const saved = await window.mingshen.setAgentRuntimeSettings(agentRuntime);
+      const saved = await window.mingshen.setAgentRuntimeSettings({
+        maxConcurrentSubagents: Number(draft),
+      });
+      agentRuntimeRevision.current++;
       setAgentRuntime(saved);
+      setAgentRuntimeDraft(String(saved.maxConcurrentSubagents));
       setAgentNotice({ error: false, text: tr("Agent 并行运行配置已保存。") });
     } catch (cause) {
-      setAgentNotice({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
+      const recoveryRevision = ++agentRuntimeRevision.current;
+      setAgentNotice({
+        error: true,
+        text: localizeError(cause instanceof Error ? cause.message : String(cause), getLocale()),
+      });
+      try {
+        const current = await window.mingshen.getAgentRuntimeSettings();
+        if (recoveryRevision === agentRuntimeRevision.current) {
+          setAgentRuntime(current);
+          setAgentRuntimeDraft(String(current.maxConcurrentSubagents));
+        }
+      } catch {
+        if (recoveryRevision === agentRuntimeRevision.current)
+          setAgentRuntimeDraft(String(agentRuntime.maxConcurrentSubagents));
+      }
     } finally {
       setAgentSaving(false);
     }
@@ -365,25 +399,25 @@ export function RuntimeToolingSettings({
             <h3>{tr("Agent \u5E76\u884C\u6267\u884C")}</h3>
             <p>
               {tr(
-                "\u63A7\u5236\u540C\u65F6\u8FD0\u884C\u7684\u5B50 Agent \u6570\u91CF\u3002\u9ED8\u8BA4 3 \u4E2A\uFF0C\u4E0A\u9650 8 \u4E2A\u3002",
+                "控制同时运行的子 Agent 数量。默认 3 个，范围 0 至 8；设为 0 可禁用子 Agent。有运行中或排队的子 Agent 时，请先等待或停止并结算。",
               )}
             </p>
           </div>
         </div>
         <div className="settings-form-grid">
           <label className="field">
-            <span>{tr("\u6700\u5927\u5E76\u53D1\u5B50 Agent")}</span>
+            <span>{tr("最大并发子 Agent（0 为禁用）")}</span>
             <input
               type="number"
-              min={1}
+              min={0}
               max={8}
+              step={1}
               disabled={agentSaving}
-              value={agentRuntime.maxConcurrentSubagents}
-              onChange={(event) =>
-                setAgentRuntime({
-                  maxConcurrentSubagents: Number(event.target.value),
-                })
-              }
+              value={agentRuntimeDraft}
+              onChange={(event) => {
+                agentRuntimeRevision.current++;
+                setAgentRuntimeDraft(event.target.value);
+              }}
             />
           </label>
         </div>

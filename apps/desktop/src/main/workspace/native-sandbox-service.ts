@@ -246,6 +246,19 @@ export class NativeSandboxService {
     return [...this.cleanupTombstones.values()].some((tombstones) => tombstones.length > 0);
   }
 
+  runCleanupState(runId: string): "clear" | "active" | "uncertain" {
+    if (!runId.trim()) throw new Error("Native sandbox runId is required.");
+    const tombstones = this.cleanupTombstones.get(runId) ?? [];
+    const tombstonedIds = new Set(tombstones.map((tombstone) => tombstone.operationId));
+    if (
+      [...this.activeOperations].some(
+        (operation) => operation.scope?.runId === runId && !tombstonedIds.has(operation.id),
+      )
+    )
+      return "active";
+    return tombstones.length ? "uncertain" : "clear";
+  }
+
   confirmRunStopped(runId: string): number {
     if (!runId.trim()) throw new Error("Native sandbox runId is required.");
     const tombstones = this.cleanupTombstones.get(runId) ?? [];

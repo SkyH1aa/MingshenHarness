@@ -433,6 +433,217 @@ describe("ToolOutcomeService", () => {
     expect(outcome.codes).toContain("SIDE_EFFECT_UNCERTAIN");
   });
 
+  it("accepts only validated host precondition evidence and never overrides uncertainty", async () => {
+    const service = new ToolOutcomeService();
+    const rejected = {
+      output: "Patch could not be located.",
+      isError: true,
+      fileMutationSettled: "precondition_rejected" as const,
+    };
+    for (const toolName of ["apply_patch", "replace_in_file", "write_file", "delete_file"]) {
+      expect(
+        await service.normalize(rejected, {
+          source: "builtin",
+          toolName,
+          mayHaveSideEffect: true,
+        }),
+      ).toMatchObject({
+        effect: "none",
+        codes: expect.arrayContaining(["FILE_PRECONDITION_REJECTED"]),
+      });
+    }
+    for (const options of [
+      { source: "custom" as const, toolName: "apply_patch" },
+      { source: "mcp" as const, toolName: "replace_in_file" },
+      { source: "builtin" as const, toolName: "run_command" },
+    ]) {
+      expect(
+        await service.normalize(rejected, { ...options, mayHaveSideEffect: true }),
+      ).toMatchObject({ effect: "uncertain" });
+    }
+    const options = {
+      source: "builtin" as const,
+      toolName: "apply_patch",
+      mayHaveSideEffect: true,
+    };
+    expect(await service.normalize(rejected, { ...options, effect: "uncertain" })).toMatchObject({
+      effect: "uncertain",
+    });
+    expect(
+      await service.normalize({ ...rejected, cleanupUnconfirmed: true }, options),
+    ).toMatchObject({ effect: "uncertain" });
+    expect(
+      await service.normalize(
+        {
+          ...rejected,
+          fileChanges: [
+            { path: "changed.txt", changeType: "modified", additions: 1, deletions: 1 },
+          ],
+        },
+        options,
+      ),
+    ).toMatchObject({ effect: "uncertain" });
+    const unavailable = new ToolOutcomeService(undefined, async () => {
+      throw new Error("validator unavailable");
+    });
+    expect(await unavailable.normalize(rejected, options)).toMatchObject({
+      effect: "uncertain",
+      validation: { status: "unverified" },
+    });
+  });
+
+  it("accepts a partial patch only with completed host changes and valid evidence", async () => {
+    const service = new ToolOutcomeService();
+    const partial = {
+      output: "A later patch block was rejected.",
+      isError: true,
+      fileMutationSettled: "partial_patch" as const,
+      fileChanges: [{ path: "first.txt", changeType: "modified", additions: 1, deletions: 1 }],
+    };
+    const options = {
+      source: "builtin" as const,
+      toolName: "apply_patch",
+      mayHaveSideEffect: true,
+    };
+    expect(await service.normalize(partial, options)).toMatchObject({
+      effect: "confirmed",
+      codes: expect.arrayContaining(["PARTIAL_PATCH_COMPLETED"]),
+    });
+    expect(await service.normalize({ ...partial, fileChanges: [] }, options)).toMatchObject({
+      effect: "uncertain",
+    });
+    expect(
+      await service.normalize({ ...partial, cleanupUnconfirmed: true }, options),
+    ).toMatchObject({ effect: "uncertain" });
+    expect(await service.normalize(partial, { ...options, effect: "uncertain" })).toMatchObject({
+      effect: "uncertain",
+    });
+    expect(
+      await service.normalize(
+        {
+          ...partial,
+          fileChanges: [{ path: "", changeType: "modified", additions: 1, deletions: 1 }],
+        },
+        options,
+      ),
+    ).toMatchObject({ effect: "uncertain", validation: { status: "invalid" } });
+    expect(await service.normalize(partial, { ...options, source: "custom" })).toMatchObject({
+      effect: "uncertain",
+    });
+  });
+
+  it.each(["run_command", "exec_command", "write_stdin"])(
+    "settles a host-confirmed nonzero %s exit without changing its failed result",
+    async (toolName) => {
+      const outcome = await new ToolOutcomeService().normalize(
+        {
+          output: "Command exited with status 1: operation aborted by the program",
+          isError: true,
+          commandExecutionSettled: true,
+        },
+        { source: "builtin", toolName, mayHaveSideEffect: true },
+      );
+
+      expect(outcome).toMatchObject({
+        isError: true,
+        status: "failed",
+        effect: "confirmed",
+        validation: { status: "validated", source: "builtin" },
+      });
+      expect(outcome.codes).not.toContain("SIDE_EFFECT_UNCERTAIN");
+    },
+  );
+
+  it("does not trust a settlement claim from extensions, other tools or a running command", async () => {
+    const service = new ToolOutcomeService();
+    const result = {
+      output: "failed",
+      isError: true,
+      commandExecutionSettled: true,
+    };
+    const scenarios = [
+      { source: "mcp" as const, toolName: "run_command" },
+      { source: "custom" as const, toolName: "exec_command" },
+      { source: "builtin" as const, toolName: "write_file" },
+    ];
+    for (const options of scenarios) {
+      const outcome = await service.normalize(result, { ...options, mayHaveSideEffect: true });
+      expect(outcome).toMatchObject({ isError: true, status: "failed", effect: "uncertain" });
+    }
+    const running = await service.normalize(
+      { ...result, commandSession: { id: "command-1", running: true } },
+      { source: "builtin", toolName: "exec_command", mayHaveSideEffect: true },
+    );
+    expect(running).toMatchObject({ isError: true, effect: "uncertain" });
+    const unsettled = await service.normalize(
+      { ...result, commandExecutionSettled: false },
+      { source: "builtin", toolName: "run_command", mayHaveSideEffect: true },
+    );
+    expect(unsettled).toMatchObject({ isError: true, status: "failed", effect: "uncertain" });
+  });
+
+  it("keeps cleanup failures, cancellation and invalid command envelopes uncertain", async () => {
+    const service = new ToolOutcomeService();
+    const command = {
+      output: "command returned",
+      isError: true,
+      commandExecutionSettled: true,
+    };
+    const options = {
+      source: "builtin" as const,
+      toolName: "run_command",
+      mayHaveSideEffect: true,
+    };
+    const cleanup = await service.normalize(
+      { ...command, cleanupUnconfirmed: true },
+      { ...options, effect: "confirmed" },
+    );
+    expect(cleanup).toMatchObject({ isError: true, status: "unverified", effect: "uncertain" });
+    expect(cleanup.codes).toContain("CLEANUP_UNCONFIRMED");
+
+    const abort = new AbortController();
+    abort.abort();
+    const cancelled = await service.normalize(command, { ...options, signal: abort.signal });
+    expect(cancelled).toMatchObject({ isError: true, status: "cancelled", effect: "uncertain" });
+
+    const invalid = await service.normalize(
+      { ...command, commandSession: { id: "", running: false } },
+      options,
+    );
+    expect(invalid).toMatchObject({
+      isError: true,
+      status: "failed",
+      effect: "uncertain",
+      validation: { status: "invalid", source: "builtin" },
+    });
+
+    const unavailable = await new ToolOutcomeService(undefined, async () => {
+      throw new Error("validation worker unavailable");
+    }).normalize(command, options);
+    expect(unavailable).toMatchObject({
+      isError: true,
+      status: "unverified",
+      effect: "uncertain",
+      validation: { status: "unverified", source: "builtin" },
+    });
+    const invalidFlag = await validateBuiltinToolEnvelope({
+      ...command,
+      commandExecutionSettled: "yes",
+    });
+    expect(invalidFlag.valid).toBe(false);
+  });
+
+  it("treats cleanup marker text in a successful read as ordinary content", async () => {
+    const result = await new ToolOutcomeService().normalize(
+      {
+        output: "COMMAND_CLEANUP_UNCONFIRMED MCP_OUTCOME_UNCERTAIN EXTENSION_OUTCOME_UNCERTAIN",
+        isError: false,
+      },
+      { source: "builtin", toolName: "read_file", mayHaveSideEffect: false },
+    );
+    expect(result).toMatchObject({ isError: false, status: "success", effect: "none" });
+  });
+
   it("exports a fixed bounded built-in schema and rejects its complexity ceiling", async () => {
     expect(BUILTIN_TOOL_ENVELOPE_SCHEMA).toMatchObject({
       type: "object",

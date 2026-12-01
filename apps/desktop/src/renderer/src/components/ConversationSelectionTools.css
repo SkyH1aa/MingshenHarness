@@ -1,0 +1,91 @@
+.selection-toolbar {
+  position: fixed;
+  z-index: 75;
+  display: flex;
+  flex-wrap: wrap;
+  width: min(340px, calc(100vw - 16px));
+  padding: 3px;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+
+.selection-toolbar button {
+  flex: 1 1 auto;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.selection-toolbar button + button { border-left: 1px solid var(--line); }
+.selection-toolbar button:not(:disabled):hover { background: var(--surface-hover); }
+.selection-toolbar button:disabled { color: var(--muted); }
+.selection-toolbar span { flex-basis: 100%; padding: 4px 8px; color: var(--muted); font-size: 12px; }
+.selection-toolbar :focus-visible, .selection-side-chat :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.selection-side-chat {
+  position: fixed;
+  z-index: 70;
+  top: 42px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100vw - 16px));
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+.selection-side-chat[hidden] { display: none; }
+.selection-side-chat__header, .selection-side-chat__settings { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.selection-side-chat__header > div:first-child { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+.selection-side-chat__header strong { font-size: 14px; }
+.selection-side-chat__header small { color: var(--muted); font-size: 12px; }
+.selection-side-chat__actions { display: flex; gap: 2px; }
+.selection-side-chat__actions button, .selection-side-chat__quote button, .selection-side-chat__composer-actions button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; border: 0; border-radius: 5px; color: var(--text); background: transparent; }
+.selection-side-chat__actions button:not(:disabled):hover, .selection-side-chat__quote button:hover { background: var(--surface-hover); }
+.selection-side-chat button:disabled { color: var(--muted); opacity: .6; }
+.selection-side-chat__settings { padding-top: 7px; padding-bottom: 7px; }
+.selection-side-chat__model { flex: 1; min-width: 0; }
+.selection-side-chat__model select { width: 100%; min-width: 0; height: 30px; padding: 3px 7px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 5px; font: inherit; font-size: 12px; }
+.selection-side-chat__network { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface-raised); font-size: 12px; white-space: nowrap; }
+.selection-side-chat__network[aria-pressed="true"] { border-color: var(--accent); }
+.selection-side-chat__messages { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding: 12px; }
+.selection-side-chat__message { margin-bottom: 17px; overflow-wrap: anywhere; }
+.selection-side-chat__message > small { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.selection-side-chat__message .markdown-body { font-size: 13px; line-height: 1.6; }
+.selection-side-chat__message .markdown-body > :first-child, .selection-side-chat__quote .markdown-body > :first-child { margin-top: 0; }
+.selection-side-chat__message .markdown-body > :last-child, .selection-side-chat__quote .markdown-body > :last-child { margin-bottom: 0; }
+.selection-side-chat__message pre { max-width: 100%; overflow: auto; }
+.selection-side-chat__status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.selection-side-chat__paging { position: absolute; top: 88px; right: 16px; z-index: 1; margin: 0; padding: 3px 6px; background: var(--surface-raised); border-radius: 4px; pointer-events: none; }
+.selection-side-chat__page { display: block; margin: 8px auto 14px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--surface-raised); font-size: 12px; }
+.selection-side-chat__page:not(:disabled):hover { background: var(--surface-hover); }
+.selection-side-chat__message > .selection-side-chat__truncated { margin-top: 6px; color: var(--muted); }
+.selection-side-chat__error { margin: 0 12px 8px; color: var(--danger); overflow-wrap: anywhere; font-size: 12px; }
+.selection-side-chat__composer { display: flex; flex-direction: column; gap: 7px; margin: 0 10px 10px; padding: 8px; background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 6px; }
+.selection-side-chat__quote { display: flex; align-items: flex-start; gap: 4px; min-width: 0; padding: 5px 6px; background: var(--surface); border-radius: 4px; }
+.selection-side-chat__quote > div { flex: 1; min-width: 0; max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
+.selection-side-chat__quote .markdown-body { font-size: 12px; }
+.selection-side-chat__quote button { width: 25px; height: 25px; }
+.selection-side-chat__composer textarea { width: 100%; min-height: 68px; max-height: 180px; resize: vertical; padding: 4px; border: 0; color: var(--text); background: transparent; font: inherit; font-size: 13px; line-height: 1.5; }
+.selection-side-chat__composer-actions { display: flex; justify-content: flex-end; }
+.selection-side-chat__composer-actions button { color: var(--accent-text); background: var(--accent); }
+.selection-side-chat__composer-actions button:disabled { color: var(--muted); background: var(--surface-hover); }
+.selection-side-chat__sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+@media (max-width: 480px) {
+  .selection-side-chat { top: 38px; right: 4px; bottom: 4px; width: calc(100vw - 8px); }
+}

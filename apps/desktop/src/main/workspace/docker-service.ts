@@ -10,6 +10,26 @@ const execFileAsync = promisify(execFile);
 const MAX_BINARY_BYTES = 25 * 1024 * 1024;
 const MAX_BINARY_BASE64_LENGTH = Math.ceil(MAX_BINARY_BYTES / 3) * 4;
 
+export class DockerCleanupUnconfirmedError extends Error {
+  readonly cleanupUnconfirmed = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DockerCleanupUnconfirmedError";
+  }
+}
+
+export function isDockerCleanupUnconfirmedError(
+  error: unknown,
+): error is DockerCleanupUnconfirmedError {
+  return (
+    error instanceof DockerCleanupUnconfirmedError ||
+    (error instanceof Error &&
+      error.name === "DockerCleanupUnconfirmedError" &&
+      (error as Partial<DockerCleanupUnconfirmedError>).cleanupUnconfirmed === true)
+  );
+}
+
 type FileOperationRequest = {
   operation:
     | "read"
@@ -254,7 +274,7 @@ export class DockerService {
           timeout: 15_000,
         }).catch((cause) => {
           if (!String(cause).includes("No such container"))
-            throw new Error(
+            throw new DockerCleanupUnconfirmedError(
               `CONTAINER_CLEANUP_UNCONFIRMED: ${containerName}: ${String(cause)}. Verify the container has stopped before new writes.`,
             );
         });
@@ -299,6 +319,7 @@ export class DockerService {
               )
             );
           }
+          if (code !== 0) await cleanup();
           if (!output.trim())
             throw new Error(`Docker returned no file result (exit ${code ?? "unknown"}).`);
           const result = JSON.parse(output.trim()) as {
@@ -311,7 +332,20 @@ export class DockerService {
             throw new Error(`Docker exited with code ${code ?? "unknown"}; result not accepted.`);
           resolveResult(result.value);
         } catch (cause) {
-          reject(new Error(`Docker 文件工具失败：${String(cause)}${error ? `\n${error}` : ""}`));
+          let reported = cause;
+          if (!cleanupPromise) {
+            try {
+              await cleanup();
+            } catch (cleanupError) {
+              reported = cleanupError;
+            }
+          }
+          const message = `Docker 文件工具失败：${String(reported)}${error ? `\n${error}` : ""}`;
+          reject(
+            isDockerCleanupUnconfirmedError(reported)
+              ? new DockerCleanupUnconfirmedError(message)
+              : new Error(message),
+          );
         }
       });
       child.stdin.end(JSON.stringify(normalizedRequest));

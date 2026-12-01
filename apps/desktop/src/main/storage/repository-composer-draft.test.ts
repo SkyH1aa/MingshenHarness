@@ -528,6 +528,82 @@ describe("SQLite composer drafts", () => {
     ]);
   });
 
+  it("skips reading deleted message bodies when a reopened session has no retained outputs", () => {
+    const session = createSession(repository);
+    for (let index = 0; index < 50; index++)
+      repository.appendMessage({
+        sessionId: session.id,
+        role: index % 2 ? "assistant" : "user",
+        parts: [{ type: "text", text: `Imported history ${index}` }],
+      });
+    repository.setSetting(`tool.output.${session.id}.index`, [{ id: "missing", chars: 10 }]);
+    const reopened = new Repository(database);
+    const prepare = vi.spyOn(database, "prepare");
+
+    const replacement = reopened.replaceMessagesFromSeq(session.id, 2, {
+      role: "user",
+      parts: [{ type: "text", text: "Replacement" }],
+    });
+
+    expect(replacement.seq).toBe(2);
+    expect(
+      prepare.mock.calls.some(([sql]) => String(sql).includes("select parts_json from messages")),
+    ).toBe(false);
+    expect(reopened.getMessages(session.id)).toHaveLength(2);
+    expect(reopened.getSetting(`tool.output.${session.id}.index`)).toBeNull();
+  });
+
+  it("clears a retained output even when its index is missing", () => {
+    const session = createSession(repository);
+    repository.appendMessage({
+      sessionId: session.id,
+      role: "assistant",
+      parts: [
+        {
+          type: "tool_call",
+          callId: "unindexed-call",
+          name: "read_file",
+          arguments: "{}",
+          status: "completed",
+        },
+      ],
+    });
+    const outputs = new ToolOutputStore(repository);
+    outputs.save(session.id, "unindexed-call", "recoverable output");
+    repository.removeSetting(`tool.output.${session.id}.index`);
+
+    repository.replaceMessagesFromSeq(session.id, 1, {
+      role: "user",
+      parts: [{ type: "text", text: "Replacement" }],
+    });
+
+    expect(() => outputs.read(session.id, { call_id: "unindexed-call" })).toThrow(
+      "TOOL_OUTPUT_NOT_FOUND",
+    );
+  });
+
+  it("restores messages and stale index if the fast-path replacement fails", () => {
+    const session = createSession(repository);
+    const original = repository.appendMessage({
+      sessionId: session.id,
+      role: "user",
+      parts: [{ type: "text", text: "Keep" }],
+    });
+    const staleIndex = [{ id: "missing", chars: 10 }];
+    repository.setSetting(`tool.output.${session.id}.index`, staleIndex);
+    database.exec(`create trigger fixture_replacement_failure before insert on messages
+      when new.role = 'assistant' begin select raise(abort, 'replacement failed'); end`);
+
+    expect(() =>
+      repository.replaceMessagesFromSeq(session.id, 1, {
+        role: "assistant",
+        parts: [{ type: "text", text: "Replacement" }],
+      }),
+    ).toThrow("replacement failed");
+    expect(repository.getMessages(session.id)).toEqual([original]);
+    expect(repository.getSetting(`tool.output.${session.id}.index`)).toEqual(staleIndex);
+  });
+
   it("rolls back message, plan and session metadata changes from a failed outer savepoint", () => {
     const session = createSession(repository);
     const kept = repository.appendMessage({

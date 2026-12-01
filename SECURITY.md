@@ -20,9 +20,84 @@ Explicit confirmation authorizes downloading and launching a newer version. Meta
 
 Local database migrations are permanent and transaction-based, with every historical step included. Schema 11 adds persisted runs, admission records, replayable events, plan claims and Office-delivery receipts. Upgrading from schema 10 first creates a complete `.pre-v11-backup-*.sqlite` copy with `VACUUM INTO`; a failed migration leaves the primary database on schema 10. Future schemas fail closed, without downgrade or history wipe. Back up complete data before important upgrades, and restore the pre-upgrade database before returning to a schema-10 build. Migration tests are not formal NSIS installation/rollback certification.
 
-Mingshen Harness 1.3.7 is a local desktop agent, not a certified
+Mingshen Harness 1.3.8 is a local desktop agent, not a certified
 enterprise security product. An approval prompt is authorization, not proof that a
 command or extension is harmless.
+
+## Local model discovery and import (1.3.8)
+
+Local model discovery starts only when the user requests a scan. It reads the
+supported configuration of selected sources or a file explicitly chosen by the
+user; scanning a user-specified Magpie gateway also makes a model-list request to
+that gateway. Preview is a proposal, not permission to contact a model or save a
+provider. Third-party account login sessions, subscription credentials and
+Cookies are not migrated. API keys are handled in the main process; selected
+keys use the existing safeStorage-backed credential store on import. A configured
+endpoint will subsequently receive normal model requests and may incur charges;
+users should verify endpoint ownership, model capabilities and applicable terms.
+Supported configuration formats are bounded, and third-party versions or changes
+in authentication can make a source unavailable. A source that exceeds its
+limits may be rejected or only partially represented; a successful scan does not
+establish that every source model was read. Explicit UNC and Windows device paths
+are rejected before scanning, but a drive letter alone cannot reveal whether it
+maps to a network share, so an accepted mapped drive may still access the network.
+CodexPlusPlus imports only supported direct upstream profiles and does not migrate
+its proxy, routing or request rewriting. See
+[Local model discovery and import](docs/LOCAL_MODEL_IMPORT.md).
+
+## Third-party conversation import (1.3.8)
+
+Only an explicit scan reads supported history from the selected WorkBuddy,
+Zcode, Codex, Claude Code, CommandCode, DeepSeek Harness, OpenCode or Qoder
+sources or a user-selected local file or directory.
+Results are bounded and previewed as short excerpts before import, not full
+transcripts; source files are not modified. Review imported content before use.
+Historical tool calls and results are imported as text, never resumed or executed
+by import. Project files, attachment binaries, credentials, permissions, schedules,
+hooks and provider-native runtime state are not migrated. Workspace paths are
+association metadata and do not cause project files to be read during import.
+Imported conversations are ordinary Code/Work sessions: later turns may read the
+workspace or invoke tools under their current settings, policy and permissions.
+History may itself contain private information or instructions, including secrets
+written in messages; a later user-initiated turn can send it to the selected model
+provider. The import confirmation describes that risk; review the content and
+provider before continuing. See
+[local history import](docs/LOCAL_HISTORY_IMPORT.md) for limits and compatibility.
+
+## Web file download (1.3.8)
+
+The Code/Work `web_download` tool requires a workspace and a new destination path;
+it cannot overwrite an existing file. It accepts public HTTP(S) addresses without
+embedded username or password, checks DNS and each redirect, and is bounded to
+five redirects, 25 MiB and 90 seconds for the network request and response read.
+Request Approval applies to both the target path and the source and asks again
+for a cross-origin redirect. The session, URL rules and management policy are
+rechecked at each redirect and before the final write; newly applicable manual
+confirmation rules still require action. ChatAgent, Plan, other
+read-only profiles and patch-only sessions cannot use it. Partial, interrupted or
+length-mismatched responses fail. A successful result includes the SHA-256 of
+the downloaded bytes and the server-declared content type; neither establishes
+publisher identity or file safety. Isolated writes do not independently read
+the destination back to produce that hash. Downloading does not itself execute
+the file. Approval summaries hide
+query parameters, but the original URL can remain in tool history and later
+model context, so review it before sharing or continuing a conversation. If a
+file commit is not confirmed, inspect the target before continuing; matching
+content alone is not used as proof of ownership for deleting it.
+
+## Quoted selection and side chat (1.3.8)
+
+Selecting text within one saved message can append a reconstructed Markdown
+quotation to the current draft or open an independent ChatAgent side chat. The
+selection itself does not send a model request. A side-chat send includes the
+selected passage and the user's question; later requests can also include the
+side chat's own history, but do not automatically copy the source conversation's
+entire history. The side chat has the normal ChatAgent tool and workspace
+restrictions. A newly created side chat starts with web access disabled and uses
+the user's selected text model. The source-to-side association uses local
+browser storage and unsent side-chat drafts use session storage; these are not
+encrypted credential stores. Review selected content before sending it to a
+provider.
 
 In-run guidance is ordinary user text bound to a specific active primary run.
 It cannot change the provider, model, Agent mode, tool catalog, internet policy,
@@ -240,20 +315,23 @@ Quick Chat accepts guidance IPC only for its own Chat session.
   counts, response bytes and GIF frames have separate bounds. PNG, JPEG, WebP and
   GIF assets must pass a bounded complete pixel decode; APNG is unsupported.
   Animated GIF/WebP validation checks every frame within the frame/pixel budget.
-- Image requests use the dedicated OpenAI Images provider protocol or the
-  previously supported image-only configurations under Responses / Chat
-  Completions. The dedicated protocol accepts only pure image-output models with
+- Image Studio defaults to OpenAI Images, including legacy settings without a
+  selection and the briefly persisted `provider` alias. Chat Completions and
+  Responses require an explicit generation-interface selection. This does not change the
+  protocol used by ordinary conversations. The dedicated OpenAI Images provider
+  protocol accepts only pure image-output models with
   tool and parallel-tool execution disabled; an omitted output modality defaults
   to image, while explicit text or mixed output still fails closed. Those
   providers are excluded from text, approval, compaction, polishing and
   reverse-prompt model selection. Text prompt-cache settings are rejected for the
   dedicated protocol, and switching a provider into it removes any previously
-  stored cache configuration. Its
-  Base URL must end in `/v1`; a full generation or edit endpoint is rejected
-  instead of being rewritten. Generation uses `/images/generations` JSON and
-  reference editing uses `/images/edits` multipart. The current transport is
-  standard synchronous Images; no third-party private asynchronous task polling
-  or fallback to a text protocol is implied.
+  stored cache configuration. Its Base URL must end in `/v1`; a full generation
+  or edit endpoint is rejected instead of being rewritten. Images uses
+  `/images/generations` JSON or `/images/edits` multipart for reference images;
+  Chat Completions uses `/chat/completions` and Responses uses `/responses` with
+  an `image_generation` tool. The implementation does not poll private asynchronous
+  tasks or automatically retry with another protocol after failure or timeout.
+  Users should check gateway support and possible charges before a manual retry.
 - Image responses may contain Base64 output, remote image URLs or a mixture of
   both. Base64 bytes follow the existing bounded decode and save path. URL results
   are untrusted candidates. To
@@ -307,12 +385,15 @@ Quick Chat accepts guidance IPC only for its own Chat session.
   Batch ZIP export contains image bytes only; it does not add an unverified prompt
   sidecar. Batch deletion is all-or-nothing when any selected asset remains referenced
   by a saved or open canvas.
-- Reference images are disabled by default. Enabling them sends at most the first
-  three selected assets, in selection order, to the selected image provider through
-  multipart `/images/edits`; an unsupported edit endpoint is not silently retried
-  as text-only generation. Manual reference uploads enter the same bounded local
-  asset store. The main process reads validated asset IDs, not arbitrary paths,
-  and rechecks image bytes before sending them. PNG/JPEG bytes are retained;
+- Reference images are disabled by default. The dedicated upload-reference action
+  enables them and places the uploaded assets first in the reference selection.
+  Generation sends at most the first three assets in the current selection order
+  to the selected image provider. Images
+  uses multipart `/images/edits`, while Chat Completions and Responses place image
+  data URLs in their respective image input content. An unsupported request is not
+  silently retried without references. Manual reference uploads enter the same
+  bounded local asset store. The main process reads validated asset IDs, not
+  arbitrary paths, and rechecks image bytes before sending them. PNG/JPEG bytes are retained;
   GIF/WebP references send a bounded first-frame PNG without changing the source.
   Drag-and-drop image imports use the same bounded import path and are not treated
   as references unless the user separately selects them.
@@ -896,8 +977,8 @@ Runtime downloads use official endpoints and integrity checks. Embiody's EULA do
 not permit bundling without authorization. Docker Desktop has separate licensing
 and Windows prerequisite requirements.
 
-Packaging preflight checks the current source inventory (13,871 resources and
-production dependencies in the current 1.3.7 preflight). TencentDB source/runtime/license
+Packaging preflight checks the source inventory and production dependencies; the
+resource count in a 1.3.7 preflight was 13,871 and is historical. TencentDB source/runtime/license
 hashes, complete MIT text and the emitted ESM dependency closure are checked before
 packaging and in afterPack. Missing or inconsistent files fail the check. These
 checks establish consistency with the pinned inventory, not publisher authenticity

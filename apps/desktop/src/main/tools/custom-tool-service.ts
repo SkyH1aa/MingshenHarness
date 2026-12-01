@@ -76,6 +76,16 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export class CustomToolDiscoveryUncertainError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `EXTENSION_OUTCOME_UNCERTAIN: Custom tool metadata load failed after code execution may have started. Inspect external effects before retrying. ${errorText(cause)}`,
+      { cause },
+    );
+    this.name = "CustomToolDiscoveryUncertainError";
+  }
+}
+
 function customToolName(file: string, exportName?: string): string {
   const stem = basename(file, extname(file))
     .toLocaleLowerCase("en-US")
@@ -151,17 +161,21 @@ async function loadModule(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        await worker.terminate();
-        if (error) reject(error);
+        try {
+          await worker.terminate();
+        } catch (cleanupError) {
+          reject(new CustomToolDiscoveryUncertainError(cleanupError));
+          return;
+        }
+        if (error) reject(new CustomToolDiscoveryUncertainError(error));
         else done(value ?? {});
       };
       const timer = setTimeout(
         () => void finish(new Error("Custom tool metadata worker timed out.")),
         10000,
       );
-      worker.once(
-        "message",
-        (value) =>
+      worker.once("message", (value) => {
+        try {
           void finish(
             null,
             Object.fromEntries(
@@ -175,8 +189,11 @@ async function loadModule(
                 },
               ]),
             ),
-          ),
-      );
+          );
+        } catch (error) {
+          void finish(error);
+        }
+      });
       worker.once("error", (error) => void finish(error));
       worker.once("exit", (code) => {
         if (!settled) void finish(new Error(`Custom metadata worker exited (${code}).`));
@@ -281,19 +298,10 @@ export class CustomToolService {
     options: CustomToolPolicyOptions = {},
   ): Promise<boolean | null> {
     await this.assertToolAllowed(name, options.approved);
-    const files = new Set(
-      (await this.load(workspacePath, false)).flatMap((entry) =>
-        entry.tools.map((tool) => tool.sourcePath),
-      ),
-    );
-    const tool = [...this.cache.entries()]
-      .filter(([path]) => files.has(path))
-      .flatMap(([, entry]) => entry.tools)
-      .find((candidate) => candidate.name === name);
     // Executable project code can claim readOnly without being sandboxed from
     // writes. Keep the declaration as metadata, but never treat it as a host
     // write-lock or permission boundary.
-    return tool ? false : null;
+    return (await this.has(name, workspacePath)) ? false : null;
   }
 
   async list(workspacePath: string | null): Promise<CustomToolView[]> {
@@ -324,11 +332,14 @@ export class CustomToolService {
   }
 
   async has(name: string, workspacePath: string | null): Promise<boolean> {
-    // Discovery already loaded authorized descriptors. Never execute changed modules just to test membership.
-    const files = new Set((await this.list(workspacePath)).map((tool) => tool.sourcePath));
-    return [...this.cache.entries()].some(
-      ([path, entry]) => files.has(path) && entry.tools.some((tool) => tool.name === name),
-    );
+    // Only authorized discovery can introduce a callable export. Built-ins usually
+    // miss here, so only walk the current workspace for an actual candidate.
+    const declaresName = (entry: LoadedToolFile) => entry.tools.some((tool) => tool.name === name);
+    if (![...this.cache.values()].some(declaresName)) return false;
+    return (await this.list(workspacePath)).some((tool) => {
+      const current = this.cache.get(tool.sourcePath);
+      return current && declaresName(current);
+    });
   }
 
   async execute(
@@ -535,6 +546,7 @@ export class CustomToolService {
         }
         continue;
       }
+      let codeExecuted = false;
       try {
         if (!trustedOnly) {
           loaded.push({
@@ -564,6 +576,7 @@ export class CustomToolService {
           continue;
         }
         const exported = await loadModule(source, item.file, hash);
+        codeExecuted = true;
         const tools: LoadedCustomTool[] = [];
         const defaultTool = normalizeTool(item.file, null, exported.default);
         if (defaultTool) {
@@ -583,10 +596,8 @@ export class CustomToolService {
         loaded.push(entry);
       } catch (error) {
         if (trustedOnly) {
-          throw new Error(
-            `EXTENSION_OUTCOME_UNCERTAIN: Custom tool metadata load failed after code execution may have started. Inspect external effects before retrying. ${errorText(error)}`,
-            { cause: error },
-          );
+          if (error instanceof CustomToolDiscoveryUncertainError || !codeExecuted) throw error;
+          throw new CustomToolDiscoveryUncertainError(error);
         }
         loaded.push({ hash: "", tools: [], error: errorText(error) });
       }

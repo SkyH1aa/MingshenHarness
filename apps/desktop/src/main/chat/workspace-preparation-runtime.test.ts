@@ -1,0 +1,575 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatStreamEvent, SessionView } from "../../shared/domain";
+import { AgentProfileService } from "../agents/agent-profile-service";
+import { openDatabase } from "../storage/database";
+import { Repository } from "../storage/repository";
+import type { ToolExecutionResult } from "../tools/tool-registry";
+import { ChatService } from "./chat-service";
+
+const mocks = vi.hoisted(() => ({
+  modelStream: vi.fn(),
+  gitSnapshot: vi.fn(async () => new Map()),
+}));
+vi.mock("../providers/model-stream", async (original) => ({
+  ...(await original<typeof import("../providers/model-stream")>()),
+  streamModelTurn: mocks.modelStream,
+}));
+vi.mock("../workspace/change-tracker", async (original) => ({
+  ...(await original<typeof import("../workspace/change-tracker")>()),
+  snapshotWorkspaceChanges: mocks.gitSnapshot,
+}));
+
+interface Controls {
+  workspacePreparations: Map<
+    string,
+    {
+      session: SessionView;
+      signal: AbortSignal;
+      pending?: Promise<void>;
+      gitBefore?: Map<unknown, unknown>;
+    }
+  >;
+  managedCollaborators: Map<
+    string,
+    { parentSessionId: string; parentRunId: string; childRunId: string; signal: AbortSignal }
+  >;
+  availableTools: ReturnType<typeof vi.fn>;
+  buildSystemPrompt: ReturnType<typeof vi.fn>;
+  prepareProjectMemory: ReturnType<typeof vi.fn>;
+  runPostEditChecks: ReturnType<typeof vi.fn>;
+  executeRun(input: object): Promise<void>;
+  executeToolCall(input: {
+    session: SessionView;
+    runId: string;
+    signal: AbortSignal;
+    toolCall: { index: number; callId: string; name: string; arguments: string };
+  }): Promise<{ output: string; isError: boolean }>;
+  ensureWorkspaceBaseline(session: SessionView, runId: string, signal: AbortSignal): Promise<void>;
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function fixture() {
+  const database = openDatabase(":memory:");
+  const repository = new Repository(database);
+  new AgentProfileService(repository);
+  const provider = repository.insertProvider({
+    name: "fixture",
+    baseUrl: "https://fixture.invalid/v1",
+    protocol: "openai_responses",
+    authMode: "bearer",
+    customHeaderName: null,
+  });
+  repository.insertModel({
+    providerId: provider.id,
+    modelId: "fixture",
+    displayName: "fixture",
+    contextWindow: 128000,
+    maxOutputTokens: 1024,
+    inputModalities: ["text"],
+    outputModalities: ["text"],
+    toolCalls: true,
+    parallelToolCalls: true,
+    reasoningLevels: [],
+    anthropicNoneBehavior: "disabled",
+  });
+  const model = repository.getProvider(provider.id)?.models[0];
+  if (!model) throw new Error("fixture model missing");
+  const session = repository.insertSession({
+    title: "Workspace fixture",
+    providerId: provider.id,
+    modelId: model.id,
+    agentProfileId: "primary",
+    workspacePath: "C:\\Fixture",
+    systemPrompt: "",
+    reasoningLevel: null,
+    permissionMode: "full_access",
+    executionMode: "host",
+    patchOnly: false,
+  });
+  repository.appendMessage({
+    sessionId: session.id,
+    role: "user",
+    parts: [{ type: "text", text: "Continue this task." }],
+  });
+  const events: ChatStreamEvent[] = [];
+  const snapshot = vi.fn(
+    async (_input: {
+      sessionId: string;
+      runId: string;
+      workspacePath: string;
+      signal: AbortSignal;
+    }) => {},
+  );
+  const fileCheckpoint = vi.fn(async () => {});
+  const writes: string[] = [];
+  const execute = vi.fn(
+    async (
+      name: string,
+      args: { path?: string },
+      context: {
+        beforeEffect(): Promise<void>;
+        beforeFileWrite(path: string, version: string): Promise<void>;
+        onEffectStart(): void;
+      },
+    ): Promise<ToolExecutionResult> => {
+      if (name === "write_file") {
+        await context.beforeEffect();
+        await context.beforeFileWrite(`C:\\Fixture\\${args.path}`, "initial");
+        context.onEffectStart();
+        writes.push(args.path ?? "");
+      }
+      return { output: name === "read_file" ? "existing data" : "written", isError: false };
+    },
+  );
+  const chat = new ChatService({
+    repository,
+    promptDirectory: `${process.cwd()}/resources/prompts`,
+    providerService: { getActiveApiKey: () => "local" },
+    snapshotService: { create: snapshot, createFileCheckpoint: fileCheckpoint },
+    toolRegistry: {
+      execute,
+      hasRunningCommands: () => false,
+      commandSessions: () => [],
+      cancelRun: async () => undefined,
+    },
+    customToolService: { has: async () => false },
+    dockerService: { getImage: () => null },
+    mcpService: { list: () => [] },
+    emit: (event: ChatStreamEvent) => events.push(event),
+  } as unknown as ConstructorParameters<typeof ChatService>[0]);
+  const controls = chat as unknown as Controls;
+  controls.availableTools = vi.fn(async () => []);
+  controls.buildSystemPrompt = vi.fn(async () => "Fixture");
+  controls.prepareProjectMemory = vi.fn(async () => {});
+  controls.runPostEditChecks = vi.fn(async () => "");
+  function write(id: string, runId: string, signal: AbortSignal, owner = session) {
+    return controls.executeToolCall({
+      session: owner,
+      runId,
+      signal,
+      toolCall: {
+        index: 0,
+        callId: id,
+        name: "write_file",
+        arguments: JSON.stringify({ path: `${id}.txt`, content: "fixture" }),
+      },
+    });
+  }
+  return {
+    database,
+    repository,
+    provider,
+    model,
+    session,
+    controls,
+    snapshot,
+    fileCheckpoint,
+    execute,
+    writes,
+    events,
+    write,
+  };
+}
+
+afterEach(() => {
+  mocks.modelStream.mockReset();
+  mocks.gitSnapshot.mockReset();
+  mocks.gitSnapshot.mockResolvedValue(new Map());
+});
+
+describe("lazy workspace preparation", () => {
+  it.each([false, true])(
+    "does not snapshot before a text or read-only continuation (read=%s)",
+    async (read) => {
+      const f = fixture();
+      let round = 0;
+      mocks.modelStream.mockImplementation(async function* () {
+        expect(f.snapshot).not.toHaveBeenCalled();
+        expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+        round++;
+        if (read && round === 1) {
+          yield { type: "tool_call_started", index: 0, name: "read_file", callId: "read" };
+          yield { type: "tool_call_arguments_delta", index: 0, delta: '{"path":"a.txt"}' };
+        } else yield { type: "text_delta", text: "Continuation complete." };
+      });
+      try {
+        await f.controls.executeRun({
+          session: f.session,
+          provider: f.provider,
+          model: f.model,
+          runId: "run",
+          signal: new AbortController().signal,
+          generateTitle: false,
+        });
+        expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
+        expect(f.events.some((event) => event.type === "run_failed")).toBe(false);
+        expect(f.snapshot).not.toHaveBeenCalled();
+        expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+        expect(f.execute).toHaveBeenCalledTimes(read ? 1 : 0);
+      } finally {
+        f.database.close();
+      }
+    },
+  );
+
+  it("waits for snapshot and Git baselines before the first real write", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    const controller = new AbortController();
+    f.controls.workspacePreparations.set("run", { session: f.session, signal: controller.signal });
+    try {
+      const writing = f.write("first", "run", controller.signal);
+      await vi.waitFor(() => expect(f.snapshot).toHaveBeenCalledOnce());
+      expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+      expect(f.fileCheckpoint).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+      gate.resolve();
+      expect((await writing).isError).toBe(false);
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+      expect(f.fileCheckpoint).toHaveBeenCalledOnce();
+      expect(f.writes).toEqual(["first.txt"]);
+      expect(f.snapshot.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.gitSnapshot.mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(mocks.gitSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+        f.fileCheckpoint.mock.invocationCallOrder[0] ?? 0,
+      );
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+
+  it("blocks the first mutation in a real model run until its baseline is ready", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    let round = 0;
+    mocks.modelStream.mockImplementation(async function* () {
+      round++;
+      if (round === 1) {
+        yield { type: "tool_call_started", index: 0, name: "write_file", callId: "write" };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: '{"path":"first.txt","content":"fixture"}',
+        };
+      } else yield { type: "text_delta", text: "Completed." };
+    });
+    try {
+      const run = f.controls.executeRun({
+        session: f.session,
+        provider: f.provider,
+        model: f.model,
+        runId: "run",
+        signal: new AbortController().signal,
+        generateTitle: false,
+      });
+      await vi.waitFor(() => expect(f.snapshot).toHaveBeenCalledOnce());
+      expect(round).toBe(1);
+      expect(f.writes).toEqual([]);
+      expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+      gate.resolve();
+      await run;
+      expect(f.writes).toEqual(["first.txt"]);
+      expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
+      expect(f.events.some((event) => event.type === "run_failed")).toBe(false);
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+
+  it("reports incomplete Git coverage and preserves it in the same-path run summary", async () => {
+    const f = fixture();
+    mocks.gitSnapshot
+      .mockResolvedValueOnce(
+        Object.assign(
+          new Map([
+            ["same.txt", { status: " M", additions: 0, deletions: 0, countsIncomplete: true }],
+          ]),
+          { complete: false, pathsComplete: true, reasons: ["git-numstat-unavailable"] },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Object.assign(new Map([["same.txt", { status: " M", additions: 2, deletions: 1 }]]), {
+          complete: true,
+          pathsComplete: true,
+          reasons: [],
+        }),
+      );
+    f.execute.mockImplementation(async (name, _args, context) => {
+      if (name !== "write_file") return { output: "read", isError: false };
+      await context.beforeEffect();
+      await context.beforeFileWrite("C:\\Fixture\\same.txt", "initial");
+      context.onEffectStart();
+      return {
+        output: "written",
+        isError: false,
+        fileChanges: [
+          { path: "C:\\Fixture\\same.txt", changeType: "modified", additions: 1, deletions: 0 },
+        ],
+      };
+    });
+    let round = 0;
+    mocks.modelStream.mockImplementation(async function* () {
+      if (++round === 1) {
+        yield { type: "tool_call_started", index: 0, name: "write_file", callId: "write" };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: '{"path":"same.txt","content":"fixture"}',
+        };
+      } else yield { type: "text_delta", text: "Completed." };
+    });
+    try {
+      await f.controls.executeRun({
+        session: f.session,
+        provider: f.provider,
+        model: f.model,
+        runId: "run",
+        signal: new AbortController().signal,
+        generateTitle: false,
+      });
+      const warning = f.events.find(
+        (event) => event.type === "activity" && event.activity.title === "变更统计不完整",
+      );
+      expect(warning).toMatchObject({
+        activity: {
+          detail: expect.stringContaining("git-numstat-unavailable"),
+        },
+      });
+      if (warning?.type !== "activity") throw new Error("coverage warning missing");
+      expect(warning.activity.detail).toContain("不能据此保证已检测全部文件变化");
+      const summaries = f.events.flatMap((event) =>
+        event.type === "assistant_message"
+          ? event.message.parts.flatMap((part) =>
+              part.type === "run_summary" ? [part.summary] : [],
+            )
+          : [],
+      );
+      expect(summaries.at(-1)?.fileChanges).toContainEqual(
+        expect.objectContaining({ path: "same.txt", countsIncomplete: true }),
+      );
+      expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
+      expect(f.events.some((event) => event.type === "run_failed")).toBe(false);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("shares one pending workspace baseline between concurrent writes in the same run", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    const controller = new AbortController();
+    f.controls.workspacePreparations.set("run", { session: f.session, signal: controller.signal });
+    try {
+      const first = f.write("first", "run", controller.signal);
+      const second = f.write("second", "run", controller.signal);
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+      expect(f.snapshot).toHaveBeenCalledOnce();
+      expect(f.writes).toEqual([]);
+      gate.resolve();
+      expect((await Promise.all([first, second])).every((result) => !result.isError)).toBe(true);
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+      expect(f.writes.sort()).toEqual(["first.txt", "second.txt"]);
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+
+  it("shares the parent's baseline with its actual child in the same workspace", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    const parentSignal = new AbortController().signal;
+    const childSignal = new AbortController().signal;
+    const child = { ...f.session, id: "child-session", parentSessionId: f.session.id };
+    f.controls.workspacePreparations.set("parent-run", {
+      session: f.session,
+      signal: parentSignal,
+    });
+    f.controls.workspacePreparations.set("child-run", { session: child, signal: childSignal });
+    f.controls.managedCollaborators.set(child.id, {
+      parentSessionId: f.session.id,
+      parentRunId: "parent-run",
+      childRunId: "child-run",
+      signal: childSignal,
+    });
+    try {
+      const parent = f.controls.ensureWorkspaceBaseline(f.session, "parent-run", parentSignal);
+      const delegated = f.controls.ensureWorkspaceBaseline(child, "child-run", childSignal);
+      expect(f.snapshot).toHaveBeenCalledOnce();
+      expect(f.snapshot.mock.calls[0]?.[0]).toMatchObject({
+        sessionId: f.session.id,
+        runId: "parent-run",
+        workspacePath: f.session.workspacePath,
+      });
+      gate.resolve();
+      await Promise.all([parent, delegated]);
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+      expect(f.controls.workspacePreparations.get("parent-run")?.gitBefore).toBeDefined();
+      expect(f.controls.workspacePreparations.get("child-run")?.gitBefore).toBeUndefined();
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+
+  it("cancels only the child immediately while the parent's shared baseline continues", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    const parent = new AbortController();
+    const child = new AbortController();
+    const childSession = { ...f.session, id: "child-session", parentSessionId: f.session.id };
+    f.controls.workspacePreparations.set("parent-run", {
+      session: f.session,
+      signal: parent.signal,
+    });
+    f.controls.workspacePreparations.set("child-run", {
+      session: childSession,
+      signal: child.signal,
+    });
+    f.controls.managedCollaborators.set(childSession.id, {
+      parentSessionId: f.session.id,
+      parentRunId: "parent-run",
+      childRunId: "child-run",
+      signal: child.signal,
+    });
+    const removeListener = vi.spyOn(child.signal, "removeEventListener");
+    let parentComplete = false;
+    const parentWait = f.controls
+      .ensureWorkspaceBaseline(f.session, "parent-run", parent.signal)
+      .then(() => {
+        parentComplete = true;
+      });
+    try {
+      const childWait = f.controls.ensureWorkspaceBaseline(childSession, "child-run", child.signal);
+      const stopped = expect(childWait).rejects.toThrow("child stopped");
+      child.abort(new Error("child stopped"));
+      await stopped;
+      expect(parentComplete).toBe(false);
+      expect(parent.signal.aborted).toBe(false);
+      expect(f.snapshot).toHaveBeenCalledOnce();
+      expect(f.snapshot.mock.calls[0]?.[0].signal).toBe(parent.signal);
+      expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+      expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+      gate.resolve();
+      await parentWait;
+      expect(parentComplete).toBe(true);
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+    } finally {
+      gate.resolve();
+      await parentWait;
+      f.database.close();
+    }
+  });
+
+  it("removes a child's abort listener on both shared-baseline success and failure", async () => {
+    for (const fail of [false, true]) {
+      const f = fixture();
+      const gate = deferred();
+      mocks.gitSnapshot.mockImplementationOnce(async () => {
+        await gate.promise;
+        if (fail) throw new Error("baseline failed");
+        return new Map();
+      });
+      const parent = new AbortController();
+      const child = new AbortController();
+      const childSession = { ...f.session, id: "child-session", parentSessionId: f.session.id };
+      f.controls.workspacePreparations.set("parent-run", {
+        session: f.session,
+        signal: parent.signal,
+      });
+      f.controls.managedCollaborators.set(childSession.id, {
+        parentSessionId: f.session.id,
+        parentRunId: "parent-run",
+        childRunId: "child-run",
+        signal: child.signal,
+      });
+      const removeListener = vi.spyOn(child.signal, "removeEventListener");
+      try {
+        const waiting = f.controls.ensureWorkspaceBaseline(childSession, "child-run", child.signal);
+        const observed = fail
+          ? expect(waiting).rejects.toThrow("baseline failed")
+          : expect(waiting).resolves.toBeUndefined();
+        await vi.waitFor(() => expect(mocks.gitSnapshot).toHaveBeenCalled());
+        gate.resolve();
+        await observed;
+        expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+      } finally {
+        gate.resolve();
+        f.database.close();
+      }
+      mocks.gitSnapshot.mockClear();
+    }
+  });
+
+  it("never executes a write when cancelled while its baseline is pending", async () => {
+    const f = fixture();
+    const gate = deferred();
+    f.snapshot.mockImplementation(async () => await gate.promise);
+    const controller = new AbortController();
+    f.controls.workspacePreparations.set("run", { session: f.session, signal: controller.signal });
+    try {
+      const writing = f.write("first", "run", controller.signal);
+      await vi.waitFor(() => expect(f.snapshot).toHaveBeenCalledOnce());
+      controller.abort(new Error("stopped before baseline"));
+      gate.resolve();
+      try {
+        const result = await writing;
+        expect(result.isError).toBe(true);
+      } catch (error) {
+        expect(String(error)).toContain("stopped before baseline");
+      }
+      expect(mocks.gitSnapshot).not.toHaveBeenCalled();
+      expect(f.fileCheckpoint).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+
+  it("does not write if cancelled while the Git portion of the baseline is pending", async () => {
+    const f = fixture();
+    const gate = deferred();
+    mocks.gitSnapshot.mockImplementation(async () => {
+      await gate.promise;
+      return new Map();
+    });
+    const controller = new AbortController();
+    f.controls.workspacePreparations.set("run", { session: f.session, signal: controller.signal });
+    try {
+      const writing = f.write("first", "run", controller.signal);
+      await vi.waitFor(() => expect(mocks.gitSnapshot).toHaveBeenCalledOnce());
+      expect(f.snapshot).toHaveBeenCalledOnce();
+      expect(f.fileCheckpoint).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+      controller.abort(new Error("stopped during Git snapshot"));
+      gate.resolve();
+      try {
+        const result = await writing;
+        expect(result.isError).toBe(true);
+      } catch (error) {
+        expect(String(error)).toContain("stopped during Git snapshot");
+      }
+      expect(f.fileCheckpoint).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    } finally {
+      gate.resolve();
+      f.database.close();
+    }
+  });
+});

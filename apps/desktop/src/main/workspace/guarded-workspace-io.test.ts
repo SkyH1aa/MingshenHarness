@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyGuardedOperations,
+  GuardedWritePreconditionError,
   inspectGuardedPaths,
   listGuardedDirectory,
   listGuardedWorkspaceFiles,
@@ -163,6 +164,89 @@ describe("guarded workspace IO", () => {
   );
 
   it.skipIf(process.platform !== "win32")(
+    "preserves an external creator even when its bytes match the attempted new file",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-create-same-"));
+      temporaryRoots.push(root);
+      const targetPath = join(root, "same.txt");
+      const content = "identical external content";
+      await inspectGuardedPaths(root, ["same.txt"]);
+
+      const pending = writeGuardedFile(root, "same.txt", Buffer.from(content), "missing", {
+        holdMilliseconds: 5_000,
+      });
+      const outcome = pending.then(
+        () => null,
+        (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+      );
+      let temporaryCreated = false;
+      for (let attempt = 0; attempt < 160; attempt++) {
+        if (
+          (await readdir(root)).some(
+            (entry) => entry.startsWith(".mh-cas-") && entry.endsWith(".tmp"),
+          )
+        ) {
+          temporaryCreated = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(temporaryCreated).toBe(true);
+      await writeFile(targetPath, content, { flag: "wx" });
+      const error = await outcome;
+      expect(error).toBeInstanceOf(Error);
+      expect(error?.message).toContain("RECOVERY_STATE: preserved");
+      await expect(readFile(targetPath, "utf8")).resolves.toBe(content);
+      await expectNoWriteArtifacts(root);
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "preserves an unconfirmed new target when cancellation follows its commit",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-create-cancel-"));
+      temporaryRoots.push(root);
+      const targetPath = join(root, "new.txt");
+      const content = "new content";
+      const environmentKey = "MINGSHEN_GUARDED_WRITE_TEST_AFTER_COMMIT_GAP_MS";
+      const previous = process.env[environmentKey];
+      process.env[environmentKey] = "5000";
+      try {
+        await inspectGuardedPaths(root, ["new.txt"]);
+        const controller = new AbortController();
+        const pending = writeGuardedFile(root, "new.txt", Buffer.from(content), "missing", {
+          signal: controller.signal,
+        });
+        const outcome = pending.then(
+          () => null,
+          (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+        );
+        let targetCommitted = false;
+        for (let attempt = 0; attempt < 160; attempt++) {
+          try {
+            if ((await readFile(targetPath, "utf8")) === content) {
+              targetCommitted = true;
+              break;
+            }
+          } catch {}
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(targetCommitted).toBe(true);
+        controller.abort();
+        const error = await outcome;
+        expect(error?.message).toContain("RECOVERY_STATE: preserved");
+        await expect(readFile(targetPath, "utf8")).resolves.toBe(content);
+        await expectNoWriteArtifacts(root);
+      } finally {
+        if (previous === undefined) delete process.env[environmentKey];
+        else process.env[environmentKey] = previous;
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
     "rejects stale hashes and leaves the old file intact after cancellation or timeout",
     async () => {
       const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-cas-abort-"));
@@ -233,7 +317,10 @@ describe("guarded workspace IO", () => {
         }
         expect(targetMoved).toBe(true);
         controller.abort();
-        await expect(pending).rejects.toThrow("已取消");
+        const error = await pending.catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(GuardedWritePreconditionError);
+        expect((error as Error).message).toContain("已取消");
         await expect(readFile(targetPath, "utf8")).resolves.toBe(before);
         await expectNoWriteArtifacts(root);
       } finally {
@@ -275,7 +362,10 @@ describe("guarded workspace IO", () => {
         }
         expect(targetCommitted).toBe(true);
         controller.abort();
-        await expect(pending).rejects.toThrow("已取消");
+        const error = await pending.catch((cause: unknown) => cause);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(GuardedWritePreconditionError);
+        expect((error as Error).message).toContain("已取消");
         await expect(readFile(targetPath, "utf8")).resolves.toBe(before);
         await expectNoWriteArtifacts(root);
       } finally {
@@ -324,6 +414,7 @@ describe("guarded workspace IO", () => {
         await stopGuardedWorkspaceIo();
         const error = await outcome;
         expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(GuardedWritePreconditionError);
         expect(error?.message).toContain("RECOVERY_STATE: unavailable");
         const backup = error?.message.match(/RECOVERY_BACKUP: (.+)/)?.[1]?.trim();
         expect(backup).toBeTruthy();

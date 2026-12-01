@@ -41,7 +41,7 @@ describe("Desktop consent and tray lifecycle", () => {
     const repository = {
       getSetting: (key: string) => settings.get(key),
       setSetting: (key: string, value: unknown) => settings.set(key, value),
-      listSessions: () => [],
+      listTrayRecentSessions: () => [],
     } as unknown as Repository;
     const window = Object.assign(new EventEmitter(), {
       webContents: { send: mock.send },
@@ -75,7 +75,7 @@ describe("Desktop consent and tray lifecycle", () => {
     vi.useFakeTimers();
     const repository = {
       getSetting: () => null,
-      listSessions: () => [],
+      listTrayRecentSessions: () => [],
     } as unknown as Repository;
     const window = Object.assign(new EventEmitter(), {
       webContents: { send: mock.send },
@@ -108,7 +108,10 @@ describe("Desktop consent and tray lifecycle", () => {
       isFocused: vi.fn(() => true),
       isMinimized: vi.fn(() => false),
     });
-    const repository = { getSetting: () => null, listSessions: () => [] } as unknown as Repository;
+    const repository = {
+      getSetting: () => null,
+      listTrayRecentSessions: () => [],
+    } as unknown as Repository;
     const controller = new DesktopController(
       repository,
       window as unknown as BrowserWindow,
@@ -128,15 +131,20 @@ describe("Desktop consent and tray lifecycle", () => {
   it("requires five seconds after policy opening and persists close preference", async () => {
     vi.useFakeTimers();
     const settings = new Map<string, unknown>();
+    const listTrayRecentSessions = vi.fn(() =>
+      Array.from({ length: 5 }, (_, i) => ({
+        id: `session-${i + 1}`,
+        title: i === 0 ? "Recent 1 & plan" : `Recent ${i + 1}`,
+      })),
+    );
+    const listSessions = vi.fn(() => {
+      throw new Error("The tray must not load all sessions.");
+    });
     const repository = {
       getSetting: (key: string) => settings.get(key),
       setSetting: (key: string, value: unknown) => settings.set(key, value),
-      listSessions: () =>
-        Array.from({ length: 8 }, (_, i) => ({
-          id: `session-${i}`,
-          title: `Recent ${i}`,
-          archived: i === 0,
-        })),
+      listTrayRecentSessions,
+      listSessions,
       listScheduledTasks: () => [{ enabled: true }],
     } as unknown as Repository;
     const window = Object.assign(new EventEmitter(), {
@@ -160,8 +168,10 @@ describe("Desktop consent and tray lifecycle", () => {
       () => 3,
     );
     const menu = mock.menu.mock.calls.at(-1)?.[0] as Array<{ label?: string; click?: () => void }>;
+    expect(listTrayRecentSessions).toHaveBeenCalledOnce();
+    expect(listSessions).not.toHaveBeenCalled();
     expect(menu.filter((entry) => entry.label?.startsWith("Recent"))).toHaveLength(5);
-    menu.find((entry) => entry.label === "Recent 1")?.click?.();
+    menu.find((entry) => entry.label === "Recent 1 && plan")?.click?.();
     expect(mock.send).toHaveBeenCalledWith("desktop:event", {
       type: "select-session",
       sessionId: "session-1",
@@ -248,7 +258,7 @@ describe("Desktop consent and tray lifecycle", () => {
     const repository = {
       getSetting: (key: string) => settings.get(key),
       setSetting: (key: string, value: unknown) => settings.set(key, value),
-      listSessions: () => [],
+      listTrayRecentSessions: () => [],
     } as unknown as Repository;
     const create = () =>
       new DesktopController(
@@ -303,7 +313,7 @@ describe("Desktop consent and tray lifecycle", () => {
       ]);
       const repository = {
         getSetting: () => undefined,
-        listSessions: () => [],
+        listTrayRecentSessions: () => [],
         getSession: (id: string) => (paths.has(id) ? { id, workspacePath: paths.get(id) } : null),
       } as unknown as Repository;
       const window = Object.assign(new EventEmitter(), {

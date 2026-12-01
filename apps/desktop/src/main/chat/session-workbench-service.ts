@@ -17,7 +17,7 @@ export function persistedPlanPrompt(plan: SessionPlan): string {
   return [
     "Current persisted plan and todos; this is the authoritative state and user edits override older tool history.",
     plan.reviewRequired
-      ? "Before doing other work, compare the latest user request with this previous plan. Call review_plan with the supplied revision, action keep or discard, and a factual reason. Keep it for continuation or related unfinished work, preserving progress. Discard it if superseded, abandoned or unrelated, then create a new plan with update_todos only if needed. Interruption alone does not mean abandonment. Do not ask the user just to perform this housekeeping."
+      ? "You may answer a question or inspect local state without changing this previous plan. Before starting or changing plan steps, modifying files, or taking other external actions, compare the latest request with the plan and call review_plan with the supplied revision, action keep or discard, and a factual reason. Keep it for continuation or related unfinished work, preserving progress. Discard it if superseded or abandoned, then create a new plan with update_todos only if needed. Interruption alone does not mean abandonment. Recovery inspection and resolve_interrupted remain governed by their separate evidence and confirmation checks. Do not ask the user just to perform plan housekeeping."
       : "For continuation, preserve step IDs, completed/cancelled states, dependencies and breakpoints. Use the supplied revision for changes. This is the only active plan: older todo tool results are history, including when steps is empty. Do not revive a cleared plan unless the user asks.",
     JSON.stringify({
       revision: plan.revision,
@@ -37,6 +37,23 @@ export class SessionWorkbenchService {
     private readonly emit: (event: ChatStreamEvent) => void,
     private readonly claims?: PlanClaimService,
   ) {}
+
+  reviewGateState(sessionId: string): { revision: number; reviewRequired: boolean } {
+    if (!this.repository.getSession(sessionId)) {
+      if (this.claims) throw new PlanClaimError("session_not_found", "Session not found.");
+      throw new Error("会话不存在。");
+    }
+    const meta = this.repository.getSetting(`workbench.plan.${sessionId}`) as {
+      revision?: number;
+      reviewRequired?: boolean;
+    } | null;
+    const revision = this.claims
+      ? typeof meta?.revision === "number" && Number.isSafeInteger(meta.revision)
+        ? meta.revision
+        : 0
+      : (meta?.revision ?? 0);
+    return { revision, reviewRequired: Boolean(meta?.reviewRequired) };
+  }
 
   state(sessionId: string): WorkbenchState {
     if (this.claims) {
@@ -333,10 +350,11 @@ export class SessionWorkbenchService {
     sessionId: string,
     revision: number,
     tasks: Parameters<PlanClaimService["materializeCoordinationSteps"]>[0]["tasks"],
+    generation?: number,
   ): Array<{ taskId: string; planStepId: string }> {
     if (this.claims)
       return this.claims.materializeCoordinationSteps(
-        { sessionId, revision, tasks },
+        { sessionId, revision, tasks, ...(generation !== undefined ? { generation } : {}) },
         (targetSessionId, targetRevision, steps, ownerRunId) => {
           const result = this.updateWithOwner(
             {
@@ -346,14 +364,18 @@ export class SessionWorkbenchService {
             },
             ownerRunId ?? "host:coordination-link",
             true,
-            false,
+            undefined,
             false,
           );
           return result;
         },
       );
     const current = this.state(sessionId).plan;
-    if (current.revision !== revision) throw new Error("Plan changed before coordination.");
+    if (
+      current.revision !== revision ||
+      (generation !== undefined && current.generation !== generation)
+    )
+      throw new Error("Plan changed before coordination.");
     const timestamp = new Date().toISOString();
     const steps = [...current.steps];
     const result = tasks.map((task, index) => {
@@ -373,7 +395,7 @@ export class SessionWorkbenchService {
       return { taskId: task.taskId, planStepId };
     });
     if (steps.length !== current.steps.length)
-      this.update({ sessionId, revision, steps }, true, false, false);
+      this.update({ sessionId, revision, steps }, true, undefined, false);
     return result;
   }
 

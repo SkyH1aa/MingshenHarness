@@ -18,11 +18,13 @@ import type { ProviderProtocol } from "../../shared/domain";
 import {
   DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
   emptyImageStudioWorkspace,
+  IMAGE_STUDIO_COMPATIBLE_SIZES,
   IMAGE_STUDIO_MAX_EXPORT_BYTES,
   IMAGE_STUDIO_MAX_SINGLE_BYTES,
   type ImageStudioAsset,
   type ImageStudioCanvas,
 } from "../../shared/image-studio";
+import * as runtimeLog from "../diagnostics/runtime-log";
 import * as imageValidation from "../providers/image-validation";
 import type { ProviderService } from "../providers/provider-service";
 import { openDatabase } from "../storage/database";
@@ -185,7 +187,7 @@ async function visionFixture(protocol: ProviderProtocol = "openai_chat_completio
   };
 }
 
-async function imageOutputFixture(protocol: ProviderProtocol = "openai_chat_completions") {
+async function imageOutputFixture(protocol: ProviderProtocol = "openai_images") {
   const database = openDatabase(":memory:");
   databases.push(database);
   const repository = new Repository(database);
@@ -227,6 +229,39 @@ async function imageOutputFixture(protocol: ProviderProtocol = "openai_chat_comp
     root,
     model: { providerId: provider.id, modelId: model.id },
   };
+}
+
+function imageResponseFixture(
+  protocol: "openai_images" | "openai_chat_completions" | "openai_responses",
+  images: string[] = [TINY_PNG_BASE64],
+) {
+  switch (protocol) {
+    case "openai_images":
+      return { data: images.map((b64_json) => ({ b64_json })) };
+    case "openai_chat_completions":
+      return {
+        choices: [
+          {
+            message: {
+              images: images.map((image) => ({
+                type: "image_url",
+                image_url: { url: `data:image/png;base64,${image}` },
+              })),
+            },
+            finish_reason: "stop",
+          },
+        ],
+      };
+    case "openai_responses":
+      return {
+        status: "completed",
+        output: images.map((result) => ({
+          type: "image_generation_call",
+          status: "completed",
+          result,
+        })),
+      };
+  }
 }
 
 describe("image studio workspace safety", () => {
@@ -1521,22 +1556,132 @@ describe("image studio workspace safety", () => {
     await service.dispose();
   });
 
+  it.each([
+    ["openai_chat_completions", "missing"],
+    ["openai_chat_completions", "provider"],
+    ["openai_responses", "missing"],
+    ["openai_responses", "provider"],
+  ] as const)(
+    "preserves Images generation across save and reopen for %s provider and %s legacy selection",
+    async (providerProtocol, selection) => {
+      const { repository, service, root, model } = await imageOutputFixture(providerProtocol);
+      const oldGeneration = {
+        quality: "auto" as const,
+        width: 3_840,
+        height: 2_160,
+        alignTo16: true,
+        resolution: "4k" as const,
+        aspectRatio: "16:9" as const,
+        transparentBackground: false,
+        imageCount: 1,
+        referenceEnabled: false,
+      };
+      const generation =
+        selection === "provider"
+          ? { ...oldGeneration, apiProtocol: "provider" as const }
+          : oldGeneration;
+      repository.setSetting("image.studio.workspace.v1", {
+        ...emptyImageStudioWorkspace(),
+        imageModel: model,
+        generation,
+      });
+      const fetchMock = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
+        if (
+          ![
+            "https://images.invalid/v1/images/generations",
+            "https://images.invalid/v1/images/edits",
+          ].includes(String(url))
+        )
+          return Response.json({ error: { message: "Only Images is available" } }, { status: 404 });
+        return Response.json({ data: [{ b64_json: TINY_PNG_BASE64 }] });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      let reopened: ImageStudioService | undefined;
+      try {
+        const first = await service.generate({
+          requestId: "legacy-images-before-reopen",
+          model,
+          prompt: "Existing image workflow",
+          generation,
+        });
+        expect(first.generatedAssets).toHaveLength(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+          "https://images.invalid/v1/images/generations",
+        );
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+          model: "image-model",
+          prompt: "Existing image workflow",
+          n: 1,
+          size: "3840x2160",
+          quality: "auto",
+        });
+        await service.saveWorkspace({ ...service.getWorkspace(), prompt: "Preserved draft" });
+        await service.dispose();
+
+        reopened = new ImageStudioService(
+          repository,
+          {
+            getProvider: () => repository.getProvider(model.providerId),
+            getActiveApiKey: () => "fixture-key",
+          } as unknown as ProviderService,
+          root,
+        );
+        const loaded = await reopened.loadWorkspace();
+        expect(loaded.prompt).toBe("Preserved draft");
+        expect(loaded.generation).toMatchObject({ width: 3_840, height: 2_160 });
+        const referenceData = colorPngDataUrl("red");
+        const imported = await reopened.importAssets([
+          { name: "reference.png", dataUrl: referenceData },
+        ]);
+        const reference = imported.assets.find((asset) => asset.source === "imported");
+        if (!reference) throw new Error("Missing legacy reference asset");
+
+        const second = await reopened.generate({
+          requestId: "legacy-images-after-reopen",
+          model,
+          prompt: "Existing image workflow with reference",
+          generation: { ...reopened.getWorkspace().generation, referenceEnabled: true },
+          referenceAssetIds: [reference.id],
+        });
+        expect(second.generatedAssets).toHaveLength(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(String(fetchMock.mock.calls[1]?.[0])).toBe("https://images.invalid/v1/images/edits");
+        const init = fetchMock.mock.calls[1]?.[1];
+        expect(init?.body).toBeInstanceOf(FormData);
+        const form = init?.body as FormData;
+        expect(form.get("model")).toBe("image-model");
+        expect(form.get("prompt")).toBe("Existing image workflow with reference");
+        expect(form.get("n")).toBe("1");
+        expect(form.get("size")).toBe("3840x2160");
+        expect(form.get("quality")).toBe("auto");
+        const image = form.get("image") as Blob;
+        expect(image).toBeInstanceOf(Blob);
+        expect(Buffer.from(await image.arrayBuffer())).toEqual(bytesFromDataUrl(referenceData));
+      } finally {
+        await reopened?.dispose();
+        await service.dispose();
+      }
+    },
+  );
+
   it.each(["openai_images", "openai_chat_completions", "openai_responses"] as const)(
-    "%s uses the Images JSON endpoint without chat or asynchronous fields",
+    "%s uses its explicitly selected endpoint and preserves the returned image without references",
     async (protocol) => {
       const { service, model } = await imageOutputFixture(protocol);
       const fetchMock = vi.fn(
         async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
-          Response.json({ data: [{ b64_json: TINY_PNG_BASE64 }] }),
+          Response.json(imageResponseFixture(protocol)),
       );
       vi.stubGlobal("fetch", fetchMock);
 
-      await service.generate({
+      const result = await service.generate({
         requestId: "generate-with-references-off",
         model,
         prompt: "Generate without references",
         generation: {
           ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: protocol,
           resolution: "auto",
           aspectRatio: "auto",
           referenceEnabled: false,
@@ -1545,26 +1690,354 @@ describe("image studio workspace safety", () => {
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      const init = fetchMock.mock.calls[0]?.[1];
+      expect(init?.headers).toMatchObject({ "content-type": "application/json" });
+      const body = JSON.parse(String(init?.body));
+      if (protocol === "openai_images") {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+          "https://images.invalid/v1/images/generations",
+        );
+        expect(body).toEqual({
+          model: "image-model",
+          prompt: "Generate without references",
+          n: 1,
+          size: "auto",
+          quality: "auto",
+        });
+      } else if (protocol === "openai_chat_completions") {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+          "https://images.invalid/v1/chat/completions",
+        );
+        expect(body).toEqual({
+          model: "image-model",
+          messages: [
+            { role: "user", content: [{ type: "text", text: "Generate without references" }] },
+          ],
+          modalities: ["image", "text"],
+          stream: false,
+        });
+      } else {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://images.invalid/v1/responses");
+        expect(body).toEqual({
+          model: "image-model",
+          input: [
+            {
+              role: "user",
+              content: [{ type: "input_text", text: "Generate without references" }],
+            },
+          ],
+          tools: [{ type: "image_generation" }],
+          tool_choice: { type: "image_generation" },
+          stream: false,
+        });
+      }
+      expect(result.generatedAssets).toMatchObject([
+        { mimeType: "image/png", width: 1, height: 1 },
+      ]);
+      expect(result.warnings).toEqual([]);
+      await service.dispose();
+    },
+  );
+
+  it.each(["openai_images", "openai_responses"] as const)(
+    "uses an explicit %s override instead of the Chat provider protocol",
+    async (protocol) => {
+      const { service, model } = await imageOutputFixture("openai_chat_completions");
+      const fetchMock = vi.fn(
+        async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+          Response.json(imageResponseFixture(protocol)),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await service.generate({
+        requestId: `override-${protocol}`,
+        model,
+        prompt: "Explicit protocol",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: protocol,
+          resolution: "auto",
+          aspectRatio: "auto",
+        },
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        `https://images.invalid/v1${protocol === "openai_images" ? "/images/generations" : "/responses"}`,
+      );
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+      if (protocol === "openai_images")
+        expect(body).toEqual({
+          model: "image-model",
+          prompt: "Explicit protocol",
+          n: 1,
+          size: "auto",
+          quality: "auto",
+        });
+      else
+        expect(body).toEqual({
+          model: "image-model",
+          input: [{ role: "user", content: [{ type: "input_text", text: "Explicit protocol" }] }],
+          tools: [{ type: "image_generation" }],
+          tool_choice: { type: "image_generation" },
+          stream: false,
+        });
+      expect(result.generatedAssets).toHaveLength(1);
+      await service.dispose();
+    },
+  );
+
+  it.each(["openai_images", "openai_chat_completions", "openai_responses"] as const)(
+    "%s minimal mode omits optional settings and does not report a size mismatch",
+    async (protocol) => {
+      const { service, model } = await imageOutputFixture(protocol);
+      const fetchMock = vi.fn(
+        async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+          Response.json(imageResponseFixture(protocol)),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await service.generate({
+        requestId: `minimal-${protocol}`,
+        model,
+        prompt: "Minimal request",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: protocol,
+          parameterMode: "minimal",
+          responseFormat: "url",
+          quality: "high",
+          transparentBackground: true,
+        },
+      });
+
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+      if (protocol === "openai_images")
+        expect(body).toEqual({ model: "image-model", prompt: "Minimal request", n: 1 });
+      else if (protocol === "openai_chat_completions")
+        expect(body).toEqual({
+          model: "image-model",
+          messages: [{ role: "user", content: [{ type: "text", text: "Minimal request" }] }],
+          stream: false,
+        });
+      else
+        expect(body).toEqual({
+          model: "image-model",
+          input: [{ role: "user", content: [{ type: "input_text", text: "Minimal request" }] }],
+          tools: [{ type: "image_generation" }],
+          tool_choice: { type: "image_generation" },
+          stream: false,
+        });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.generatedAssets).toMatchObject([{ width: 1, height: 1 }]);
+      expect(result.warnings).toEqual([]);
+      expect(result.remoteWarnings ?? []).toEqual([]);
+      await service.dispose();
+    },
+  );
+
+  it.each(["size", "response_format"] as const)(
+    "does not retry or silently remove %s after an Images 400 response",
+    async (rejectedParameter) => {
+      const { service, model } = await imageOutputFixture();
+      const fetchMock = vi.fn(
+        async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
+          Response.json(
+            { error: { message: `Unsupported parameter: ${rejectedParameter}` } },
+            { status: 400, statusText: "Bad Request" },
+          ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        service.generate({
+          requestId: `rejected-${rejectedParameter}`,
+          model,
+          prompt: "No implicit retry",
+          generation: {
+            ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+            responseFormat: "b64_json",
+          },
+        }),
+      ).rejects.toThrow("HTTP 400 Bad Request");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
         "https://images.invalid/v1/images/generations",
       );
-      const init = fetchMock.mock.calls[0]?.[1];
-      expect(init?.headers).toMatchObject({ "content-type": "application/json" });
-      expect(JSON.parse(String(init?.body))).toMatchObject({
-        model: "image-model",
-        prompt: "Generate without references",
-        size: "auto",
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
+        size: "1024x1024",
+        response_format: "b64_json",
       });
-      for (const field of [
-        "messages",
-        "input",
-        "stream",
-        "async",
-        "response_format",
-        "max_tokens",
-        "max_output_tokens",
-      ])
-        expect(JSON.parse(String(init?.body))).not.toHaveProperty(field);
+      expect(service.getWorkspace().assets).toEqual([]);
+      await service.dispose();
+    },
+  );
+
+  it.each(IMAGE_STUDIO_COMPATIBLE_SIZES)(
+    "honors compatible size %s, retains prompt metadata and checks only actual pixel requests",
+    async (compatibleSize) => {
+      const { service, model } = await imageOutputFixture();
+      const jpeg = await sharp({
+        create: { width: 16, height: 16, channels: 3, background: { r: 30, g: 80, b: 100 } },
+      })
+        .jpeg()
+        .toBuffer();
+      const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+        Response.json({ data: [{ b64_json: jpeg.toString("base64") }] }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await service.generate({
+        requestId: `compatible-${compatibleSize.replace(/[^a-zA-Z0-9]/g, "-")}`,
+        model,
+        prompt: "Original positive prompt",
+        negativePrompt: "Original negative prompt",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          parameterMode: "compatible",
+          compatibleSize,
+          quality: "max",
+          responseFormat: "url",
+          transparentBackground: true,
+        },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        model: "image-model",
+        prompt: "Original positive prompt\n\nAvoid these elements: Original negative prompt",
+        n: 1,
+        size: compatibleSize,
+      });
+      expect(result.generatedAssets).toMatchObject([
+        {
+          prompt: "Original positive prompt",
+          negativePrompt: "Original negative prompt",
+          promptOrigin: "mingshen_generated",
+          promptMetadataVersion: 1,
+          mimeType: "image/jpeg",
+        },
+      ]);
+      expect(result.remoteWarnings ?? []).toEqual([]);
+      if (compatibleSize === "1024x1024" || compatibleSize === "1536x1024")
+        expect(result.warnings).toEqual([
+          {
+            code: "size_mismatch",
+            imageIndex: 1,
+            requestedWidth: compatibleSize === "1024x1024" ? 1024 : 1536,
+            requestedHeight: 1024,
+            actualWidth: 16,
+            actualHeight: 16,
+          },
+        ]);
+      else expect(result.warnings).toEqual([]);
+      await service.dispose();
+    },
+  );
+
+  it("blocks five images in compatible mode before any provider request", async () => {
+    const { service, model } = await imageOutputFixture();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      service.generate({
+        requestId: "compatible-too-many",
+        model,
+        prompt: "Do not submit",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          parameterMode: "compatible",
+          imageCount: 5,
+        },
+      }),
+    ).rejects.toThrow("最多生成 4 张");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(service.getWorkspace().assets).toEqual([]);
+    await service.dispose();
+  });
+
+  it("explains a gateway whitelist rejection without changing protocol or automatically retrying", async () => {
+    const { service, model } = await imageOutputFixture();
+    const recordError = vi.spyOn(runtimeLog, "recordRuntimeError");
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      Response.json(
+        {
+          error: {
+            message: "Unsupported image request",
+            type: "new_api_error",
+            param: "",
+            code: "invalid_request",
+          },
+        },
+        { status: 400, statusText: "Bad Request" },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const error = await service
+      .generate({
+        requestId: "compatible-gateway-error",
+        model,
+        prompt: "Synthetic request",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          parameterMode: "compatible",
+          compatibleSize: "1K",
+          responseFormat: "b64_json",
+        },
+      })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain("白名单兼容");
+    expect(String(error)).not.toContain("需要选择 Chat Completions");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://images.invalid/v1/images/generations",
+    );
+    expect(recordError).toHaveBeenCalledWith(
+      "image.generate",
+      expect.any(Error),
+      expect.objectContaining({
+        status: 400,
+        protocol: "openai_images",
+        parameterMode: "compatible",
+        imageSize: "1K",
+        responseFormat: "default",
+      }),
+      ["fixture-key"],
+    );
+    expect(service.getWorkspace().assets).toEqual([]);
+    await service.dispose();
+  });
+
+  it.each(["openai_chat_completions", "openai_responses"] as const)(
+    "records the provider default when automatic size is omitted from %s",
+    async (apiProtocol) => {
+      const { service, model } = await imageOutputFixture();
+      const recordError = vi.spyOn(runtimeLog, "recordRuntimeError");
+      const fetchMock = vi.fn(async () => new Response("Unsupported request", { status: 400 }));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(
+        service.generate({
+          requestId: `diagnostics-${apiProtocol}`,
+          model,
+          prompt: "Synthetic request",
+          generation: {
+            ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+            apiProtocol,
+            resolution: "auto",
+            aspectRatio: "auto",
+          },
+        }),
+      ).rejects.toThrow("HTTP 400");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(recordError).toHaveBeenCalledWith(
+        "image.generate",
+        expect.any(Error),
+        expect.objectContaining({
+          protocol: apiProtocol,
+          imageSize: "provider_default",
+          responseFormat: "default",
+        }),
+        ["fixture-key"],
+      );
       await service.dispose();
     },
   );
@@ -1624,7 +2097,7 @@ describe("image studio workspace safety", () => {
   });
 
   it.each(["openai_images", "openai_chat_completions", "openai_responses"] as const)(
-    "%s sends only the first three unique references as ordered multipart images",
+    "%s sends only the first three unique references in their original order",
     async (protocol) => {
       const { service, model } = await imageOutputFixture(protocol);
       const dataUrls = ["red", "green", "blue", "white"].map(colorPngDataUrl);
@@ -1638,7 +2111,7 @@ describe("image studio workspace safety", () => {
       expect(referenceIds).toHaveLength(4);
       const fetchMock = vi.fn(
         async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> =>
-          Response.json({ data: [{ b64_json: TINY_PNG_BASE64 }] }),
+          Response.json(imageResponseFixture(protocol)),
       );
       vi.stubGlobal("fetch", fetchMock);
 
@@ -1648,6 +2121,7 @@ describe("image studio workspace safety", () => {
         prompt: "Use three ordered references",
         generation: {
           ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: protocol,
           resolution: "auto",
           aspectRatio: "auto",
           referenceEnabled: true,
@@ -1662,25 +2136,65 @@ describe("image studio workspace safety", () => {
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://images.invalid/v1/images/edits");
       const init = fetchMock.mock.calls[0]?.[1];
-      expect(init?.headers).not.toHaveProperty("content-type");
-      expect(init?.body).toBeInstanceOf(FormData);
-      const form = init?.body as FormData;
-      expect(form.get("model")).toBe("image-model");
-      expect(form.get("prompt")).toBe("Use three ordered references");
-      expect(form.get("size")).toBe("auto");
-      expect(form.get("n")).toBe("1");
-      expect(form.getAll("image")).toEqual([]);
-      const images = form.getAll("image[]");
-      expect(images).toHaveLength(3);
-      for (const [index, image] of images.entries()) {
-        expect(image).not.toBeTypeOf("string");
-        const blob = image as Blob;
-        expect(blob.type).toBe("image/png");
-        expect(Buffer.from(await blob.arrayBuffer())).toEqual(
-          bytesFromDataUrl(dataUrls[index] as string),
+      if (protocol === "openai_images") {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://images.invalid/v1/images/edits");
+        expect(init?.headers).not.toHaveProperty("content-type");
+        expect(init?.body).toBeInstanceOf(FormData);
+        const form = init?.body as FormData;
+        expect(form.get("model")).toBe("image-model");
+        expect(form.get("prompt")).toBe("Use three ordered references");
+        expect(form.get("size")).toBe("auto");
+        expect(form.get("quality")).toBe("auto");
+        expect(form.get("n")).toBe("1");
+        expect(form.getAll("image")).toEqual([]);
+        const images = form.getAll("image[]");
+        expect(images).toHaveLength(3);
+        for (const [index, image] of images.entries()) {
+          expect(image).not.toBeTypeOf("string");
+          const blob = image as Blob;
+          expect(blob.type).toBe("image/png");
+          expect(Buffer.from(await blob.arrayBuffer())).toEqual(
+            bytesFromDataUrl(dataUrls[index] as string),
+          );
+        }
+      } else if (protocol === "openai_chat_completions") {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+          "https://images.invalid/v1/chat/completions",
         );
+        expect(init?.headers).toMatchObject({ "content-type": "application/json" });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          model: "image-model",
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Use three ordered references" },
+                ...dataUrls.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url } })),
+              ],
+            },
+          ],
+          modalities: ["image", "text"],
+          stream: false,
+        });
+      } else {
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://images.invalid/v1/responses");
+        expect(init?.headers).toMatchObject({ "content-type": "application/json" });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          model: "image-model",
+          input: [
+            {
+              role: "user",
+              content: [
+                { type: "input_text", text: "Use three ordered references" },
+                ...dataUrls.slice(0, 3).map((image_url) => ({ type: "input_image", image_url })),
+              ],
+            },
+          ],
+          tools: [{ type: "image_generation" }],
+          tool_choice: { type: "image_generation" },
+          stream: false,
+        });
       }
       await service.dispose();
     },
@@ -2047,6 +2561,172 @@ describe("image studio workspace safety", () => {
     expect(service.getWorkspace().assets).toEqual([]);
     await expect(readdir(join(root, "image-studio", "assets"))).rejects.toMatchObject({
       code: "ENOENT",
+    });
+    await service.dispose();
+  });
+
+  it.each(["openai_chat_completions", "openai_responses"] as const)(
+    "%s keeps valid images above the requested count and reports the mismatch",
+    async (protocol) => {
+      const { service, root, model } = await imageOutputFixture(protocol);
+      const distinctImages = ["red", "green"].map((color) =>
+        bytesFromDataUrl(colorPngDataUrl(color)).toString("base64"),
+      );
+      const fetchMock = vi.fn(async () =>
+        Response.json(imageResponseFixture(protocol, distinctImages)),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await service.generate({
+        requestId: `extra-images-${protocol}`,
+        model,
+        prompt: "Generate one fixture image",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: protocol,
+          resolution: "auto",
+          aspectRatio: "auto",
+          imageCount: 1,
+        },
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.generatedAssets).toHaveLength(2);
+      expect(result.warnings).toEqual([]);
+      expect(result.remoteWarnings).toEqual(
+        expect.arrayContaining([expect.stringMatching(/2.*1.*张/)]),
+      );
+      await expect(readdir(join(root, "image-studio", "assets"))).resolves.toHaveLength(2);
+      await service.dispose();
+    },
+  );
+
+  it.each(["openai_images", "openai_chat_completions", "openai_responses"] as const)(
+    "%s rejects more than ten provider images before saving",
+    async (protocol) => {
+      const { service, model } = await imageOutputFixture(protocol);
+      const distinctImages = Array.from({ length: 11 }, (_, index) => {
+        const color = `#${(index * 0x151515).toString(16).padStart(6, "0")}`;
+        return bytesFromDataUrl(colorPngDataUrl(color)).toString("base64");
+      });
+      const fetchMock = vi.fn(async () =>
+        Response.json(imageResponseFixture(protocol, distinctImages)),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        service.generate({
+          requestId: `too-many-images-${protocol}`,
+          model,
+          prompt: "Generate images",
+          generation: {
+            ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+            apiProtocol: protocol,
+            resolution: "auto",
+            aspectRatio: "auto",
+          },
+        }),
+      ).rejects.toThrow("10 张上限");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(service.getWorkspace().assets).toEqual([]);
+      await service.dispose();
+    },
+  );
+
+  it("rejects a Chat response containing only text rather than treating it as an image", async () => {
+    const { service, model } = await imageOutputFixture("openai_chat_completions");
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        choices: [{ message: { content: "I cannot generate images." }, finish_reason: "stop" }],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      service.generate({
+        requestId: "chat-text-only",
+        model,
+        prompt: "Draw an image",
+        generation: {
+          ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+          apiProtocol: "openai_chat_completions",
+          resolution: "auto",
+          aspectRatio: "auto",
+        },
+      }),
+    ).rejects.toThrow("只返回了文字");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(service.getWorkspace().assets).toEqual([]);
+    await service.dispose();
+  });
+
+  it("saves a valid Chat image when the response also contains text", async () => {
+    const { service, model } = await imageOutputFixture("openai_chat_completions");
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: "The generated image is ready.",
+              images: [
+                {
+                  type: "image_url",
+                  image_url: { url: `data:image/png;base64,${TINY_PNG_BASE64}` },
+                },
+              ],
+            },
+            finish_reason: "stop",
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await service.generate({
+      requestId: "chat-text-and-image",
+      model,
+      prompt: "Draw an image",
+      generation: {
+        ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+        apiProtocol: "openai_chat_completions",
+        resolution: "auto",
+        aspectRatio: "auto",
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.generatedAssets).toMatchObject([{ mimeType: "image/png", width: 1, height: 1 }]);
+    await expect(service.getAssetData(result.generatedAssets[0]?.id)).resolves.toMatchObject({
+      dataUrl: `data:image/png;base64,${TINY_PNG_BASE64}`,
+    });
+    await service.dispose();
+  });
+
+  it("retains a JPEG with a warning when transparency was requested", async () => {
+    const { service, model } = await imageOutputFixture();
+    const jpeg = createCanvas(1, 1).toBuffer("image/jpeg").toString("base64");
+    const fetchMock = vi.fn(async () => Response.json({ data: [{ b64_json: jpeg }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await service.generate({
+      requestId: "transparent-jpeg-warning",
+      model,
+      prompt: "Generate a transparent image",
+      generation: {
+        ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+        resolution: "auto",
+        aspectRatio: "auto",
+        transparentBackground: true,
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.generatedAssets).toMatchObject([{ mimeType: "image/jpeg" }]);
+    expect(result.remoteWarnings).toEqual(
+      expect.arrayContaining([expect.stringContaining("透明背景")]),
+    );
+    await expect(service.getAssetData(result.generatedAssets[0]?.id)).resolves.toMatchObject({
+      dataUrl: `data:image/jpeg;base64,${jpeg}`,
     });
     await service.dispose();
   });

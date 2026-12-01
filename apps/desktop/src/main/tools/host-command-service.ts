@@ -14,6 +14,7 @@ export interface HostCommandResult {
   capturedOutput: string;
   isError: boolean;
   cleanupUnconfirmed?: boolean;
+  commandExecutionSettled?: boolean;
 }
 
 export interface HostCommandLaunch {
@@ -133,6 +134,15 @@ export class HostCommandService {
     );
   }
 
+  runCleanupState(runId: string): "clear" | "active" | "uncertain" {
+    if (!runId.trim()) throw new Error("Host command runId is required.");
+    const commands = [...this.commands.values()].filter(
+      (command) => command.runId === runId && !command.confirmed,
+    );
+    if (commands.some((command) => !command.cleanupError || command.stopping)) return "active";
+    return commands.length ? "uncertain" : "clear";
+  }
+
   hasUnconfirmedCleanup(runId?: string): boolean {
     return [...this.commands.values()].some(
       (command) =>
@@ -231,6 +241,7 @@ export class HostCommandService {
         output: `exit_code: ${code ?? "null"}\n${combined || "(no output)"}`,
         capturedOutput: command.capture.text(),
         isError: (code ?? 1) !== 0,
+        ...(typeof code === "number" ? { commandExecutionSettled: true } : {}),
       });
     });
 
@@ -277,7 +288,9 @@ export class HostCommandService {
     const commands = [...this.commands.values()].filter(
       (command) => command.runId === runId && !command.confirmed,
     );
-    const unconfirmedActive = commands.filter((command) => !command.cleanupError);
+    const unconfirmedActive = commands.filter(
+      (command) => !command.cleanupError || command.stopping,
+    );
     if (unconfirmedActive.length)
       throw new Error(
         `COMMAND_RUN_STILL_ACTIVE: ${unconfirmedActive.length} host command(s) in run ${runId} have not reached an unconfirmed cleanup state.`,

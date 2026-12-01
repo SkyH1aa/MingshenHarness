@@ -68,9 +68,16 @@ function fixture(
   const models = new Map<string, ModelConfig>([[model.id, model]]);
   const repository = {
     getSession: vi.fn(() => session),
-    getMessages: vi.fn(() => [
-      { role: "user", parts: [{ type: "text", text: "Continue the project" }] },
-    ]),
+    hasAtLeastMessages: vi.fn(
+      (sessionId: string, count: number) => sessionId === session.id && count <= 1,
+    ),
+    getAutoDriveHistory: vi.fn(() => ({
+      messages: [{ role: "user" as const, text: "Continue the project" }],
+      hasEarlier: false,
+    })),
+    getMessages: vi.fn(() => {
+      throw new Error("AutoDrive must not load the entire conversation.");
+    }),
     listSessionTodos: vi.fn(() => []),
     replaceSessionTodos: vi.fn(),
     getSetting: vi.fn((key: string) => settings.get(key)),
@@ -140,6 +147,10 @@ describe("AutoDrive profile and worktree policy", () => {
       expect.any(Object),
     );
     const request = vi.mocked(streamModelTurn).mock.calls[0]?.[0];
+    expect(f.repository.hasAtLeastMessages).toHaveBeenCalledWith(session.id, 1);
+    expect(f.repository.getAutoDriveHistory).toHaveBeenCalledWith(session.id);
+    expect(f.repository.getMessages).not.toHaveBeenCalled();
+    expect(JSON.stringify(request?.messages)).toContain("Continue the project");
     expect(JSON.stringify(request?.messages)).not.toContain("private");
     expect(JSON.stringify(request?.messages)).not.toContain("ask/review");
     expect(request?.tools).toEqual([]);
@@ -299,20 +310,25 @@ describe("coordination policy", () => {
 });
 
 describe("session removal", () => {
-  it("runs the terminal cleanup hook immediately before deleting the session", async () => {
+  it("runs terminal cleanup before deleting the session and preserves its snapshots", async () => {
     const operations: string[] = [];
     const f = fixture();
+    const snapshots = new Map([[session.id, ["existing-snapshot"]]]);
+    const removeForSession = vi.fn(async (id: string) => {
+      operations.push("snapshot");
+      snapshots.delete(id);
+    });
     f.repository.removeSession.mockImplementation(() => operations.push("database"));
     const options = (f.chat as unknown as { options: Record<string, unknown> }).options;
-    options.snapshotService = {
-      removeForSession: async () => {
-        operations.push("snapshot");
-      },
-    };
-    options.beforeSessionRemoved = async () => {
+    options.snapshotService = { removeForSession };
+    options.beforeSessionRemoved = async (id: string) => {
+      expect(id).toBe(session.id);
       operations.push("terminal");
     };
     await f.chat.removeSession(session.id);
-    expect(operations).toEqual(["snapshot", "terminal", "database"]);
+    expect(operations).toEqual(["terminal", "database"]);
+    expect(f.repository.removeSession).toHaveBeenCalledWith(session.id);
+    expect(removeForSession).not.toHaveBeenCalled();
+    expect(snapshots.get(session.id)).toEqual(["existing-snapshot"]);
   });
 });

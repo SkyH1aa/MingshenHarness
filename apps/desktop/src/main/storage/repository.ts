@@ -23,6 +23,7 @@ import type {
   ChatGroupView,
   ExtensionType,
   ExtensionView,
+  FileChange,
   InputModality,
   McpServerView,
   McpToolSummary,
@@ -54,17 +55,135 @@ import { queuedPromptSettingKey } from "../../shared/queued-prompt";
 import { sessionBuiltinCapabilitiesSettingKey } from "../../shared/session-builtin-capabilities";
 import type {
   SessionCatalogDelta,
+  SessionMessagePage,
+  SessionMessagePageInput,
+  SessionMessageTextInput,
+  SessionMessageTextPage,
   SessionPage,
   SessionPageInput,
+  SessionQuestionMarker,
 } from "../../shared/session-catalog";
 import { forkHostContext, hostContextKey } from "../chat/host-context";
 import { warmStartupIndexes } from "./startup-index-warmup";
+import { parseToolHistoryParts, readToolHistoryRows } from "./tool-history-reader";
 
 type Row = Record<string, unknown>;
 type StoredComposerDraft = Omit<
   SaveComposerDraftInput,
   "sessionId" | "baseRevision" | "addedAttachments"
 >;
+
+// Match the sidebar's lexical grouping; do not resolve junctions, worktrees or real paths.
+function sessionWorkspaceKey(path: string | null): string {
+  return path ? path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() : "__none__";
+}
+
+const MAX_WORKSPACE_ALIAS_BYTES = 16 * 1024 * 1024;
+const MESSAGE_PAGE_MAX_BYTES = 2 * 1024 * 1024;
+const MESSAGE_PAGE_DEFAULT_LIMIT = 60;
+const MESSAGE_PAGE_MAX_LIMIT = 100;
+const MESSAGE_TEXT_PAGE_CHARACTERS = 65_536;
+const QUESTION_TITLE_MAX_BYTES = 16 * 1024;
+const TOOL_HISTORY_BATCH_BYTES = 1024 * 1024;
+const TOOL_HISTORY_ROW_BYTES = 64 * 1024 * 1024;
+const TOOL_HISTORY_INLINE_BYTES = 128 * 1024;
+const TOOL_HISTORY_METADATA_BYTES = 2 * 1024 * 1024;
+const MEMORY_DIALOGUE_MAX_BYTES = 32 * 1024 * 1024;
+const SUBAGENT_FINAL_MAX_CHARS = 1_000_000;
+const SUBAGENT_FINAL_SCAN_MAX_BYTES = 8 * 1024 * 1024;
+const SUBAGENT_FINAL_SCAN_MAX_MESSAGES = 512;
+const SUBAGENT_FINAL_SCAN_MAX_PARTS = 1_024;
+
+export interface AssistantFinalOutput {
+  output: string;
+  messageId: string | null;
+  seq: number | null;
+  truncated: boolean;
+  scanLimited: boolean;
+  unscannedSeq: number | null;
+}
+
+export interface ToolHistoryEvent {
+  seq: number;
+  createdAt: string;
+  type: "tool_call" | "tool_result";
+  callId: string;
+  name?: string;
+  arguments?: string;
+  isError?: boolean;
+  effect?: string;
+}
+
+interface ToolHistoryBatch {
+  events: ToolHistoryEvent[];
+  lastSeq: number;
+  exhausted: boolean;
+}
+
+export interface CompactionWatch {
+  sessionId: string;
+  token: string;
+  revision: number;
+  dataVersion: number;
+}
+
+export interface SessionMessageRevision {
+  revision: number;
+  rewriteRevision: number;
+  dataVersion: number;
+}
+
+export interface SessionHistoryRevision {
+  epoch: string;
+  revision: number;
+  rewriteRevision: number;
+}
+
+export interface CompactionHistoryPage {
+  messages: SessionMessage[];
+  hasMore: boolean;
+  bytes: number;
+}
+
+export interface CompactionRecentHistoryPage extends CompactionHistoryPage {
+  blockedBySize: boolean;
+}
+
+export type SessionMemoryMetadata = Pick<
+  SessionView,
+  "id" | "workspacePath" | "parentSessionId" | "status"
+>;
+
+export interface ReviewSummaryBatchInput {
+  beforeSeq: number | null;
+  maxMessages: number;
+  maxSourceBytes: number;
+  maxSummaryCount: number;
+  maxSummaryBytes: number;
+  latestOnly: boolean;
+}
+
+export interface ReviewSummaryBatch {
+  summaries: Array<{ runId: string; fileChanges: FileChange[] }>;
+  nextBeforeSeq: number | null;
+  exhausted: boolean;
+  truncated: boolean;
+  scannedMessages: number;
+  scannedBytes: number;
+  summaryBytes: number;
+}
+
+export interface AutoDriveHistory {
+  messages: Array<{ role: "user" | "assistant"; text: string | null }>;
+  hasEarlier: boolean;
+}
+
+export interface SessionInheritanceCandidate {
+  id: string;
+  workspacePath: string | null;
+  providerId: string | null;
+  modelId: string | null;
+}
 
 const composerDraftKey = (sessionId: string) => `composer.draft.${sessionId}`;
 const chatNetworkEnabledKey = (sessionId: string) => `chat.network.enabled.${sessionId}`;
@@ -101,6 +220,25 @@ interface SessionRecordInput {
   permissionMode: PermissionMode;
   executionMode: SessionExecutionMode;
   patchOnly: boolean;
+}
+
+export interface ImportedSessionInput {
+  title: string;
+  agentMode: "code" | "work";
+  providerId: string;
+  modelId: string;
+  workspacePath: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  archived?: boolean;
+  messages: Array<{ role: "user" | "assistant"; text: string; createdAt?: string | null }>;
+  provenance: {
+    source: string;
+    sourceId: string;
+    digest: string;
+    origin: string;
+    warnings: string[];
+  };
 }
 
 interface SessionRecordUpdate {
@@ -219,6 +357,26 @@ function parseMessageParts(value: unknown): MessagePart[] {
   }
 }
 
+function mapStoredMessage(row: Row): SessionMessage {
+  return {
+    id: asString(row.id),
+    sessionId: asString(row.session_id),
+    seq: asNumber(row.seq),
+    role: asString(row.role) as SessionMessage["role"],
+    parts: parseMessageParts(row.parts_json),
+    createdAt: asString(row.created_at),
+  };
+}
+
+function mapSessionMemoryMetadata(row: Row): SessionMemoryMetadata {
+  return {
+    id: asString(row.id),
+    workspacePath: asNullableString(row.workspace_path),
+    parentSessionId: asNullableString(row.parent_session_id),
+    status: asString(row.status) as SessionView["status"],
+  };
+}
+
 function parseAgentPermissions(value: unknown): AgentPermissionMap {
   if (typeof value !== "string") {
     return {};
@@ -273,6 +431,14 @@ function parseMcpTools(value: unknown): McpToolSummary[] {
 }
 
 export class Repository {
+  private toolHistoryCacheReady = false;
+  private historyRevisionReady = false;
+  private toolHistoryCacheWrites = 0;
+  private readonly importedPlainPrefixes = new Map<
+    string,
+    { throughSeq: number; throughId: string; rewriteRevision: number; dataVersion: number }
+  >();
+
   constructor(private readonly database: DatabaseSync) {}
 
   warmStartupIndexes(): void {
@@ -289,6 +455,26 @@ export class Repository {
         return [{ key: asString(row.key), value: JSON.parse(asString(row.value_json)) as unknown }];
       } catch {
         return [];
+      }
+    });
+  }
+
+  /** Security-sensitive callers must see malformed rows instead of silently dropping them. */
+  listSettingsIncludingInvalid(prefix: string): Array<{
+    key: string;
+    value: unknown;
+    invalid: boolean;
+  }> {
+    return (
+      this.database
+        .prepare("select key, value_json from app_settings where substr(key,1,?)=? order by key")
+        .all(prefix.length, prefix) as Row[]
+    ).map((row) => {
+      const key = asString(row.key);
+      try {
+        return { key, value: JSON.parse(asString(row.value_json)) as unknown, invalid: false };
+      } catch {
+        return { key, value: null, invalid: true };
       }
     });
   }
@@ -1488,6 +1674,22 @@ export class Repository {
     return rows.map((row) => this.mapSession(row));
   }
 
+  *iterateSessionMemoryMetadata(): Iterable<SessionMemoryMetadata> {
+    const rows = this.database
+      .prepare(
+        "select id, workspace_path, parent_session_id, status from sessions order by pinned desc, updated_at desc",
+      )
+      .iterate();
+    for (const row of rows) yield mapSessionMemoryMetadata(row as Row);
+  }
+
+  getSessionMemoryMetadata(sessionId: string): SessionMemoryMetadata | null {
+    const row = this.database
+      .prepare("select id, workspace_path, parent_session_id, status from sessions where id = ?")
+      .get(sessionId) as Row | undefined;
+    return row ? mapSessionMemoryMetadata(row) : null;
+  }
+
   listWorkspaceSessions(): SessionView[] {
     const rows = this.database
       .prepare(
@@ -1546,8 +1748,17 @@ export class Repository {
       values.push(input.parentId);
     } else if (!query) filters.push("s.parent_session_id is null");
     if (input.workspacePath !== undefined) {
-      filters.push("s.workspace_path is ?");
-      values.push(input.workspacePath);
+      if (input.agentMode === "chat") {
+        filters.push("s.workspace_path is ?");
+        values.push(input.workspacePath);
+      } else {
+        const key = sessionWorkspaceKey(input.workspacePath);
+        const aliases = this.sessionWorkspaceAliases(key);
+        filters.push(
+          `(s.workspace_path in (select value from json_each(?))${key === "__none__" ? " or s.workspace_path is null" : ""})`,
+        );
+        values.push(JSON.stringify(aliases));
+      }
     }
     if (query) {
       if (query.length >= 3)
@@ -1567,6 +1778,17 @@ export class Repository {
         .prepare(`select count(*) as total from sessions s where ${where}`)
         .get(...values)?.total ?? 0,
     );
+    const scope = JSON.stringify([
+      input.workspacePath === undefined
+        ? ["all"]
+        : input.agentMode === "chat"
+          ? ["exact", input.workspacePath]
+          : ["workspace", sessionWorkspaceKey(input.workspacePath)],
+      input.parentId === undefined ? ["all"] : ["parent", input.parentId],
+      Boolean(input.archived),
+      input.agentMode ?? null,
+      input.chatGroupId === undefined ? ["all"] : ["group", input.chatGroupId],
+    ]);
     let offset = 0;
     let anchor: { pinned: number; time: string; id: string } | null = null;
     if (input.cursor) {
@@ -1577,13 +1799,6 @@ export class Repository {
         revision?: number;
         anchor?: { pinned: number; time: string; id: string };
       };
-      const scope = JSON.stringify([
-        input.workspacePath,
-        input.parentId,
-        Boolean(input.archived),
-        input.agentMode ?? null,
-        input.chatGroupId,
-      ]);
       if (
         decoded.query !== query ||
         decoded.scope !== scope ||
@@ -1626,13 +1841,7 @@ export class Repository {
             JSON.stringify({
               offset: offset + rows.length,
               query,
-              scope: JSON.stringify([
-                input.workspacePath,
-                input.parentId,
-                Boolean(input.archived),
-                input.agentMode ?? null,
-                input.chatGroupId,
-              ]),
+              scope,
               revision,
               anchor: rows.length
                 ? {
@@ -1714,19 +1923,58 @@ export class Repository {
     ).map((row) => asString(row.workspace_path));
   }
 
+  private sessionWorkspaceAliases(key: string): string[] {
+    const aliases: string[] = [];
+    let bytes = 2;
+    const paths = this.database
+      .prepare(
+        "select distinct workspace_path from sessions where workspace_path is not null and agent_mode in ('code', 'work')",
+      )
+      .iterate() as Iterable<Row>;
+    for (const row of paths) {
+      const path = asString(row.workspace_path);
+      if (sessionWorkspaceKey(path) !== key) continue;
+      bytes += Buffer.byteLength(JSON.stringify(path), "utf8") + 1;
+      if (bytes > MAX_WORKSPACE_ALIAS_BYTES)
+        throw new Error("Equivalent workspace paths exceed the session catalog limit.");
+      aliases.push(path);
+    }
+    return aliases;
+  }
+
   sessionGroups(): import("../../shared/session-catalog").SessionWorkspaceGroup[] {
-    return (
-      this.database
-        .prepare(`select workspace_path, count(*) as total, max(max(last_opened_at,updated_at,created_at)) as latest,
-      (select count(*) from sessions children join sessions parents on children.parent_session_id=parents.id where parents.workspace_path is roots.workspace_path and children.archived=0) as children
+    const groups = new Map<string, import("../../shared/session-catalog").SessionWorkspaceGroup>();
+    const rows = this.database
+      .prepare(`select workspace_path, count(*) as total, max(max(last_opened_at,updated_at,created_at)) as latest
       from sessions roots where archived=0 and parent_session_id is null and agent_mode in ('code', 'work') group by workspace_path order by latest desc`)
-        .all() as Row[]
-    ).map((row) => ({
-      path: asNullableString(row.workspace_path),
-      total: asNumber(row.total),
-      latest: asString(row.latest),
-      children: asNumber(row.children),
-    }));
+      .iterate() as Iterable<Row>;
+    for (const row of rows) {
+      const path = asNullableString(row.workspace_path);
+      const key = sessionWorkspaceKey(path);
+      const group = groups.get(key);
+      if (group) {
+        group.total += asNumber(row.total);
+      } else {
+        groups.set(key, {
+          path,
+          total: asNumber(row.total),
+          latest: asString(row.latest),
+          children: 0,
+        });
+      }
+    }
+    const childCounts = this.database
+      .prepare(`select parents.workspace_path, count(*) as children
+      from sessions children join sessions parents on children.parent_session_id=parents.id
+      where parents.archived=0 and parents.agent_mode in ('code', 'work')
+        and children.archived=0 and children.agent_mode in ('code', 'work')
+      group by parents.workspace_path`)
+      .iterate() as Iterable<Row>;
+    for (const row of childCounts) {
+      const group = groups.get(sessionWorkspaceKey(asNullableString(row.workspace_path)));
+      if (group) group.children += asNumber(row.children);
+    }
+    return [...groups.values()];
   }
 
   listChatGroups(): ChatGroupView[] {
@@ -1788,22 +2036,51 @@ export class Repository {
   }
 
   forkSession(sessionId: string, messageId?: string | null): SessionView {
-    const source = this.getSession(sessionId);
-    if (!source) throw new Error("会话不存在。");
-    const history = this.getMessages(sessionId);
-    const target = messageId ? history.find((message) => message.id === messageId) : history.at(-1);
-    if (messageId && !target) throw new Error("分支消息不存在或不属于当前会话。");
-    const messages = history.filter((message) => message.seq <= (target?.seq ?? 0));
-    const pending = new Set<string>();
-    for (const message of messages) {
-      for (const part of message.parts) {
-        if (part.type === "tool_call") pending.add(part.callId);
-        if (part.type === "tool_result") pending.delete(part.callId);
-      }
-    }
-    if (pending.size) throw new Error("当前记录包含未完成的工具调用，请选择完整步骤后再分支。");
     this.database.exec("savepoint fork_conversation");
     try {
+      const source = this.getSession(sessionId);
+      if (!source) throw new Error("会话不存在。");
+      const lastRow = this.database
+        .prepare("select id, seq from messages where session_id = ? order by seq desc limit 1")
+        .get(sessionId) as Row | undefined;
+      const targetRow = messageId
+        ? (this.database
+            .prepare("select id, seq from messages where session_id = ? and id = ?")
+            .get(sessionId, messageId) as Row | undefined)
+        : lastRow;
+      if (messageId && !targetRow) throw new Error("分支消息不存在或不属于当前会话。");
+      const target = targetRow
+        ? { id: asString(targetRow.id), seq: asNumber(targetRow.seq) }
+        : null;
+      const metadata = this.database
+        .prepare(
+          `select octet_length(parts_json) as bytes from messages
+           where session_id = ? and seq <= ? order by seq asc limit 5001`,
+        )
+        .iterate(sessionId, target?.seq ?? 0);
+      let count = 0;
+      let bytes = 0;
+      for (const item of metadata) {
+        count++;
+        bytes += asNumber((item as Row).bytes);
+        if (count > 5000 || bytes > 32 * 1024 * 1024)
+          throw new Error(
+            "分支范围超过安全预算（最多 5000 条消息及 32 MiB 原始消息数据），当前无法创建此分支。",
+          );
+      }
+      const messages = (
+        this.database
+          .prepare("select * from messages where session_id = ? and seq <= ? order by seq asc")
+          .all(sessionId, target?.seq ?? 0) as Row[]
+      ).map(mapStoredMessage);
+      const pending = new Set<string>();
+      for (const message of messages) {
+        for (const part of message.parts) {
+          if (part.type === "tool_call") pending.add(part.callId);
+          if (part.type === "tool_result") pending.delete(part.callId);
+        }
+      }
+      if (pending.size) throw new Error("当前记录包含未完成的工具调用，请选择完整步骤后再分支。");
       const fork = this.insertSession({
         ...source,
         title: `${source.title.slice(0, 110)} · ${this.getSetting("desktop.locale") === "en" ? "Fork" : "分支"}`,
@@ -1894,7 +2171,7 @@ export class Repository {
       const todoInsert = this.database.prepare(
         "insert into session_todos (session_id, id, content, status, priority, updated_at) values (?, ?, ?, ?, ?, ?)",
       );
-      if (!messageId || target?.id === history.at(-1)?.id)
+      if (!messageId || target?.id === lastRow?.id)
         for (const todo of this.listSessionTodos(source.id))
           todoInsert.run(
             fork.id,
@@ -1904,7 +2181,7 @@ export class Repository {
             todo.priority,
             todo.updatedAt,
           );
-      if ((!messageId || target?.id === history.at(-1)?.id) && sourcePlanMetadata) {
+      if ((!messageId || target?.id === lastRow?.id) && sourcePlanMetadata) {
         const { activeClaims: _activeClaims, ...snapshot } = sourcePlanMetadata;
         this.setSetting(`workbench.plan.${fork.id}`, {
           ...snapshot,
@@ -1968,6 +2245,91 @@ export class Repository {
     if (parent) this.copyBuiltinCapabilitySelection(parent.id, session.id);
 
     return session;
+  }
+
+  insertImportedSession(
+    input: ImportedSessionInput,
+    messages: Iterable<{
+      role: "user" | "assistant";
+      text: string;
+      createdAt?: string | null;
+    }> = input.messages,
+  ): SessionView {
+    this.ensureToolHistoryCache();
+    const saved = this.runInSavepoint(() => {
+      const session = this.insertSession({
+        title: input.title,
+        agentMode: input.agentMode,
+        providerId: input.providerId,
+        modelId: input.modelId,
+        agentProfileId: "primary",
+        workspacePath: input.workspacePath,
+        systemPrompt: "",
+        reasoningLevel: null,
+        permissionMode: "request_approval",
+        executionMode: "host",
+        patchOnly: false,
+      });
+      const now = new Date().toISOString();
+      const validDate = (value: string | null | undefined) =>
+        typeof value === "string" && Number.isFinite(Date.parse(value))
+          ? new Date(value).toISOString()
+          : null;
+      const createdAt = validDate(input.createdAt) ?? now;
+      const updatedAt = validDate(input.updatedAt) ?? createdAt;
+      const append = this.database.prepare(
+        "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+      );
+      const cache = this.database.prepare(
+        `insert into message_tool_history_cache_v1
+          (message_id, session_id, seq, source_bytes, events_json) values (?, ?, ?, ?, '[]')`,
+      );
+      let seq = 0;
+      let lastMessageId = "";
+      for (const message of messages) {
+        if (
+          !["user", "assistant"].includes(message.role) ||
+          typeof message.text !== "string" ||
+          Buffer.byteLength(message.text, "utf8") > 8 * 1024 * 1024 ||
+          ++seq > 5_000_000
+        )
+          throw new Error("导入的历史消息超出限制。");
+        lastMessageId = randomUUID();
+        const partsJson = JSON.stringify([{ type: "text", text: message.text }]);
+        append.run(
+          lastMessageId,
+          session.id,
+          seq,
+          message.role,
+          partsJson,
+          validDate(message.createdAt) ?? createdAt,
+        );
+        cache.run(lastMessageId, session.id, seq, Buffer.byteLength(partsJson));
+      }
+      this.database
+        .prepare(
+          "update sessions set created_at=?, updated_at=?, last_opened_at=?, archived=? where id=?",
+        )
+        .run(createdAt, updatedAt, now, input.archived ? 1 : 0, session.id);
+      this.setSetting(`history.import.${session.id}`, {
+        ...input.provenance,
+        sessionId: session.id,
+        importedAt: now,
+      });
+      const imported = this.getSession(session.id);
+      if (!imported) throw new Error("历史会话保存失败。");
+      return { imported, seq, lastMessageId };
+    });
+    if (saved.seq) {
+      const revision = this.trackSessionMessageRevision(saved.imported.id);
+      this.importedPlainPrefixes.set(saved.imported.id, {
+        throughSeq: saved.seq,
+        throughId: saved.lastMessageId,
+        rewriteRevision: revision.rewriteRevision,
+        dataVersion: revision.dataVersion,
+      });
+    }
+    return saved.imported;
   }
 
   updateSession(sessionId: string, update: SessionRecordUpdate): SessionView {
@@ -2051,6 +2413,8 @@ export class Repository {
     this.removeSetting(`coordination.state.${sessionId}`);
     this.removeSetting(`runSteering.v1.${sessionId}`);
     this.removeSetting(`session.project-context.${sessionId}`);
+    this.removeSetting(`history.import.${sessionId}`);
+    this.importedPlainPrefixes.delete(sessionId);
     this.removeSetting(`tokenSaver.report.${sessionId}`);
     this.removeSetting(`tokenSaver.usage.${sessionId}`);
     this.removeSetting(`tokenSaver.summary.${sessionId}`);
@@ -2114,19 +2478,1323 @@ export class Repository {
     };
   }
 
+  getMessageAnchorSeqs(sessionId: string, ids: string[]): Map<string, number> {
+    const lookup = this.database.prepare(
+      "select seq from messages where session_id = ? and id = ?",
+    );
+    const result = new Map<string, number>();
+    for (const id of new Set(ids)) {
+      const row = lookup.get(sessionId, id) as Row | undefined;
+      if (row) result.set(id, asNumber(row.seq));
+    }
+    return result;
+  }
+
+  getLastMessageIdentity(sessionId: string): { id: string; seq: number } | null {
+    const row = this.database
+      .prepare("select id, seq from messages where session_id = ? order by seq desc limit 1")
+      .get(sessionId) as Row | undefined;
+    return row ? { id: asString(row.id), seq: asNumber(row.seq) } : null;
+  }
+
+  verifiedPlainTextPrefix(sessionId: string): number {
+    const marker = this.importedPlainPrefixes.get(sessionId);
+    if (!marker) return 0;
+    const current = this.trackSessionMessageRevision(sessionId);
+    if (
+      marker.rewriteRevision !== current.rewriteRevision ||
+      marker.dataVersion !== current.dataVersion ||
+      !this.hasMessageAtSeq(sessionId, marker.throughSeq, marker.throughId)
+    ) {
+      this.importedPlainPrefixes.delete(sessionId);
+      return 0;
+    }
+    return marker.throughSeq;
+  }
+
+  private ensureToolHistoryCache(): void {
+    if (this.toolHistoryCacheReady) return;
+    // Rebuildable evidence only: message edits invalidate it on every connection.
+    this.database.exec(`
+      create table if not exists message_tool_history_cache_v1 (
+        message_id text primary key references messages(id) on delete cascade,
+        session_id text not null,
+        seq integer not null,
+        source_bytes integer not null,
+        events_json text not null
+      );
+      create trigger if not exists message_tool_history_cache_insert_v1 after insert on messages
+      begin
+        delete from message_tool_history_cache_v1 where message_id = new.id;
+      end;
+      create trigger if not exists message_tool_history_cache_update_v1 after update on messages
+      begin
+        delete from message_tool_history_cache_v1 where message_id = old.id or message_id = new.id;
+      end;
+      create trigger if not exists message_tool_history_cache_delete_v1 after delete on messages
+      begin
+        delete from message_tool_history_cache_v1 where message_id = old.id;
+      end;
+    `);
+    this.toolHistoryCacheReady = true;
+  }
+
+  private toolHistoryRows(
+    sessionId: string,
+    afterSeq: number,
+  ): { rows: Row[]; exhausted: boolean } {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error("Invalid history cursor.");
+    this.ensureToolHistoryCache();
+    const candidates = this.database
+      .prepare(
+        `select m.id, m.seq, m.created_at, octet_length(m.parts_json) as bytes,
+          case when c.source_bytes = octet_length(m.parts_json) and c.session_id = m.session_id
+            and c.seq = m.seq then 1 else 0 end as cached_valid,
+          octet_length(c.events_json) as cache_bytes
+         from messages m left join message_tool_history_cache_v1 c on c.message_id = m.id
+         where m.session_id = ? and m.seq > ? order by m.seq asc limit 33`,
+      )
+      .all(sessionId, afterSeq) as Row[];
+    const rows: Row[] = [];
+    let bodyBytes = 0;
+    let metadataBytes = 0;
+    for (const row of candidates.slice(0, 32)) {
+      const cached = row.cached_valid === 1;
+      const size = asNumber(row.bytes);
+      const metadata = cached ? asNumber(row.cache_bytes) : 0;
+      if (size > TOOL_HISTORY_ROW_BYTES || metadata > TOOL_HISTORY_METADATA_BYTES)
+        throw new Error("历史消息超过工具安全检查的单条预算，无法确认工具状态。");
+      if (
+        rows.length &&
+        ((!cached && bodyBytes + size > TOOL_HISTORY_BATCH_BYTES) ||
+          metadataBytes + metadata > TOOL_HISTORY_METADATA_BYTES)
+      )
+        break;
+      if (!cached) bodyBytes += size;
+      metadataBytes += metadata;
+      rows.push(row);
+    }
+    return { rows, exhausted: rows.length === candidates.length };
+  }
+
+  private cacheToolHistoryRow(sessionId: string, row: Row, events: ToolHistoryEvent[]): void {
+    const serialized = JSON.stringify(events);
+    if (Buffer.byteLength(serialized) > TOOL_HISTORY_METADATA_BYTES)
+      throw new Error("历史工具元数据超过单条安全检查预算。");
+    const result = this.database
+      .prepare(
+        `insert or replace into message_tool_history_cache_v1
+          (message_id, session_id, seq, source_bytes, events_json) values (?, ?, ?, ?, ?)`,
+      )
+      .run(asString(row.id), sessionId, asNumber(row.seq), asNumber(row.bytes), serialized);
+    this.toolHistoryCacheWrites += Number(result.changes);
+  }
+
+  private withToolHistoryCacheLock<T>(read: () => T): T {
+    this.ensureToolHistoryCache();
+    const timeout = this.database.prepare("pragma busy_timeout").get() as Row;
+    this.database.exec("pragma busy_timeout = 0; savepoint tool_history_evidence;");
+    try {
+      // Reserve the writer before checking source revisions; never hold it across a worker await.
+      this.database.exec("update message_tool_history_cache_v1 set seq = seq where 0;");
+      const result = read();
+      this.database.exec("release tool_history_evidence");
+      return result;
+    } catch (error) {
+      this.database.exec("rollback to tool_history_evidence; release tool_history_evidence");
+      throw error;
+    } finally {
+      this.database.exec(`pragma busy_timeout = ${asNumber(timeout.timeout)}`);
+    }
+  }
+
+  private toolHistoryResult(
+    sessionId: string,
+    afterSeq: number,
+    rows: Row[],
+    exhausted: boolean,
+    parsed: Map<string, ToolHistoryEvent[]>,
+  ): ToolHistoryBatch {
+    const events: ToolHistoryEvent[] = [];
+    let bytes = 0;
+    let lastSeq = afterSeq;
+    for (const row of rows) {
+      const id = asString(row.id);
+      let metadata = parsed.get(id);
+      if (metadata) this.cacheToolHistoryRow(sessionId, row, metadata);
+      else {
+        const cached = this.database
+          .prepare(
+            "select events_json from message_tool_history_cache_v1 where message_id = ? and octet_length(events_json) <= ?",
+          )
+          .get(id, TOOL_HISTORY_METADATA_BYTES) as Row | undefined;
+        try {
+          metadata = JSON.parse(asString(cached?.events_json)) as ToolHistoryEvent[];
+        } catch {
+          throw new Error("历史工具缓存损坏，无法确认工具状态。");
+        }
+      }
+      if (
+        !Array.isArray(metadata) ||
+        metadata.some(
+          (event) =>
+            !event ||
+            event.seq !== asNumber(row.seq) ||
+            event.createdAt !== asString(row.created_at) ||
+            !["tool_call", "tool_result"].includes(event.type) ||
+            typeof event.callId !== "string" ||
+            !event.callId ||
+            (event.type === "tool_call" &&
+              (typeof event.name !== "string" || typeof event.arguments !== "string")) ||
+            (event.type === "tool_result" && typeof event.isError !== "boolean"),
+        )
+      )
+        throw new Error("历史工具缓存无效，无法确认工具状态。");
+      const metadataBytes = Buffer.byteLength(JSON.stringify(metadata));
+      if (
+        events.length + metadata.length > 4096 ||
+        bytes + metadataBytes > TOOL_HISTORY_METADATA_BYTES
+      ) {
+        if (lastSeq !== afterSeq) return { events, lastSeq, exhausted: false };
+        throw new Error("历史工具记录超过单批安全检查预算。");
+      }
+      bytes += metadataBytes;
+      events.push(...metadata);
+      lastSeq = asNumber(row.seq);
+    }
+    return { events, lastSeq, exhausted };
+  }
+
+  toolHistoryBatch(sessionId: string, afterSeq: number): ToolHistoryBatch {
+    return this.withToolHistoryCacheLock(() => {
+      const { rows, exhausted } = this.toolHistoryRows(sessionId, afterSeq);
+      const parsed = new Map<string, ToolHistoryEvent[]>();
+      const read = this.database.prepare(
+        "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) = ?",
+      );
+      for (const row of rows) {
+        if (row.cached_valid === 1) continue;
+        const body = read.get(
+          sessionId,
+          asNumber(row.seq),
+          asString(row.id),
+          asNumber(row.bytes),
+        ) as Row | undefined;
+        if (!body) throw new Error("检查工具历史期间会话数据发生变化，请重试。");
+        parsed.set(
+          asString(row.id),
+          parseToolHistoryParts(asString(body.parts_json), {
+            seq: asNumber(row.seq),
+            createdAt: asString(row.created_at),
+          }),
+        );
+      }
+      return this.toolHistoryResult(sessionId, afterSeq, rows, exhausted, parsed);
+    });
+  }
+
+  async toolHistoryBatchAsync(
+    sessionId: string,
+    afterSeq: number,
+    signal?: AbortSignal,
+  ): Promise<ToolHistoryBatch> {
+    signal?.throwIfAborted();
+    const stamp = this.trackSessionMessageRevision(sessionId);
+    let { rows, exhausted } = this.toolHistoryRows(sessionId, afterSeq);
+    let pending = rows.filter((row) => row.cached_valid !== 1);
+    if (pending.reduce((bytes, row) => bytes + asNumber(row.bytes), 0) <= TOOL_HISTORY_INLINE_BYTES)
+      return this.toolHistoryBatch(sessionId, afterSeq);
+    const databasePath = this.database.location();
+    // In-memory fixtures cannot be shared with a read-only worker.
+    if (!databasePath) return this.toolHistoryBatch(sessionId, afterSeq);
+    const readPending = () =>
+      readToolHistoryRows(
+        databasePath,
+        pending.map((row) => ({
+          id: asString(row.id),
+          sessionId,
+          seq: asNumber(row.seq),
+          createdAt: asString(row.created_at),
+          bytes: asNumber(row.bytes),
+        })),
+        signal,
+      );
+    let parsed: Awaited<ReturnType<typeof readToolHistoryRows>>;
+    try {
+      parsed = await readPending();
+    } catch (cause) {
+      signal?.throwIfAborted();
+      if (
+        pending.length < 2 ||
+        !cause ||
+        typeof cause !== "object" ||
+        !("code" in cause) ||
+        cause.code !== "TOOL_HISTORY_METADATA_LIMIT"
+      )
+        throw cause;
+      // Ordinary cold rows share a worker; oversized metadata still advances one
+      // complete row without increasing the safety budget or dropping evidence.
+      const prefixLength = rows.findIndex((row) => row.cached_valid !== 1) + 1;
+      exhausted &&= prefixLength === rows.length;
+      rows = rows.slice(0, prefixLength);
+      pending = rows.filter((row) => row.cached_valid !== 1);
+      parsed = await readPending();
+    }
+    signal?.throwIfAborted();
+    return this.withToolHistoryCacheLock(() => {
+      signal?.throwIfAborted();
+      const after = this.trackSessionMessageRevision(sessionId);
+      if (stamp.revision !== after.revision || stamp.dataVersion !== after.dataVersion)
+        throw new Error("检查工具历史期间会话数据发生变化，请重试。");
+      if (
+        parsed.length !== pending.length ||
+        parsed.some(
+          (value, index) => value.id !== pending[index]?.id || value.seq !== pending[index]?.seq,
+        )
+      )
+        throw new Error("历史工具检查结果不完整，无法确认工具状态。");
+      return this.toolHistoryResult(
+        sessionId,
+        afterSeq,
+        rows,
+        exhausted,
+        new Map(parsed.map((value) => [value.id, value.events])),
+      );
+    });
+  }
+
+  getLatestDialogueForMemory(sessionId: string): SessionMessage[] {
+    const user = this.database
+      .prepare(
+        "select seq from messages where session_id = ? and role = 'user' order by seq desc limit 1",
+      )
+      .get(sessionId) as Row | undefined;
+    if (!user) return [];
+    const userSeq = asNumber(user.seq);
+    const rows = this.database
+      .prepare(
+        `select id, seq, octet_length(parts_json) as bytes from messages
+         where session_id = ? and seq > ? and role in ('user','assistant') order by seq desc limit 19`,
+      )
+      .all(sessionId, userSeq) as Row[];
+    const anchor = this.database
+      .prepare(
+        "select id, seq, octet_length(parts_json) as bytes from messages where session_id = ? and seq = ?",
+      )
+      .get(sessionId, userSeq) as Row;
+    const selected = [anchor, ...rows.reverse()];
+    if (selected.reduce((sum, row) => sum + asNumber(row.bytes), 0) > MEMORY_DIALOGUE_MAX_BYTES)
+      throw new Error("最近对话超过记忆分析的读取预算。");
+    const read = this.database.prepare(
+      "select * from messages where session_id = ? and seq = ? and id = ?",
+    );
+    return selected.map((row) => {
+      const saved = read.get(sessionId, asNumber(row.seq), asString(row.id)) as Row | undefined;
+      if (!saved) throw new Error("记忆分析时会话历史已变化。");
+      return mapStoredMessage(saved);
+    });
+  }
+
+  getAssistantOutputPrefix(sessionId: string, maxChars: number): string {
+    if (!Number.isSafeInteger(maxChars) || maxChars < 1) throw new Error("Invalid output limit.");
+    const rows = this.database.prepare(
+      `select id, seq, octet_length(parts_json) as bytes from messages
+       where session_id = ? and role = 'assistant' order by seq asc`,
+    );
+    const validate = this.database.prepare(
+      `select case when json_valid(parts_json) then json_type(parts_json) else null end as type
+       from messages where session_id = ? and seq = ? and id = ?`,
+    );
+    const parts = this.database.prepare(
+      `select case json_extract(part.value, '$.type')
+        when 'text' then substr(json_extract(part.value, '$.text'), 1, ?)
+        when 'error' then substr(json_extract(part.value, '$.message'), 1, ?) end as content,
+        case json_extract(part.value, '$.type')
+        when 'text' then length(json_extract(part.value, '$.text'))
+        when 'error' then length(json_extract(part.value, '$.message')) end as content_length
+       from messages, json_each(messages.parts_json) as part
+       where messages.session_id = ? and messages.seq = ? and messages.id = ?
+         and case when part.type = 'object' then json_extract(part.value, '$.type') end in ('text', 'error')
+       order by cast(part.key as integer) asc`,
+    );
+    let prefix = "";
+    let hasPart = false;
+    let started = false;
+    for (const item of rows.iterate(sessionId)) {
+      const row = item as Row;
+      const seq = asNumber(row.seq);
+      const id = asString(row.id);
+      if (asNumber(row.bytes) > TOOL_HISTORY_ROW_BYTES)
+        throw new Error("子 Agent 单条输出超过读取预算。");
+      const valid = validate.get(sessionId, seq, id) as Row | undefined;
+      if (valid?.type !== "array") throw new Error("子 Agent 的历史消息损坏。");
+      for (const itemPart of parts.iterate(maxChars + 1, maxChars + 1, sessionId, seq, id)) {
+        const part = itemPart as Row;
+        const content = asString(part.content);
+        const clipped = asNumber(part.content_length) > Array.from(content).length;
+        if (clipped && !/\S/u.test(content)) throw new Error("子 Agent 输出前导空白超过读取预算。");
+        let chunk = `${hasPart ? "\n\n" : ""}${content}`;
+        hasPart = true;
+        if (!started) {
+          chunk = chunk.trimStart();
+          if (!chunk) continue;
+          started = true;
+        }
+        const take = Math.max(0, maxChars - prefix.length);
+        prefix += chunk.slice(0, take);
+        if (prefix.length === maxChars && (/\S$/u.test(prefix) || /\S/u.test(chunk.slice(take))))
+          return prefix;
+        if (clipped) throw new Error("子 Agent 输出需要超过读取预算才能确认尾部空白。");
+      }
+    }
+    return prefix.trimEnd();
+  }
+
+  getAssistantFinalOutput(sessionId: string, maxChars: number): AssistantFinalOutput {
+    if (!Number.isSafeInteger(maxChars) || maxChars < 1 || maxChars > SUBAGENT_FINAL_MAX_CHARS)
+      throw new Error("Invalid output limit.");
+    const rows = this.database.prepare(
+      `select id, seq, octet_length(parts_json) as bytes from messages
+       where session_id = ? and role = 'assistant' order by seq desc limit ?`,
+    );
+    const validate = this.database.prepare(
+      `select case when json_valid(parts_json) then json_type(parts_json) else null end as type
+       from messages where session_id = ? and seq = ? and id = ?`,
+    );
+    const parts = this.database.prepare(
+      `select case json_extract(part.value, '$.type')
+        when 'text' then substr(json_extract(part.value, '$.text'), 1, ?)
+        when 'error' then substr(json_extract(part.value, '$.message'), 1, ?) end as content,
+        case json_extract(part.value, '$.type')
+        when 'text' then length(json_extract(part.value, '$.text'))
+        when 'error' then length(json_extract(part.value, '$.message')) end as content_length,
+        case json_extract(part.value, '$.type')
+        when 'text' then instr(json_extract(part.value, '$.text'), char(0))
+        when 'error' then instr(json_extract(part.value, '$.message'), char(0)) end as nul_pos
+       from messages, json_each(messages.parts_json) as part
+       where messages.session_id = ? and messages.seq = ? and messages.id = ?
+         and case when part.type = 'object' then json_extract(part.value, '$.type') end in ('text', 'error')
+       order by cast(part.key as integer) asc limit ?`,
+    );
+    let scannedBytes = 0;
+    let scannedMessages = 0;
+    for (const item of rows.iterate(sessionId, SUBAGENT_FINAL_SCAN_MAX_MESSAGES + 1)) {
+      const row = item as Row;
+      const seq = asNumber(row.seq);
+      const id = asString(row.id);
+      const bytes = asNumber(row.bytes);
+      if (
+        scannedMessages >= SUBAGENT_FINAL_SCAN_MAX_MESSAGES ||
+        bytes > SUBAGENT_FINAL_SCAN_MAX_BYTES - scannedBytes
+      )
+        return {
+          output: "",
+          messageId: null,
+          seq: null,
+          truncated: true,
+          scanLimited: true,
+          unscannedSeq: seq,
+        };
+      scannedMessages += 1;
+      scannedBytes += bytes;
+      const valid = validate.get(sessionId, seq, id) as Row | undefined;
+      if (valid?.type !== "array") throw new Error("子 Agent 的历史消息损坏。");
+
+      let output = "";
+      let partCount = 0;
+      let truncated = false;
+      for (const itemPart of parts.iterate(
+        maxChars + 1,
+        maxChars + 1,
+        sessionId,
+        seq,
+        id,
+        SUBAGENT_FINAL_SCAN_MAX_PARTS + 1,
+      )) {
+        if (partCount >= SUBAGENT_FINAL_SCAN_MAX_PARTS) {
+          truncated = true;
+          break;
+        }
+        const part = itemPart as Row;
+        const content = asString(part.content);
+        const clipped =
+          asNumber(part.content_length) > Array.from(content).length || asNumber(part.nul_pos) > 0;
+        const chunk = `${partCount > 0 ? "\n\n" : ""}${content}`;
+        partCount += 1;
+        const remaining = maxChars - output.length;
+        if (chunk.length > remaining) {
+          let end = remaining;
+          if (
+            end > 0 &&
+            /[\uD800-\uDBFF]/u.test(chunk[end - 1] ?? "") &&
+            /[\uDC00-\uDFFF]/u.test(chunk[end] ?? "")
+          )
+            end -= 1;
+          output += chunk.slice(0, end);
+          truncated = true;
+          break;
+        }
+        output += chunk;
+        if (clipped) {
+          truncated = true;
+          break;
+        }
+      }
+      output = output.trim();
+      if (output || truncated)
+        return { output, messageId: id, seq, truncated, scanLimited: false, unscannedSeq: null };
+    }
+    return {
+      output: "",
+      messageId: null,
+      seq: null,
+      truncated: false,
+      scanLimited: false,
+      unscannedSeq: null,
+    };
+  }
+
   getMessages(sessionId: string): SessionMessage[] {
     const rows = this.database
       .prepare("select * from messages where session_id = ? order by seq asc")
       .all(sessionId) as Row[];
 
-    return rows.map((row) => ({
-      id: asString(row.id),
-      sessionId: asString(row.session_id),
-      seq: asNumber(row.seq),
-      role: asString(row.role) as SessionMessage["role"],
-      parts: parseMessageParts(row.parts_json),
-      createdAt: asString(row.created_at),
-    }));
+    return rows.map(mapStoredMessage);
+  }
+
+  getLastMessageSeq(sessionId: string): number {
+    const row = this.database
+      .prepare("select seq from messages where session_id = ? order by seq desc limit 1")
+      .get(sessionId) as Row | undefined;
+    return row ? asNumber(row.seq) : 0;
+  }
+
+  getLastMessageAnchor(sessionId: string): { id: string; seq: number } | null {
+    const row = this.database
+      .prepare("select id, seq from messages where session_id = ? order by seq desc limit 1")
+      .get(sessionId) as Row | undefined;
+    return row ? { id: asString(row.id), seq: asNumber(row.seq) } : null;
+  }
+
+  getLatestMessageByRole(sessionId: string, role: SessionMessage["role"]): SessionMessage | null {
+    const row = this.database
+      .prepare("select * from messages where session_id = ? and role = ? order by seq desc limit 1")
+      .get(sessionId, role) as Row | undefined;
+    return row ? mapStoredMessage(row) : null;
+  }
+
+  getFirstMessageByRole(sessionId: string, role: SessionMessage["role"]): SessionMessage | null {
+    const row = this.database
+      .prepare("select * from messages where session_id = ? and role = ? order by seq asc limit 1")
+      .get(sessionId, role) as Row | undefined;
+    return row ? mapStoredMessage(row) : null;
+  }
+
+  hasAtLeastMessages(sessionId: string, count: number): boolean {
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid message count.");
+    if (count === 0) return true;
+    return Boolean(
+      this.database
+        .prepare("select 1 from messages where session_id = ? limit 1 offset ?")
+        .get(sessionId, count - 1),
+    );
+  }
+
+  getMessageStorageStats(sessionId: string, afterSeq = 0): { count: number; bytes: number } {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0)
+      throw new Error("Invalid message sequence.");
+    const row = this.database
+      .prepare(
+        "select count(*) as count, coalesce(sum(octet_length(parts_json)), 0) as bytes from messages where session_id = ? and seq > ?",
+      )
+      .get(sessionId, afterSeq) as Row;
+    return { count: asNumber(row.count), bytes: asNumber(row.bytes) };
+  }
+
+  getMessageStorageSample(
+    sessionId: string,
+    afterSeq = 0,
+  ): { count: number; bytes: number; sampled: boolean } {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0)
+      throw new Error("Invalid message sequence.");
+    const first = this.database
+      .prepare(
+        `select count(*) as count, coalesce(sum(bytes), 0) as bytes from (
+          select octet_length(parts_json) as bytes from messages
+          where session_id = ? and seq > ? order by seq asc limit 1000
+        )`,
+      )
+      .get(sessionId, afterSeq) as Row;
+    const count = asNumber(first.count);
+    const bytes = asNumber(first.bytes);
+    if (count < 1000) return { count, bytes, sampled: false };
+    const last = this.database
+      .prepare(
+        `select count(*) as count, coalesce(sum(bytes), 0) as bytes, max(seq) as last_seq from (
+          select seq, octet_length(parts_json) as bytes from messages
+          where session_id = ? and seq > ? order by seq desc limit 64
+        )`,
+      )
+      .get(sessionId, afterSeq) as Row;
+    const estimatedCount = Math.max(count, asNumber(last.last_seq) - afterSeq);
+    const estimatedBytes = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      Math.max(
+        bytes,
+        asNumber(last.bytes),
+        Math.round(
+          ((bytes + asNumber(last.bytes)) / (count + asNumber(last.count))) * estimatedCount,
+        ),
+      ),
+    );
+    return { count: estimatedCount, bytes: estimatedBytes, sampled: true };
+  }
+
+  getLastUserMessageStorageBytes(sessionId: string, throughSeq: number): number {
+    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0)
+      throw new Error("Invalid message sequence.");
+    const row = this.database
+      .prepare(
+        "select octet_length(parts_json) as bytes from messages where session_id = ? and role = 'user' and seq <= ? order by seq desc limit 1",
+      )
+      .get(sessionId, throughSeq) as Row | undefined;
+    return row ? asNumber(row.bytes) : 0;
+  }
+
+  getLatestUserMessageStorageStats(sessionId: string): { seq: number; bytes: number } | null {
+    const row = this.database
+      .prepare(
+        "select seq, octet_length(parts_json) as bytes from messages where session_id = ? and role = 'user' order by seq desc limit 1",
+      )
+      .get(sessionId) as Row | undefined;
+    return row ? { seq: asNumber(row.seq), bytes: asNumber(row.bytes) } : null;
+  }
+
+  getRecentUserMessageStorageStats(sessionId: string): { seq: number; bytes: number } | null {
+    const row = this.database
+      .prepare(
+        `with recent as materialized (
+          select seq, role from messages where session_id = ? order by seq desc limit 1000
+        )
+        select recent.seq, octet_length(messages.parts_json) as bytes
+        from recent join messages on messages.session_id = ? and messages.seq = recent.seq
+        where recent.role = 'user' order by recent.seq desc limit 1`,
+      )
+      .get(sessionId, sessionId) as Row | undefined;
+    return row ? { seq: asNumber(row.seq), bytes: asNumber(row.bytes) } : null;
+  }
+
+  hasMessageAtSeq(sessionId: string, seq: number, messageId: string): boolean {
+    return Boolean(
+      this.database
+        .prepare("select 1 from messages where session_id = ? and seq = ? and id = ?")
+        .get(sessionId, seq, messageId),
+    );
+  }
+
+  messageMutationStamp(): string {
+    const changes = this.database.prepare("select total_changes() as value").get() as Row;
+    const dataVersion = this.database.prepare("pragma data_version").get() as Row;
+    // Derived evidence does not change task/claim state; authoritative and external writes still do.
+    return `${asNumber(changes.value) - this.toolHistoryCacheWrites}:${asNumber(dataVersion.data_version)}`;
+  }
+
+  /** Durable, session-scoped identity; triggers also invalidate same-size external edits. */
+  getSessionHistoryRevision(sessionId: string): SessionHistoryRevision {
+    if (!this.historyRevisionReady) {
+      this.database.exec("savepoint initialize_history_revisions");
+      try {
+        this.database.exec(`
+        create table if not exists session_message_revisions_v1 (
+          session_id text primary key,
+          epoch text not null,
+          revision integer not null,
+          rewrite_revision integer not null default 0
+        );
+      `);
+        const columns = this.database
+          .prepare("pragma table_info(session_message_revisions_v1)")
+          .all() as Row[];
+        if (!columns.some((column) => column.name === "rewrite_revision"))
+          this.database.exec(
+            "alter table session_message_revisions_v1 add column rewrite_revision integer not null default 0",
+          );
+        this.database.exec(`
+        drop trigger if exists session_message_revision_insert_v1;
+        drop trigger if exists session_message_revision_update_v1;
+        drop trigger if exists session_message_revision_delete_v1;
+        create trigger if not exists session_message_revision_insert_v1 after insert on messages
+        begin
+          insert into session_message_revisions_v1 (session_id, epoch, revision, rewrite_revision)
+            values (new.session_id, lower(hex(randomblob(16))), 1,
+              case when exists (
+                select 1 from messages where session_id = new.session_id and seq > new.seq
+              ) then 1 else 0 end)
+            on conflict(session_id) do update set revision = revision + 1,
+              rewrite_revision = rewrite_revision + excluded.rewrite_revision;
+        end;
+        create trigger if not exists session_message_revision_update_v1 after update on messages
+        begin
+          insert into session_message_revisions_v1 (session_id, epoch, revision, rewrite_revision)
+            values (old.session_id, lower(hex(randomblob(16))), 1, 1)
+            on conflict(session_id) do update set revision = revision + 1,
+              rewrite_revision = rewrite_revision + 1;
+          insert into session_message_revisions_v1 (session_id, epoch, revision, rewrite_revision)
+            select new.session_id, lower(hex(randomblob(16))), 1, 1
+            where new.session_id != old.session_id
+            on conflict(session_id) do update set revision = revision + 1,
+              rewrite_revision = rewrite_revision + 1;
+        end;
+        create trigger if not exists session_message_revision_delete_v1 after delete on messages
+        begin
+          insert into session_message_revisions_v1 (session_id, epoch, revision, rewrite_revision)
+            values (old.session_id, lower(hex(randomblob(16))), 1, 1)
+            on conflict(session_id) do update set revision = revision + 1,
+              rewrite_revision = rewrite_revision + 1;
+        end;
+      `);
+        this.database.exec("release initialize_history_revisions");
+        this.historyRevisionReady = true;
+      } catch (error) {
+        this.database.exec(
+          "rollback to initialize_history_revisions; release initialize_history_revisions",
+        );
+        throw error;
+      }
+    }
+    this.database
+      .prepare(
+        `insert or ignore into session_message_revisions_v1 (session_id, epoch, revision)
+         values (?, lower(hex(randomblob(16))), 0)`,
+      )
+      .run(sessionId);
+    const row = this.database
+      .prepare(
+        "select epoch, revision, rewrite_revision from session_message_revisions_v1 where session_id = ?",
+      )
+      .get(sessionId) as Row;
+    return {
+      epoch: asString(row.epoch),
+      revision: asNumber(row.revision),
+      rewriteRevision: asNumber(row.rewrite_revision),
+    };
+  }
+
+  /** Track session message writes on this connection; external writes conservatively invalidate via data_version. */
+  trackSessionMessageRevision(sessionId: string): SessionMessageRevision {
+    this.database.exec(`
+      create temp table if not exists compaction_message_watch (
+        session_id text primary key, token text, revision integer not null, rewrite_revision integer not null
+      );
+      create temp trigger if not exists compaction_watch_insert after insert on main.messages
+      begin
+        update compaction_message_watch set revision = revision + 1,
+          rewrite_revision = rewrite_revision + case when exists (
+            select 1 from main.messages where session_id = new.session_id and seq > new.seq
+          ) then 1 else 0 end
+        where session_id = new.session_id;
+      end;
+      create temp trigger if not exists compaction_watch_update after update on main.messages
+      begin
+        update compaction_message_watch set revision = revision + 1, rewrite_revision = rewrite_revision + 1
+        where session_id = old.session_id or session_id = new.session_id;
+      end;
+      create temp trigger if not exists compaction_watch_delete after delete on main.messages
+      begin
+        update compaction_message_watch set revision = revision + 1, rewrite_revision = rewrite_revision + 1
+        where session_id = old.session_id;
+      end;
+    `);
+    this.database
+      .prepare(
+        "insert or ignore into compaction_message_watch (session_id, token, revision, rewrite_revision) values (?, null, 0, 0)",
+      )
+      .run(sessionId);
+    const tracked = this.database
+      .prepare(
+        "select revision, rewrite_revision from compaction_message_watch where session_id = ?",
+      )
+      .get(sessionId) as Row;
+    const row = this.database.prepare("pragma data_version").get() as Row;
+    return {
+      revision: asNumber(tracked.revision),
+      rewriteRevision: asNumber(tracked.rewrite_revision),
+      dataVersion: asNumber(row.data_version),
+    };
+  }
+
+  beginCompactionWatch(sessionId: string): CompactionWatch {
+    const tracked = this.trackSessionMessageRevision(sessionId);
+    const token = randomUUID();
+    const result = this.database
+      .prepare(
+        "update compaction_message_watch set token = ? where session_id = ? and token is null",
+      )
+      .run(token, sessionId);
+    if (!result.changes) throw new Error("此会话的上下文压缩已在进行中。");
+    return { sessionId, token, revision: tracked.revision, dataVersion: tracked.dataVersion };
+  }
+
+  isCompactionWatchCurrent(watch: CompactionWatch): boolean {
+    const row = this.database
+      .prepare("select revision from compaction_message_watch where session_id = ? and token = ?")
+      .get(watch.sessionId, watch.token) as Row | undefined;
+    const dataVersion = this.database.prepare("pragma data_version").get() as Row;
+    return (
+      Boolean(row) &&
+      asNumber(row?.revision) === watch.revision &&
+      asNumber(dataVersion.data_version) === watch.dataVersion
+    );
+  }
+
+  endCompactionWatch(watch: CompactionWatch): void {
+    this.database
+      .prepare(
+        "update compaction_message_watch set token = null where session_id = ? and token = ?",
+      )
+      .run(watch.sessionId, watch.token);
+  }
+
+  commitCompactionCheckpoint(
+    watch: CompactionWatch,
+    expectedCheckpoint: unknown,
+    expectedHostContext: unknown,
+    checkpoint: unknown,
+    afterWrite: () => void,
+  ): boolean {
+    this.database.exec("savepoint commit_context_checkpoint");
+    try {
+      const sessionId = watch.sessionId;
+      if (
+        !this.isCompactionWatchCurrent(watch) ||
+        JSON.stringify(this.getSetting(`context.checkpoint.${sessionId}`)) !==
+          JSON.stringify(expectedCheckpoint) ||
+        JSON.stringify(this.getSetting(hostContextKey(sessionId))) !==
+          JSON.stringify(expectedHostContext)
+      ) {
+        this.database.exec(
+          "rollback to commit_context_checkpoint; release commit_context_checkpoint",
+        );
+        return false;
+      }
+      this.setSetting(`context.checkpoint.${sessionId}`, checkpoint);
+      afterWrite();
+      this.database.exec("release commit_context_checkpoint");
+      return true;
+    } catch (error) {
+      this.database.exec(
+        "rollback to commit_context_checkpoint; release commit_context_checkpoint",
+      );
+      throw error;
+    }
+  }
+
+  compactionHistoryPage(
+    sessionId: string,
+    afterSeq: number,
+    maxMessages: number,
+    maxBytes: number,
+  ): CompactionHistoryPage {
+    if (
+      !Number.isSafeInteger(afterSeq) ||
+      afterSeq < 0 ||
+      !Number.isSafeInteger(maxMessages) ||
+      maxMessages < 1 ||
+      maxMessages > 256 ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1 ||
+      maxBytes > 8 * 1024 * 1024
+    )
+      throw new Error("Invalid compaction history budget.");
+    const rows = this.database
+      .prepare(
+        `select id, session_id, seq, role, created_at, octet_length(parts_json) as bytes
+         from messages where session_id = ? and seq > ? order by seq asc limit ?`,
+      )
+      .all(sessionId, afterSeq, maxMessages + 1) as Row[];
+    const read = this.database.prepare(
+      "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+    );
+    const messages: SessionMessage[] = [];
+    let bytes = 0;
+    for (const row of rows.slice(0, maxMessages)) {
+      const size = asNumber(row.bytes);
+      if (size > maxBytes && !messages.length)
+        throw new Error(
+          `单条历史消息超过压缩读取预算（序号 ${asNumber(row.seq)}）；原始记录已保留。`,
+        );
+      if (bytes + size > maxBytes) break;
+      const body = read.get(sessionId, asNumber(row.seq), asString(row.id), maxBytes) as
+        | Row
+        | undefined;
+      if (!body) throw new Error("历史消息在读取时发生变化，原始记录已保留，请重试。");
+      messages.push(mapStoredMessage({ ...row, parts_json: body.parts_json }));
+      bytes += size;
+    }
+    return { messages, hasMore: messages.length < rows.length, bytes };
+  }
+
+  compactionRecentHistoryPage(
+    sessionId: string,
+    beforeSeq: number,
+    maxMessages: number,
+    maxBytes: number,
+  ): CompactionRecentHistoryPage {
+    if (
+      !Number.isSafeInteger(beforeSeq) ||
+      beforeSeq < 1 ||
+      !Number.isSafeInteger(maxMessages) ||
+      maxMessages < 1 ||
+      maxMessages > 256 ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1 ||
+      maxBytes > 8 * 1024 * 1024
+    )
+      throw new Error("Invalid recent history budget.");
+    const rows = this.database
+      .prepare(
+        `select id, session_id, seq, role, created_at, octet_length(parts_json) as bytes
+         from messages where session_id = ? and seq < ? order by seq desc limit ?`,
+      )
+      .all(sessionId, beforeSeq, maxMessages + 1) as Row[];
+    const read = this.database.prepare(
+      "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+    );
+    const messages: SessionMessage[] = [];
+    let bytes = 0;
+    let blockedBySize = false;
+    for (const row of rows.slice(0, maxMessages)) {
+      const size = asNumber(row.bytes);
+      if (bytes + size > maxBytes) {
+        blockedBySize = true;
+        break;
+      }
+      const body = read.get(sessionId, asNumber(row.seq), asString(row.id), maxBytes) as
+        | Row
+        | undefined;
+      if (!body) throw new Error("历史消息在读取时发生变化，原始记录已保留，请重试。");
+      messages.push(mapStoredMessage({ ...row, parts_json: body.parts_json }));
+      bytes += size;
+    }
+    return {
+      messages: messages.reverse(),
+      bytes,
+      hasMore: messages.length < rows.length,
+      blockedBySize,
+    };
+  }
+
+  compactionLatestUserPage(
+    sessionId: string,
+    beforeSeq: number,
+  ): { message: SessionMessage | null; nextBeforeSeq: number | null } {
+    const rows = this.database
+      .prepare(
+        `select id, session_id, seq, role, created_at, octet_length(parts_json) as bytes
+         from messages where session_id = ? and seq < ? order by seq desc limit 256`,
+      )
+      .all(sessionId, beforeSeq) as Row[];
+    const row = rows.find((entry) => entry.role === "user");
+    if (!row)
+      return {
+        message: null,
+        nextBeforeSeq: rows.length === 256 ? asNumber(rows.at(-1)?.seq) : null,
+      };
+    const maxBytes = 8 * 1024 * 1024;
+    if (asNumber(row.bytes) > maxBytes)
+      throw new Error("最新用户消息超过压缩读取预算；原始记录已保留，请缩小该输入。");
+    const body = this.database
+      .prepare(
+        "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+      )
+      .get(sessionId, asNumber(row.seq), asString(row.id), maxBytes) as Row | undefined;
+    if (!body) throw new Error("最新用户消息在读取时发生变化，原始记录已保留，请重试。");
+    return {
+      message: mapStoredMessage({ ...row, parts_json: body.parts_json }),
+      nextBeforeSeq: null,
+    };
+  }
+
+  messageExternalVersion(): number {
+    const row = this.database.prepare("pragma data_version").get() as Row;
+    return asNumber(row.data_version);
+  }
+
+  messagePage(input: SessionMessagePageInput): SessionMessagePage {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof input.sessionId !== "string" ||
+      !input.sessionId ||
+      input.sessionId.length > 200 ||
+      (input.beforeSeq !== undefined &&
+        (!Number.isSafeInteger(input.beforeSeq) || input.beforeSeq < 0)) ||
+      (input.afterSeq !== undefined &&
+        (!Number.isSafeInteger(input.afterSeq) || input.afterSeq < 0)) ||
+      (input.aroundMessageId !== undefined &&
+        (typeof input.aroundMessageId !== "string" ||
+          !input.aroundMessageId ||
+          input.aroundMessageId.length > 200)) ||
+      (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1)) ||
+      (input.includeQuestions !== undefined && typeof input.includeQuestions !== "boolean") ||
+      (input.totalHint !== undefined &&
+        (!Number.isSafeInteger(input.totalHint) ||
+          input.totalHint < 0 ||
+          (input.beforeSeq === undefined && input.afterSeq === undefined))) ||
+      [input.beforeSeq, input.afterSeq, input.aroundMessageId].filter(
+        (value) => value !== undefined,
+      ).length > 1
+    )
+      throw new Error("Invalid message page request.");
+
+    if (!this.database.prepare("select 1 from sessions where id = ?").get(input.sessionId))
+      throw new Error("Session not found.");
+
+    const limit = Math.min(input.limit ?? MESSAGE_PAGE_DEFAULT_LIMIT, MESSAGE_PAGE_MAX_LIMIT);
+    const sessionId = input.sessionId;
+    const columns = "id, session_id, seq, role, created_at, octet_length(parts_json) as bytes";
+    const readRows = (comparison: "<" | ">", seq: number, order: "asc" | "desc") =>
+      this.database
+        .prepare(
+          `select ${columns} from messages where session_id = ? and seq ${comparison} ? order by seq ${order} limit ?`,
+        )
+        .all(sessionId, seq, limit) as Row[];
+
+    let candidates: Row[];
+    let alternateSides = false;
+    if (input.aroundMessageId !== undefined) {
+      const anchor = this.database
+        .prepare(`select ${columns} from messages where session_id = ? and id = ?`)
+        .get(sessionId, input.aroundMessageId) as Row | undefined;
+      if (!anchor) throw new Error("Message not found in this session.");
+      const before = readRows("<", asNumber(anchor.seq), "desc");
+      const after = readRows(">", asNumber(anchor.seq), "asc");
+      candidates = [anchor];
+      for (let index = 0; index < Math.max(before.length, after.length); index++) {
+        const earlier = before[index];
+        const later = after[index];
+        if (earlier) candidates.push(earlier);
+        if (later) candidates.push(later);
+      }
+      alternateSides = true;
+    } else if (input.afterSeq !== undefined) {
+      candidates = readRows(">", input.afterSeq, "asc");
+    } else {
+      candidates =
+        input.beforeSeq === undefined
+          ? (this.database
+              .prepare(
+                `select ${columns} from messages where session_id = ? order by seq desc limit ?`,
+              )
+              .all(sessionId, limit) as Row[])
+          : readRows("<", input.beforeSeq, "desc");
+    }
+
+    const content = this.database.prepare(
+      "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+    );
+    const messages: SessionMessage[] = [];
+    const truncatedMessageIds: string[] = [];
+    let remainingBytes = MESSAGE_PAGE_MAX_BYTES;
+    let beforeBlocked = false;
+    let afterBlocked = false;
+    const anchorSeq = alternateSides ? asNumber(candidates[0]?.seq) : 0;
+    for (const candidate of candidates) {
+      if (messages.length >= limit) break;
+      const seq = asNumber(candidate.seq);
+      const before = alternateSides && seq < anchorSeq;
+      const after = alternateSides && seq > anchorSeq;
+      if ((before && beforeBlocked) || (after && afterBlocked)) continue;
+      const bytes = asNumber(candidate.bytes);
+      if (bytes > MESSAGE_PAGE_MAX_BYTES) {
+        const id = asString(candidate.id);
+        truncatedMessageIds.push(id);
+        messages.push({
+          ...mapStoredMessage(candidate),
+          parts: [{ type: "text", text: "此消息超过显示预算，原文保留，可按需分段查看。" }],
+        });
+        continue;
+      }
+      if (bytes > remainingBytes) {
+        if (!alternateSides) break;
+        if (before) beforeBlocked = true;
+        if (after) afterBlocked = true;
+        continue;
+      }
+      const row = content.get(sessionId, seq, asString(candidate.id), remainingBytes) as
+        | Row
+        | undefined;
+      if (!row) throw new Error("Message changed while loading its page.");
+      messages.push(mapStoredMessage({ ...candidate, parts_json: row.parts_json }));
+      remainingBytes -= Buffer.byteLength(asString(row.parts_json));
+    }
+    messages.sort((left, right) => left.seq - right.seq);
+    const firstSeq = messages[0]?.seq ?? null;
+    const lastSeq = messages.at(-1)?.seq ?? null;
+    const hasBefore = this.database.prepare(
+      "select 1 from messages where session_id = ? and seq < ? limit 1",
+    );
+    const hasAfter = this.database.prepare(
+      "select 1 from messages where session_id = ? and seq > ? limit 1",
+    );
+    const total =
+      input.totalHint ??
+      asNumber(
+        (
+          this.database
+            .prepare("select count(*) as count from messages where session_id = ?")
+            .get(sessionId) as Row
+        ).count,
+      );
+    const page: SessionMessagePage = {
+      messages,
+      hasEarlier: firstSeq !== null ? Boolean(hasBefore.get(sessionId, firstSeq)) : false,
+      hasLater: lastSeq !== null ? Boolean(hasAfter.get(sessionId, lastSeq)) : false,
+      firstSeq,
+      lastSeq,
+      total,
+      truncatedMessageIds,
+    };
+    if (input.totalHint !== undefined) page.totalIsEstimate = true;
+    if (input.includeQuestions) {
+      const selected = this.database
+        .prepare(
+          `with numbered as (
+            select id, seq, row_number() over (order by seq) as ordinal,
+              count(*) over () as total
+            from messages where session_id = ? and role = 'user'
+          ) select id, seq, ordinal, total from numbered
+          where total <= 20 or ordinal = 1 + cast(round(
+            round(1.0 * (ordinal - 1) * 19 / (total - 1)) * (total - 1) / 19.0
+          ) as integer) order by seq`,
+        )
+        .all(sessionId) as Row[];
+      const totalQuestions = asNumber(selected[0]?.total);
+      const questions: SessionQuestionMarker[] = [];
+      if (selected.length) {
+        for (const item of selected) {
+          const ordinal = asNumber(item.ordinal);
+          const row = content.get(
+            sessionId,
+            asNumber(item.seq),
+            asString(item.id),
+            QUESTION_TITLE_MAX_BYTES,
+          ) as Row | undefined;
+          const title = row
+            ? parseMessageParts(row.parts_json)
+                .filter((part): part is Extract<MessagePart, { type: "text" }> =>
+                  Boolean(part && part.type === "text" && typeof part.text === "string"),
+                )
+                .map((part) => part.text)
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 120)
+            : "";
+          questions.push({
+            id: asString(item.id),
+            seq: asNumber(item.seq),
+            ordinal,
+            title: title || `问题 ${ordinal}`,
+          });
+        }
+      }
+      page.questions = questions;
+      page.totalQuestions = totalQuestions;
+    }
+    return page;
+  }
+
+  messageTextPage(input: SessionMessageTextInput): SessionMessageTextPage {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof input.sessionId !== "string" ||
+      !input.sessionId ||
+      input.sessionId.length > 200 ||
+      typeof input.messageId !== "string" ||
+      !input.messageId ||
+      input.messageId.length > 200 ||
+      (input.offset !== undefined &&
+        (!Number.isSafeInteger(input.offset) ||
+          input.offset < 0 ||
+          input.offset > Number.MAX_SAFE_INTEGER - MESSAGE_TEXT_PAGE_CHARACTERS))
+    )
+      throw new Error("Invalid message text request.");
+    const offset = input.offset ?? 0;
+    const row = this.database
+      .prepare(
+        "select length(parts_json) as total_characters, substr(parts_json, ?, ?) as text from messages where session_id = ? and id = ?",
+      )
+      .get(offset + 1, MESSAGE_TEXT_PAGE_CHARACTERS, input.sessionId, input.messageId) as
+      | Row
+      | undefined;
+    if (!row) throw new Error("Message not found in this session.");
+    const totalCharacters = asNumber(row.total_characters);
+    const nextOffset = offset + MESSAGE_TEXT_PAGE_CHARACTERS;
+    return {
+      text: asString(row.text),
+      offset,
+      nextOffset: nextOffset < totalCharacters ? nextOffset : null,
+      totalCharacters,
+    };
+  }
+
+  getReviewSummaryBatch(sessionId: string, input: ReviewSummaryBatchInput): ReviewSummaryBatch {
+    const validInteger = (value: number, minimum: number) =>
+      Number.isSafeInteger(value) && value >= minimum;
+    if (
+      typeof sessionId !== "string" ||
+      !sessionId ||
+      sessionId.length > 200 ||
+      !input ||
+      typeof input !== "object" ||
+      (input.beforeSeq !== null && !validInteger(input.beforeSeq, 0)) ||
+      !validInteger(input.maxMessages, 1) ||
+      !validInteger(input.maxSourceBytes, 1) ||
+      !validInteger(input.maxSummaryCount, 0) ||
+      !validInteger(input.maxSummaryBytes, 0) ||
+      typeof input.latestOnly !== "boolean"
+    )
+      throw new Error("Invalid review summary request.");
+
+    const maxMessages = Math.min(input.maxMessages, 64);
+    const maxSourceBytes = Math.min(input.maxSourceBytes, 4 * 1024 * 1024);
+    const maxSummaryCount = Math.min(input.maxSummaryCount, 200);
+    const maxSummaryBytes = Math.min(input.maxSummaryBytes, 2 * 1024 * 1024);
+    const result: ReviewSummaryBatch = {
+      summaries: [],
+      nextBeforeSeq: null,
+      exhausted: false,
+      truncated: false,
+      scannedMessages: 0,
+      scannedBytes: 0,
+      summaryBytes: 0,
+    };
+
+    this.database.exec("savepoint review_summary_read");
+    try {
+      const rows = (
+        input.beforeSeq === null
+          ? this.database
+              .prepare(
+                `select id, seq, octet_length(parts_json) as bytes from messages
+                 where session_id = ? order by seq desc limit ?`,
+              )
+              .all(sessionId, maxMessages + 1)
+          : this.database
+              .prepare(
+                `select id, seq, octet_length(parts_json) as bytes from messages
+                 where session_id = ? and seq < ? order by seq desc limit ?`,
+              )
+              .all(sessionId, input.beforeSeq, maxMessages + 1)
+      ) as Row[];
+      const validate = this.database.prepare(
+        `select case when json_valid(parts_json) then json_type(parts_json) else null end as type
+         from messages where session_id = ? and seq = ? and id = ?`,
+      );
+      const summaries = this.database.prepare(
+        `select octet_length(part.value) as bytes,
+          case when octet_length(part.value) <= ? then part.value else null end as payload
+         from messages, json_each(messages.parts_json) as part
+         where messages.session_id = ? and messages.seq = ? and messages.id = ?
+           and case when part.type = 'object' then json_extract(part.value, '$.type') end = 'run_summary'
+         order by cast(part.key as integer) desc limit ?`,
+      );
+      let lastScanned: number | null = null;
+      let stoppedLatest = false;
+      let stoppedWithinMessage = false;
+      for (const row of rows.slice(0, maxMessages)) {
+        const seq = asNumber(row.seq);
+        const bytes = asNumber(row.bytes);
+        if (bytes > maxSourceBytes - result.scannedBytes) {
+          if (!result.scannedMessages) result.truncated = true;
+          break;
+        }
+        const id = asString(row.id);
+        const valid = validate.get(sessionId, seq, id) as Row | undefined;
+        if (valid?.type !== "array") {
+          result.truncated = true;
+          break;
+        }
+        result.scannedMessages++;
+        result.scannedBytes += bytes;
+        lastScanned = seq;
+        const remainingCount = maxSummaryCount - result.summaries.length;
+        const remainingBytes = maxSummaryBytes - result.summaryBytes;
+        const parts = summaries.iterate(remainingBytes, sessionId, seq, id, remainingCount + 1);
+        let done = false;
+        for (const part of parts) {
+          const item = part as Row;
+          const partBytes = asNumber(item.bytes);
+          if (
+            result.summaries.length >= maxSummaryCount ||
+            partBytes > maxSummaryBytes - result.summaryBytes ||
+            typeof item.payload !== "string"
+          ) {
+            result.truncated = true;
+            done = true;
+            break;
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(item.payload);
+          } catch {
+            result.truncated = true;
+            done = true;
+            break;
+          }
+          const summary = asRecord(asRecord(parsed).summary);
+          if (
+            typeof summary.runId !== "string" ||
+            !Array.isArray(summary.fileChanges) ||
+            summary.fileChanges.some(
+              (change: unknown) =>
+                !change ||
+                typeof change !== "object" ||
+                typeof (change as { path?: unknown }).path !== "string",
+            )
+          ) {
+            result.truncated = true;
+            done = true;
+            break;
+          }
+          const projected = {
+            runId: summary.runId,
+            fileChanges: summary.fileChanges as FileChange[],
+          };
+          const projectedBytes = Buffer.byteLength(JSON.stringify(projected));
+          if (projectedBytes > maxSummaryBytes - result.summaryBytes) {
+            result.truncated = true;
+            done = true;
+            break;
+          }
+          result.summaries.push(projected);
+          result.summaryBytes += projectedBytes;
+          if (input.latestOnly) {
+            stoppedLatest = true;
+            stoppedWithinMessage = !parts.next().done;
+            done = true;
+            break;
+          }
+        }
+        if (done) break;
+      }
+      result.exhausted =
+        !result.truncated &&
+        !stoppedWithinMessage &&
+        result.scannedMessages === rows.length &&
+        rows.length <= maxMessages;
+      result.nextBeforeSeq =
+        !result.exhausted && !result.truncated && !stoppedLatest ? lastScanned : null;
+      this.database.exec("release review_summary_read");
+      return result;
+    } catch (error) {
+      this.database.exec("rollback to review_summary_read; release review_summary_read");
+      throw error;
+    }
   }
 
   subagentOutput(
@@ -2230,19 +3898,29 @@ export class Repository {
   }
 
   deleteMessagesFromSeq(sessionId: string, fromSeq: number): void {
-    const deletedRows = this.database
-      .prepare("select parts_json from messages where session_id = ? and seq >= ?")
-      .all(sessionId, fromSeq) as Row[];
+    const plainPrefix = this.verifiedPlainTextPrefix(sessionId);
+    this.importedPlainPrefixes.delete(sessionId);
     const deletedCallIds = new Set<string>();
-    for (const row of deletedRows) {
-      for (const part of parseMessageParts(row.parts_json)) {
-        if ("callId" in part && typeof part.callId === "string" && part.callId) {
-          deletedCallIds.add(part.callId);
+    const outputPrefix = `tool.output.${sessionId}.`;
+    const hasRetainedOutputs = Boolean(
+      this.database
+        .prepare("select 1 from app_settings where key >= ? and key < ? and key <> ? limit 1")
+        .get(outputPrefix, `${outputPrefix}\uffff`, `${outputPrefix}index`),
+    );
+    if (hasRetainedOutputs) {
+      const deletedRows = this.database
+        .prepare("select parts_json from messages where session_id = ? and seq >= ?")
+        .iterate(sessionId, Math.max(fromSeq, plainPrefix + 1));
+      for (const item of deletedRows) {
+        const row = item as Row;
+        for (const part of parseMessageParts(row.parts_json)) {
+          if ("callId" in part && typeof part.callId === "string" && part.callId) {
+            deletedCallIds.add(part.callId);
+          }
         }
       }
-    }
+    } else this.removeSetting(`${outputPrefix}index`);
     if (deletedCallIds.size) {
-      const outputPrefix = `tool.output.${sessionId}.`;
       const removedOutputIds = new Set(
         [...deletedCallIds].map((callId) => createHash("sha256").update(callId).digest("hex")),
       );
@@ -2672,5 +4350,118 @@ export class Repository {
       createdAt: asString(row.created_at),
       updatedAt: asString(row.updated_at),
     };
+  }
+
+  getAutoDriveHistory(sessionId: string): AutoDriveHistory {
+    const maxMessages = 30;
+    const maxBytes = 2 * 1024 * 1024;
+    this.database.exec("savepoint autodrive_history");
+    try {
+      const rows = this.database
+        .prepare(
+          `select id, seq, role, octet_length(parts_json) as bytes from messages
+           where session_id = ? order by seq desc limit ?`,
+        )
+        .all(sessionId, maxMessages + 1) as Row[];
+      const read = this.database.prepare(
+        "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+      );
+      const messages: AutoDriveHistory["messages"] = [];
+      let remainingBytes = maxBytes;
+      for (const row of rows.slice(0, maxMessages)) {
+        if (row.role !== "user" && row.role !== "assistant") continue;
+        const role = row.role;
+        const bytes = asNumber(row.bytes);
+        if (bytes > remainingBytes) {
+          messages.push({ role, text: null });
+          continue;
+        }
+        const stored = read.get(sessionId, asNumber(row.seq), asString(row.id), remainingBytes) as
+          | Row
+          | undefined;
+        if (!stored || typeof stored.parts_json !== "string")
+          throw new Error("AutoDrive history changed while it was being read.");
+        remainingBytes -= bytes;
+        let text: string | null = null;
+        try {
+          const parts: unknown = JSON.parse(stored.parts_json);
+          if (Array.isArray(parts)) {
+            const textParts: string[] = [];
+            let malformed = false;
+            for (const part of parts) {
+              if (!part || typeof part !== "object" || Array.isArray(part)) {
+                malformed = true;
+                break;
+              }
+              if (part.type === "text") {
+                if (typeof part.text !== "string") {
+                  malformed = true;
+                  break;
+                }
+                textParts.push(part.text);
+              }
+            }
+            if (!malformed) text = textParts.join("\n\n").trim();
+          }
+        } catch {
+          // Malformed saved history is reported as omitted rather than sent as an excerpt.
+        }
+        messages.push({ role, text });
+      }
+      this.database.exec("release autodrive_history");
+      return { messages: messages.reverse(), hasEarlier: rows.length > maxMessages };
+    } catch (error) {
+      this.database.exec("rollback to autodrive_history; release autodrive_history");
+      throw error;
+    }
+  }
+
+  listTrayRecentSessions(): SessionView[] {
+    const rows = this.database
+      .prepare(
+        "select id from sessions where archived = 0 order by pinned desc, updated_at desc limit 5",
+      )
+      .all() as Row[];
+    return rows.flatMap((row) => {
+      const session = this.getSession(asString(row.id));
+      return session ? [session] : [];
+    });
+  }
+
+  *iterateSessionInheritanceCandidates(input: {
+    agentMode: "chat" | "workspace";
+    rootOnly?: boolean;
+    chatGroupId?: string | null;
+    order?: "recent" | "group";
+  }): Iterable<SessionInheritanceCandidate> {
+    const conditions = [
+      "archived = 0",
+      input.agentMode === "chat" ? "agent_mode = 'chat'" : "agent_mode in ('code', 'work')",
+    ];
+    const values: Array<string | null> = [];
+    if (input.rootOnly) conditions.push("parent_session_id is null");
+    if (input.chatGroupId !== undefined) {
+      conditions.push("chat_group_id is ?");
+      values.push(input.chatGroupId);
+    }
+    const ordering =
+      input.order === "group"
+        ? "julianday(updated_at) desc, julianday(created_at) desc, id desc"
+        : "julianday(updated_at) desc, pinned desc, updated_at desc, rowid asc";
+    const rows = this.database
+      .prepare(
+        `select id, workspace_path, provider_id, model_id from sessions
+         where ${conditions.join(" and ")} order by ${ordering}`,
+      )
+      .iterate(...values);
+    for (const value of rows) {
+      const row = value as Row;
+      yield {
+        id: asString(row.id),
+        workspacePath: asNullableString(row.workspace_path),
+        providerId: asNullableString(row.provider_id),
+        modelId: asNullableString(row.model_id),
+      };
+    }
   }
 }

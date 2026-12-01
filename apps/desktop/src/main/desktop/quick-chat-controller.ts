@@ -158,7 +158,8 @@ export class QuickChatController {
     return {
       session,
       providers,
-      messages: session ? this.sessionService.getMessages(session.id) : [],
+      // The window loads an independently bounded message page after accepting the snapshot.
+      messages: [],
       runState: session ? this.repository.latestSessionRun(session.id) : null,
       context: session ? context : null,
       expiresAt: this.lease?.expiresAt ?? null,
@@ -206,6 +207,8 @@ export class QuickChatController {
     if (channel === IPC_CHANNELS.runSteeringSend) {
       return args.length === 1 && this.acceptsSession(this.inputSessionId(args[0]));
     }
+    if (channel === IPC_CHANNELS.sessionMessagePage || channel === IPC_CHANNELS.sessionMessageText)
+      return args.length === 1 && this.acceptsSession(this.inputSessionId(args[0]));
     if (channel === IPC_CHANNELS.composerDraftSave) {
       return args.length === 1 && this.acceptsDraftSession(this.inputSessionId(args[0]));
     }
@@ -225,6 +228,15 @@ export class QuickChatController {
         (args.length === 1 || args.length === 2) &&
         this.acceptsSession(asString(args[0])) &&
         (args.length === 1 || (typeof args[1] === "string" && Boolean(args[1].trim())))
+      );
+    }
+    if (channel === IPC_CHANNELS.chatStopRequest) {
+      return (
+        args.length === 2 &&
+        this.acceptsSession(asString(args[0])) &&
+        typeof args[1] === "string" &&
+        Boolean(args[1].trim()) &&
+        args[1].length <= 240
       );
     }
     if (SESSION_ID_FIRST_CHANNELS.has(channel)) {
@@ -349,23 +361,36 @@ export class QuickChatController {
     source: SessionView | null;
   } | null {
     this.releaseSessionIfInvalid();
-    const sessions = this.repository
-      .listSessions()
-      .filter((session) => !session.archived)
-      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
-    for (const source of sessions.filter((session) => session.agentMode === "chat")) {
-      const pair = this.pair(source.providerId, source.modelId);
-      if (pair) return { ...pair, source };
+    const providers = this.repository.listProviders();
+    const byId = new Map(
+      providers.map((provider) => [
+        provider.id,
+        {
+          provider,
+          models: new Map(
+            provider.models
+              .filter((model) => model.enabled && isTextModel(model))
+              .map((model) => [model.id, model]),
+          ),
+        },
+      ]),
+    );
+    for (const agentMode of ["chat", "workspace"] as const) {
+      let selection: { provider: ProviderView; model: ModelConfig; sessionId: string } | null =
+        null;
+      for (const candidate of this.repository.iterateSessionInheritanceCandidates({ agentMode })) {
+        if (!candidate.providerId || !candidate.modelId) continue;
+        const available = byId.get(candidate.providerId);
+        const model = available?.models.get(candidate.modelId);
+        if (!available || !model) continue;
+        selection = { provider: available.provider, model, sessionId: candidate.id };
+        break;
+      }
+      if (!selection) continue;
+      const source = this.repository.getSession(selection.sessionId);
+      if (source) return { provider: selection.provider, model: selection.model, source };
     }
-    for (const source of sessions.filter(
-      (session) => session.agentMode === "work" || session.agentMode === "code",
-    )) {
-      const pair = this.pair(source.providerId, source.modelId);
-      if (pair) return { ...pair, source };
-    }
-    const providers = this.repository
-      .listProviders()
-      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+    providers.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
     for (const provider of providers) {
       const model = provider.models.find(
         (candidate) => candidate.enabled && isTextModel(candidate),
@@ -373,18 +398,6 @@ export class QuickChatController {
       if (model) return { provider, model, source: null };
     }
     return null;
-  }
-
-  private pair(
-    providerId: string | null,
-    modelId: string | null,
-  ): { provider: ProviderView; model: ModelConfig } | null {
-    if (!providerId || !modelId) return null;
-    const provider = this.repository.getProvider(providerId);
-    const model = provider?.models.find(
-      (candidate) => candidate.id === modelId && candidate.enabled && isTextModel(candidate),
-    );
-    return provider && model ? { provider, model } : null;
   }
 
   private reasoningLevel(source: SessionView | null, model: ModelConfig): string | null {

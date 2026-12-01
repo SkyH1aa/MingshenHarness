@@ -6,6 +6,25 @@ interface OrbitTranscriptEntry {
   showAssistantHeader: boolean;
 }
 
+type ToolCall = Extract<MessagePart, { type: "tool_call" }>;
+type ExecutionPart = Extract<MessagePart, { type: "reasoning" | "tool_call" }>;
+
+export function orderedExecutionParts(
+  message: SessionMessage,
+  visibleCalls: ReadonlySet<ToolCall>,
+): Array<{ part: ExecutionPart; index: number }> {
+  const result: Array<{ part: ExecutionPart; index: number }> = [];
+  message.parts.forEach((part, index) => {
+    if (
+      (part.type === "reasoning" && part.text.trim()) ||
+      (part.type === "tool_call" && visibleCalls.has(part))
+    ) {
+      result.push({ part, index });
+    }
+  });
+  return result;
+}
+
 function invisiblePart(part: MessagePart): boolean {
   return (
     part.type === "responses_state" ||
@@ -14,13 +33,16 @@ function invisiblePart(part: MessagePart): boolean {
   );
 }
 
-export function orbitTranscript(messages: readonly SessionMessage[]): OrbitTranscriptEntry[] {
+export function orbitTranscript(
+  messages: readonly SessionMessage[],
+  visibleToolMessageIds: ReadonlySet<string> = new Set(),
+): OrbitTranscriptEntry[] {
   const entries: OrbitTranscriptEntry[] = [];
   let execution: OrbitTranscriptEntry | null = null;
   let assistantHeaderPending = true;
 
   for (const message of messages) {
-    if (message.role === "tool") continue;
+    if (message.role === "tool" && !visibleToolMessageIds.has(message.id)) continue;
     if (message.role === "assistant" && message.parts.every(invisiblePart)) continue;
 
     const executionOnly =
@@ -32,7 +54,7 @@ export function orbitTranscript(messages: readonly SessionMessage[]): OrbitTrans
     assistantHeaderPending = message.role === "user";
 
     if (executionOnly) {
-      if (!execution) {
+      if (!execution || execution.messages.length >= 20) {
         execution = { messages: [], execution: true, showAssistantHeader };
         entries.push(execution);
       }

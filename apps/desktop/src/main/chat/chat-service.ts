@@ -73,7 +73,7 @@ import type {
   RunSteeringState,
 } from "../../shared/run-steering";
 import { RUNTIME_TERMINAL_STATUSES } from "../../shared/runtime";
-import { successfulToolOutcome } from "../../shared/tool-outcome";
+import { successfulToolOutcome, withToolOutcome } from "../../shared/tool-outcome";
 import type { ExecutionCheckpoint, PlanStepClaimView } from "../../shared/workbench";
 import type { AgentProfileService } from "../agents/agent-profile-service";
 import { builtinPluginDiscoveryRecords, isBuiltinPluginId } from "../agents/builtin-plugins";
@@ -171,7 +171,10 @@ import {
 } from "../token-saver/token-saver-service";
 import { usageRecorder } from "../token-saver/usage";
 import { safePrefix } from "../tools/bounded-output";
-import type { CustomToolService } from "../tools/custom-tool-service";
+import {
+  CustomToolDiscoveryUncertainError,
+  type CustomToolService,
+} from "../tools/custom-tool-service";
 import { ToolOutcomeService } from "../tools/tool-outcome-service";
 import {
   isDangerousCommand,
@@ -186,15 +189,22 @@ import {
 } from "../workbench/plan-claim-service";
 import { changedFiles, snapshotWorkspaceChanges } from "../workspace/change-tracker";
 import type { DockerService } from "../workspace/docker-service";
-import { FileLockService } from "../workspace/file-lock-service";
+import {
+  CoordinationLeaseError,
+  type EditConflict,
+  FileLockService,
+  isSameOrDescendant,
+} from "../workspace/file-lock-service";
 import { safeFilePath } from "../workspace/safe-file-path";
 import type { SnapshotService } from "../workspace/snapshot-service";
+import { canonicalWorkspacePath, workspacePathsOverlap } from "../workspace/workspace-path-overlap";
 import type { WorktreeService } from "../workspace/worktree-service";
 import { CHAT_TOOLS, chatToolRejection, chatUpload, isChatSession } from "./agent-mode-policy";
 import { validateChatAttachments } from "./attachment-validation";
 import { AutoDriveService } from "./auto-drive-service";
 import { ContextCompactionService } from "./context-compaction-service";
 import { CoordinationService } from "./coordination-service";
+import { DelegatedTaskRegistry } from "./delegated-task-service";
 import {
   ExecutionSafetyService,
   LOCAL_EDIT_TOOLS,
@@ -210,6 +220,7 @@ import {
   TOOL_CHAIN_DESCRIPTOR,
   type ToolChainStep,
 } from "./tool-chain";
+import { scanToolHistory } from "./tool-history";
 import { READ_TOOL_OUTPUT_TOOL, ToolOutputStore } from "./tool-output-store";
 
 export type ChatRunOutcome = "completed" | "failed" | "interrupted";
@@ -302,14 +313,20 @@ interface PendingPlanStepClaim {
   agentProfileId: string;
   stepId: string;
   revision: number;
+  generation?: number;
+  stepFingerprint?: string;
 }
 
 function unconfirmedToolCleanup(result: ToolExecutionResult): boolean {
-  return (
-    result.cleanupUnconfirmed === true ||
-    result.outcome?.effect === "uncertain" ||
-    result.output.includes("COMMAND_CLEANUP_UNCONFIRMED")
-  );
+  return result.cleanupUnconfirmed === true || result.outcome?.effect === "uncertain";
+}
+
+class PlanReviewHookBlockedError extends Error {
+  constructor() {
+    super(
+      "PLAN_REVIEW_HOOK_BLOCKED: an enabled action hook cannot run while the previous plan awaits review.",
+    );
+  }
 }
 
 function officeVerificationSummary(result: ToolExecutionResult): string {
@@ -367,6 +384,7 @@ const FILE_MUTATION_TOOL_NAMES = new Set([
   "apply_patch",
   "delete_file",
   "create_document",
+  "web_download",
 ]);
 const WORK_ONLY_TOOL_NAMES = new Set(["office_document"]);
 const READ_ONLY_TOOLS = new Set([
@@ -406,6 +424,8 @@ const READ_ONLY_TOOLS = new Set([
   "github_list_workflow_runs",
   "spawn_subagent",
   "wait_subagents",
+  "subagents_status",
+  "send_subagent_message",
   "request_verification",
 ]);
 const PARALLEL_READ_TOOLS = new Set([
@@ -418,6 +438,29 @@ const PARALLEL_READ_TOOLS = new Set([
   "web_fetch",
   "web_search",
   "code_index",
+]);
+const VERIFICATION_NEUTRAL_READ_TOOLS = new Set([
+  "read_file",
+  "read_document",
+  "view_image",
+  "list_files",
+  "search_files",
+  "glob_files",
+  "read_tool_output",
+]);
+// A pending plan review must not prevent inspecting the workspace. This list
+// is deliberately narrower than READ_ONLY_TOOLS: the latter includes tools
+// that change plan state, execute chains, or contact external services.
+const PLAN_REVIEW_INSPECTION_TOOLS = new Set([
+  "read_file",
+  "read_document",
+  "view_image",
+  "list_files",
+  "search_files",
+  "glob_files",
+  "code_index",
+  "read_tool_output",
+  "recall_context",
 ]);
 const COMMAND_TOOLS = new Set(["run_command", "exec_command", "write_stdin"]);
 const SUBAGENT_VERIFICATION_TOOL: StreamToolDefinition = {
@@ -480,6 +523,18 @@ interface DelegatedResult {
   isError: boolean;
   childSessionId?: string | null;
   verification?: { childId: string; commands: string[] };
+  hookWarnings?: string[];
+}
+
+interface CollaborationMessage {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+interface CoordinationVerificationRequest {
+  execute: () => Promise<void>;
+  cancel: (reason: unknown) => void;
 }
 
 interface CoordinatedAgentTaskInput {
@@ -501,6 +556,18 @@ interface CoordinatedAgentsInput {
   tasks: CoordinatedAgentTaskInput[];
   claimRevision: number;
   qaPlanStepId: string | null;
+  verificationPlanStepId?: string;
+  claimGeneration?: number;
+  stepFingerprints?: Record<string, string>;
+}
+
+function planStepFingerprint(step: SessionTodo): string {
+  return JSON.stringify({
+    id: step.id,
+    content: step.content,
+    priority: step.priority,
+    dependsOn: step.dependsOn ?? [],
+  });
 }
 
 function commentaryOnly(items: ResponsesStateItem[]): boolean {
@@ -531,9 +598,14 @@ function permissionGroup(toolName: string): string {
   if (toolName === "memory_search") return "read";
   if (toolName === "memory_write") return "edit";
   if (
-    ["write_file", "replace_in_file", "apply_patch", "delete_file", "create_document"].includes(
-      toolName,
-    )
+    [
+      "write_file",
+      "replace_in_file",
+      "apply_patch",
+      "delete_file",
+      "create_document",
+      "web_download",
+    ].includes(toolName)
   ) {
     return "edit";
   }
@@ -641,7 +713,22 @@ export function agentPermission(
   return fallback;
 }
 
+function webDownloadProfileRevision(profile: AgentProfileView | null): string {
+  return JSON.stringify([
+    profile?.id ?? null,
+    profile?.readOnly ?? false,
+    profile?.toolAllowlist ?? [],
+    profile?.permissions ?? {},
+  ]);
+}
+
 function allowedByProfile(profile: AgentProfileView | null, toolName: string): boolean {
+  if (toolName === "web_download")
+    return (
+      !profile?.readOnly &&
+      allowedByProfile(profile, "write_file") &&
+      allowedByProfile(profile, "web_fetch")
+    );
   if (toolName === "read_tool_output") return allowedByProfile(profile, "read_file");
   if (toolName === "local_plugin") {
     if (
@@ -964,6 +1051,19 @@ function activityDescription(
       detail: typeof args.url === "string" ? args.url : "",
     };
   }
+  if (toolName === "web_download") {
+    let source = "";
+    try {
+      source = new URL(String(args.url ?? "")).hostname;
+    } catch {
+      // Invalid arguments will be reported by the tool validator.
+    }
+    return {
+      kind: "edit",
+      title: "下载网页文件",
+      detail: [source, path].filter(Boolean).join(" · "),
+    };
+  }
   if (toolName === "web_search") {
     return { kind: "search", title: "联网搜索", detail: query };
   }
@@ -1029,6 +1129,7 @@ function githubActivityTitle(toolName: string): string {
 export class ChatService {
   private readonly toolOutcomes = new ToolOutcomeService();
   private readonly acceptedRunIds = new Map<string, string>();
+  private readonly acceptedRequestKeys = new Map<string, { runId: string; key: string }>();
   private readonly delegatedRunIds = new Map<string, string>();
   private readonly managedApprovals = new Map<string, string>();
   private readonly failureGuards = new Map<string, FailureLoopGuard>();
@@ -1036,6 +1137,11 @@ export class ChatService {
   readonly workbench: SessionWorkbenchService;
   private readonly fileLocks = new FileLockService();
   private readonly executionSafety: ExecutionSafetyService;
+  private readonly pendingWorkspaceBarriers = new Map<
+    string,
+    Map<string, { session: SessionView; canonicalPath: string | null }>
+  >();
+  private readonly confirmedRecoveryCheckpoints = new Map<string, Map<string, Set<string>>>();
   private readonly refreshRequired = new Map<string, Set<string>>();
   private readonly directoryRefreshRequired = new Map<string, Set<string>>();
   private readonly fileVersions = new Map<string, Map<string, string>>();
@@ -1064,9 +1170,29 @@ export class ChatService {
     Array<{ childId: string; commands: string[] }>
   >();
   private readonly managedChildren = new Set<string>();
+  private readonly managedCollaborators = new Map<
+    string,
+    {
+      parentSessionId: string;
+      parentRunId: string;
+      childRunId?: string;
+      signal: AbortSignal;
+      writeScope?: string[];
+    }
+  >();
+  private readonly collaborationInbox = new Map<string, CollaborationMessage[]>();
   private readonly approvedMcpProcesses = new Map<string, Set<string>>();
   private readonly activeRuns = new Map<string, AbortController>();
   private readonly activeToolCalls = new Map<string, number>();
+  private readonly workspacePreparations = new Map<
+    string,
+    {
+      session: SessionView;
+      signal: AbortSignal;
+      pending?: Promise<void>;
+      gitBefore?: Awaited<ReturnType<typeof snapshotWorkspaceChanges>>;
+    }
+  >();
   private readonly runActivatedPlugins = new Map<string, Set<string>>();
   private readonly subagentPromptPlugins = new Map<
     string,
@@ -1075,6 +1201,7 @@ export class ChatService {
   private readonly activeExecutions = new Map<string, Promise<unknown>>();
   private readonly runPromises = new Map<string, Promise<unknown>>();
   private readonly pendingPlanStepClaims = new Map<string, PendingPlanStepClaim>();
+  private readonly preparingPlanClaimRuns = new Set<string>();
   private readonly activePlanStepClaims = new Map<
     string,
     Map<string, { claimId: string; sessionId: string; heartbeat: ReturnType<typeof setInterval> }>
@@ -1090,17 +1217,10 @@ export class ChatService {
   private closing = false;
   private activeSubagents = 0;
   private readonly subagentWaiters: Array<() => void> = [];
-  private readonly delegatedTasks = new Map<
+  private readonly delegatedTasks = new Map<string, DelegatedTaskRegistry<DelegatedResult>>();
+  private readonly coordinationVerificationQueue = new Map<
     string,
-    Map<
-      string,
-      {
-        promise: Promise<DelegatedResult>;
-        delivered: boolean;
-        label: string;
-        startedAt: string;
-      }
-    >
+    CoordinationVerificationRequest[]
   >();
 
   readonly contextCompaction: ContextCompactionService;
@@ -1427,10 +1547,9 @@ export class ChatService {
         !session.parentSessionId &&
         !this.options.repository.getAgentProfile(session.agentProfileId)?.readOnly
       ) {
-        const messages = this.options.repository.getMessages(session.id);
         const text =
-          messages
-            .findLast((message) => message.role === "user")
+          this.options.repository
+            .getLatestMessageByRole(session.id, "user")
             ?.parts.filter((part) => part.type === "text")
             .map((part) => part.text)
             .join("\n") ?? "";
@@ -1475,8 +1594,7 @@ export class ChatService {
     const preferences = await this.memoryService(root).preferences(root);
     const latest =
       this.options.repository
-        .getMessages(session.id)
-        .findLast((message) => message.role === "user")
+        .getLatestMessageByRole(session.id, "user")
         ?.parts.filter((part) => part.type === "text")
         .map((part) => part.text)
         .join("\n") ?? "";
@@ -1511,16 +1629,10 @@ export class ChatService {
       this.options.repository.getSetting(this.memoryKey(root)) !== false &&
       JSON.stringify(this.options.repository.getSetting(projectMemoryBackendKey(root))) ===
         configuration;
-    const history = this.options.repository.getMessages(session.id);
-    const start = history.findLastIndex((message) => message.role === "user");
-    if (start < 0) return 0;
-    const dialogue = history
-      .slice(start)
-      .filter((message) => ["user", "assistant"].includes(message.role));
-    const bounded = dialogue.length <= 20 ? dialogue : [dialogue[0], ...dialogue.slice(-19)];
+    const dialogue = this.options.repository.getLatestDialogueForMemory(session.id);
     let remaining = 32_000;
     const messages: TencentMemoryMessage[] = [];
-    for (const message of bounded) {
+    for (const message of dialogue) {
       if (!message || remaining <= 0) break;
       const content = redactSecrets(
         message.parts
@@ -1852,9 +1964,9 @@ export class ChatService {
       (state, event) => {
         const timestamp = new Date().toISOString();
         this.emitActivity({
-          id: `${state.runId}:coordination:${randomUUID()}`,
+          id: `${state.parentRunId ?? state.runId}:coordination:${state.runId}:${randomUUID()}`,
           sessionId: state.sessionId,
-          runId: state.runId,
+          runId: state.parentRunId ?? state.runId,
           toolName: "coordinate_agents",
           kind: "subagent",
           title: event.title,
@@ -1871,27 +1983,44 @@ export class ChatService {
         linkPlanTasks: ({ sessionId, runId, tasks, qa }) => {
           const plan = this.workbench.state(sessionId).plan;
           const qaTaskId = `__coordination_qa__:${runId}`;
-          const linked = this.workbench.materializeCoordinationSteps(sessionId, plan.revision, [
-            ...tasks.map((task) => ({
-              taskId: task.id,
-              label: task.label,
-              scope: task.scope,
-              agentProfileId: task.agentProfileId,
-              ...(task.planStepId ? { planStepId: task.planStepId } : {}),
-            })),
-            {
-              taskId: qaTaskId,
-              label: "协同 QA",
-              scope: `${qa.agentProfileId}: ${qa.criteria}`.slice(0, 4_000),
-              agentProfileId: qa.agentProfileId,
-              planStepId: `coordination-qa-${runId}`,
-            },
-          ]);
+          const linked = this.workbench.materializeCoordinationSteps(
+            sessionId,
+            plan.revision,
+            [
+              ...tasks.map((task) => ({
+                taskId: task.id,
+                label: task.label,
+                scope: task.scope,
+                agentProfileId: task.agentProfileId,
+                ...(task.planStepId ? { planStepId: task.planStepId } : {}),
+              })),
+              {
+                taskId: `__coordination_verification__:${runId}`,
+                label: "协同宿主验证",
+                scope:
+                  "Execute bounded worker and QA verification commands after parent tool results are saved.",
+                agentProfileId: "primary",
+                planStepId: `coordination-verification-${runId}`,
+              },
+              {
+                taskId: qaTaskId,
+                label: "协同 QA",
+                scope: `${qa.agentProfileId}: ${qa.criteria}`.slice(0, 4_000),
+                agentProfileId: qa.agentProfileId,
+                planStepId: `coordination-qa-${runId}`,
+              },
+            ],
+            plan.generation,
+          );
           const qaPlanStepId = linked.find((item) => item.taskId === qaTaskId)?.planStepId;
           if (!qaPlanStepId) throw new Error("Coordinated QA plan step was not materialized.");
           return [
             ...linked
-              .filter((item) => item.taskId !== qaTaskId)
+              .filter(
+                (item) =>
+                  item.taskId !== qaTaskId &&
+                  !item.taskId.startsWith("__coordination_verification__:"),
+              )
               .map((item) => ({ ...item, kind: "task" as const })),
             { taskId: qaTaskId, planStepId: qaPlanStepId, kind: "qa" as const },
           ];
@@ -1990,6 +2119,33 @@ export class ChatService {
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128)
       throw new Error("Invalid AutoDrive session ID.");
     this.autoDrives.get(sessionId)?.controller.abort();
+  }
+
+  isWorkspaceBusy(workspacePath: string): boolean {
+    try {
+      if (this.fileLocks.hasWorkspaceWriterSync(workspacePath)) return true;
+      if (this.workspaceBarrierConflict(workspacePath, null)) return true;
+      if (this.hasLegacyWorkspaceUncertainty(workspacePath)) return true;
+      const sessions = new Set([
+        ...this.activeRuns.keys(),
+        ...this.preparingSends.keys(),
+        ...this.activeExecutions.keys(),
+        ...this.managedCollaborators.keys(),
+        ...this.autoDrives.keys(),
+      ]);
+      for (const sessionId of sessions) {
+        const active = [...this.workspacePreparations.values()].find(
+          (entry) => entry.session.id === sessionId,
+        )?.session;
+        const session = active ?? this.options.repository.getSession(sessionId);
+        if (session?.workspacePath && workspacePathsOverlap(session.workspacePath, workspacePath))
+          return true;
+      }
+      return false;
+    } catch {
+      // A workspace which cannot be resolved cannot be proven safe to restore.
+      return true;
+    }
   }
 
   getCoordinationState(sessionId: string): CoordinationStateView | null {
@@ -2182,6 +2338,10 @@ export class ChatService {
       if (this.isSessionBusy(input.sessionId))
         throw new Error("该会话正在运行，请先停止或等待完成。");
       this.acceptedRunIds.set(input.sessionId, accepted.runId);
+      this.acceptedRequestKeys.set(input.sessionId, {
+        runId: accepted.runId,
+        key: accepted.idempotencyKey,
+      });
       this.publishRuntime(runtime.getRun(accepted.runId));
       this.publishRuntime(runtime.markPreparing(accepted.runId));
       const started = await this.sendAcceptedWithContext(
@@ -2217,8 +2377,7 @@ export class ChatService {
             )
             .finally(() => {
               this.delegatedRunIds.delete(accepted.runId);
-              if (this.acceptedRunIds.get(input.sessionId) === accepted.runId)
-                this.acceptedRunIds.delete(input.sessionId);
+              this.forgetAcceptedRun(input.sessionId, accepted.runId);
               this.runPromises.delete(accepted.runId);
             });
           this.runPromises.set(accepted.runId, completion);
@@ -2232,8 +2391,7 @@ export class ChatService {
             runtime.transitionRun(accepted.runId, delegated.status, delegated.terminalReason),
           );
           this.delegatedRunIds.delete(accepted.runId);
-          if (this.acceptedRunIds.get(input.sessionId) === accepted.runId)
-            this.acceptedRunIds.delete(input.sessionId);
+          this.forgetAcceptedRun(input.sessionId, accepted.runId);
         }
       }
       return { runId: accepted.runId };
@@ -2252,8 +2410,7 @@ export class ChatService {
           error instanceof Error ? error.message : String(error),
         ),
       );
-      if (this.acceptedRunIds.get(input.sessionId) === accepted.runId)
-        this.acceptedRunIds.delete(input.sessionId);
+      this.forgetAcceptedRun(input.sessionId, accepted.runId);
       throw error;
     }
   }
@@ -2265,6 +2422,12 @@ export class ChatService {
       runId: run.runId,
       run,
     });
+  }
+
+  private forgetAcceptedRun(sessionId: string, runId: string): void {
+    if (this.acceptedRunIds.get(sessionId) === runId) this.acceptedRunIds.delete(sessionId);
+    if (this.acceptedRequestKeys.get(sessionId)?.runId === runId)
+      this.acceptedRequestKeys.delete(sessionId);
   }
 
   private recordManagedPolicyDenial(runId: string, error: unknown, scope: string): void {
@@ -2327,7 +2490,10 @@ export class ChatService {
     if (this.removingSessions.has(input.sessionId)) throw new Error("该会话正在删除。");
     if (this.autoDrives.has(input.sessionId))
       throw new Error("该会话正在生成 AutoDrive 方案，请先取消或等待完成。");
-    if (this.preparingSends.has(input.sessionId))
+    if (
+      this.preparingSends.has(input.sessionId) ||
+      this.managedCollaborators.get(input.sessionId)?.childRunId
+    )
       throw new Error("该会话正在运行，请先停止或等待完成。");
     const controller = new AbortController();
     this.preparingControllers.set(input.sessionId, controller);
@@ -2364,6 +2530,7 @@ export class ChatService {
     if (this.isSessionBusy(sessionId)) throw new Error("该会话正在运行，请先停止或等待完成。");
     const session = this.options.repository.getSession(sessionId);
     if (!session) throw new Error("会话不存在。");
+    if (session.parentSessionId) this.assertSubagentsEnabled();
     if (session.archived) throw new Error("请先从设置中恢复已归档会话，再继续任务。");
     const state = this.workbench.state(sessionId);
     if (!state.checkpoint || state.checkpoint.state === "completed")
@@ -2531,7 +2698,7 @@ export class ChatService {
       throw error;
     } finally {
       if (this.activeRuns.get(session.id) === controller) this.activeRuns.delete(session.id);
-      if (this.acceptedRunIds.get(session.id) === runId) this.acceptedRunIds.delete(session.id);
+      this.forgetAcceptedRun(session.id, runId);
       if (this.activeExecutions.get(session.id) === active)
         this.activeExecutions.delete(session.id);
       this.runPromises.delete(runId);
@@ -2603,6 +2770,7 @@ export class ChatService {
     if (this.isSessionBusy(sessionId)) throw new Error("该会话正在运行，请先停止或等待完成。");
     const session = this.options.repository.getSession(sessionId);
     if (!session) throw new Error("会话不存在。");
+    if (session.parentSessionId) this.assertSubagentsEnabled();
     if (session.archived) throw new Error("请先从设置中恢复已归档会话，再继续任务。");
     const provider = session.providerId
       ? this.options.repository.getProvider(session.providerId)
@@ -2610,7 +2778,7 @@ export class ChatService {
     const model = session.modelId ? this.options.repository.getModel(session.modelId) : null;
     if (!provider || !model?.enabled || !isTextModel(model) || model.providerId !== provider.id)
       throw new Error("会话的供应商或模型配置已失效。");
-    if (this.options.repository.getMessages(sessionId).length < 2)
+    if (!this.options.repository.hasAtLeastMessages(sessionId, 2))
       throw new Error("当前没有可压缩的完整历史，请先完成一轮对话。");
     this.options.managedPolicy?.assertOperational("compact");
     this.options.managedPolicy?.assertProvider(provider.id, model.id, { approved: true });
@@ -2694,7 +2862,7 @@ export class ChatService {
           this.activeRuns.delete(sessionId);
         }
         if (cleanupFailed) outcome = "failed";
-        if (this.acceptedRunIds.get(sessionId) === runId) this.acceptedRunIds.delete(sessionId);
+        this.forgetAcceptedRun(sessionId, runId);
         for (const key of this.managedApprovals.keys())
           if (key.startsWith(`${runId}:`)) this.managedApprovals.delete(key);
       }
@@ -2790,15 +2958,29 @@ export class ChatService {
         "claim_owner_mismatch",
         "The pending plan claim does not match the child execution session.",
       );
+    const currentPlan = this.workbench.state(pending.planSessionId).plan;
+    const currentStep = currentPlan.steps.find((step) => step.id === pending.stepId);
+    if (
+      (pending.generation !== undefined && pending.generation !== currentPlan.generation) ||
+      (pending.stepFingerprint !== undefined &&
+        (!currentStep || pending.stepFingerprint !== planStepFingerprint(currentStep))) ||
+      (pending.revision !== currentPlan.revision &&
+        (!currentStep || pending.generation === undefined || !pending.stepFingerprint))
+    )
+      throw new PlanClaimError(
+        "plan_changed",
+        "The delegated step changed while queued. Inspect the current plan before delegating again.",
+      );
     const started = this.workbench.beginStep({
       sessionId: pending.planSessionId,
       ownerSessionId: pending.ownerSessionId,
       agentProfileId: pending.agentProfileId,
       runId,
-      revision: pending.revision,
+      revision: currentPlan.revision,
       stepId: pending.stepId,
     });
     if (!started.claim) return;
+    this.preparingPlanClaimRuns.add(runId);
     this.trackPlanStepClaim(runId, started.claim);
   }
 
@@ -2846,22 +3028,44 @@ export class ChatService {
     }
   }
 
-  private failPreparingPlanStepClaim(sessionId: string, error: unknown): void {
+  private failPreparingPlanStepClaim(sessionId: string, _error: unknown): void {
     this.pendingPlanStepClaims.delete(sessionId);
-    const summary = `Preparation failed before model execution: ${
-      error instanceof Error ? error.message : String(error)
-    }`.slice(0, 4_000);
     for (const runId of this.activePlanStepClaims.keys()) {
       const claims = this.workbench.listOwnerRunClaims(runId);
       if (!claims.some((claim) => claim.ownerSessionId === sessionId)) continue;
       this.clearPlanStepClaimHeartbeat(runId);
       try {
-        this.workbench.settleOwnerRun(runId, "stale", summary);
+        const safePreparation =
+          this.preparingPlanClaimRuns.has(runId) &&
+          claims.every((claim) => {
+            const owner = this.options.repository.getSession(claim.ownerSessionId);
+            const barrierKey = owner && this.workspaceBarrierKey(owner);
+            return (
+              owner &&
+              !this.planClaimExecutionBlocker(claim) &&
+              !this.commandEffects.get(runId)?.size &&
+              !this.fileLocks.hasRun(runId) &&
+              (!barrierKey ||
+                (this.options.repository.getSetting(barrierKey) == null &&
+                  !this.options.repository.hasSetting?.(barrierKey))) &&
+              this.executionSafety.inspect(runId)?.resolved !== false &&
+              this.options.toolRegistry.runCleanupState?.(runId) === "clear"
+            );
+          });
+        if (safePreparation)
+          this.workbench.settleOwnerRun(
+            runId,
+            "released",
+            "Preparation ended before model execution; local cleanup is confirmed. Unfinished work returned to pending.",
+          );
+        else this.settleRunPlanStepClaims(runId, "failed", false);
       } catch (settleError) {
         recordRuntimeError("chat.plan-claim.preparation-settle", settleError, {
           sessionId,
           runId,
         });
+      } finally {
+        this.preparingPlanClaimRuns.delete(runId);
       }
     }
   }
@@ -2873,19 +3077,391 @@ export class ChatService {
   ): boolean {
     this.clearPlanStepClaimHeartbeat(runId);
     try {
+      const claims = this.workbench.listOwnerRunClaims(runId);
+      const safe =
+        !cleanupFailed &&
+        claims.every((claim) => {
+          const owner = this.options.repository.getSession(claim.ownerSessionId);
+          return (
+            owner &&
+            !this.planClaimExecutionBlocker(claim) &&
+            !this.planClaimUncertainty(owner, runId)
+          );
+        });
       this.workbench.settleOwnerRun(
         runId,
-        outcome === "completed" && !cleanupFailed ? "completed" : "stale",
-        outcome === "completed" && !cleanupFailed
-          ? "The owning run completed normally."
+        safe ? "released" : "stale",
+        safe
+          ? `The owning run ended as ${outcome} with confirmed cleanup. Unfinished work is pending, not completed.`
           : `The owning run ended as ${cleanupFailed ? "failed during cleanup" : outcome}; inspect before recovery.`,
       );
+      if (safe) {
+        for (const claim of this.workbench.listOwnerRunClaims(runId)) {
+          if (
+            claim.status !== "stale" ||
+            claim.generation !== this.options.planClaims?.generation(claim.sessionId)
+          )
+            continue;
+          this.workbench.recoverClaim({
+            sessionId: claim.sessionId,
+            claimId: claim.id,
+            expectedVersion: claim.claimVersion,
+            summary:
+              "The host completed this exact run's cleanup. Unfinished work returned to pending.",
+            evidence: ["host:run-cleanup-confirmed"],
+          });
+        }
+      }
       return true;
     } catch (error) {
       recordRuntimeError("chat.plan-claim.settle", error, {
         runId,
       });
       return false;
+    }
+  }
+
+  private planClaimExecutionBlocker(claim: PlanStepClaimView): string | null {
+    if ((this.activeToolCalls.get(claim.ownerRunId) ?? 0) > 0)
+      return "The previous owner still has an active tool call.";
+    try {
+      if (typeof this.options.toolRegistry.runCleanupState === "function") {
+        return this.options.toolRegistry.runCleanupState(claim.ownerRunId) === "clear"
+          ? null
+          : "The previous owner's command execution or cleanup is not confirmed clear.";
+      }
+      if (
+        this.options.toolRegistry.hasRunningCommands?.(claim.ownerRunId) ||
+        this.options.toolRegistry
+          .commandSessions?.(claim.ownerRunId)
+          .some((command) => command.running)
+      )
+        return "The previous owner still has a running command.";
+    } catch {
+      return "The previous owner's command state could not be verified.";
+    }
+    return null;
+  }
+
+  private planClaimUncertainty(owner: SessionView, runId: string): boolean {
+    if (
+      this.executionSafety.inspect(runId)?.resolved === false ||
+      this.commandEffects.get(runId)?.size ||
+      this.fileLocks.hasRun(runId)
+    )
+      return true;
+    const key = this.workspaceBarrierKey(owner);
+    if (
+      key &&
+      (this.options.repository.getSetting(key) != null || this.options.repository.hasSetting?.(key))
+    )
+      return true;
+    const snapshot = this.planClaimSnapshot(owner, runId);
+    if (!this.knownPlanClaimSnapshot(snapshot)) return true;
+    const { checkpoint, recovery } = snapshot;
+    if (
+      recovery &&
+      typeof recovery === "object" &&
+      Array.isArray((recovery as { uncertain?: unknown }).uncertain) &&
+      (recovery as { uncertain: unknown[] }).uncertain.length
+    )
+      return true;
+    return (
+      checkpoint.recoveryRequired === true ||
+      !Array.isArray(checkpoint.uncertainTools) ||
+      checkpoint.uncertainTools.some(
+        (tool) =>
+          !tool ||
+          typeof tool.callId !== "string" ||
+          !tool.callId.trim() ||
+          !["pending", "executing"].includes(tool.state) ||
+          tool.state === "executing",
+      )
+    );
+  }
+
+  private planClaimSnapshot(
+    owner: SessionView,
+    runId: string,
+  ): {
+    checkpoint: ExecutionCheckpoint | null;
+    recovery: unknown;
+    recoveryPresent: boolean;
+    missing: boolean;
+  } {
+    const checkpointKey = `workbench.checkpoint.${owner.id}`;
+    const checkpoint = this.options.repository.getSetting(
+      checkpointKey,
+    ) as ExecutionCheckpoint | null;
+    const checkpointPresent =
+      !!this.options.repository.hasSetting?.(checkpointKey) || checkpoint != null;
+    if (checkpoint?.runId === runId) {
+      const key = `workbench.recovery.${owner.id}`;
+      return {
+        checkpoint,
+        recovery: this.options.repository.getSetting(key),
+        recoveryPresent: Boolean(
+          this.options.repository.hasSetting?.(key) ||
+            this.options.repository.getSetting(key) != null,
+        ),
+        missing: false,
+      };
+    }
+    const archived = this.options.repository.getSetting(`workbench.claimRecovery.${runId}`) as {
+      ownerSessionId?: string;
+      checkpoint?: ExecutionCheckpoint;
+      recovery?: unknown;
+      recoveryPresent?: boolean;
+    } | null;
+    return archived &&
+      typeof archived === "object" &&
+      !Array.isArray(archived) &&
+      Object.keys(archived).every((key) =>
+        ["ownerSessionId", "checkpoint", "recovery", "recoveryPresent", "missing"].includes(key),
+      ) &&
+      typeof archived.recoveryPresent === "boolean" &&
+      (archived.recoveryPresent || archived.recovery == null) &&
+      archived.ownerSessionId === owner.id &&
+      archived.checkpoint?.runId === runId
+      ? {
+          checkpoint: archived.checkpoint,
+          recovery: archived.recovery,
+          recoveryPresent: archived.recoveryPresent === true,
+          missing: false,
+        }
+      : {
+          checkpoint: null,
+          recovery: null,
+          recoveryPresent:
+            archived != null ||
+            Boolean(this.options.repository.hasSetting?.(`workbench.claimRecovery.${runId}`)),
+          missing:
+            archived == null &&
+            !this.options.repository.hasSetting?.(`workbench.claimRecovery.${runId}`) &&
+            (!checkpointPresent ||
+              (checkpoint != null &&
+                this.knownPlanClaimSnapshot({
+                  checkpoint,
+                  recovery: null,
+                  recoveryPresent: false,
+                  missing: false,
+                }))),
+        };
+  }
+
+  private knownPlanClaimSnapshot(
+    snapshot: ReturnType<ChatService["planClaimSnapshot"]>,
+  ): snapshot is ReturnType<ChatService["planClaimSnapshot"]> & {
+    checkpoint: ExecutionCheckpoint;
+  } {
+    const { checkpoint, recovery, recoveryPresent } = snapshot;
+    if (
+      !checkpoint ||
+      typeof checkpoint !== "object" ||
+      typeof checkpoint.runId !== "string" ||
+      !checkpoint.runId.trim() ||
+      typeof checkpoint.updatedAt !== "string" ||
+      !Number.isFinite(Date.parse(checkpoint.updatedAt)) ||
+      !Number.isSafeInteger(checkpoint.completedTools) ||
+      checkpoint.completedTools < 0 ||
+      (checkpoint.lastSafeTool !== null && typeof checkpoint.lastSafeTool !== "string") ||
+      (checkpoint.lastSafeCallId !== null && typeof checkpoint.lastSafeCallId !== "string") ||
+      !["running", "interrupted", "failed", "completed"].includes(checkpoint.state) ||
+      (checkpoint.recoveryRequired !== undefined &&
+        typeof checkpoint.recoveryRequired !== "boolean") ||
+      !Array.isArray(checkpoint.uncertainTools) ||
+      checkpoint.uncertainTools.some(
+        (tool) =>
+          !tool ||
+          typeof tool.callId !== "string" ||
+          !tool.callId.trim() ||
+          typeof tool.name !== "string" ||
+          !tool.name.trim() ||
+          !["pending", "executing"].includes(tool.state),
+      )
+    )
+      return false;
+    return this.knownRecoveryRecord(recovery, recoveryPresent);
+  }
+
+  private knownRecoveryRecord(recovery: unknown, recoveryPresent: boolean): boolean {
+    if (!recoveryPresent) return true;
+    if (!recovery || typeof recovery !== "object" || Array.isArray(recovery)) return false;
+    const fields = Object.keys(recovery);
+    return (
+      fields.length === 0 ||
+      (fields.length === 1 &&
+        fields[0] === "uncertain" &&
+        Array.isArray((recovery as { uncertain?: unknown }).uncertain) &&
+        (recovery as { uncertain: unknown[] }).uncertain.every(
+          (id) => typeof id === "string" && id.trim(),
+        ))
+    );
+  }
+
+  private preservePlanClaimCheckpoint(session: SessionView, runId: string): void {
+    const checkpointKey = `workbench.checkpoint.${session.id}`;
+    const priorCheckpoint = this.options.repository.getSetting(
+      checkpointKey,
+    ) as ExecutionCheckpoint | null;
+    if (
+      (this.options.repository.hasSetting?.(checkpointKey) || priorCheckpoint != null) &&
+      (!priorCheckpoint ||
+        !this.knownPlanClaimSnapshot({
+          checkpoint: priorCheckpoint,
+          recovery: null,
+          recoveryPresent: false,
+          missing: false,
+        }))
+    )
+      throw new Error(
+        "RECOVERY_RECORD_INVALID: the previous checkpoint could not be read. It was preserved; inspect diagnostics before new execution.",
+      );
+    const barrierKey = this.workspaceBarrierKey(session);
+    const oldRunIds = new Set([
+      ...this.recoveryPlanClaims(session, runId)
+        .filter((claim) => claim.ownerSessionId === session.id)
+        .map((claim) => claim.ownerRunId),
+      ...this.workspaceBarrierOwners(
+        barrierKey ? this.options.repository.getSetting(barrierKey) : null,
+      )
+        .filter((owner) => owner.sessionId === session.id && owner.runId !== runId)
+        .map((owner) => owner.runId),
+    ]);
+    for (const oldRunId of oldRunIds) {
+      const snapshot = this.planClaimSnapshot(session, oldRunId);
+      if (snapshot.checkpoint?.runId !== oldRunId) continue;
+      const key = `workbench.claimRecovery.${oldRunId}`;
+      if (
+        this.options.repository.getSetting(key) != null ||
+        this.options.repository.hasSetting?.(key)
+      )
+        continue;
+      this.options.repository.setSetting(key, { ownerSessionId: session.id, ...snapshot });
+    }
+  }
+
+  private recoveryPlanClaims(session: SessionView, runId: string): PlanStepClaimView[] {
+    const canonicalIds = new Set([
+      session.id,
+      ...(session.parentSessionId ? [session.parentSessionId] : []),
+    ]);
+    return [...canonicalIds]
+      .flatMap((id) => this.workbench.state(id).plan.activeClaims ?? [])
+      .filter(
+        (claim) =>
+          claim.ownerRunId !== runId && ["stale", "cancel_requested"].includes(claim.status),
+      );
+  }
+
+  private oldPlanClaimBlocker(
+    claim: PlanStepClaimView,
+    session: SessionView,
+    runId: string,
+    allowUncertainCleanup = false,
+  ): string | null {
+    const runtime = this.options.runtimeService;
+    if (!runtime) return "Run-state verification is unavailable.";
+    const owner = this.options.repository.getSession(claim.ownerSessionId);
+    if (!owner) return "The previous execution-owner session is missing.";
+    if (this.workspaceBarrierKey(owner) !== this.workspaceBarrierKey(session))
+      return "The previous execution used another workspace. Inspect and recover it in its owning workspace.";
+    try {
+      const prior = runtime.getRun(claim.ownerRunId);
+      if (prior.sessionId !== owner.id || !RUNTIME_TERMINAL_STATUSES.has(prior.status))
+        return "The previous owning run is not settled. Stop or wait for it first.";
+      if (prior.delegatedRunId) {
+        const child = runtime.getRun(prior.delegatedRunId);
+        if (!RUNTIME_TERMINAL_STATUSES.has(child.status) || this.isSessionBusy(child.sessionId))
+          return "The previous delegated execution is still active.";
+      }
+    } catch {
+      return "The previous runtime record could not be verified.";
+    }
+    if (
+      this.isSessionBusy(owner.id) &&
+      !(
+        owner.id === session.id &&
+        this.acceptedRunIds.get(owner.id) === runId &&
+        this.activeRuns.has(owner.id)
+      )
+    )
+      return "The previous owner's session has another active execution.";
+    if (allowUncertainCleanup) {
+      const registry = this.options.toolRegistry;
+      if ((this.activeToolCalls.get(claim.ownerRunId) ?? 0) > 0)
+        return "The previous owner still has an active tool call.";
+      if (typeof registry.runCleanupState === "function") {
+        try {
+          return registry.runCleanupState(claim.ownerRunId) === "active"
+            ? "The previous owner still has active command execution."
+            : null;
+        } catch {
+          return "The previous owner's command state is unavailable.";
+        }
+      }
+    }
+    return this.planClaimExecutionBlocker(claim);
+  }
+
+  private async otherWorkspaceWriter(
+    session: SessionView,
+    allowedRuns: ReadonlySet<string>,
+  ): Promise<boolean> {
+    if (
+      session.workspacePath &&
+      (await this.fileLocks.hasWorkspaceWriter(session.workspacePath, allowedRuns))
+    )
+      return true;
+    const key = this.workspaceBarrierKey(session);
+    if (!key) return false;
+    for (const [sessionId, activeRunId] of this.acceptedRunIds) {
+      if (allowedRuns.has(activeRunId) || !this.isSessionBusy(sessionId)) continue;
+      const active = this.options.repository.getSession(sessionId);
+      if (active && this.workspaceBarrierKey(active) === key) return true;
+    }
+    return false;
+  }
+
+  private async reconcileOldPlanClaims(session: SessionView, runId: string): Promise<void> {
+    if (!this.options.planClaims || !this.options.runtimeService) return;
+    for (const claim of this.recoveryPlanClaims(session, runId)) {
+      if (this.oldPlanClaimBlocker(claim, session, runId, true)) continue;
+      const owner = this.options.repository.getSession(claim.ownerSessionId);
+      if (!owner) continue;
+      const leaseRevision = this.fileLocks.revision();
+      if (
+        claim.status === "stale" &&
+        this.executionSafety.inspect(runId)?.resolved !== false &&
+        !(await this.otherWorkspaceWriter(session, new Set([runId, claim.ownerRunId]))) &&
+        !this.planClaimUncertainty(owner, claim.ownerRunId)
+      ) {
+        try {
+          if (
+            this.fileLocks.revision() !== leaseRevision ||
+            this.oldPlanClaimBlocker(claim, session, runId, true) ||
+            this.planClaimUncertainty(owner, claim.ownerRunId) ||
+            typeof this.options.toolRegistry.runCleanupState !== "function" ||
+            this.options.toolRegistry.runCleanupState(claim.ownerRunId) !== "clear"
+          )
+            continue;
+          this.workbench.recoverClaim({
+            sessionId: claim.sessionId,
+            claimId: claim.id,
+            expectedVersion: claim.claimVersion,
+            summary:
+              "The host verified the terminal owner, clean checkpoint and stopped local commands. Unfinished work returned to pending.",
+            evidence: ["host:terminal-owner-clean"],
+          });
+          continue;
+        } catch (error) {
+          recordRuntimeError("chat.plan-claim.reconcile", error, {
+            sessionId: claim.sessionId,
+            runId,
+          });
+        }
+      }
+      this.executionSafety.markUncertain(runId, `plan-claim:${claim.id}:${claim.claimVersion}`);
     }
   }
 
@@ -3009,6 +3585,11 @@ export class ChatService {
     if (!session) {
       throw new Error("会话不存在。");
     }
+    if (
+      session.workspacePath &&
+      this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath)
+    )
+      throw new Error("该工作目录正在恢复快照，请等待恢复完成后再发送。");
     if (session.archived) throw new Error("请先从设置中恢复已归档会话，再继续任务。");
     const turnGuidance = resolveDraftTurnContext(
       this.options.repository,
@@ -3024,7 +3605,7 @@ export class ChatService {
     if (this.activeRuns.has(session.id) || this.autoDrives.has(session.id)) {
       throw new Error("该会话正在运行，请先停止或等待完成。");
     }
-    this.repairInterruptedToolResults(session.id);
+    await this.repairInterruptedToolResults(session.id, preparationSignal);
     if (!session.providerId || !session.modelId) {
       throw new Error("会话尚未选择模型。");
     }
@@ -3118,6 +3699,15 @@ export class ChatService {
             },
           },
         );
+        if (unconfirmedToolCleanup(commandResult) || commandResult.commandSession?.running) {
+          this.retainWorkspaceBarrier(commandSession, commandRunId);
+          this.options.repository.setSetting(`workbench.recovery.${commandSession.id}`, {
+            uncertain: [commandCall.callId],
+          });
+          throw new Error(
+            "RECOVERY_INSPECTION_REQUIRED: shell preprocessing cleanup is unconfirmed. Inspect the process and affected files before continuing.",
+          );
+        }
         preparationSignal.throwIfAborted();
         prompt = prompt.replace(
           shell.placeholder,
@@ -3183,6 +3773,7 @@ export class ChatService {
         );
     if (mentionedProfile?.profile.role === "subagent" || mentionedProfile?.profile.role === "all") {
       if (session.parentSessionId) throw new Error("子 Agent 会话不能继续创建子 Agent。");
+      this.assertSubagentsEnabled();
       if (!mentionedProfile.text && attachments.length === 0)
         throw new Error(`@${mentionedProfile.profile.name} 后面需要有任务内容。`);
       const parentProfile = this.options.repository.getAgentProfile(session.agentProfileId);
@@ -3280,6 +3871,14 @@ export class ChatService {
     if (this.closing) throw new Error("Application is shutting down.");
     preparationSignal.throwIfAborted();
     const runId = input.runId ?? randomUUID();
+    const collaborator = this.managedCollaborators.get(activeSession.id);
+    if (collaborator && !collaborator.signal.aborted) {
+      collaborator.childRunId = runId;
+      const tasks = this.delegatedTasks.get(collaborator.parentRunId);
+      for (const task of tasks?.values() ?? [])
+        if (task.childSessionId === activeSession.id)
+          tasks?.markRunning(task.id, { sessionId: activeSession.id, runId });
+    }
     this.bindPendingPlanStepClaim(activeSession, runId);
     const preparedAttachments: ChatAttachmentInput[] = [];
     for (const attachment of attachments) {
@@ -3311,9 +3910,7 @@ export class ChatService {
     let shouldGenerateTitle = false;
     if (replaceTailFromSeq !== undefined) {
       const rewrite = this.options.repository.runInSavepoint(() => {
-        const previousFirstUser = this.options.repository
-          .getMessages(session.id)
-          .find((message) => message.role === "user");
+        const previousFirstUser = this.options.repository.getFirstMessageByRole(session.id, "user");
         const generateTitle =
           previousFirstUser?.seq === replaceTailFromSeq || activeSession.title === "新会话";
         this.workbench.prepareTurn(session.id, resumePlan, false);
@@ -3425,7 +4022,7 @@ export class ChatService {
     if (!session) {
       throw new Error("会话不存在。");
     }
-    if (this.activeRuns.has(session.id) || this.preparingSends.has(session.id)) {
+    if (this.isSessionBusy(session.id)) {
       throw new Error("该会话正在运行，请先停止任务。");
     }
     const target = this.options.repository.getMessage(session.id, input.messageId);
@@ -3461,7 +4058,12 @@ export class ChatService {
       throw new Error("编辑重发不支持 @子 Agent 委派，请改为普通消息。");
     }
     return await this.sendWithContext(
-      { sessionId: session.id, text, attachments },
+      {
+        sessionId: session.id,
+        text,
+        attachments,
+        ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+      },
       undefined,
       false,
       session.id,
@@ -3471,14 +4073,15 @@ export class ChatService {
   }
 
   stop(sessionId: string): void {
+    const runId = this.acceptedRunIds.get(sessionId);
+    const delegated = runId ? this.delegatedRunIds.get(runId) : undefined;
     this.notifyRunStopped(sessionId);
     this.options.approvalBroker.cancelSession(sessionId);
     this.options.questionBroker.cancelSession(sessionId);
     this.activeRuns.get(sessionId)?.abort(USER_INTERRUPT_REASON);
     this.preparingControllers.get(sessionId)?.abort();
     this.autoDrives.get(sessionId)?.controller.abort();
-    for (const child of this.options.repository?.listChildSessions?.(sessionId) ?? [])
-      this.stop(child.id);
+    if (delegated) this.stopRun(delegated);
   }
 
   stopRun(runId: string): boolean {
@@ -3490,6 +4093,12 @@ export class ChatService {
       return true;
     }
     return false;
+  }
+
+  stopRequest(sessionId: string, idempotencyKey: string): boolean {
+    const accepted = this.acceptedRequestKeys.get(sessionId);
+    if (!accepted || accepted.key !== idempotencyKey.trim()) return false;
+    return this.stopRun(accepted.runId);
   }
 
   settlePlanClaim(input: {
@@ -3593,13 +4202,16 @@ export class ChatService {
     return result;
   }
 
-  recoverPlanClaim(input: {
+  async recoverPlanClaim(input: {
     sessionId: string;
     claimId: string;
     expectedVersion: number;
     summary: string;
     inspectionCallIds?: string[];
-  }): { plan: ReturnType<SessionWorkbenchService["state"]>["plan"]; claim: PlanStepClaimView } {
+  }): Promise<{
+    plan: ReturnType<SessionWorkbenchService["state"]>["plan"];
+    claim: PlanStepClaimView;
+  }> {
     const claim = this.options.planClaims?.getClaim(input.claimId);
     if (!claim || claim.sessionId !== input.sessionId)
       throw new PlanClaimError(
@@ -3642,6 +4254,8 @@ export class ChatService {
         "claim_recovery_invalid",
         "The execution-owner session no longer exists; preserve the claim for diagnosis.",
       );
+    const workspaceBlocker = this.workspaceRecoveryBlocker(ownerSession);
+    if (workspaceBlocker) throw new PlanClaimError("claim_recovery_invalid", workspaceBlocker);
     if ((this.activeToolCalls.get(claim.ownerRunId) ?? 0) > 0)
       throw new PlanClaimError(
         "claim_recovery_invalid",
@@ -3649,6 +4263,8 @@ export class ChatService {
       );
     try {
       if (
+        (this.options.toolRegistry.runCleanupState &&
+          this.options.toolRegistry.runCleanupState(claim.ownerRunId) !== "clear") ||
         this.options.toolRegistry.hasRunningCommands?.(claim.ownerRunId) ||
         this.options.toolRegistry
           .commandSessions?.(claim.ownerRunId)
@@ -3693,6 +4309,34 @@ export class ChatService {
     }
 
     const barrierKey = this.workspaceBarrierKey(ownerSession);
+    const originalBarrier = barrierKey ? this.options.repository.getSetting(barrierKey) : null;
+    const originalSnapshot = this.planClaimSnapshot(ownerSession, claim.ownerRunId);
+    if (
+      !this.knownPlanClaimSnapshot(originalSnapshot) ||
+      ((originalBarrier != null ||
+        (barrierKey && this.options.repository.hasSetting?.(barrierKey))) &&
+        !this.knownWorkspaceBarrier(originalBarrier))
+    )
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "The checkpoint or protection record is missing or unrecognized. Use the inspected desktop recovery flow for a missing legacy checkpoint; unknown records remain protected.",
+      );
+    const initialLeaseRevision = this.fileLocks.revision();
+    this.options.repository.trackSessionMessageRevision(claim.ownerSessionId);
+    const preflightMutationStamp = this.options.repository.messageMutationStamp();
+    if (
+      (await this.otherWorkspaceWriter(ownerSession, new Set([claim.ownerRunId]))) ||
+      this.fileLocks.revision() !== initialLeaseRevision
+    )
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Execution resources changed or another workspace writer is active during recovery.",
+      );
+    if (this.options.repository.messageMutationStamp() !== preflightMutationStamp)
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Recovery state changed during initial writer verification.",
+      );
     const barrierOwners = barrierKey
       ? this.workspaceBarrierOwners(this.options.repository.getSetting(barrierKey))
       : [];
@@ -3725,10 +4369,8 @@ export class ChatService {
           .filter(Boolean),
       ),
     ];
-    const checkpoint = this.workbench.state(claim.ownerSessionId).checkpoint;
-    const recoveryBarrier = this.options.repository.getSetting(
-      `workbench.recovery.${claim.ownerSessionId}`,
-    ) as { uncertain?: unknown } | null;
+    const checkpoint = originalSnapshot.checkpoint;
+    const recoveryBarrier = originalSnapshot.recovery as { uncertain?: unknown } | null;
     const barrier = barrierKey ? this.options.repository.getSetting(barrierKey) : null;
     const barrierShape =
       barrier && typeof barrier === "object" ? (barrier as { updatedAt?: unknown }) : null;
@@ -3750,12 +4392,91 @@ export class ChatService {
         ...(retainedExecution ? [`retained-resources:${claim.ownerRunId}`] : []),
       ]),
     ];
-    const evidence = this.planClaimInspectionEvidence(
+    this.options.repository.trackSessionMessageRevision(claim.ownerSessionId);
+    const mutationStamp = this.options.repository.messageMutationStamp();
+    const leaseRevision = this.fileLocks.revision();
+    const commandEffects = [...(this.commandEffects.get(claim.ownerRunId) ?? [])];
+    const evidence = await this.planClaimInspectionEvidence(
       claim.ownerSessionId,
       supplied,
       uncertain,
       typeof barrierShape?.updatedAt === "string" ? barrierShape.updatedAt : null,
     );
+    if (this.options.repository.messageMutationStamp() !== mutationStamp)
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Recovery state changed while inspection evidence was being read; retry before releasing the claim.",
+      );
+    const currentCommandEffects = [...(this.commandEffects.get(claim.ownerRunId) ?? [])];
+    if (
+      this.workspaceRecoveryBlocker(ownerSession) ||
+      JSON.stringify(this.planClaimSnapshot(ownerSession, claim.ownerRunId)) !==
+        JSON.stringify(originalSnapshot) ||
+      (barrierKey &&
+        JSON.stringify(this.options.repository.getSetting(barrierKey)) !==
+          JSON.stringify(originalBarrier)) ||
+      this.fileLocks.revision() !== initialLeaseRevision ||
+      this.fileLocks.revision() !== leaseRevision ||
+      commandEffects.length !== currentCommandEffects.length ||
+      commandEffects.some(
+        ([key, value], index) =>
+          currentCommandEffects[index]?.[0] !== key || currentCommandEffects[index]?.[1] !== value,
+      )
+    )
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Execution resources changed while inspection evidence was being read; retry recovery.",
+      );
+    if (
+      this.isSessionBusy(claim.ownerSessionId) ||
+      barrierOwners.some((owner) => this.isSessionBusy(owner.sessionId)) ||
+      (this.activeToolCalls.get(claim.ownerRunId) ?? 0) > 0 ||
+      (ownerRun.delegatedRunId &&
+        this.isSessionBusy(runtime.getRun(ownerRun.delegatedRunId).sessionId))
+    )
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "The owning or delegated session became active while inspection evidence was being read.",
+      );
+    try {
+      if (
+        (this.options.toolRegistry.runCleanupState &&
+          this.options.toolRegistry.runCleanupState(claim.ownerRunId) !== "clear") ||
+        this.options.toolRegistry.hasRunningCommands?.(claim.ownerRunId) ||
+        this.options.toolRegistry
+          .commandSessions?.(claim.ownerRunId)
+          .some((command) => command.running)
+      )
+        throw new Error("A command is still running.");
+    } catch {
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Command cleanup state changed or could not be verified during recovery.",
+      );
+    }
+    const currentExecutionSafety = this.executionSafety.inspect(claim.ownerRunId);
+    const currentRetainedExecution =
+      currentExecutionSafety?.resolved === false ||
+      Boolean(this.commandEffects.get(claim.ownerRunId)?.size) ||
+      this.fileLocks.hasRun(claim.ownerRunId) ||
+      barrierOwners.some((owner) => owner.runId === claim.ownerRunId);
+    const currentUncertain = [
+      ...new Set([
+        ...(checkpoint?.runId === claim.ownerRunId
+          ? (checkpoint.uncertainTools ?? []).map((tool) => tool.callId)
+          : []),
+        ...(Array.isArray(recoveryBarrier?.uncertain)
+          ? recoveryBarrier.uncertain.filter((item): item is string => typeof item === "string")
+          : []),
+        ...(currentExecutionSafety?.resolved === false ? currentExecutionSafety.uncertain : []),
+        ...(currentRetainedExecution ? [`retained-resources:${claim.ownerRunId}`] : []),
+      ]),
+    ];
+    if (JSON.stringify(currentUncertain) !== JSON.stringify(uncertain))
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        "Unresolved execution state changed while inspection evidence was being read; retry recovery.",
+      );
     if (evidence.invalid.length)
       throw new PlanClaimError(
         "claim_inspection_required",
@@ -3826,6 +4547,8 @@ export class ChatService {
       return "The owning run still has an active tool call.";
     try {
       if (
+        (this.options.toolRegistry.runCleanupState &&
+          this.options.toolRegistry.runCleanupState(runId) !== "clear") ||
         this.options.toolRegistry.hasRunningCommands?.(runId) ||
         this.options.toolRegistry.commandSessions?.(runId).some((command) => command.running)
       )
@@ -3844,12 +4567,12 @@ export class ChatService {
     return null;
   }
 
-  private planClaimInspectionEvidence(
+  private async planClaimInspectionEvidence(
     sessionId: string,
     supplied: string[],
     uncertain: string[],
     barrierUpdatedAt: string | null,
-  ): { valid: string[]; invalid: string[]; requiredCount: number } {
+  ): Promise<{ valid: string[]; invalid: string[]; requiredCount: number }> {
     const calls = new Map<string, { name: string; args: Record<string, unknown>; seq: number }>();
     const results = new Map<
       string,
@@ -3857,27 +4580,37 @@ export class ChatService {
         seq: number;
         createdAt: string;
         isError: boolean;
-        outcome?: Extract<MessagePart, { type: "tool_result" }>["outcome"];
+        effect?: string;
       }
     >();
-    for (const message of [...this.options.repository.getMessages(sessionId)].sort(
-      (left, right) => left.seq - right.seq,
-    )) {
-      for (const part of message.parts) {
-        if (part.type === "tool_call")
+    const relevant = new Set([...supplied, ...uncertain]);
+    try {
+      await scanToolHistory(this.options.repository, sessionId, (part) => {
+        if (!relevant.has(part.callId)) return;
+        if (part.type === "tool_call") {
+          // A provider may reuse an ID; an earlier result cannot settle this call.
+          results.delete(part.callId);
           calls.set(part.callId, {
-            name: part.name,
-            args: parseArgumentsForActivity(part.arguments),
-            seq: message.seq,
+            name: part.name ?? "",
+            args: parseArgumentsForActivity(part.arguments ?? ""),
+            seq: part.seq,
           });
+        }
         if (part.type === "tool_result")
           results.set(part.callId, {
-            seq: message.seq,
-            createdAt: message.createdAt,
-            isError: part.isError,
-            ...(part.outcome ? { outcome: part.outcome } : {}),
+            seq: part.seq,
+            createdAt: part.createdAt,
+            isError: Boolean(part.isError),
+            ...(part.effect ? { effect: part.effect } : {}),
           });
-      }
+      });
+    } catch (error) {
+      throw new PlanClaimError(
+        "claim_recovery_invalid",
+        `Tool history could not be completely inspected; the claim remains protected: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
     let cutoffSeq = 0;
     for (const callId of uncertain) {
@@ -3891,7 +4624,7 @@ export class ChatService {
       const result = results.get(callId);
       if (!call || !result || result.isError || result.seq <= cutoffSeq) return false;
       if (Number.isFinite(barrierTime) && Date.parse(result.createdAt) <= barrierTime) return false;
-      if (call.name.startsWith("mcp__")) return result.outcome?.effect === "none";
+      if (call.name.startsWith("mcp__")) return result.effect === "none";
       if (call.name === "office_document") {
         const operation = String(call.args.operation ?? "");
         return (
@@ -3912,6 +4645,7 @@ export class ChatService {
     const key = this.workspaceBarrierKey(session);
     if (!key) return;
     const current = this.options.repository.getSetting(key);
+    if (current == null || !this.knownWorkspaceBarrier(current)) return;
     const owners = this.workspaceBarrierOwners(current).filter((owner) => owner.runId !== runId);
     if (!owners.length) {
       this.options.repository.removeSetting(key);
@@ -3930,6 +4664,12 @@ export class ChatService {
       runId: primary?.runId,
       owners,
       updatedAt: new Date().toISOString(),
+      ...((current as { workspacePath?: string }).workspacePath
+        ? { workspacePath: (current as { workspacePath: string }).workspacePath }
+        : {}),
+      ...((current as { canonicalPath?: string }).canonicalPath
+        ? { canonicalPath: (current as { canonicalPath: string }).canonicalPath }
+        : {}),
     });
   }
 
@@ -3937,6 +4677,7 @@ export class ChatService {
     return (
       this.activeRuns.has(sessionId) ||
       this.preparingSends.has(sessionId) ||
+      Boolean(this.managedCollaborators.get(sessionId)?.childRunId) ||
       this.autoDrives.has(sessionId) ||
       (includeRemoval && this.removingSessions.has(sessionId))
     );
@@ -4086,8 +4827,6 @@ export class ChatService {
           .listChildSessions(sessionId)
           .map((child) => this.removeSession(child.id, shouldRemove)),
       );
-      if (shouldRemove && !shouldRemove()) return;
-      await this.options.snapshotService?.removeForSession(sessionId);
       if (shouldRemove && !shouldRemove()) return;
       await this.options.beforeSessionRemoved?.(sessionId);
       if (shouldRemove && !shouldRemove()) return;
@@ -4429,22 +5168,44 @@ export class ChatService {
     session: SessionView;
     runId: string;
     signal: AbortSignal;
-    paths: readonly string[];
+    changes: readonly FileChange[];
   }): Promise<void> {
     const service = this.options.officeDelivery;
     if (!service || !this.officeDeliveryHostVerificationAllowed(input.session)) return;
-    const paths = [
-      ...new Set(input.paths.filter((path) => /\.(?:docx|xlsx|pptx|pdf)$/i.test(path))),
-    ];
-    for (const path of paths) {
+    const changes = new Map(
+      input.changes
+        .filter((change) => /\.(?:docx|xlsx|pptx|pdf)$/i.test(change.path))
+        .map((change) => [change.path, change]),
+    );
+    for (const { path, changeType } of changes.values()) {
       input.signal.throwIfAborted();
+      const key = this.localToolPath(input.session, path).toLowerCase();
+      if (changeType === "deleted" && this.fileVersions.get(input.runId)?.get(key) === "missing") {
+        const session = this.options.repository.getSession(input.session.id) ?? input.session;
+        if (!session.workspacePath)
+          throw new Error("Office delivery checking requires a WorkAgent workspace.");
+        const artifactPath = await safeFilePath(session.workspacePath, path);
+        await this.authorizeCapabilities(
+          session,
+          input.runId,
+          input.signal,
+          ["file.read", "office.verify"],
+          `office-prepare:${createHash("sha256").update(artifactPath).digest("hex")}`,
+        );
+        input.signal.throwIfAborted();
+        try {
+          await lstat(artifactPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+      }
       const receipt = await this.verifyOfficeDeliveryArtifact({
         session: input.session,
         runId: input.runId,
         signal: input.signal,
         path,
       });
-      const key = this.localToolPath(input.session, path).toLowerCase();
       const progress = this.officeDeliveryProgressFor(input.runId, key);
       progress.checkedSha = receipt.sha256;
       this.assertOfficeDeliveryFinalStatus(receipt);
@@ -4971,7 +5732,9 @@ export class ChatService {
       completedTools: 0,
       uncertainTools: [],
     };
+    let checkpointInstalled = false;
     const saveCheckpoint = () => {
+      if (!checkpointInstalled) return;
       checkpoint.updatedAt = new Date().toISOString();
       this.workbench.checkpoint(session.id, {
         ...checkpoint,
@@ -4979,7 +5742,11 @@ export class ChatService {
       });
     };
     let verificationAttempts = 0;
-    let verifiedChangeCount = -1;
+    let verificationRevision = 0;
+    let verifiedRevision = -1;
+    let verifiedToolCount = -1;
+    let lastVerificationFailed = false;
+    let verifiedWorkspaceSnapshot: Awaited<ReturnType<typeof snapshotWorkspaceChanges>> | undefined;
     let modelPlanRevision = -1;
     let executedProjectCommand = false;
     const officeVerificationAttempts = new Map<
@@ -4992,14 +5759,22 @@ export class ChatService {
     let chainExecuted = 0;
     const goal =
       this.options.repository
-        .getMessages(session.id)
-        .findLast((message) => message.role === "user")
+        .getLatestMessageByRole(session.id, "user")
         ?.parts.filter((part) => part.type === "text")
         .map((part) => part.text)
         .join("\n") ?? "";
 
     try {
+      if (
+        session.workspacePath &&
+        this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath)
+      )
+        throw new Error("该工作目录正在恢复快照，请等待恢复完成后再运行。");
+      this.preservePlanClaimCheckpoint(session, runId);
+      this.preparingPlanClaimRuns.delete(runId);
       this.executionSafety.begin(session.id, runId);
+      await this.reconcileOldPlanClaims(session, runId);
+      checkpointInstalled = true;
       saveCheckpoint();
       await this.prepareProjectMemory(session, runId, signal);
       if (session.executionMode === "worktree" && session.workspacePath) {
@@ -5009,6 +5784,7 @@ export class ChatService {
         );
         session = { ...session, workspacePath: isolatedPath };
       }
+      this.syncWorkspaceRecoveryBarrier(session, runId);
 
       if (session.executionMode === "docker" && session.workspacePath) {
         const config = await this.options.projectConfigService.load(session.workspacePath);
@@ -5059,36 +5835,13 @@ export class ChatService {
         );
       }
 
-      if (session.workspacePath) {
-        try {
-          await this.options.snapshotService.create({
-            sessionId: session.id,
-            runId,
-            workspacePath: session.workspacePath,
-          });
-        } catch (error) {
-          this.emitActivity({
-            id: `${runId}:snapshot`,
-            sessionId: session.id,
-            runId,
-            toolName: "snapshot",
-            kind: "tool",
-            title: "无法创建文件快照",
-            detail: error instanceof Error ? error.message : String(error),
-            status: "failed",
-            startedAt: new Date().toISOString(),
-            completedAt: new Date().toISOString(),
-            durationMs: 0,
-            fileChange: null,
-          });
-        }
-      }
-
-      const gitBefore = await snapshotWorkspaceChanges(session.workspacePath);
+      // Read-only turns must not scan or copy the workspace before reaching the model.
+      this.workspacePreparations.set(runId, { session, signal });
       let tools = await this.availableTools(session, model, runId, signal);
       let pluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
         .sort()
         .join("\0");
+      let recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
       const pluginMcpServerIds = this.pluginMcpServerIds();
       const availablePluginMcpServers = this.availablePluginMcpServerIds(session.id, runId);
       for (const server of (isChatSession(session) ? [] : this.options.mcpService.list()).filter(
@@ -5171,7 +5924,7 @@ export class ChatService {
           ? session.chatNetworkEnabled === false
             ? "Internet access is disabled. Do not use web_search or web_fetch, and do not present current information as verified. Uploaded files are read-only message content."
             : "Only web_search and web_fetch may execute. Uploaded files are read-only message content. Cite web sources and distinguish verified facts from uncertainty."
-          : "Use code_index for multi-language AST definitions/references/callers/callees/import lookup before full reads. Keep a structured update_todos plan for multi-step work. Call begin_plan_step before executing a pending step; dependencies and breakpoints are enforced by the host. Plans can be saved in the project plan library and attached to another session. Final code work enters explicit test/lint/typecheck verification. Respect user edits and file ownership. Recovery may block side effects: inspect actual state, then call resolve_interrupted with successful inspection call IDs and a factual summary for human confirmation. Confirmed prior operations are deduplicated; do not replay them.",
+          : "For known paths or exact text, read or search directly; use code_index when cross-file definitions or relationships would help. Use update_todos for complex, dependent or coordinated work, or when the user requests a plan; straightforward work can proceed directly. When an active plan exists, call begin_plan_step before executing a pending step; the host enforces dependencies and breakpoints. Plans can be saved in the project plan library and attached to another session. Verify changes with checks proportional to risk and execute checks the user explicitly requests; avoid repeating successful checks without a relevant change or unresolved concern. Respect user edits and file ownership. Only actual unresolved side effects require recovery. Inspect actual state with read tools, then call resolve_interrupted with a factual summary for human confirmation. The host automatically collects successful inspection IDs; evidence_call_ids may be omitted. Explicit IDs are available in RECOVERY_INSPECTION_EVIDENCE tool footers. The actual recovery panel appears only after resolve_interrupted accepts evidence; do not ask the user whether a nonexistent panel is visible. Current host recovery state supersedes old transcript warnings. Confirmed prior operations are deduplicated; do not replay them.",
         pluginPrompt,
       ]
         .filter(Boolean)
@@ -5199,23 +5952,20 @@ export class ChatService {
 
       for (let roundIndex = 0; roundIndex + chainExecuted <= maxToolRounds; roundIndex += 1) {
         signal.throwIfAborted();
+        this.syncWorkspaceRecoveryBarrier(session, runId);
         const nextPluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
           .sort()
           .join("\0");
-        if (nextPluginActivationSnapshot !== pluginActivationSnapshot) {
+        if (
+          nextPluginActivationSnapshot !== pluginActivationSnapshot ||
+          recoverySnapshot !== (this.executionSafety.inspect(runId)?.resolved === false)
+        ) {
           tools = await this.availableTools(session, model, runId, signal);
           pluginActivationSnapshot = nextPluginActivationSnapshot;
+          recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
         }
         this.refreshPermissions(session);
         currentPlan = this.workbench.state(session.id).plan;
-        if (
-          !isChatSession(session) &&
-          currentPlan.reviewRequired &&
-          (!model.toolCalls || roundIndex >= 3)
-        )
-          throw new Error(
-            "模型未确认旧计划是否继续。计划已保留，请启用工具调用后重试或在任务面板清空计划。",
-          );
         if (!isChatSession(session) && currentPlan.paused && !currentPlan.reviewRequired) {
           this.activeRuns.get(session.id)?.abort();
           throw new Error("计划已暂停，请从任务面板继续。");
@@ -5267,38 +6017,51 @@ export class ChatService {
         const roundChangedPaths = new Set<string>();
         finalRound = round;
         finalRoundPersisted = false;
+        this.syncWorkspaceRecoveryBarrier(session, runId);
         if (!isChatSession(session))
-          hostContext.append(session.id, {
-            plan: persistedPlanPrompt(currentPlan),
-            memory: await this.memoryPrompt(session, runId),
-            coding: codingModule,
-            permissions: JSON.stringify({
-              permission_mode: session.permissionMode,
-              execution_isolation:
-                session.executionMode === "docker"
-                  ? "docker"
-                  : session.permissionMode === "request_approval" || session.parentSessionId
-                    ? "native_windows"
-                    : "host",
-              patch_only: session.patchOnly,
-              available_tools: requestTools.map((tool) => tool.name).sort(),
-            }),
-            diagnostics: pendingDiagnostics
-              ? [
-                  /^(?:MODEL_CONTINUATION_REQUIRED|COMMAND_|CHAIN_)/.test(pendingDiagnostics)
-                    ? "预先确定的执行链已停止。以下是执行控制反馈，不是文件诊断；请核对结果后决定下一步，未执行步骤不要当作成功。"
-                    : pendingDiagnostics.startsWith("PLAN_REVIEW_REQUIRED")
-                      ? "请先处理当前计划状态。以下是宿主的计划管理提示，不是文件诊断。"
-                      : "最近一次代码编辑的项目检查报告如下。请处理与本任务相关的具体诊断；检查器运行失败不代表文件内容有错，不要凭空修改无关文档。",
-                  pendingDiagnostics,
-                ].join("\n\n")
-              : "",
-          });
+          await hostContext.append(
+            session.id,
+            {
+              plan: persistedPlanPrompt(currentPlan),
+              memory: await this.memoryPrompt(session, runId),
+              coding: codingModule,
+              permissions: JSON.stringify({
+                permission_mode: session.permissionMode,
+                execution_isolation:
+                  session.executionMode === "docker"
+                    ? "docker"
+                    : session.permissionMode === "request_approval" || session.parentSessionId
+                      ? "native_windows"
+                      : "host",
+                patch_only: session.patchOnly,
+                available_tools: requestTools.map((tool) => tool.name).sort(),
+                recovery: this.recoveryContext(runId),
+              }),
+              diagnostics: pendingDiagnostics
+                ? [
+                    /^(?:MODEL_CONTINUATION_REQUIRED|COMMAND_|CHAIN_)/.test(pendingDiagnostics)
+                      ? "预先确定的执行链已停止。以下是执行控制反馈，不是文件诊断；请核对结果后决定下一步，未执行步骤不要当作成功。"
+                      : pendingDiagnostics.startsWith("PLAN_REVIEW_REQUIRED")
+                        ? "请先处理当前计划状态。以下是宿主的计划管理提示，不是文件诊断。"
+                        : "最近一次代码编辑的项目检查报告如下。请处理与本任务相关的具体诊断；检查器运行失败不代表文件内容有错，不要凭空修改无关文档。",
+                    pendingDiagnostics,
+                  ].join("\n\n")
+                : "",
+            },
+            signal,
+          );
         const pendingSteering = input.steeringEnabled
           ? this.runSteering.pending(session.id, runId)
           : [];
-        const lastSeq = this.options.repository.getMessages(session.id).at(-1)?.seq ?? 0;
-        const protectedMessages: SessionMessage[] = pendingSteering.map((message, index) => ({
+        const pendingCollaboration = [...(this.collaborationInbox.get(session.id) ?? [])];
+        const lastSeq =
+          pendingSteering.length || pendingCollaboration.length
+            ? this.options.repository.getLastMessageSeq(session.id)
+            : 0;
+        const protectedMessages: SessionMessage[] = [
+          ...pendingSteering,
+          ...pendingCollaboration,
+        ].map((message, index) => ({
           id: message.id,
           sessionId: session.id,
           seq: lastSeq + index + 1,
@@ -5331,6 +6094,7 @@ export class ChatService {
           beforeEachRequest,
         };
         const messages = await this.contextCompaction.prepare(contextInput);
+        signal.throwIfAborted();
         const optimized = this.tokenSaver.prepare({
           sessionId: session.id,
           runId,
@@ -5344,6 +6108,7 @@ export class ChatService {
           messages,
           protectedMessages,
         });
+        signal.throwIfAborted();
         const modelMessages = optimized.messages;
         if (
           protectedMessages.some((message, index) => {
@@ -5418,6 +6183,20 @@ export class ChatService {
                   runId,
                   pendingSteering.map((message) => message.id),
                 );
+              for (const guidance of pendingCollaboration) {
+                const inbox = this.collaborationInbox.get(session.id);
+                if (!inbox?.some((message) => message.id === guidance.id)) continue;
+                const message = this.options.repository.appendMessage({
+                  sessionId: session.id,
+                  role: "user",
+                  parts: [{ type: "text", text: guidance.text }],
+                });
+                this.collaborationInbox.set(
+                  session.id,
+                  inbox.filter((entry) => entry.id !== guidance.id),
+                );
+                this.options.emit({ type: "user_message", sessionId: session.id, runId, message });
+              }
             },
             retry: {
               ...this.getModelRetrySettings(),
@@ -5543,11 +6322,13 @@ export class ChatService {
               throw new Error("模型持续只返回进度说明，未给出最终结果；记录已保留，请继续会话。");
             continue;
           }
-          if (!isChatSession(session) && this.workbench.state(session.id).plan.reviewRequired) {
-            if (roundIndex >= 2)
-              throw new Error("模型未确认旧计划是否继续。计划已保留，请重试或在任务面板编辑计划。");
-            pendingDiagnostics =
-              "PLAN_REVIEW_REQUIRED: call review_plan with the latest revision, keep/discard and a reason before answering or doing other work. This is plan housekeeping, not a file diagnostic.";
+          if (this.hasPendingCommandWork(runId)) {
+            await this.finishRunningCommands(session, runId, signal);
+            const latest = this.workbench.state(session.id).checkpoint;
+            if (latest) Object.assign(checkpoint, latest);
+            if (this.hasPendingCommandWork(runId))
+              pendingDiagnostics =
+                "COMMAND_VERIFICATION_PENDING: parent commands remain active. Poll them before waiting for child writers; do not stop peers or request interrupted recovery for ordinary contention.";
             continue;
           }
           const pending = this.delegatedTasks.get(runId);
@@ -5572,18 +6353,23 @@ export class ChatService {
               runId,
               message: waitMessage,
             });
-            const results = await this.waitSubagents(runId);
+            const results = await this.waitSubagents(runId, {}, session, signal, {
+              finalJoin: true,
+            });
             this.persistToolResult(session.id, runId, callId, results);
+            await this.drainCoordinationVerification(runId);
             pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
             const latest = this.workbench.state(session.id).checkpoint;
             if (latest) Object.assign(checkpoint, latest);
             toolCount += 1;
+            verificationRevision += 1;
             signal.throwIfAborted();
             if (roundIndex + chainExecuted >= maxToolRounds)
               throw new Error("工具调用轮次达到上限，子 Agent 结果已保存。请继续会话以完成汇总。");
             continue;
           }
           if (this.parentVerificationQueue.get(runId)?.length) {
+            verificationRevision += 1;
             pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
             const latest = this.workbench.state(session.id).checkpoint;
             if (latest) Object.assign(checkpoint, latest);
@@ -5599,11 +6385,27 @@ export class ChatService {
               throw new Error("命令结果已保存，工具轮次达到上限，请继续会话完成汇总。");
             continue;
           }
-          for (const change of changedFiles(
-            gitBefore,
-            await snapshotWorkspaceChanges(session.workspacePath),
-          ))
-            if (!fileChanges.has(change.path)) fileChanges.set(change.path, change);
+          const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
+          let currentWorkspaceSnapshot:
+            | Awaited<ReturnType<typeof snapshotWorkspaceChanges>>
+            | undefined;
+          if (gitBefore) {
+            const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
+            currentWorkspaceSnapshot = gitAfter;
+            if (
+              verifiedWorkspaceSnapshot &&
+              (changedFiles(verifiedWorkspaceSnapshot, gitAfter).length > 0 ||
+                changedFiles(gitAfter, verifiedWorkspaceSnapshot).length > 0)
+            )
+              verificationRevision += 1;
+            this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
+            for (const change of changedFiles(gitBefore, gitAfter)) {
+              const previous = fileChanges.get(change.path);
+              if (!previous) fileChanges.set(change.path, change);
+              else if (change.countsIncomplete)
+                fileChanges.set(change.path, { ...previous, countsIncomplete: true });
+            }
+          }
           if (this.executionSafety.inspect(runId)?.resolved === false)
             throw new Error("恢复核实尚未完成，任务保持中断；请读取实际状态并确认后继续。");
           const officeDeliveryService =
@@ -5754,7 +6556,13 @@ export class ChatService {
                 ) {
                   for (const file of checked.fileChanges) {
                     const path = displayPath(file.path, session.workspacePath);
-                    fileChanges.set(path, { ...file, path });
+                    fileChanges.set(path, {
+                      ...file,
+                      path,
+                      ...(file.countsIncomplete || fileChanges.get(path)?.countsIncomplete
+                        ? { countsIncomplete: true }
+                        : {}),
+                    });
                   }
                   const rendered = await this.runHostTool(session, runId, signal, "read_document", {
                     path: preview,
@@ -5771,7 +6579,8 @@ export class ChatService {
           }
           if (
             (fileChanges.size || executedProjectCommand) &&
-            verifiedChangeCount !== toolCount &&
+            (verifiedRevision !== verificationRevision ||
+              (lastVerificationFailed && verifiedToolCount !== toolCount)) &&
             verificationAttempts < 3
           ) {
             verificationAttempts++;
@@ -5785,7 +6594,10 @@ export class ChatService {
             );
             const latestCheckpoint = this.workbench.state(session.id).checkpoint;
             if (latestCheckpoint) Object.assign(checkpoint, latestCheckpoint);
-            verifiedChangeCount = toolCount;
+            verifiedRevision = verificationRevision;
+            verifiedToolCount = toolCount;
+            lastVerificationFailed = Boolean(verification);
+            verifiedWorkspaceSnapshot = currentWorkspaceSnapshot;
             if (verification) {
               pendingDiagnostics =
                 verificationAttempts >= 3
@@ -5878,11 +6690,13 @@ export class ChatService {
           }
           const executeAndPersist = async () => {
             toolCount += 1;
+            let verificationEffectStarted = false;
             const uncertain = checkpoint.uncertainTools.find(
               (tool) => tool.callId === toolCall.callId,
             );
             // A tool awaiting approval has not started its side effects yet.
             const onEffectStart = () => {
+              verificationEffectStarted = true;
               if (uncertain) uncertain.state = "executing";
               saveCheckpoint();
             };
@@ -5913,29 +6727,59 @@ export class ChatService {
               runId,
               signal,
               onEffectStart,
+              onPotentialVerificationChange: () => {
+                verificationEffectStarted = true;
+              },
               onOutcomeSettled: (settled) =>
                 this.settleToolCheckpoint(checkpoint, toolCall.name, toolCall.callId, settled, () =>
                   saveCheckpoint(),
                 ),
-              toolCall: ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name)
-                ? {
-                    ...toolCall,
-                    arguments: JSON.stringify({
-                      ...parseArgumentsForActivity(toolCall.arguments),
-                      revision: modelPlanRevision,
-                    }),
-                  }
-                : toolCall,
+              toolCall:
+                toolCall.name === "wait_subagents" && queueIndex < queue.length - 1
+                  ? {
+                      ...toolCall,
+                      arguments: JSON.stringify({
+                        ...parsedArguments,
+                        ...(parsedArguments.timeout_ms === undefined ? { timeout_ms: 0 } : {}),
+                      }),
+                    }
+                  : ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name)
+                    ? {
+                        ...toolCall,
+                        arguments: JSON.stringify({
+                          ...parseArgumentsForActivity(toolCall.arguments),
+                          revision: modelPlanRevision,
+                        }),
+                      }
+                    : toolCall,
             });
             const completedAt = new Date();
             if (
               COMMAND_TOOLS.has(toolCall.name) &&
               !result.isError &&
-              !cacheableCommand(String(parsedArguments.command ?? ""))
+              !cacheableCommand(String(parsedArguments.command ?? "")) &&
+              !(
+                toolCall.name === "run_command" &&
+                result.outcome?.validation.source === "builtin" &&
+                result.outcome.effect === "none" &&
+                readonlyCommand(String(parsedArguments.command ?? ""))
+              )
             )
               executedProjectCommand = true;
             const resultChanges =
               result.fileChanges ?? (result.fileChange ? [result.fileChange] : []);
+            if (
+              !VERIFICATION_NEUTRAL_READ_TOOLS.has(toolCall.name) ||
+              verificationEffectStarted ||
+              result.outcome?.validation.source !== "builtin" ||
+              result.outcome.validation.status !== "validated" ||
+              result.outcome.effect !== "none" ||
+              result.cleanupUnconfirmed ||
+              result.commandSession ||
+              result.fileChange ||
+              resultChanges.length > 0
+            )
+              verificationRevision += 1;
             const normalizedChanges = resultChanges.map((change) => ({
               ...change,
               path: displayPath(change.path, session.workspacePath),
@@ -5955,6 +6799,9 @@ export class ChatService {
                     : normalizedChange.changeType,
                 additions: (previous?.additions ?? 0) + normalizedChange.additions,
                 deletions: (previous?.deletions ?? 0) + normalizedChange.deletions,
+                ...(previous?.countsIncomplete || normalizedChange.countsIncomplete
+                  ? { countsIncomplete: true }
+                  : {}),
               });
             }
             const normalizedChange = normalizedChanges.at(-1) ?? null;
@@ -6066,6 +6913,12 @@ export class ChatService {
           const failure = results.find((result) => result.status === "rejected");
           if (failure?.status === "rejected") throw failure.reason;
         }
+        if (
+          this.coordinationVerificationQueue.get(runId)?.length ||
+          this.parentVerificationQueue.get(runId)?.length
+        )
+          verificationRevision += 1;
+        await this.drainCoordinationVerification(runId);
         const delegatedVerification = await this.drainParentVerification(session, runId, signal);
         if (this.failureGuards.get(runId)?.exhausted)
           throw new Error(
@@ -6099,14 +6952,24 @@ export class ChatService {
 
       if (input.steeringEnabled)
         this.runSteering.close(session.id, runId, "运行已结束，引导未接入模型请求。");
-      const gitAfter = await snapshotWorkspaceChanges(session.workspacePath);
-      for (const change of changedFiles(gitBefore, gitAfter)) {
-        if (!fileChanges.has(change.path)) {
-          fileChanges.set(change.path, change);
+      const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
+      if (gitBefore) {
+        const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
+        this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
+        for (const change of changedFiles(gitBefore, gitAfter)) {
+          const previous = fileChanges.get(change.path);
+          if (!previous) fileChanges.set(change.path, change);
+          else if (change.countsIncomplete)
+            fileChanges.set(change.path, { ...previous, countsIncomplete: true });
         }
       }
 
-      await this.runPluginHooks("Stop", session, runId, signal);
+      try {
+        await this.runPluginHooks("Stop", session, runId, signal);
+      } catch (error) {
+        if (!(error instanceof CoordinationLeaseError)) throw error;
+        this.reportUnexecutedCompletionHook("Stop", session, runId, error);
+      }
       if (this.executionSafety.inspect(runId)?.resolved === false)
         throw new Error(
           "RECOVERY_INSPECTION_REQUIRED: an extension operation has an uncertain outcome. Inspect its state before continuing.",
@@ -6159,7 +7022,7 @@ export class ChatService {
         session,
         runId,
         signal,
-        paths: [...fileChanges.keys()],
+        changes: [...fileChanges.values()],
       });
       await this.options.toolRegistry.cancelRun?.(runId);
       signal.throwIfAborted();
@@ -6242,9 +7105,13 @@ export class ChatService {
         const tasks = this.delegatedTasks.get(runId);
         if (tasks?.size) {
           this.activeRuns.get(session.id)?.abort();
+          for (const request of this.coordinationVerificationQueue.get(runId) ?? [])
+            request.cancel(new Error("Parent run ended before verification."));
+          this.coordinationVerificationQueue.delete(runId);
           await Promise.allSettled([...tasks.values()].map((task) => task.promise));
           this.delegatedTasks.delete(runId);
         }
+        this.collaborationInbox.delete(session.id);
         this.approvedMcpProcesses.delete(runId);
         this.parentVerificationQueue.delete(runId);
       } catch (cleanupError) {
@@ -6270,7 +7137,9 @@ export class ChatService {
         recordRuntimeError("command.cleanup", cleanupError, { sessionId: session.id, runId });
       }
       try {
+        if (!this.settleRunPlanStepClaims(runId, outcome, cleanupFailed)) cleanupFailed = true;
         this.executionSafety.finish(runId);
+        this.confirmedRecoveryCheckpoints.delete(runId);
         this.failureGuards.delete(runId);
         this.exhaustedFileCheckpoints.delete(runId);
         this.refreshRequired.delete(runId);
@@ -6278,13 +7147,13 @@ export class ChatService {
         this.fileVersions.delete(runId);
         this.contextCompaction.finishRun(session.id);
         this.memoryRoots.delete(runId);
+        this.workspacePreparations.delete(runId);
       } catch (cleanupError) {
         cleanupFailed = true;
         recordRuntimeError("chat.cleanup", cleanupError, { sessionId: session.id, runId });
       } finally {
         this.activeRuns.delete(session.id);
       }
-      if (!this.settleRunPlanStepClaims(runId, outcome, cleanupFailed)) cleanupFailed = true;
       if (cleanupFailed) outcome = "failed";
       if (cleanupFailed) {
         checkpoint.state = "failed";
@@ -6292,7 +7161,7 @@ export class ChatService {
         const updated = this.options.repository.updateSession(session.id, { status: "error" });
         this.options.emit({ type: "session_updated", session: updated });
       }
-      if (this.acceptedRunIds.get(session.id) === runId) this.acceptedRunIds.delete(session.id);
+      this.forgetAcceptedRun(session.id, runId);
       for (const key of this.managedApprovals.keys())
         if (key.startsWith(`${runId}:`)) this.managedApprovals.delete(key);
     }
@@ -6639,6 +7508,7 @@ export class ChatService {
       if (name === "formatter") capabilities.push("file.write");
       if (name === "web_search") capabilities.push("web.search", "network.request");
       if (name === "web_fetch") capabilities.push("web.fetch", "network.request");
+      if (name === "web_download") capabilities.push("web.fetch", "network.request");
       if (BROWSER_TOOL_NAMES.has(name)) capabilities.push("browser.use", "network.request");
       if (name.startsWith("github_")) capabilities.push("network.request");
       if (name.startsWith("mcp__")) capabilities.push("mcp.connect", "mcp.call");
@@ -6684,6 +7554,9 @@ export class ChatService {
         capabilities.push("file.read");
       const evaluations = [
         policy.evaluateTool(name),
+        ...(name === "web_download"
+          ? [policy.evaluateTool("web_fetch"), policy.evaluateTool("write_file")]
+          : []),
         ...capabilities.map((capability) => policy.evaluateCapability(capability)),
       ];
       const denied = evaluations.find((evaluation) => evaluation.decision === "deny");
@@ -6744,6 +7617,10 @@ export class ChatService {
       }
       if (revision !== policy.status().revision) return await this.checkManagedToolPolicy(input);
       policy.assertToolAllowed(name, { approved: true });
+      if (name === "web_download") {
+        policy.assertToolAllowed("web_fetch", { approved: true });
+        policy.assertToolAllowed("write_file", { approved: true });
+      }
       for (const capability of capabilities)
         policy.assertCapability(capability, { approved: true });
       policy.assertPermissionMode(input.session.permissionMode);
@@ -6764,6 +7641,22 @@ export class ChatService {
     save: (checkpoint: ExecutionCheckpoint) => void,
   ): void {
     if (!checkpoint) return;
+    const confirmedRecovery = this.confirmedRecoveryCheckpoints.get(checkpoint.runId);
+    const recoveredCallIds = confirmedRecovery?.get(callId);
+    // The host confirmation remains authoritative if its returned envelope cannot be validated.
+    if (
+      toolName === "resolve_interrupted" &&
+      confirmedRecovery &&
+      recoveredCallIds &&
+      this.executionSafety.inspect(checkpoint.runId)?.resolved === true
+    ) {
+      checkpoint.uncertainTools = checkpoint.uncertainTools.filter(
+        (tool) => tool.state !== "executing" || !recoveredCallIds.has(tool.callId),
+      );
+      save(checkpoint);
+      confirmedRecovery.delete(callId);
+      if (!confirmedRecovery.size) this.confirmedRecoveryCheckpoints.delete(checkpoint.runId);
+    }
     const outcome = result.outcome;
     if (!outcome) return;
     const validationUnresolved =
@@ -6781,6 +7674,7 @@ export class ChatService {
     checkpoint.uncertainTools = checkpoint.uncertainTools.filter((tool) => tool.callId !== callId);
     if (
       successfulToolOutcome(outcome) &&
+      !outcome.codes.some((code) => code.startsWith("COORDINATION_")) &&
       outcome.validation.status !== "invalid" &&
       outcome.validation.status !== "unverified"
     ) {
@@ -6798,6 +7692,7 @@ export class ChatService {
     signal: AbortSignal;
     toolCall: PendingToolCall;
     onEffectStart?: () => void;
+    onPotentialVerificationChange?: () => void;
     onOutcomeSettled?: (result: ToolExecutionResult) => void;
   }): Promise<ToolExecutionResult> {
     this.activeToolCalls.set(input.runId, (this.activeToolCalls.get(input.runId) ?? 0) + 1);
@@ -6816,8 +7711,11 @@ export class ChatService {
     signal: AbortSignal;
     toolCall: PendingToolCall;
     onEffectStart?: () => void;
+    onPotentialVerificationChange?: () => void;
     onOutcomeSettled?: (result: ToolExecutionResult) => void;
   }): Promise<ToolExecutionResult> {
+    this.syncWorkspaceRecoveryBarrier(input.session, input.runId);
+    await this.reconcileOldPlanClaims(input.session, input.runId);
     const unexecuted = async (
       result: ToolExecutionResult,
       denied = false,
@@ -6838,6 +7736,8 @@ export class ChatService {
     };
     const chatDenied = chatToolRejection(input.session, input.toolCall.name);
     if (chatDenied) return await unexecuted(chatDenied, true);
+    const planReviewBlocked = await this.planReviewBlocker(input);
+    if (planReviewBlocked) return await unexecuted(planReviewBlocked);
     const policyDenied = await this.checkManagedToolPolicy(input);
     if (policyDenied) return await unexecuted(policyDenied, true);
     const guard = this.failureGuards.get(input.runId) ?? new FailureLoopGuard();
@@ -6850,15 +7750,45 @@ export class ChatService {
     }
     const blocked = guard.before(input.toolCall.name, args);
     if (blocked) return await unexecuted({ output: blocked, isError: true });
-    await this.runPluginHooks("PreToolUse", input.session, input.runId, input.signal, {
-      toolCallId: input.toolCall.callId,
-      toolName: input.toolCall.name,
-      toolInput: args,
-    });
+    try {
+      await this.runPluginHooks(
+        "PreToolUse",
+        input.session,
+        input.runId,
+        input.signal,
+        {
+          toolCallId: input.toolCall.callId,
+          toolName: input.toolCall.name,
+          toolInput: args,
+        },
+        input.onPotentialVerificationChange,
+      );
+    } catch (error) {
+      if (error instanceof PlanReviewHookBlockedError)
+        return await unexecuted({ output: error.message, isError: true });
+      if (!(error instanceof CoordinationLeaseError)) throw error;
+      const result = this.coordinationLeaseResult(input.session, input.runId, error);
+      input.onOutcomeSettled?.(result);
+      return result;
+    }
     input.signal.throwIfAborted();
     const changedPolicyDenied = await this.checkManagedToolPolicy(input);
     if (changedPolicyDenied) return await unexecuted(changedPolicyDenied, true);
-    let result = await this.performToolCall(input);
+    const commandBeforeSettlement =
+      input.toolCall.name === "write_stdin" &&
+      args &&
+      typeof args === "object" &&
+      "session_id" in args &&
+      typeof args.session_id === "string"
+        ? this.commandEffects.get(input.runId)?.get(args.session_id)?.callId
+        : undefined;
+    let settledLease: (() => void) | undefined;
+    let result = await this.performToolCall({
+      ...input,
+      onLeaseReady: (release) => {
+        settledLease = release;
+      },
+    });
     if (!result.outcome) {
       const outcome = (
         await this.toolOutcomes.normalize(result, {
@@ -6878,6 +7808,8 @@ export class ChatService {
       if (mayHaveEffect) {
         this.retainWorkspaceBarrier(input.session, input.runId);
         this.executionSafety.markUncertain(input.runId, input.toolCall.callId);
+        if (commandBeforeSettlement)
+          this.executionSafety.markUncertain(input.runId, commandBeforeSettlement);
       }
       recordRuntimeError("tool.outcome-settlement", error, {
         sessionId: input.session.id,
@@ -6904,39 +7836,88 @@ export class ChatService {
           : {}),
       };
     }
+    // Release a completed call only after its durable checkpoint has settled.
+    if (
+      !result.commandSession?.running &&
+      !unconfirmedToolCleanup(result) &&
+      result.outcome?.effect !== "uncertain" &&
+      (result.outcome?.effect === "none" ||
+        !["invalid", "unverified"].includes(result.outcome?.validation.status ?? "unverified"))
+    )
+      settledLease?.();
     try {
-      await this.runPluginHooks("PostToolUse", input.session, input.runId, input.signal, {
-        toolCallId: input.toolCall.callId,
-        toolName: input.toolCall.name,
-        toolInput: args,
-        toolResponse: {
-          isError: result.isError,
-          output: result.output,
-          fileChange: result.fileChange ?? null,
-          fileChanges: result.fileChanges ?? null,
-          commandSession: result.commandSession ?? null,
-          outcome: result.outcome ?? null,
-        },
-      });
+      if (!result.outcome?.codes.some((code) => code.startsWith("COORDINATION_")))
+        await this.runPluginHooks(
+          "PostToolUse",
+          input.session,
+          input.runId,
+          input.signal,
+          {
+            toolCallId: input.toolCall.callId,
+            toolName: input.toolCall.name,
+            toolInput: args,
+            toolResponse: {
+              isError: result.isError,
+              output: result.output,
+              fileChange: result.fileChange ?? null,
+              fileChanges: result.fileChanges ?? null,
+              commandSession: result.commandSession ?? null,
+              outcome: result.outcome ?? null,
+            },
+          },
+          input.onPotentialVerificationChange,
+        );
     } catch (error) {
-      if (!input.signal.aborted)
-        recordRuntimeError("plugin.postToolUse", "PostToolUse hook failed after tool settlement.", {
-          sessionId: input.session.id,
-          runId: input.runId,
-          toolName: input.toolCall.name,
-          operation: "PostToolUse",
-        });
-      const hookError = error instanceof Error ? error.message : String(error);
-      result.output = `${result.output}\n\nPOST_TOOL_USE_HOOK_FAILED: ${hookError}\nThe tool outcome above was already settled and remains authoritative. The host will persist this result; review the hook failure separately.`;
-      if (result.outcome) {
-        result.outcome = {
-          ...result.outcome,
-          output: result.output,
-          codes: [...new Set([...result.outcome.codes, "POST_TOOL_USE_HOOK_FAILED"])],
-        };
+      if (error instanceof CoordinationLeaseError) {
+        const warning = this.reportUnexecutedCompletionHook(
+          "PostToolUse",
+          input.session,
+          input.runId,
+          error,
+        );
+        result.output = `${result.output}\n\n${warning}`;
+        if (result.outcome)
+          result.outcome = {
+            ...result.outcome,
+            output: result.output,
+            codes: [...new Set([...result.outcome.codes, "POST_TOOL_USE_HOOK_NOT_EXECUTED"])],
+          };
+      } else if (error instanceof PlanReviewHookBlockedError) {
+        result.output = `${result.output}\n\n${error.message} The tool already returned, but its required post-tool hook was not executed.`;
+        result.isError = true;
+        if (result.outcome)
+          result.outcome = {
+            ...result.outcome,
+            output: result.output,
+            isError: true,
+            status: "failed",
+            codes: [...new Set([...result.outcome.codes, "PLAN_REVIEW_HOOK_BLOCKED"])],
+          };
+      } else {
+        if (!input.signal.aborted)
+          recordRuntimeError(
+            "plugin.postToolUse",
+            "PostToolUse hook failed after tool settlement.",
+            {
+              sessionId: input.session.id,
+              runId: input.runId,
+              toolName: input.toolCall.name,
+              operation: "PostToolUse",
+            },
+          );
+        const hookError = error instanceof Error ? error.message : String(error);
+        result.output = `${result.output}\n\nPOST_TOOL_USE_HOOK_FAILED: ${hookError}\nThe tool outcome above was already settled and remains authoritative. The host will persist this result; review the hook failure separately.`;
+        if (result.outcome) {
+          result.outcome = {
+            ...result.outcome,
+            output: result.output,
+            codes: [...new Set([...result.outcome.codes, "POST_TOOL_USE_HOOK_FAILED"])],
+          };
+        }
       }
     }
-    guard.record(input.toolCall.name, args, result.isError);
+    if (!result.outcome?.codes.some((code) => code.startsWith("COORDINATION_")))
+      guard.record(input.toolCall.name, args, result.isError);
     const retained = result.fullOutput ?? result.output;
     if (retained.length > 80_000) {
       try {
@@ -6962,7 +7943,84 @@ export class ChatService {
       if (result.outcome) result.outcome = { ...result.outcome, output: result.output };
     }
     delete result.fullOutput;
+    if (this.executionSafety.canResolve(input.runId, [input.toolCall.callId])) {
+      result.output += `\n[RECOVERY_INSPECTION_EVIDENCE: call_id=${JSON.stringify(input.toolCall.callId)}. The host recorded this successful read for the current recovery state. Call resolve_interrupted with a factual summary; evidence_call_ids is optional. The confirmation panel appears only after that call is accepted.]`;
+      if (result.outcome) result.outcome = { ...result.outcome, output: result.output };
+    }
     return result;
+  }
+
+  private async planReviewBlocker(input: {
+    session: SessionView;
+    runId: string;
+    toolCall: PendingToolCall;
+  }): Promise<ToolExecutionResult | null> {
+    const plan = this.workbench.reviewGateState(input.session.id);
+    if (!plan.reviewRequired) return null;
+    const name = input.toolCall.name;
+    // Reviewing the plan was already permitted before this guard existed;
+    // retain its normal plugin hooks and approval flow to avoid a deadlock.
+    if (name === "review_plan") return null;
+    const args = parseArgumentsForActivity(input.toolCall.arguments);
+    const inspection =
+      PLAN_REVIEW_INSPECTION_TOOLS.has(name) ||
+      (name === "office_document" && args.operation === "inspect") ||
+      (name === "run_command" &&
+        Boolean(input.session.workspacePath) &&
+        Boolean(readonlyCommand(String(args.command ?? ""))));
+    const permitted =
+      name === "resolve_interrupted" ||
+      (inspection && !(await this.isMutatingTool(input.session, name, args, input.runId)));
+    if (!permitted)
+      return {
+        output: `PLAN_REVIEW_REQUIRED: before changing the plan or performing this operation, call review_plan with revision ${plan.revision}, action keep/discard and a reason based on the latest request. Local inspection and ordinary answers remain available. No operation was executed.`,
+        isError: true,
+      };
+
+    const hooks = this.options.pluginHookService;
+    const session = input.session;
+    if (
+      !hooks ||
+      isChatSession(session) ||
+      !session.workspacePath ||
+      session.parentSessionId ||
+      session.executionMode === "docker" ||
+      session.permissionMode === "request_approval" ||
+      this.options.repository.getAgentProfile(session.agentProfileId)?.readOnly
+    )
+      return null;
+    const recoveryPending =
+      Boolean(this.workspaceRecoveryBlocker(session)) ||
+      this.executionSafety.inspect(input.runId)?.resolved === false ||
+      Boolean(this.options.repository.getSetting(this.workspaceBarrierKey(session) ?? ""));
+    // Recovery already suppresses action hooks. Resolution can lift that barrier
+    // before PostToolUse, so check that hook before accepting the resolution.
+    if (recoveryPending && name !== "resolve_interrupted") return null;
+    const activated = [...(this.runActivatedPlugins.get(input.runId) ?? [])];
+    const referenced = new Set([
+      ...this.options.repository.listSessionExtensionIds(session.id),
+      ...activated,
+    ]);
+    if (
+      ![...referenced].some((id) => {
+        const extension = this.options.repository.getExtension(id);
+        return extension?.enabled && extension.type === "plugin";
+      })
+    )
+      return null;
+    const context = { toolCallId: input.toolCall.callId, toolName: name, toolInput: args };
+    const hasHook = hooks.hasExecutableHooks
+      ? (recoveryPending
+          ? false
+          : await hooks.hasExecutableHooks("PreToolUse", session, context, activated)) ||
+        (await hooks.hasExecutableHooks("PostToolUse", session, context, activated))
+      : true;
+    if (!hasHook) return null;
+    return {
+      output:
+        "PLAN_REVIEW_HOOK_BLOCKED: this operation has an enabled action hook that cannot run before the previous plan is reviewed. No operation or hook was executed. Review the plan first, or manage the plugin in the session; required hooks are not silently skipped.",
+      isError: true,
+    };
   }
 
   private async performToolCall(input: {
@@ -6971,6 +8029,7 @@ export class ChatService {
     signal: AbortSignal;
     toolCall: PendingToolCall;
     onEffectStart?: () => void;
+    onLeaseReady?: (release: () => void) => void;
   }): Promise<ToolExecutionResult> {
     let releaseLease: (() => void) | undefined;
     let failed = true;
@@ -6978,6 +8037,7 @@ export class ChatService {
     let effectStarted = false;
     try {
       const args = parseArguments(input.toolCall.arguments);
+      this.syncWorkspaceRecoveryBarrier(input.session, input.runId);
       if (
         FILE_MUTATION_TOOL_NAMES.has(input.toolCall.name) ||
         (input.toolCall.name === "office_document" && this.officeMutation(args))
@@ -6995,14 +8055,13 @@ export class ChatService {
             isError: true,
           };
       }
-      const activePlan = this.workbench.state(input.session.id).plan;
-      if (activePlan.reviewRequired && input.toolCall.name !== "review_plan")
-        return {
-          output: `PLAN_REVIEW_REQUIRED: first call review_plan with revision ${activePlan.revision}, action keep/discard and a reason based on the latest request. No operation was executed.`,
-          isError: true,
-        };
+      const planReviewBlocked = await this.planReviewBlocker(input);
+      if (planReviewBlocked) return planReviewBlocked;
       const kind = this.isMutatingTool(input.session, input.toolCall.name, args, input.runId);
       const mutation = typeof kind === "boolean" ? kind : await kind;
+      const inspectionState = this.executionSafety.inspect(input.runId);
+      const inspectionRevision =
+        inspectionState?.resolved === false ? JSON.stringify(inspectionState.uncertain) : null;
       const officeRepairBarrier = this.officeDeliveryRepairBarrier({
         session: input.session,
         runId: input.runId,
@@ -7011,9 +8070,8 @@ export class ChatService {
         mutation,
       });
       if (officeRepairBarrier) return officeRepairBarrier;
-      const barrierKey = this.workspaceBarrierKey(input.session);
-      if (mutation && barrierKey && this.options.repository.getSetting(barrierKey))
-        this.executionSafety.markUncertain(input.runId, "workspace-external-operation");
+      const workspaceBlocker = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
+      if (workspaceBlocker) return { output: workspaceBlocker, isError: true };
       const guarded = this.executionSafety.before(input.runId, input.toolCall.name, args, mutation);
       if (guarded) return guarded;
       const directories = this.directoryRefreshRequired.get(input.runId);
@@ -7025,21 +8083,51 @@ export class ChatService {
       const planClaimBlocker = mutation
         ? this.planStepMutationBlocker(input.session, input.runId)
         : null;
-      if (planClaimBlocker) return planClaimBlocker;
+      if (planClaimBlocker)
+        return await this.planClaimFailure(planClaimBlocker.planClaimCode, planClaimBlocker.output);
       const executed = await this.executeOwnedToolCall(
         {
           ...input,
+          beforeEffect: async () => {
+            input.signal.throwIfAborted();
+            const planBlocker = await this.planReviewBlocker(input);
+            if (planBlocker) throw new Error(planBlocker.output);
+            const blocker = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
+            if (blocker) throw new Error(blocker);
+            if (mutation && !["spawn_subagent", "coordinate_agents"].includes(input.toolCall.name))
+              await this.ensureWorkspaceBaseline(input.session, input.runId, input.signal);
+            input.signal.throwIfAborted();
+            const policyDenied = await this.checkManagedToolPolicy(input);
+            if (policyDenied) throw new Error(policyDenied.output);
+            const changed = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
+            if (changed) throw new Error(changed);
+            this.syncWorkspaceRecoveryBarrier(input.session, input.runId);
+            const guarded = this.executionSafety.before(
+              input.runId,
+              input.toolCall.name,
+              args,
+              mutation,
+            );
+            if (guarded) throw new Error(guarded.output);
+          },
           onEffectStart: () => {
-            effectStarted = true;
             input.onEffectStart?.();
+            effectStarted = true;
           },
         },
         (release) => {
           releaseLease = release;
         },
       );
-      const priorCommandEffect = executed.commandSession
-        ? this.commandEffects.get(input.runId)?.get(executed.commandSession.id)
+      const priorCommandId =
+        executed.commandSession?.id ??
+        (input.toolCall.name === "write_stdin" &&
+        executed.cleanupUnconfirmed === true &&
+        typeof args.session_id === "string"
+          ? args.session_id
+          : undefined);
+      const priorCommandEffect = priorCommandId
+        ? this.commandEffects.get(input.runId)?.get(priorCommandId)
         : undefined;
       const normalized =
         executed.outcome ??
@@ -7061,7 +8149,11 @@ export class ChatService {
         outcome: normalized,
       };
       failed = result.isError;
-      cleanupUnconfirmed = unconfirmedToolCleanup(result) || normalized.effect === "uncertain";
+      cleanupUnconfirmed =
+        unconfirmedToolCleanup(result) ||
+        normalized.effect === "uncertain" ||
+        (normalized.effect !== "none" &&
+          ["invalid", "unverified"].includes(normalized.validation.status));
       if (result.images?.length) {
         const model = this.options.repository.getModel?.(input.session.modelId ?? "");
         if (!model?.inputModalities?.includes("image")) {
@@ -7097,8 +8189,16 @@ export class ChatService {
             prior.args,
             result,
             prior.mutating && normalized.effect === "confirmed",
+            false,
           );
-          prior.release?.();
+          const completedLease = prior.release;
+          if (completedLease) {
+            const currentLease = releaseLease;
+            releaseLease = () => {
+              currentLease?.();
+              completedLease();
+            };
+          }
           this.emitActivity({
             id: `${input.runId}:${prior.callId}`,
             sessionId: prior.sessionId,
@@ -7116,15 +8216,10 @@ export class ChatService {
           effects.delete(result.commandSession.id);
         }
       }
-      if (
-        cleanupUnconfirmed ||
-        (result.isError &&
-          mutation &&
-          /(?:MCP_OUTCOME_UNCERTAIN|CONTAINER_CLEANUP_UNCONFIRMED|EXTENSION_OUTCOME_UNCERTAIN)/.test(
-            result.output,
-          ))
-      ) {
+      if (cleanupUnconfirmed) {
         this.executionSafety.markUncertain(input.runId, input.toolCall.callId);
+        if (priorCommandEffect)
+          this.executionSafety.markUncertain(input.runId, priorCommandEffect.callId);
         this.retainWorkspaceBarrier(input.session, input.runId);
       }
       if (
@@ -7132,7 +8227,9 @@ export class ChatService {
         !cleanupUnconfirmed &&
         normalized.validation.status !== "invalid" &&
         normalized.validation.status !== "unverified"
-      )
+      ) {
+        this.syncWorkspaceRecoveryBarrier(input.session, input.runId);
+        const currentRecovery = this.executionSafety.inspect(input.runId);
         this.executionSafety.completed(
           input.session.id,
           input.runId,
@@ -7141,7 +8238,13 @@ export class ChatService {
           args,
           result,
           mutation && normalized.effect === "confirmed",
+          !mutation &&
+            !priorCommandEffect?.mutating &&
+            inspectionRevision !== null &&
+            currentRecovery?.resolved === false &&
+            inspectionRevision === JSON.stringify(currentRecovery.uncertain),
         );
+      }
       if (
         !result.isError &&
         ["read_file", "read_document"].includes(input.toolCall.name) &&
@@ -7152,6 +8255,22 @@ export class ChatService {
         this.directoryRefreshRequired
           .get(input.runId)
           ?.delete(this.localToolPath(input.session, String(args.path ?? ".")));
+      if (!result.isError && input.toolCall.name === "list_files" && input.session.workspacePath) {
+        const inspected = this.localToolPath(input.session, String(args.path ?? "."));
+        for (const path of this.refreshRequired.get(input.runId) ?? []) {
+          if (resolve(path, "..").toLowerCase() !== inspected) continue;
+          try {
+            const target = await safeFilePath(input.session.workspacePath, path);
+            await lstat(target);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") continue;
+            const versions = this.fileVersions.get(input.runId) ?? new Map<string, string>();
+            versions.set(path, "missing");
+            this.fileVersions.set(input.runId, versions);
+            this.refreshRequired.get(input.runId)?.delete(path);
+          }
+        }
+      }
       return result;
     } catch (error) {
       if (effectStarted) {
@@ -7166,10 +8285,17 @@ export class ChatService {
           error.message.includes("取消"))
       )
         throw error;
+      if (error instanceof CoordinationLeaseError)
+        return this.coordinationLeaseResult(input.session, input.runId, error);
       const failure = {
         output: error instanceof Error ? error.message : String(error),
         isError: true,
       };
+      if (error instanceof PlanClaimError && !effectStarted)
+        return await this.planClaimFailure(
+          error.code === "claim_conflict" ? "PLAN_CLAIM_CONFLICT" : "PLAN_CLAIM_ERROR",
+          `${error.code}: ${failure.output} Inspect the current plan; stale owners are reconciled by the host, and unresolved effects require read-only inspection followed by resolve_interrupted.`,
+        );
       const outcome = (
         await this.toolOutcomes.normalize(failure, {
           source: "builtin",
@@ -7181,8 +8307,10 @@ export class ChatService {
       ).outcome;
       return { ...failure, outcome };
     } finally {
-      if (!cleanupUnconfirmed && (failed || COMMAND_TOOLS.has(input.toolCall.name)))
-        releaseLease?.();
+      if (releaseLease && !cleanupUnconfirmed) {
+        if (input.onLeaseReady) input.onLeaseReady(releaseLease);
+        else if (failed || COMMAND_TOOLS.has(input.toolCall.name)) releaseLease();
+      }
     }
   }
 
@@ -7193,6 +8321,198 @@ export class ChatService {
         ? path.slice(11) || "."
         : path;
     return resolve(session.workspacePath ?? process.cwd(), local).toLowerCase();
+  }
+
+  private reportIncompleteWorkspaceChanges(
+    session: SessionView,
+    runId: string,
+    ...snapshots: Array<Awaited<ReturnType<typeof snapshotWorkspaceChanges>>>
+  ): void {
+    const incomplete = snapshots.filter((snapshot) => snapshot.complete === false);
+    if (!incomplete.length) return;
+    const reasons = [...new Set(incomplete.flatMap((snapshot) => snapshot.reasons))];
+    const timestamp = new Date().toISOString();
+    this.emitActivity({
+      id: `${runId}:workspace-change-coverage`,
+      sessionId: session.id,
+      runId,
+      toolName: "workspace_prepare",
+      kind: "tool",
+      title: "变更统计不完整",
+      detail: `Git 变更收集达到预算或不可用；仅展示已确认的路径和行数，不能据此保证已检测全部文件变化。${reasons.join(", ")}`,
+      status: "completed",
+      startedAt: timestamp,
+      completedAt: timestamp,
+      durationMs: 0,
+      fileChange: null,
+    });
+  }
+
+  private async ensureWorkspaceBaseline(
+    session: SessionView,
+    runId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const root = this.collaborationRoot(runId);
+    const parent = root ? this.workspacePreparations.get(root.runId) : undefined;
+    const state =
+      parent && parent.session.workspacePath === session.workspacePath
+        ? parent
+        : this.workspacePreparations.get(runId);
+    if (!state?.session.workspacePath) return;
+    signal.throwIfAborted();
+    if (this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath))
+      throw new Error("该工作目录正在恢复快照，本次修改尚未执行。");
+    state.pending ??= (async () => {
+      const started = Date.now();
+      const activity: ActivityEvent = {
+        id: `${state.session.id}:${runId}:workspace-baseline`,
+        sessionId: state.session.id,
+        runId: root?.runId ?? runId,
+        toolName: "workspace_prepare",
+        kind: "tool",
+        title: "正在准备修改前快照",
+        detail: "仅首次可能修改工作区时创建快照和有界 Git 基线；只读对话不扫描整个目录。",
+        status: "running",
+        startedAt: new Date(started).toISOString(),
+        completedAt: null,
+        durationMs: null,
+        fileChange: null,
+      };
+      this.emitActivity(activity);
+      let snapshotError: string | null = null;
+      try {
+        try {
+          await this.options.snapshotService.create({
+            sessionId: state.session.id,
+            runId: root?.runId ?? runId,
+            workspacePath: state.session.workspacePath as string,
+            signal: state.signal,
+          });
+        } catch (cause) {
+          state.signal.throwIfAborted();
+          snapshotError = cause instanceof Error ? cause.message : String(cause);
+          recordRuntimeError("workspace.snapshot", cause, {
+            sessionId: state.session.id,
+            runId: root?.runId ?? runId,
+            operation: "before-first-mutation",
+          });
+        }
+        state.signal.throwIfAborted();
+        state.gitBefore = await snapshotWorkspaceChanges(state.session.workspacePath, state.signal);
+        this.reportIncompleteWorkspaceChanges(state.session, root?.runId ?? runId, state.gitBefore);
+        this.emitActivity({
+          ...activity,
+          title: snapshotError ? "完整快照不可用" : "修改前准备完成",
+          detail: snapshotError
+            ? `完整快照未创建，不保证整目录撤销；受管文件仍按原规则创建局部检查点。${snapshotError}`
+            : activity.detail,
+          status: snapshotError ? "failed" : "completed",
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - started,
+        });
+      } catch (cause) {
+        this.emitActivity({
+          ...activity,
+          title: state.signal.aborted ? "修改前准备已取消" : "修改前准备失败",
+          status: "failed",
+          ...(state.signal.aborted ? { diagnosticStatus: "cancelled" as const } : {}),
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - started,
+        });
+        throw cause;
+      }
+    })();
+    const pending = state.pending;
+    await new Promise<void>((resolveWait, rejectWait) => {
+      let settled = false;
+      const cleanup = () => signal.removeEventListener("abort", onAbort);
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectWait(signal.reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void pending.then(
+        () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolveWait();
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          rejectWait(error);
+        },
+      );
+      if (signal.aborted) onAbort();
+    });
+    signal.throwIfAborted();
+    if (this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath))
+      throw new Error("该工作目录正在恢复快照，本次修改尚未执行。");
+  }
+
+  private collaborationRoot(runId: string): { runId: string; sessionId: string } | null {
+    for (const member of this.managedCollaborators.values()) {
+      if (member.signal.aborted) continue;
+      if (member.childRunId === runId || member.parentRunId === runId)
+        return { runId: member.parentRunId, sessionId: member.parentSessionId };
+    }
+    return null;
+  }
+
+  private cooperatingRuns(first: string, second: string): boolean {
+    const a = this.collaborationRoot(first);
+    const b = this.collaborationRoot(second);
+    return Boolean(a && b && a.runId === b.runId && a.sessionId === b.sessionId);
+  }
+
+  private async coordinateWriter(conflict: EditConflict, signal: AbortSignal): Promise<void> {
+    if (!this.cooperatingRuns(conflict.owner.runId, conflict.contender.runId)) return;
+    const executing = (this.activeToolCalls.get(conflict.owner.runId) ?? 0) > 0;
+    const backgroundCommand = Boolean(this.commandEffects.get(conflict.owner.runId)?.size);
+    const released = await this.fileLocks.waitForRelease(
+      conflict,
+      signal,
+      executing && !backgroundCommand ? 30000 : 1000,
+    );
+    throw new CoordinationLeaseError(conflict, released);
+  }
+
+  private coordinationLeaseResult(
+    session: SessionView,
+    runId: string,
+    error: CoordinationLeaseError,
+  ): ToolExecutionResult {
+    const path = this.localToolPath(session, error.conflict.path);
+    const workspace = this.localToolPath(session, ".");
+    if (path === workspace) {
+      const directories = this.directoryRefreshRequired.get(runId) ?? new Set<string>();
+      directories.add(workspace);
+      this.directoryRefreshRequired.set(runId, directories);
+    } else {
+      const files = this.refreshRequired.get(runId) ?? new Set<string>();
+      files.add(path);
+      this.refreshRequired.set(runId, files);
+    }
+    const output = [
+      error.message,
+      `writer_session_id=${JSON.stringify(error.conflict.owner.sessionId)}; writer_run_id=${JSON.stringify(error.conflict.owner.runId)}; path=${JSON.stringify(path)}.`,
+      "COORDINATION_ONLY: no operation was executed and no interruption recovery is needed for this contention. Do not ask the user to choose a writer or stop a peer. Continue unrelated work or use subagents_status / wait_subagents. Before preparing a new mutation, list_files the workspace and read the affected existing files. If the parent owns a running command, the parent must poll write_stdin to settle it before waiting for children. Never replay the old operation unchanged.",
+    ].join("\n");
+    return withToolOutcome({
+      output,
+      isError: false,
+      status: "partial",
+      effect: "none",
+      retryable: true,
+      codes: [error.code],
+      validation: { status: "validated", source: "builtin" },
+      evidence: [],
+    });
   }
 
   private async executeLocalPluginTool(
@@ -7358,6 +8678,167 @@ export class ChatService {
       : null;
   }
 
+  /**
+   * Existing barrier keys are irreversible path hashes. Resolve legacy owners only
+   * when their current path reproduces the original key; never guess a workspace.
+   */
+  private workspaceBarrierConflict(
+    workspacePath: string,
+    allowedKey: string | null,
+  ): string | null {
+    this.retryPendingWorkspaceBarriers();
+    for (const owners of this.pendingWorkspaceBarriers.values()) {
+      for (const owner of owners.values()) {
+        try {
+          if (!owner.canonicalPath || !owner.session.workspacePath)
+            throw new Error("Pending workspace identity is unavailable.");
+          const requested = canonicalWorkspacePath(workspacePath);
+          const current = canonicalWorkspacePath(owner.session.workspacePath);
+          const overlaps = (left: string, right: string) =>
+            isSameOrDescendant(left, right) || isSameOrDescendant(right, left);
+          if (overlaps(owner.canonicalPath, requested) || overlaps(current, requested))
+            return `WORKSPACE_RECOVERY_BLOCKED: 工作目录 ${owner.session.workspacePath} 的写入保护尚未持久化；请先恢复数据库并核实未完成操作。`;
+        } catch {
+          return "RECOVERY_RECORD_INVALID: 无法确认待持久化写入保护的目录范围，当前操作未执行。";
+        }
+      }
+    }
+    const repository = this.options.repository;
+    const prefix = "workbench.writerBarrier.";
+    const rows =
+      repository.listSettingsIncludingInvalid?.(prefix) ??
+      repository.listSettings?.(prefix).map((row) => ({ ...row, invalid: false })) ??
+      [];
+    if (!rows.length) return null;
+    const keyForPath = (path: string) =>
+      `workbench.writerBarrier.${createHash("sha256").update(resolve(path).toLowerCase()).digest("hex")}`;
+    const unknown =
+      "RECOVERY_RECORD_INVALID: 无法确定未解决的工作目录写入保护所属位置；记录已保留，请先检查运行诊断并恢复对应任务。";
+    let requestedCanonical: string;
+    try {
+      requestedCanonical = canonicalWorkspacePath(workspacePath);
+    } catch {
+      return unknown;
+    }
+    for (const row of rows) {
+      if (row.invalid || !this.knownWorkspaceBarrier(row.value)) return unknown;
+      const record = row.value as {
+        workspacePath?: string;
+        canonicalPath?: string;
+      };
+      let ownerPath = record.workspacePath;
+      if (ownerPath && keyForPath(ownerPath) !== row.key) return unknown;
+      if (!ownerPath) {
+        ownerPath = this.workspaceBarrierOwners(row.value)
+          .map((owner) => repository.getSession(owner.sessionId)?.workspacePath)
+          .find((path): path is string => Boolean(path && keyForPath(path) === row.key));
+        // The matching key itself proves this exact requested path, even for an
+        // old record whose original owner has subsequently been deleted.
+        if (!ownerPath && keyForPath(workspacePath) === row.key) ownerPath = workspacePath;
+      }
+      if (!ownerPath) return unknown;
+      let ownerCanonical: string;
+      try {
+        ownerCanonical = canonicalWorkspacePath(ownerPath);
+      } catch {
+        return unknown;
+      }
+      if (record.canonicalPath && record.canonicalPath !== ownerCanonical) return unknown;
+      if (!record.canonicalPath) {
+        const lexical = resolve(ownerPath);
+        if ((process.platform === "win32" ? lexical.toLowerCase() : lexical) !== ownerCanonical)
+          return unknown;
+      }
+      if (row.key === allowedKey) {
+        // Legacy keys were lowercased even on case-sensitive filesystems.
+        if (ownerCanonical !== requestedCanonical) return unknown;
+        continue;
+      }
+      if (
+        ownerCanonical === requestedCanonical ||
+        workspacePathsOverlap(ownerCanonical, requestedCanonical)
+      )
+        return `WORKSPACE_RECOVERY_BLOCKED: 工作目录 ${ownerPath} 存在未解决的写入保护；请在该目录对应的会话中核实并恢复，当前操作未执行。`;
+    }
+    return null;
+  }
+
+  private workspaceRecoveryBlocker(session: SessionView): string | null {
+    return session.workspacePath
+      ? this.workspaceBarrierConflict(session.workspacePath, this.workspaceBarrierKey(session))
+      : null;
+  }
+
+  /** Legacy interrupted runs may predate workspace-level writer barriers. */
+  private hasLegacyWorkspaceUncertainty(workspacePath: string): boolean {
+    const repository = this.options.repository;
+    const list = (prefix: string) =>
+      repository.listSettingsIncludingInvalid?.(prefix) ??
+      repository.listSettings?.(prefix).map((row) => ({ ...row, invalid: false })) ??
+      [];
+    const matchesOwner = (sessionId: string): boolean => {
+      const owner = repository.getSession(sessionId);
+      // Without the original owner location, the uncertain operation cannot be
+      // assigned to a safe non-overlapping workspace.
+      if (!owner?.workspacePath) return true;
+      return workspacePathsOverlap(owner.workspacePath, workspacePath);
+    };
+    for (const row of list("workbench.recovery.")) {
+      if (row.invalid || !this.knownRecoveryRecord(row.value, true)) return true;
+      const uncertain = (row.value as { uncertain?: unknown }).uncertain;
+      if (Array.isArray(uncertain) && uncertain.length && matchesOwner(row.key.slice(19)))
+        return true;
+    }
+    for (const row of list("workbench.checkpoint.")) {
+      if (row.invalid) return true;
+      const snapshot = {
+        checkpoint: row.value as ExecutionCheckpoint | null,
+        recovery: null,
+        recoveryPresent: false,
+        missing: false,
+      };
+      if (!this.knownPlanClaimSnapshot(snapshot)) return true;
+      const checkpoint = snapshot.checkpoint;
+      if (
+        (checkpoint.recoveryRequired === true ||
+          (checkpoint.state !== "completed" &&
+            checkpoint.uncertainTools.some((tool) => tool.state === "executing"))) &&
+        matchesOwner(row.key.slice(21))
+      )
+        return true;
+    }
+    return false;
+  }
+
+  private syncWorkspaceRecoveryBarrier(session: SessionView, runId: string): void {
+    this.retryPendingWorkspaceBarriers();
+    const key = this.workspaceBarrierKey(session);
+    if (!key) return;
+    if (this.pendingWorkspaceBarriers.has(key)) return;
+    const barrier = this.options.repository.getSetting(key);
+    if (barrier == null && !this.options.repository.hasSetting?.(key)) return;
+    const revision = createHash("sha256").update(JSON.stringify(barrier)).digest("hex");
+    const prefix = `workspace-external-operation:${revision}:`;
+    const lastBarrier = this.executionSafety
+      .inspect(runId)
+      ?.uncertain.findLast((entry) => entry.startsWith("workspace-external-operation:"));
+    if (!lastBarrier?.startsWith(prefix))
+      this.executionSafety.markUncertain(runId, `${prefix}${randomUUID()}`);
+  }
+
+  private recoveryContext(runId: string): Record<string, unknown> {
+    const state = this.executionSafety.inspect(runId);
+    return state?.resolved === false
+      ? {
+          required: true,
+          uncertain_operations: state.uncertain.slice(-20),
+          inspection_call_ids: this.executionSafety.inspectionEvidence(runId).slice(-20),
+          next_action:
+            "Inspect actual state with read tools, then call resolve_interrupted with a factual summary. Omit evidence_call_ids to use host-recorded reads. The host shows a recovery confirmation only after valid evidence; do not ask the user to locate a panel that has not been created.",
+        }
+      : { required: false, note: "No recovery confirmation is currently required." };
+  }
+
   private workspaceBarrierOwners(value: unknown): Array<{ sessionId: string; runId: string }> {
     if (!value || typeof value !== "object") return [];
     const barrier = value as { sessionId?: unknown; runId?: unknown; owners?: unknown };
@@ -7372,21 +8853,165 @@ export class ChatService {
     return [...owners.values()];
   }
 
+  private knownWorkspaceBarrier(value: unknown): boolean {
+    const validOwner = (owner: unknown): boolean =>
+      !!owner &&
+      typeof owner === "object" &&
+      !Array.isArray(owner) &&
+      typeof (owner as { sessionId?: unknown }).sessionId === "string" &&
+      !!(owner as { sessionId: string }).sessionId.trim() &&
+      typeof (owner as { runId?: unknown }).runId === "string" &&
+      !!(owner as { runId: string }).runId.trim();
+    if (
+      !validOwner(value) ||
+      Object.keys(value as object).some(
+        (key) =>
+          !["sessionId", "runId", "owners", "updatedAt", "workspacePath", "canonicalPath"].includes(
+            key,
+          ),
+      )
+    )
+      return false;
+    const record = value as {
+      sessionId: string;
+      runId: string;
+      owners?: unknown;
+      updatedAt?: unknown;
+      workspacePath?: unknown;
+      canonicalPath?: unknown;
+    };
+    if (typeof record.updatedAt !== "string" || !Number.isFinite(Date.parse(record.updatedAt)))
+      return false;
+    if (
+      (record.workspacePath !== undefined &&
+        (typeof record.workspacePath !== "string" || !isAbsolute(record.workspacePath))) ||
+      (record.canonicalPath !== undefined &&
+        (typeof record.canonicalPath !== "string" || !isAbsolute(record.canonicalPath))) ||
+      (record.canonicalPath !== undefined && record.workspacePath === undefined)
+    )
+      return false;
+    if (
+      record.owners !== undefined &&
+      (!Array.isArray(record.owners) ||
+        !record.owners.every(
+          (owner) =>
+            validOwner(owner) &&
+            Object.keys(owner).every((key) => ["sessionId", "runId"].includes(key)),
+        ))
+    )
+      return false;
+    const ids = new Map<string, string>();
+    for (const owner of [record, ...(Array.isArray(record.owners) ? record.owners : [])] as Array<{
+      sessionId: string;
+      runId: string;
+    }>) {
+      if (ids.has(owner.runId) && ids.get(owner.runId) !== owner.sessionId) return false;
+      ids.set(owner.runId, owner.sessionId);
+    }
+    return true;
+  }
+
   private retainWorkspaceBarrier(session: SessionView, runId: string): void {
     const key = this.workspaceBarrierKey(session);
     if (!key) return;
-    const owners = this.workspaceBarrierOwners(this.options.repository.getSetting(key));
+    const owners =
+      this.pendingWorkspaceBarriers.get(key) ??
+      new Map<string, { session: SessionView; canonicalPath: string | null }>();
+    let pending = owners.get(runId);
+    if (!pending) {
+      let canonicalPath: string | null = null;
+      try {
+        canonicalPath = canonicalWorkspacePath(session.workspacePath as string);
+      } catch {
+        // Preserve unknown identity in memory; it cannot safely be rebound later.
+      }
+      pending = { session: { ...session }, canonicalPath };
+      owners.set(runId, pending);
+    }
+    this.pendingWorkspaceBarriers.set(key, owners);
+    this.persistPendingWorkspaceBarrier(key, runId, pending);
+  }
+
+  private retryPendingWorkspaceBarriers(): void {
+    for (const [key, owners] of this.pendingWorkspaceBarriers) {
+      for (const [runId, pending] of owners) {
+        try {
+          this.persistPendingWorkspaceBarrier(key, runId, pending);
+        } catch {
+          // Keep the in-memory protection until the durable record can be written.
+        }
+      }
+    }
+  }
+
+  private persistPendingWorkspaceBarrier(
+    key: string,
+    runId: string,
+    pending: { session: SessionView; canonicalPath: string | null },
+  ): void {
+    const { session, canonicalPath: originalPath } = pending;
+    if (
+      !originalPath ||
+      !session.workspacePath ||
+      canonicalWorkspacePath(session.workspacePath) !== originalPath
+    )
+      throw new Error("RECOVERY_RECORD_INVALID: pending workspace identity changed or is unknown.");
+    const previous = this.options.repository.getSetting(key);
+    if (
+      (previous != null || this.options.repository.hasSetting?.(key)) &&
+      !this.knownWorkspaceBarrier(previous)
+    ) {
+      this.clearPendingWorkspaceBarrier(key, runId);
+      return;
+    }
+    const owners = this.workspaceBarrierOwners(previous);
     if (!owners.some((owner) => owner.runId === runId))
       owners.push({ sessionId: session.id, runId });
+    const existing = previous as { workspacePath?: string; canonicalPath?: string } | null;
+    if (previous != null) {
+      const lexical = resolve(existing?.workspacePath ?? session.workspacePath);
+      const unaliased = process.platform === "win32" ? lexical.toLowerCase() : lexical;
+      const existingPath =
+        existing?.canonicalPath ?? (unaliased === originalPath ? unaliased : null);
+      if (existingPath !== originalPath)
+        throw new Error("RECOVERY_RECORD_INVALID: pending and retained workspaces differ.");
+    }
+    const workspacePath = previous == null ? session.workspacePath : existing?.workspacePath;
+    const canonicalPath = previous == null ? originalPath : existing?.canonicalPath;
     this.options.repository.setSetting(key, {
       sessionId: session.id,
       runId,
       owners,
       updatedAt: new Date().toISOString(),
+      ...(workspacePath ? { workspacePath } : {}),
+      ...(canonicalPath ? { canonicalPath } : {}),
     });
+    this.clearPendingWorkspaceBarrier(key, runId);
   }
 
-  private planStepMutationBlocker(session: SessionView, runId: string): ToolExecutionResult | null {
+  private clearPendingWorkspaceBarrier(key: string, runId: string): void {
+    const owners = this.pendingWorkspaceBarriers.get(key);
+    owners?.delete(runId);
+    if (!owners?.size) this.pendingWorkspaceBarriers.delete(key);
+  }
+
+  private async planClaimFailure(code: string, output: string): Promise<ToolExecutionResult> {
+    const result = { output, isError: true };
+    const { outcome } = await this.toolOutcomes.normalize(result, {
+      source: "builtin",
+      toolName: "begin_plan_step",
+      mayHaveSideEffect: false,
+      effect: "none",
+      status: "failed",
+      codes: [code],
+    });
+    return { ...result, outcome };
+  }
+
+  private planStepMutationBlocker(
+    session: SessionView,
+    runId: string,
+  ): (ToolExecutionResult & { planClaimCode: string }) | null {
     const ownPlan = this.workbench.state(session.id).plan;
     const ownPlanActive = ownPlan.steps.some((step) =>
       ["pending", "in_progress"].includes(step.status),
@@ -7425,6 +9050,7 @@ export class ChatService {
       return this.isPlanClaimRunActive(session.id, runId)
         ? null
         : {
+            planClaimCode: "PLAN_CLAIM_RUN_NOT_ACTIVE",
             output: `PLAN_CLAIM_RUN_NOT_ACTIVE: claim ${ownedClaim.id} names this run, but the exact executor is not active. No side effect was performed.`,
             isError: true,
           };
@@ -7445,6 +9071,7 @@ export class ChatService {
         return this.isPlanClaimRunActive(session.parentSessionId, parentRunId)
           ? null
           : {
+              planClaimCode: "PLAN_CLAIM_RUN_NOT_ACTIVE",
               output: `PLAN_CLAIM_RUN_NOT_ACTIVE: the authorizing parent run ${parentRunId} is no longer active. No side effect was performed.`,
               isError: true,
             };
@@ -7456,16 +9083,19 @@ export class ChatService {
     );
     if (conflicting)
       return {
-        output: `PLAN_CLAIM_CONFLICT: plan step ${conflicting.stepId} is ${conflicting.status} under ${conflicting.ownerSessionId}/${conflicting.ownerRunId}. Inspect and recover the claim before side effects.`,
+        planClaimCode: "PLAN_CLAIM_CONFLICT",
+        output: `PLAN_CLAIM_CONFLICT: plan step ${conflicting.stepId} is ${conflicting.status} under ${conflicting.ownerSessionId}/${conflicting.ownerRunId}. claim_id=${conflicting.id}, claim_version=${conflicting.claimVersion}. Refresh the current plan: if a pending independent step has completed dependencies and does not conflict with current work, call begin_plan_step to claim that step before executing it. Otherwise wait for the live owner; do not stop a cooperating Agent. For a settled owner with unresolved effects, inspect actual state and call resolve_interrupted; the host will reconcile the old claim.`,
         isError: true,
       };
     if (plan.steps.some((step) => step.status === "in_progress"))
       return {
+        planClaimCode: "PLAN_CLAIM_RECOVERY_REQUIRED",
         output:
           "PLAN_CLAIM_RECOVERY_REQUIRED: a step is marked in_progress without a live matching claim. Inspect the canonical claim and recover it before side effects.",
         isError: true,
       };
     return {
+      planClaimCode: "PLAN_STEP_REQUIRED",
       output: `PLAN_STEP_REQUIRED: call begin_plan_step with one eligible pending step ID before side effects. Current plan: ${JSON.stringify(plan.steps)}`,
       isError: true,
     };
@@ -7535,8 +9165,12 @@ export class ChatService {
     signal: AbortSignal,
     execute: () => Promise<T>,
     retainLease?: (release: () => void) => void,
+    toolCallId?: string,
   ): Promise<T> {
     if (!session.workspacePath) return await execute();
+    const workspaceBlocker = this.workspaceRecoveryBlocker(session);
+    if (workspaceBlocker) throw new Error(workspaceBlocker);
+    this.syncWorkspaceRecoveryBarrier(session, runId);
     if (this.executionSafety.inspect(runId)?.resolved === false)
       throw new Error(
         "RECOVERY_INSPECTION_REQUIRED: inspect and confirm uncertain operations before extension code can execute.",
@@ -7551,12 +9185,16 @@ export class ChatService {
         "FRESH_INSPECTION_REQUIRED: inspect current workspace/files before retrying extension side effects.",
       );
     let transferred = false;
+    let leaseRetained = false;
     const release = await this.fileLocks.acquire(
       [session.workspacePath],
       true,
-      { sessionId: session.id, runId, label: session.title },
+      { sessionId: session.id, runId, label: session.title, ...(toolCallId ? { toolCallId } : {}) },
       signal,
       async (conflict) => {
+        await this.coordinateWriter(conflict, signal);
+        if (conflict.owner.sessionId === session.id)
+          throw new CoordinationLeaseError(conflict, false);
         const english = this.options.repository.getSetting("desktop.locale") === "en";
         const transferLabel = english ? "Use this Agent" : "切换到当前 Agent";
         const choice = await this.askUser(
@@ -7617,33 +9255,38 @@ export class ChatService {
           "FRESH_INSPECTION_REQUIRED: ownership transferred; this extension was NOT executed. Use list_files and read affected files before retrying.",
         );
       }
-      retainLease?.(release);
+      const changedWorkspace = this.workspaceRecoveryBlocker(session);
+      if (changedWorkspace) throw new Error(changedWorkspace);
+      this.syncWorkspaceRecoveryBarrier(session, runId);
+      if (this.executionSafety.inspect(runId)?.resolved === false)
+        throw new Error(
+          "RECOVERY_INSPECTION_REQUIRED: workspace recovery changed while waiting for the writer lease. Inspect and confirm the current state before executing extension code.",
+        );
+      if (retainLease) {
+        retainLease(release);
+        leaseRetained = true;
+      }
       const result = await execute();
       const results = Array.isArray(result) ? result : [result];
       const hasUncertainOutcome = results.some(
         (item) =>
           item &&
           typeof item === "object" &&
-          "outcome" in item &&
-          item.outcome &&
-          typeof item.outcome === "object" &&
-          "effect" in item.outcome &&
-          item.outcome.effect === "uncertain",
+          (("cleanupUnconfirmed" in item && item.cleanupUnconfirmed === true) ||
+            ("outcome" in item &&
+              item.outcome &&
+              typeof item.outcome === "object" &&
+              "effect" in item.outcome &&
+              item.outcome.effect === "uncertain")),
       );
-      if (
-        barrierKey &&
-        (hasUncertainOutcome ||
-          /(?:MCP_OUTCOME_UNCERTAIN|CONTAINER_CLEANUP_UNCONFIRMED|EXTENSION_OUTCOME_UNCERTAIN)/.test(
-            JSON.stringify(result),
-          ))
-      ) {
+      if (barrierKey && hasUncertainOutcome) {
         this.retainWorkspaceBarrier(session, runId);
-        this.executionSafety.markUncertain(runId, "workspace-external-operation");
+        this.syncWorkspaceRecoveryBarrier(session, runId);
       }
       return result;
     } finally {
       this.options.toolRegistry.invalidateCache?.();
-      if (!retainLease || transferred) release();
+      if (!leaseRetained) release();
     }
   }
 
@@ -7653,6 +9296,7 @@ export class ChatService {
       runId: string;
       signal: AbortSignal;
       toolCall: PendingToolCall;
+      beforeEffect?: () => Promise<void>;
       onEffectStart?: () => void;
     },
     onCommandLease: (release: () => void) => void,
@@ -7745,6 +9389,11 @@ export class ChatService {
           isError: false,
         };
       } catch (error) {
+        if (error instanceof PlanClaimError)
+          return await this.planClaimFailure(
+            error.code === "claim_conflict" ? "PLAN_CLAIM_CONFLICT" : "PLAN_CLAIM_ERROR",
+            `${error.code}: ${String(error)} Read the current plan; inspect a settled old owner and call resolve_interrupted before reclaiming its step.`,
+          );
         return { output: String(error), isError: true };
       }
     }
@@ -7855,7 +9504,14 @@ export class ChatService {
     }
     const office = input.toolCall.name === "office_document";
     const officeMutation = office && this.officeMutation(args);
-    const policyTool = office ? (officeMutation ? "write_file" : "read_file") : input.toolCall.name;
+    const download = input.toolCall.name === "web_download";
+    const policyTool = office
+      ? officeMutation
+        ? "write_file"
+        : "read_file"
+      : download
+        ? "write_file"
+        : input.toolCall.name;
     if (office) {
       const parsed = officeDocumentSchema.safeParse(args);
       if (!parsed.success)
@@ -7916,6 +9572,16 @@ export class ChatService {
     if (input.toolCall.name === "coordinate_agents")
       return await this.startCoordinatedAgents(input, args);
     if (input.toolCall.name === "resolve_interrupted") {
+      const workspaceBlocker = this.workspaceRecoveryBlocker(input.session);
+      if (workspaceBlocker) return { output: workspaceBlocker, isError: true };
+      const planClaims = this.recoveryPlanClaims(input.session, input.runId);
+      if (this.executionSafety.inspect(input.runId)?.resolved !== false)
+        return {
+          output: planClaims.length
+            ? `PLAN_CLAIM_RECOVERY_REQUIRED: the previous plan owner cannot yet be safely recovered. ${this.oldPlanClaimBlocker(planClaims[0] as PlanStepClaimView, input.session, input.runId) ?? "Inspect the previous execution before continuing."} Stop or wait for that exact owner; do not bypass the claim.`
+            : "No unresolved side effect or stale plan claim is recorded for this run. Recovery confirmation is not required; continue the task normally.",
+          isError: planClaims.length > 0,
+        };
       if (typeof args.summary !== "string" || !args.summary.trim() || args.summary.length > 4000)
         return {
           output: "A factual inspection summary of 1-4000 characters is required.",
@@ -7923,53 +9589,189 @@ export class ChatService {
         };
       const english = this.options.repository.getSetting("desktop.locale") === "en";
       const continueLabel = english ? "Continue execution" : "继续执行";
-      const evidence = Array.isArray(args.evidence_call_ids)
-        ? args.evidence_call_ids.filter((id): id is string => typeof id === "string")
-        : [];
+      if (
+        args.evidence_call_ids !== undefined &&
+        (!Array.isArray(args.evidence_call_ids) ||
+          args.evidence_call_ids.length > 128 ||
+          args.evidence_call_ids.some((id) => typeof id !== "string" || !id.trim()))
+      )
+        return {
+          output: "evidence_call_ids must be an optional array of inspection call IDs.",
+          isError: true,
+        };
+      const availableEvidence = this.executionSafety.inspectionEvidence(input.runId);
+      const evidence =
+        Array.isArray(args.evidence_call_ids) && args.evidence_call_ids.length
+          ? (args.evidence_call_ids as string[])
+          : availableEvidence;
       if (!this.executionSafety.canResolve(input.runId, evidence))
         return {
-          output:
-            "Provide successful read-only inspection call IDs from this run before resolving interrupted side effects.",
+          output: `RECOVERY_INSPECTION_REQUIRED: inspect actual affected state with successful read-only tools in this run, then call resolve_interrupted with a factual summary. Omit evidence_call_ids to use host-recorded reads. Available current inspection IDs: ${JSON.stringify(availableEvidence.slice(-20))}. No recovery confirmation panel has been created yet; do not ask the user whether one is visible.`,
           isError: true,
         };
       const barrierKey = this.workspaceBarrierKey(input.session);
       const barrier = barrierKey ? this.options.repository.getSetting(barrierKey) : null;
+      const barrierPresent = !!(barrierKey && this.options.repository.hasSetting?.(barrierKey));
       const owners = this.workspaceBarrierOwners(barrier);
-      const anotherWriterActive = () =>
+      if (
+        (barrier != null || (barrierKey && this.options.repository.hasSetting?.(barrierKey))) &&
+        !this.knownWorkspaceBarrier(barrier)
+      )
+        return {
+          output:
+            "RECOVERY_RECORD_INVALID: the workspace protection record is unrecognized and was not cleared.",
+          isError: true,
+        };
+      const recoveredCallIds = new Set(this.executionSafety.inspect(input.runId)?.uncertain ?? []);
+      const ownCheckpoint = this.options.repository.getSetting(
+        `workbench.checkpoint.${input.session.id}`,
+      ) as ExecutionCheckpoint | null;
+      const ownRecoveryKey = `workbench.recovery.${input.session.id}`;
+      const ownRecovery = this.options.repository.getSetting(ownRecoveryKey);
+      const ownRecoveryPresent = !!this.options.repository.hasSetting?.(ownRecoveryKey);
+      if (
+        !this.knownRecoveryRecord(
+          ownRecovery,
+          Boolean(this.options.repository.hasSetting?.(ownRecoveryKey) || ownRecovery != null),
+        )
+      )
+        return {
+          output:
+            "RECOVERY_RECORD_INVALID: the retained recovery record is unrecognized. It has not been cleared; inspect diagnostics before continuing.",
+          isError: true,
+        };
+      const recoveryOwners = new Map(
+        [
+          ...owners,
+          ...planClaims.map((claim) => ({
+            sessionId: claim.ownerSessionId,
+            runId: claim.ownerRunId,
+          })),
+        ].map((owner) => [owner.runId, owner]),
+      );
+      const ownerRecoveries = [] as Array<{
+        sessionId: string;
+        runId: string;
+        snapshot: ReturnType<ChatService["planClaimSnapshot"]>;
+        checkpointValue: unknown;
+        recoveryValue: unknown;
+      }>;
+      for (const owner of recoveryOwners.values()) {
+        if (owner.runId === input.runId && owner.sessionId === input.session.id) continue;
+        const ownerSession = this.options.repository.getSession(owner.sessionId);
+        if (!ownerSession || this.workspaceBarrierKey(ownerSession) !== barrierKey)
+          return {
+            output:
+              "RECOVERY_RECORD_INVALID: the retained execution owner does not match this workspace. Nothing was released.",
+            isError: true,
+          };
+        const snapshot = this.planClaimSnapshot(ownerSession, owner.runId);
+        const checkpointValue = this.options.repository.getSetting(
+          `workbench.checkpoint.${owner.sessionId}`,
+        );
+        const recoveryValue = this.options.repository.getSetting(
+          `workbench.recovery.${owner.sessionId}`,
+        );
+        let terminalOwner = false;
+        try {
+          const prior = this.options.runtimeService?.getRun(owner.runId);
+          terminalOwner =
+            !!prior &&
+            prior.sessionId === owner.sessionId &&
+            RUNTIME_TERMINAL_STATUSES.has(prior.status);
+        } catch {
+          /* A missing runtime record cannot authorize legacy recovery. */
+        }
+        const missingClaimCheckpoint =
+          snapshot.missing &&
+          terminalOwner &&
+          this.knownRecoveryRecord(
+            recoveryValue,
+            Boolean(
+              this.options.repository.hasSetting?.(`workbench.recovery.${owner.sessionId}`) ||
+                recoveryValue != null,
+            ),
+          );
+        if (!this.knownPlanClaimSnapshot(snapshot) && !missingClaimCheckpoint)
+          return {
+            output:
+              "RECOVERY_RECORD_INVALID: an old execution checkpoint or recovery record is missing or unrecognized. It has not been cleared; inspect diagnostics before continuing.",
+            isError: true,
+          };
+        ownerRecoveries.push({ ...owner, snapshot, checkpointValue, recoveryValue });
+      }
+      const recoveredRunIds = new Set([
+        input.runId,
+        ...owners.map((owner) => owner.runId),
+        ...planClaims.map((claim) => claim.ownerRunId),
+      ]);
+      const settledOrRecoveredCallIds = new Set([
+        ...recoveredCallIds,
+        ...(this.executionSafety.inspect(input.runId)?.confirmed.map((entry) => entry.callId) ??
+          []),
+      ]);
+      const leaseRevision = this.fileLocks.revision();
+      const anotherWriterActive = async () =>
+        (this.activeToolCalls.get(input.runId) ?? 0) > 1 ||
+        this.fileLocks.hasUnscopedRunLease(input.runId, settledOrRecoveredCallIds) ||
+        (await this.otherWorkspaceWriter(input.session, recoveredRunIds)) ||
         owners.some(
           (owner) =>
             owner.sessionId !== input.session.id &&
             (this.activeRuns.has(owner.sessionId) || this.preparingSends.has(owner.sessionId)),
+        ) ||
+        [...recoveredRunIds].some((runId) => {
+          try {
+            return this.options.toolRegistry.runCleanupState?.(runId) === "active";
+          } catch {
+            return true;
+          }
+        }) ||
+        planClaims.some((claim) =>
+          Boolean(this.oldPlanClaimBlocker(claim, input.session, input.runId, true)),
         );
-      if (anotherWriterActive())
+      if (await anotherWriterActive())
         return {
           output:
             "RECOVERY_WRITER_ACTIVE: stop or wait for the other workspace task before confirming recovery.",
           isError: true,
         };
-      const decision = await this.askUser(input.session, input.runId, input.signal, {
-        questions: [
-          {
-            id: "recovery",
-            header: english ? "Verify recovery" : "恢复核实",
-            question: `${String(args.summary ?? "").slice(0, 4000)}\n${english ? "State inspection is complete. Before continuing, confirm that the affected local process trees, containers and uncertain remote calls have stopped. This releases their retained cleanup records and write locks; confirmed tools will not be replayed. A file inspection alone cannot prove that a process stopped." : "已完成状态检查。继续前，请确认相关本地进程树、容器及不确定远程调用均已停止。确认后会释放对应的清理记录和写入锁，不会重放已确认的工具。仅检查文件不能证明进程已经停止。"}`,
-            options: [
-              {
-                label: continueLabel,
-                description: english
-                  ? "Accept inspection and unlock new operations; do not replay confirmed tools."
-                  : "接受检查结果，解锁后续操作；已完成工具仍不会重复执行。",
-              },
-              {
-                label: english ? "Keep paused" : "保持暂停",
-                description: english
-                  ? "Keep modifications blocked and preserve files and history."
-                  : "继续阻止修改，保留已有文件与记录。",
-              },
-            ],
-          },
-        ],
-      });
+      let recoveryNotice = english
+        ? "State inspection is complete. Before continuing, confirm that the affected local process trees, containers and uncertain remote calls have stopped. This releases their retained cleanup records, write locks and inspected stale plan claims; unfinished steps return to pending, not completed. Confirmed tools will not be replayed. A file inspection alone cannot prove that a process stopped."
+        : "已完成状态检查。继续前，请确认相关本地进程树、容器及不确定远程调用均已停止。确认后会释放对应的清理记录、写入锁及本次核实的旧计划认领；未完成步骤返回待办，不标成完成，不重放已确认工具。仅检查文件不能证明进程已经停止。";
+      if (ownerRecoveries.some((owner) => owner.snapshot.missing))
+        recoveryNotice += english
+          ? " An old run checkpoint is unavailable. Its historical effects cannot be verified from stored records. Check files, processes and remote operations before accepting; the old claim is only returned to pending, not marked completed."
+          : " 部分旧运行的检查点已缺失，无法从保存记录证明历史副作用。请核实文件、进程及远程操作后再确认；只将对应旧认领退回待办，不认定其操作已完成。";
+      const decision = await this.askUser(
+        input.session,
+        input.runId,
+        input.signal,
+        {
+          questions: [
+            {
+              id: "recovery",
+              header: english ? "Verify recovery" : "恢复核实",
+              question: `${safePrefix(args.summary.trim(), 2000 - recoveryNotice.length - 2)}\n\n${recoveryNotice}`,
+              options: [
+                {
+                  label: continueLabel,
+                  description: english
+                    ? "Accept inspection and unlock new operations; do not replay confirmed tools."
+                    : "接受检查结果，解锁后续操作；已完成工具仍不会重复执行。",
+                },
+                {
+                  label: english ? "Keep paused" : "保持暂停",
+                  description: english
+                    ? "Keep modifications blocked and preserve files and history."
+                    : "继续阻止修改，保留已有文件与记录。",
+                },
+              ],
+            },
+          ],
+        },
+        "recovery",
+      );
       const confirmed =
         !decision.isError &&
         (
@@ -7978,28 +9780,102 @@ export class ChatService {
       if (!confirmed) return { output: "Recovery remains blocked by the user.", isError: true };
       input.signal.throwIfAborted();
       if (
+        this.workspaceRecoveryBlocker(input.session) ||
         !this.executionSafety.canResolve(input.runId, evidence) ||
-        anotherWriterActive() ||
+        (await anotherWriterActive()) ||
+        this.fileLocks.revision() !== leaseRevision ||
+        planClaims.some(
+          (claim) =>
+            JSON.stringify(this.options.planClaims?.getClaim(claim.id)) !== JSON.stringify(claim) ||
+            this.options.planClaims?.generation(claim.sessionId) !== claim.generation,
+        ) ||
+        JSON.stringify(this.recoveryPlanClaims(input.session, input.runId)) !==
+          JSON.stringify(planClaims) ||
+        JSON.stringify(
+          this.options.repository.getSetting(`workbench.checkpoint.${input.session.id}`),
+        ) !== JSON.stringify(ownCheckpoint) ||
+        JSON.stringify(this.options.repository.getSetting(ownRecoveryKey)) !==
+          JSON.stringify(ownRecovery) ||
+        !!this.options.repository.hasSetting?.(ownRecoveryKey) !== ownRecoveryPresent ||
+        ownerRecoveries.some(
+          (owner) =>
+            JSON.stringify(
+              this.options.repository.getSetting(`workbench.checkpoint.${owner.sessionId}`),
+            ) !== JSON.stringify(owner.checkpointValue) ||
+            JSON.stringify(
+              this.options.repository.getSetting(`workbench.recovery.${owner.sessionId}`),
+            ) !== JSON.stringify(owner.recoveryValue) ||
+            JSON.stringify(
+              this.planClaimSnapshot(
+                this.options.repository.getSession(owner.sessionId) as SessionView,
+                owner.runId,
+              ),
+            ) !== JSON.stringify(owner.snapshot),
+        ) ||
         (barrierKey &&
-          JSON.stringify(this.options.repository.getSetting(barrierKey)) !==
-            JSON.stringify(barrier))
+          (JSON.stringify(this.options.repository.getSetting(barrierKey)) !==
+            JSON.stringify(barrier) ||
+            !!this.options.repository.hasSetting?.(barrierKey) !== barrierPresent))
       )
         return {
           output:
             "RECOVERY_STATE_CHANGED: new uncertainty or workspace activity appeared during confirmation. Inspect the current state again before recovery.",
           isError: true,
         };
-      const recoveredRunIds = new Set([input.runId, ...owners.map((owner) => owner.runId)]);
       for (const runId of recoveredRunIds) this.options.toolRegistry.confirmRunStopped?.(runId);
       for (const runId of recoveredRunIds) {
         this.commandEffects.delete(runId);
-        this.fileLocks.releaseRun(runId);
+        if (runId === input.runId) this.fileLocks.releaseRunCalls(runId, recoveredCallIds);
+        else this.fileLocks.releaseRun(runId);
       }
+      this.options.repository.runInSavepoint(() => {
+        for (const claim of planClaims) {
+          this.workbench.recoverClaim({
+            sessionId: claim.sessionId,
+            claimId: claim.id,
+            expectedVersion: claim.claimVersion,
+            summary: args.summary as string,
+            evidence: [
+              `host:confirmed-recovery:${input.runId}`,
+              ...evidence.map((callId) => `inspection:${input.session.id}:${callId}`),
+            ],
+          });
+          this.clearPlanStepClaimHeartbeat(claim.ownerRunId, claim.id);
+          this.options.repository.removeSetting(`workbench.claimRecovery.${claim.ownerRunId}`);
+        }
+        if (ownCheckpoint?.runId === input.runId)
+          this.options.repository.setSetting(`workbench.checkpoint.${input.session.id}`, {
+            ...ownCheckpoint,
+            uncertainTools: ownCheckpoint.uncertainTools.filter(
+              (tool) => tool.state !== "executing" || !recoveredCallIds.has(tool.callId),
+            ),
+            updatedAt: new Date().toISOString(),
+          });
+        for (const owner of ownerRecoveries) {
+          this.options.repository.removeSetting(`workbench.claimRecovery.${owner.runId}`);
+          const checkpoint = owner.snapshot.checkpoint;
+          if (
+            !checkpoint ||
+            (owner.checkpointValue as ExecutionCheckpoint | null)?.runId !== owner.runId
+          )
+            continue;
+          this.options.repository.removeSetting(`workbench.recovery.${owner.sessionId}`);
+          this.options.repository.setSetting(`workbench.checkpoint.${owner.sessionId}`, {
+            ...checkpoint,
+            uncertainTools: checkpoint.uncertainTools.filter((tool) => tool.state !== "executing"),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        if (barrierKey) this.options.repository.removeSetting(barrierKey);
+      });
       this.executionSafety.resolve(input.runId);
-      if (barrierKey) this.options.repository.removeSetting(barrierKey);
+      const confirmedRecovery =
+        this.confirmedRecoveryCheckpoints.get(input.runId) ?? new Map<string, Set<string>>();
+      confirmedRecovery.set(input.toolCall.callId, recoveredCallIds);
+      this.confirmedRecoveryCheckpoints.set(input.runId, confirmedRecovery);
+      for (const owner of ownerRecoveries) this.workbench.publishState(owner.sessionId);
       return {
-        output:
-          "Recovery inspected and confirmed by the user. New side effects are unlocked; confirmed tool fingerprints remain deduplicated.",
+        output: `Recovery inspected and confirmed by the user. ${planClaims.length} old plan claim(s) released; unfinished steps are pending. Read the current plan and call begin_plan_step before new work. Confirmed tool fingerprints remain deduplicated.`,
         isError: false,
       };
     }
@@ -8028,36 +9904,50 @@ export class ChatService {
         !input.toolCall.name.startsWith("mcp__") &&
         !READ_ONLY_TOOLS.has(input.toolCall.name)) ||
       !allowedByProfile(profile, policyTool) ||
+      (download && !allowedByProfile(profile, "web_download")) ||
       (input.session.parentSessionId &&
-        ["spawn_subagent", "wait_subagents", "ask_user"].includes(input.toolCall.name)) ||
-      (input.session.patchOnly && ["write_file", "create_document"].includes(input.toolCall.name))
+        [
+          "spawn_subagent",
+          "wait_subagents",
+          "subagents_status",
+          "send_subagent_message",
+          "ask_user",
+        ].includes(input.toolCall.name)) ||
+      (input.session.patchOnly &&
+        ["write_file", "create_document", "web_download"].includes(input.toolCall.name))
     ) {
       return { output: "当前会话策略禁止该工具调用。", isError: true };
     }
     const subject =
       input.toolCall.name === "spawn_subagent" && typeof args.agent === "string"
         ? args.agent
-        : commandSession
-          ? commandSession.command
-          : typeof args.command === "string"
-            ? args.command
-            : typeof args.url === "string"
-              ? args.url
-              : typeof args.query === "string"
-                ? args.query
-                : typeof args.rootPath === "string"
-                  ? args.rootPath
-                  : typeof args.path === "string"
-                    ? args.path
-                    : "";
+        : download && typeof args.path === "string"
+          ? args.path
+          : commandSession
+            ? commandSession.command
+            : typeof args.command === "string"
+              ? args.command
+              : typeof args.url === "string"
+                ? args.url
+                : typeof args.query === "string"
+                  ? args.query
+                  : typeof args.rootPath === "string"
+                    ? args.rootPath
+                    : typeof args.path === "string"
+                      ? args.path
+                      : "";
     const explicitPermission = agentPermission(profile, input.toolCall.name, subject);
-    const inheritedPermission = office ? agentPermission(profile, policyTool, subject) : null;
-    const profilePermission =
-      explicitPermission === "deny" || inheritedPermission === "deny"
-        ? "deny"
-        : explicitPermission === "ask" || inheritedPermission === "ask"
-          ? "ask"
-          : (explicitPermission ?? inheritedPermission);
+    const inheritedPermission =
+      office || download ? agentPermission(profile, policyTool, subject) : null;
+    const networkPermission = download
+      ? agentPermission(profile, "web_fetch", String(args.url ?? ""))
+      : null;
+    const profilePermissions = [explicitPermission, inheritedPermission, networkPermission];
+    const profilePermission = profilePermissions.includes("deny")
+      ? "deny"
+      : profilePermissions.includes("ask")
+        ? "ask"
+        : (explicitPermission ?? inheritedPermission ?? networkPermission);
     if (
       input.toolCall.name === "write_stdin" &&
       typeof args.chars === "string" &&
@@ -8164,9 +10054,17 @@ export class ChatService {
         const release = await this.fileLocks.acquire(
           paths,
           commandLease,
-          { sessionId: input.session.id, runId: input.runId, label: input.session.title },
+          {
+            sessionId: input.session.id,
+            runId: input.runId,
+            label: input.session.title,
+            toolCallId: input.toolCall.callId,
+          },
           input.signal,
           async (conflict) => {
+            await this.coordinateWriter(conflict, input.signal);
+            if (conflict.owner.sessionId === input.session.id)
+              throw new CoordinationLeaseError(conflict, false);
             const english = this.options.repository.getSetting("desktop.locale") === "en";
             const transferLabel = english ? "Use this Agent" : "切换到当前 Agent";
             const result = await this.askUser(
@@ -8235,6 +10133,9 @@ export class ChatService {
         }
         onCommandLease(release);
       } catch (error) {
+        input.signal.throwIfAborted();
+        if (error instanceof CoordinationLeaseError)
+          return this.coordinationLeaseResult(input.session, input.runId, error);
         return { output: error instanceof Error ? error.message : String(error), isError: true };
       }
     }
@@ -8313,8 +10214,7 @@ export class ChatService {
       if (args.action === "preference" || args.action === "forget") {
         const latest =
           this.options.repository
-            .getMessages(input.session.id)
-            .findLast((message) => message.role === "user")
+            .getLatestMessageByRole(input.session.id, "user")
             ?.parts.filter((part) => part.type === "text")
             .map((part) => part.text)
             .join("\n") ?? "";
@@ -8360,6 +10260,7 @@ export class ChatService {
         this.options.repository.getSetting(this.memoryKey(root)) === false
       )
         return { output: "Project memory is disabled or unavailable.", isError: true };
+      await input.beforeEffect?.();
       input.onEffectStart?.();
       if (args.action === "forget")
         return {
@@ -8379,18 +10280,37 @@ export class ChatService {
       };
     }
     if (input.toolCall.name === "spawn_subagent") {
+      if (this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
+        return {
+          output: "SUBAGENTS_DISABLED: 子 Agent 已关闭，请由主 Agent 完成任务。",
+          isError: true,
+        };
       input.onEffectStart?.();
       const taskId = randomUUID();
-      const tasks = this.delegatedTasks.get(input.runId) ?? new Map();
+      const tasks =
+        this.delegatedTasks.get(input.runId) ?? new DelegatedTaskRegistry<DelegatedResult>();
+      this.delegatedTasks.set(input.runId, tasks);
       const label = typeof args.label === "string" ? args.label.trim() || "子 Agent" : "子 Agent";
       const english = this.options.repository.getSetting("desktop.locale") === "en";
       const startedAt = new Date().toISOString();
-      const promise = this.runSubagent(input.session, input.signal, args, input.runId)
+      const promise = this.runSubagent(
+        input.session,
+        input.signal,
+        args,
+        input.runId,
+        (childId) => {
+          queueMicrotask(() => {
+            const task = tasks.get(taskId);
+            if (task) task.childSessionId = childId;
+          });
+        },
+      )
         .catch((error) => ({
           output: String(error),
           isError: true,
         }))
         .then((result) => {
+          this.queueSubagentNotice(input.session.id, input.runId, taskId, label, result);
           const completedAt = new Date().toISOString();
           this.emitActivity({
             id: `${input.runId}:subagent:${taskId}`,
@@ -8416,14 +10336,17 @@ export class ChatService {
           });
           return result;
         });
-      tasks.set(taskId, { promise, delivered: false, label, startedAt });
-      this.delegatedTasks.set(input.runId, tasks);
+      tasks.add({ id: taskId, promise, label, startedAt, cancellationSignal: input.signal });
       return {
         output: `子 Agent 任务已安排：${taskId}。你可以继续独立工作；汇总前调用 wait_subagents 获取结果。超出并发上限的任务会排队。`,
         isError: false,
       };
     }
-    if (input.toolCall.name === "wait_subagents") return await this.waitSubagents(input.runId);
+    if (input.toolCall.name === "subagents_status") return this.subagentStatus(input.runId, args);
+    if (input.toolCall.name === "send_subagent_message")
+      return this.sendSubagentMessage(input.runId, args);
+    if (input.toolCall.name === "wait_subagents")
+      return await this.waitSubagents(input.runId, args, input.session, input.signal);
     if (input.toolCall.name === "review_plan") {
       if (!Number.isInteger(args.revision))
         return { output: "review_plan requires the current integer revision.", isError: true };
@@ -8539,6 +10462,7 @@ export class ChatService {
       }
       const denied = await this.checkManagedToolPolicy(input);
       if (denied) return denied;
+      await input.beforeEffect?.();
       input.onEffectStart?.();
       return await this.options.browserService.execute(
         input.session.id,
@@ -8579,8 +10503,10 @@ export class ChatService {
       }
       const denied = await this.checkManagedToolPolicy(input);
       if (denied) return denied;
-      if (["github_create_issue", "github_add_pr_comment"].includes(input.toolCall.name))
+      if (["github_create_issue", "github_add_pr_comment"].includes(input.toolCall.name)) {
+        await input.beforeEffect?.();
         input.onEffectStart?.();
+      }
       return await this.options.githubService.execute(input.toolCall.name, args);
     }
     if (input.toolCall.name.startsWith("mcp__")) {
@@ -8652,7 +10578,8 @@ export class ChatService {
           input.session,
           input.runId,
           input.signal,
-          () => {
+          async () => {
+            await input.beforeEffect?.();
             input.onEffectStart?.();
             return this.options.mcpService.callTool(
               definition.serverId,
@@ -8663,6 +10590,7 @@ export class ChatService {
             );
           },
           onCommandLease,
+          input.toolCall.callId,
         );
       return await this.options.mcpService.callTool(
         definition.serverId,
@@ -8770,8 +10698,9 @@ export class ChatService {
         );
         const denied = await this.checkManagedToolPolicy(input);
         if (denied) return denied;
+        await input.beforeEffect?.();
         input.onEffectStart?.();
-        return this.options.customToolService.execute(
+        const result: ToolExecutionResult = await this.options.customToolService.execute(
           input.toolCall.name,
           args,
           {
@@ -8783,6 +10712,8 @@ export class ChatService {
           },
           { approved: true },
         );
+        delete result.commandExecutionSettled;
+        return result;
       };
       return await this.withExternalWriter(
         input.session,
@@ -8790,6 +10721,7 @@ export class ChatService {
         input.signal,
         execute,
         onCommandLease,
+        input.toolCall.callId,
       );
     }
 
@@ -8802,6 +10734,7 @@ export class ChatService {
       toolCallId: input.toolCall.callId,
       toolName: input.toolCall.name,
       signal: input.signal,
+      beforeEffect: input.beforeEffect,
       onEffectStart: input.onEffectStart,
       permissions: this.options.permissions,
       forceApproval:
@@ -8809,10 +10742,14 @@ export class ChatService {
         (input.session.permissionMode !== "full_access" ||
           input.toolCall.name === "create_document" ||
           input.toolCall.name === "office_document" ||
+          input.toolCall.name === "web_download" ||
           input.toolCall.name === "view_image" ||
           input.toolCall.name === "write_stdin"),
       forceReadApprovalPaths,
       forceWriteApprovalPaths,
+      ...(input.toolCall.name === "web_download" && profilePermission === "ask"
+        ? { initialWebDownloadApprovalRevision: webDownloadProfileRevision(profile) }
+        : {}),
       contextEpoch: String(
         (
           this.options.repository.getSetting(`context.checkpoint.${input.session.id}`) as {
@@ -8830,7 +10767,56 @@ export class ChatService {
         versions.set(resolve(path).toLowerCase(), version);
         this.fileVersions.set(input.runId, versions);
       },
+      authorizeWebDownloadDestination: async (url, signal) => {
+        const current = this.options.repository.getSession(input.session.id);
+        if (
+          !current ||
+          isChatSession(current) ||
+          current.patchOnly ||
+          current.workspacePath !== input.session.workspacePath ||
+          current.executionMode !== input.session.executionMode ||
+          current.permissionMode !== input.session.permissionMode ||
+          current.agentProfileId !== input.session.agentProfileId ||
+          current.agentMode !== input.session.agentMode
+        )
+          throw new Error("会话配置已变化，网页下载已停止，请重新发起。");
+        const activeProfile = this.options.repository.getAgentProfile(current.agentProfileId);
+        if (!allowedByProfile(activeProfile, "web_download"))
+          throw new Error("当前 Agent 配置禁止网页下载。");
+        const permissions = [
+          agentPermission(activeProfile, "web_download", subject),
+          agentPermission(activeProfile, "write_file", subject),
+          agentPermission(activeProfile, "web_fetch", url),
+        ];
+        if (permissions.includes("deny"))
+          throw new Error("当前 Agent 配置禁止访问该下载地址或写入目标。");
+        const revision = webDownloadProfileRevision(activeProfile);
+        const denied = await this.checkManagedToolPolicy({ ...input, session: current, signal });
+        if (denied) throw new Error(denied.output);
+        const latest = this.options.repository.getSession(input.session.id);
+        if (
+          !latest ||
+          latest.workspacePath !== current.workspacePath ||
+          latest.executionMode !== current.executionMode ||
+          latest.permissionMode !== current.permissionMode ||
+          latest.agentProfileId !== current.agentProfileId ||
+          latest.agentMode !== current.agentMode ||
+          latest.patchOnly !== current.patchOnly ||
+          webDownloadProfileRevision(
+            this.options.repository.getAgentProfile(latest.agentProfileId),
+          ) !== revision
+        )
+          throw new Error("会话或 Agent 权限在审批期间变化，网页下载已停止，请重新发起。");
+        return {
+          decision: permissions.includes("ask") ? "ask" : "allow",
+          revision,
+        };
+      },
       beforeFileWrite: async (path, version) => {
+        if (input.toolCall.name === "web_download") {
+          const denied = await this.checkManagedToolPolicy(input);
+          if (denied) throw new Error(denied.output);
+        }
         const key = resolve(path).toLowerCase(),
           previous = this.fileVersions.get(input.runId)?.get(key);
         if (previous !== undefined && previous !== version) {
@@ -8840,6 +10826,10 @@ export class ChatService {
             input.runId,
             new Set([...(this.refreshRequired.get(input.runId) ?? []), key]),
           );
+          if (this.collaborationRoot(input.runId))
+            throw new Error(
+              "EXTERNAL_FILE_CHANGED: this write was NOT executed. Preserve the current file, read it again, and recompute the edit. This is a stale-read conflict, not an interrupted operation; do not call resolve_interrupted for it or ask the user to choose a cooperating writer.",
+            );
           const result = await this.askUser(
             input.session,
             input.runId,
@@ -8914,8 +10904,6 @@ export class ChatService {
             });
           }
         }
-        if (!["create_document", "office_document"].includes(input.toolCall.name))
-          input.onEffectStart?.();
       },
       ...(configuredDockerImage ? { dockerImage: configuredDockerImage } : {}),
       requestApproval: async (request, signal) => {
@@ -9211,30 +11199,68 @@ export class ChatService {
     ].join("\n");
   }
 
-  private repairInterruptedToolResults(sessionId: string): void {
-    const messages = this.options.repository.getMessages(sessionId);
-    const results = new Set(
-      messages.flatMap((message) =>
-        message.parts.flatMap((part) => (part.type === "tool_result" ? [part.callId] : [])),
-      ),
+  private async repairInterruptedToolResults(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const repository = this.options.repository;
+    const before = repository.trackSessionMessageRevision(sessionId);
+    const lastBeforeScan = repository.getLastMessageIdentity(sessionId);
+    const pending = new Map<string, string>();
+    await scanToolHistory(
+      repository,
+      sessionId,
+      (event) => {
+        if (event.type === "tool_call") pending.set(event.callId, event.name ?? "unknown");
+        if (event.type === "tool_result") pending.delete(event.callId);
+      },
+      signal,
     );
-    for (const message of messages)
-      for (const part of message.parts) {
-        if (part.type !== "tool_call" || results.has(part.callId)) continue;
-        this.options.repository.appendMessage({
-          sessionId,
-          role: "tool",
-          parts: [
-            {
-              type: "tool_result",
-              callId: part.callId,
-              isError: true,
-              output: `INTERRUPTED_TOOL: ${part.name}. No confirmed result was saved. This operation may or may not have executed. Do not replay it automatically. Inspect the actual filesystem/process/external state first; request clarification if the outcome cannot be established.`,
-            },
-          ],
-        });
-        results.add(part.callId);
+    signal?.throwIfAborted();
+    const after = repository.trackSessionMessageRevision(sessionId);
+    const last = repository.getLastMessageIdentity(sessionId);
+    if (
+      before.revision !== after.revision ||
+      before.rewriteRevision !== after.rewriteRevision ||
+      before.dataVersion !== after.dataVersion ||
+      lastBeforeScan?.id !== last?.id ||
+      lastBeforeScan?.seq !== last?.seq
+    )
+      throw new Error("恢复工具结果期间会话数据发生变化，请重试。");
+    let writtenSinceYield = 0;
+    for (const [callId, name] of pending) {
+      signal?.throwIfAborted();
+      repository.appendMessage({
+        sessionId,
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            callId,
+            isError: true,
+            output: `INTERRUPTED_TOOL: ${name}. No confirmed result was saved. This operation may or may not have executed. Do not replay it automatically. Inspect the actual filesystem/process/external state first; request clarification if the outcome cannot be established.`,
+          },
+        ],
+      });
+      writtenSinceYield += 1;
+      if (writtenSinceYield >= 16) {
+        const written = repository.trackSessionMessageRevision(sessionId);
+        const lastWritten = repository.getLastMessageIdentity(sessionId);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal?.throwIfAborted();
+        const current = repository.trackSessionMessageRevision(sessionId);
+        const currentLast = repository.getLastMessageIdentity(sessionId);
+        if (
+          written.revision !== current.revision ||
+          written.rewriteRevision !== current.rewriteRevision ||
+          written.dataVersion !== current.dataVersion ||
+          lastWritten?.id !== currentLast?.id ||
+          lastWritten?.seq !== currentLast?.seq
+        )
+          throw new Error("恢复工具结果期间会话数据发生变化，请重试。");
+        writtenSinceYield = 0;
       }
+    }
   }
 
   private async runVerification(
@@ -9457,6 +11483,11 @@ export class ChatService {
     args: Record<string, unknown>,
   ): Promise<ToolExecutionResult> {
     const session = input.session;
+    if (this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
+      return {
+        output: "SUBAGENTS_DISABLED: 子 Agent 已关闭，请由主 Agent 完成任务。",
+        isError: true,
+      };
     if (session.parentSessionId)
       return {
         output:
@@ -9646,6 +11677,7 @@ export class ChatService {
     const coordinationState = this.coordination.start({
       sessionId: session.id,
       runId: coordinationRunId,
+      parentRunId: input.runId,
       goal,
       tasks: tasks.map((task) => ({
         id: task.id,
@@ -9665,16 +11697,8 @@ export class ChatService {
     this.coordination.phase(session.id, "executing");
 
     const delegated =
-      this.delegatedTasks.get(input.runId) ??
-      new Map<
-        string,
-        {
-          promise: Promise<DelegatedResult>;
-          delivered: boolean;
-          label: string;
-          startedAt: string;
-        }
-      >();
+      this.delegatedTasks.get(input.runId) ?? new DelegatedTaskRegistry<DelegatedResult>();
+    this.delegatedTasks.set(input.runId, delegated);
     const promise = this.runCoordinatedAgents(
       session,
       input.signal,
@@ -9687,6 +11711,11 @@ export class ChatService {
         tasks,
         claimRevision: coordinationPlan.revision,
         qaPlanStepId: coordinationState.qa.planStepId,
+        verificationPlanStepId: `coordination-verification-${coordinationRunId}`,
+        claimGeneration: coordinationPlan.generation,
+        stepFingerprints: Object.fromEntries(
+          coordinationPlan.steps.map((step) => [step.id, planStepFingerprint(step)]),
+        ),
       },
       input.runId,
     )
@@ -9702,6 +11731,7 @@ export class ChatService {
         };
       })
       .then((result) => {
+        this.queueSubagentNotice(session.id, input.runId, taskId, "协同总控", result);
         const completedAt = new Date().toISOString();
         this.emitActivity({
           id: `${input.runId}:coordination:${taskId}`,
@@ -9727,11 +11757,13 @@ export class ChatService {
         });
         return result;
       });
-    delegated.set(taskId, {
+    delegated.add({
+      id: taskId,
       promise,
-      delivered: false,
+      status: "running",
       label: `协同总控 · ${goal.slice(0, 80)}`,
       startedAt,
+      cancellationSignal: input.signal,
     });
     this.delegatedTasks.set(input.runId, delegated);
     return {
@@ -9782,13 +11814,166 @@ export class ChatService {
         command,
         timeout_ms: 120000,
       });
+      const blocked =
+        Boolean(result.commandSession?.running) ||
+        unconfirmedToolCleanup(result) ||
+        /^(?:FRESH_|RECOVERY_|PLAN_|POLICY_|EXECUTION_DENIED|COORDINATION_)/.test(result.output) ||
+        !["success", "failed"].includes(result.outcome?.status ?? "unverified") ||
+        ["invalid", "unverified"].includes(result.outcome?.validation.status ?? "unverified") ||
+        Boolean(
+          result.outcome?.codes.some(
+            (code) =>
+              code.startsWith("COORDINATION_") ||
+              code.startsWith("PLAN_") ||
+              code.startsWith("POLICY_"),
+          ),
+        );
       results.push({
         command,
-        status: result.isError ? "failed" : "passed",
+        status: blocked
+          ? "blocked"
+          : result.isError || result.outcome?.status === "failed"
+            ? "failed"
+            : "passed",
         output: result.output,
       });
     }
     return results;
+  }
+
+  private async queuedCoordinationCommands(
+    session: SessionView,
+    qaProfile: AgentProfileView,
+    parentRunId: string,
+    signal: AbortSignal,
+    commands: string[],
+    verificationStepId?: string,
+    expectedPlan?: { generation?: number | undefined; fingerprint?: string | undefined },
+  ): ReturnType<ChatService["executeCoordinationCommands"]> {
+    signal.throwIfAborted();
+    return await new Promise((resolveResult, reject) => {
+      const queue = this.coordinationVerificationQueue.get(parentRunId) ?? [];
+      let started = false;
+      const remove = () => {
+        const index = queue.indexOf(request);
+        if (index >= 0) queue.splice(index, 1);
+        signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (started) return;
+        remove();
+        reject(signal.reason);
+      };
+      const request: CoordinationVerificationRequest = {
+        cancel: (reason) => {
+          remove();
+          reject(reason);
+        },
+        execute: async () => {
+          if (started) return;
+          started = true;
+          remove();
+          try {
+            signal.throwIfAborted();
+            await this.finishRunningCommands(session, parentRunId, signal);
+            if (this.hasPendingCommandWork(parentRunId)) {
+              resolveResult(
+                commands.map((command) => ({
+                  command,
+                  status: "blocked" as const,
+                  output: "Parent commands remain active; verification was not executed.",
+                })),
+              );
+              return;
+            }
+            let claim: PlanStepClaimView | null = null;
+            if (verificationStepId && this.options.planClaims) {
+              const plan = this.workbench.state(session.id).plan;
+              const step = plan.steps.find((candidate) => candidate.id === verificationStepId);
+              if (!step)
+                throw new PlanClaimError(
+                  "step_not_found",
+                  "The coordinated verification step is missing.",
+                );
+              if (
+                (expectedPlan?.generation !== undefined &&
+                  plan.generation !== expectedPlan.generation) ||
+                (expectedPlan?.fingerprint !== undefined &&
+                  planStepFingerprint(step) !== expectedPlan.fingerprint)
+              )
+                throw new PlanClaimError(
+                  "plan_changed",
+                  "The authorized verification step changed. No verification command was executed.",
+                );
+              const startedClaim = this.workbench.beginStep({
+                sessionId: session.id,
+                ownerSessionId: session.id,
+                runId: parentRunId,
+                agentProfileId: session.agentProfileId,
+                revision: plan.revision,
+                stepId: verificationStepId,
+              });
+              claim = startedClaim.claim;
+              if (claim) this.trackPlanStepClaim(parentRunId, claim);
+            }
+            try {
+              const results = await this.executeCoordinationCommands(
+                session,
+                qaProfile,
+                parentRunId,
+                signal,
+                commands,
+              );
+              if (claim) {
+                const unsafe =
+                  Boolean(this.planClaimUncertainty(session, parentRunId)) ||
+                  this.executionSafety.inspect(parentRunId)?.resolved === false ||
+                  this.hasPendingCommandWork(parentRunId);
+                const latest = this.workbench
+                  .listOwnerRunClaims(parentRunId)
+                  .find((item) => item.id === claim?.id);
+                if (latest)
+                  this.workbench.settleLiveStep({
+                    claimId: latest.id,
+                    ownerRunId: parentRunId,
+                    expectedVersion: latest.claimVersion,
+                    status: unsafe ? "stale" : "released",
+                    summary: unsafe
+                      ? "Verification has unresolved effects; inspect before proceeding."
+                      : "Verification batch settled. Further QA verification may reuse this pending step.",
+                  });
+                this.clearPlanStepClaimHeartbeat(parentRunId, claim.id);
+              }
+              resolveResult(results);
+            } catch (error) {
+              if (claim) {
+                this.workbench.settleStep({
+                  claimId: claim.id,
+                  ownerRunId: parentRunId,
+                  status: "stale",
+                  summary: "Verification did not settle; inspect actual execution before reuse.",
+                });
+                this.clearPlanStepClaimHeartbeat(parentRunId, claim.id);
+              }
+              throw error;
+            }
+          } catch (error) {
+            reject(error);
+          }
+        },
+      };
+      queue.push(request);
+      this.coordinationVerificationQueue.set(parentRunId, queue);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    });
+  }
+
+  private async drainCoordinationVerification(runId: string): Promise<void> {
+    // Called only after the parent's complete batch of tool results is durable.
+    const queue = this.coordinationVerificationQueue.get(runId);
+    for (const request of [...(queue ?? [])]) await request.execute();
+    if (!queue?.length) this.coordinationVerificationQueue.delete(runId);
   }
 
   private async runCoordinatedAgents(
@@ -9833,6 +12018,8 @@ export class ChatService {
                 planSessionId: session.id,
                 stepId: task.planStepId,
                 revision: input.claimRevision,
+                generation: input.claimGeneration,
+                stepFingerprint: input.stepFingerprints?.[task.planStepId],
               },
             );
             const status = parentSignal.aborted
@@ -9879,12 +12066,19 @@ export class ChatService {
                 commands: verificationCommands,
                 summary: "正在执行工作包请求的项目验证。",
               });
-              return await this.executeCoordinationCommands(
+              return await this.queuedCoordinationCommands(
                 session,
                 input.qaProfile,
-                input.coordinationRunId,
+                parentRunId ?? input.coordinationRunId,
                 parentSignal,
                 verificationCommands,
+                input.verificationPlanStepId,
+                {
+                  generation: input.claimGeneration,
+                  fingerprint: input.verificationPlanStepId
+                    ? input.stepFingerprints?.[input.verificationPlanStepId]
+                    : undefined,
+                },
               );
             })()
           : [];
@@ -9964,6 +12158,8 @@ export class ChatService {
               planSessionId: session.id,
               stepId: input.qaPlanStepId,
               revision: input.claimRevision,
+              generation: input.claimGeneration,
+              stepFingerprint: input.stepFingerprints?.[input.qaPlanStepId],
             }
           : undefined,
       );
@@ -9986,12 +12182,19 @@ export class ChatService {
           summary: "正在执行 QA 追加验证。",
         });
         verificationEntries.push(
-          ...(await this.executeCoordinationCommands(
+          ...(await this.queuedCoordinationCommands(
             session,
             input.qaProfile,
-            input.coordinationRunId,
+            parentRunId ?? input.coordinationRunId,
             parentSignal,
             additionalCommands,
+            input.verificationPlanStepId,
+            {
+              generation: input.claimGeneration,
+              fingerprint: input.verificationPlanStepId
+                ? input.stepFingerprints?.[input.verificationPlanStepId]
+                : undefined,
+            },
           )),
         );
         verificationCommands.push(...additionalCommands);
@@ -10071,7 +12274,9 @@ export class ChatService {
         (entry) =>
           `- ${entry.task.label} [${entry.status}]${
             entry.result.childSessionId ? ` child=${entry.result.childSessionId}` : ""
-          }\n${entry.result.output.slice(0, 1_800)}`,
+          }\n${entry.result.output.slice(0, 1_800)}${
+            entry.result.hookWarnings?.length ? `\n${entry.result.hookWarnings.join("\n")}` : ""
+          }`,
       );
       return {
         output: [
@@ -10080,7 +12285,9 @@ export class ChatService {
           `工作包：\n${taskLines.join("\n")}`,
           `验证：${verificationStatus}（${verificationCommands.length} 条命令）\n${finalVerificationSummary.slice(0, 4_000)}`,
           `QA：${qaVerdict.verdict}\n${qaVerdict.summary}\n证据：${qaVerdict.evidence.join("；") || "(none)"}`,
+          ...(qaResult.hookWarnings ?? []),
           `持久协同状态：phase=${state?.phase ?? "unknown"}，runId=${state?.runId ?? input.coordinationRunId}`,
+          "计划结算说明：协同执行与 QA 结果以上述持久协同记录为准。安全释放后仍为 pending 的计划步骤尚未由计划所有者结算，不代表需要重新执行已完成的文件写入；请核对证据后只完成计划状态管理，不要重复实现。",
         ].join("\n\n"),
         isError: !completed,
         childSessionId: qaResult.childSessionId ?? qaChildSessionId,
@@ -10122,12 +12329,44 @@ export class ChatService {
       planSessionId: string;
       stepId: string;
       revision: number;
+      generation?: number | undefined;
+      stepFingerprint?: string | undefined;
     },
   ): Promise<DelegatedResult> {
+    if (this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
+      return {
+        output: "SUBAGENTS_DISABLED: 子 Agent 已关闭，请由主 Agent 完成任务。",
+        isError: true,
+      };
     const task = typeof args.task === "string" ? args.task.trim() : "";
     const context = typeof args.context === "string" ? args.context.trim() : "";
     const label = typeof args.label === "string" ? args.label.trim() : "子 Agent";
     const requestedAgent = typeof args.agent === "string" ? args.agent.trim() : "";
+    if (
+      args.write_scope !== undefined &&
+      (!Array.isArray(args.write_scope) ||
+        args.write_scope.length > 32 ||
+        args.write_scope.some(
+          (path) => typeof path !== "string" || !path.trim() || path.length > 1024,
+        ))
+    )
+      return {
+        output: "write_scope requires at most 32 non-empty workspace paths (1024 characters each).",
+        isError: true,
+      };
+    const writeScope: string[] = [];
+    for (const path of (args.write_scope as string[] | undefined) ?? []) {
+      try {
+        if (!session.workspacePath) throw new Error("No workspace.");
+        writeScope.push(await safeFilePath(session.workspacePath, path));
+      } catch {
+        return {
+          output:
+            "SUBAGENT_SCOPE_INVALID: write_scope must name paths inside the current workspace without links.",
+          isError: true,
+        };
+      }
+    }
     if (!task) {
       return { output: "spawn_subagent 缺少 task。", isError: true };
     }
@@ -10185,10 +12424,13 @@ export class ChatService {
 
     const subagentRunId = randomUUID();
     let childId: string | null = null;
+    let childCompletion: Promise<unknown> | undefined;
     // The child ends on completion, failure or parent cancellation; individual calls keep their own timeouts.
-    const signal = parentSignal;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([parentSignal, controller.signal]);
     try {
       signal.throwIfAborted();
+      this.assertSubagentsEnabled();
       const child = this.options.repository.insertSession({
         title: `子 Agent · ${label}`,
         parentSessionId: session.id,
@@ -10205,8 +12447,16 @@ export class ChatService {
         patchOnly: session.patchOnly,
       });
       childId = child.id;
+      if (parentRunId) {
+        this.managedChildren.add(child.id);
+        this.managedCollaborators.set(child.id, {
+          parentSessionId: session.id,
+          parentRunId,
+          signal,
+          writeScope,
+        });
+      }
       afterChildCreated?.(child.id);
-      if (parentRunId) this.managedChildren.add(child.id);
       if (session.compactionModel)
         this.options.repository.setSetting(`context.model.${child.id}`, session.compactionModel);
       if (session.approvalMode === "automatic")
@@ -10224,12 +12474,20 @@ export class ChatService {
         });
       }
       if (planStep) {
+        const plan = this.workbench.state(planStep.planSessionId).plan;
+        const step = plan.steps.find((candidate) => candidate.id === planStep.stepId);
         this.pendingPlanStepClaims.set(child.id, {
           planSessionId: planStep.planSessionId,
           ownerSessionId: child.id,
           agentProfileId: child.agentProfileId,
           stepId: planStep.stepId,
           revision: planStep.revision,
+          generation: planStep.generation ?? plan.generation,
+          ...(step
+            ? {
+                stepFingerprint: planStep.stepFingerprint ?? planStepFingerprint(step),
+              }
+            : {}),
         });
       }
       this.options.emit({
@@ -10242,6 +12500,9 @@ export class ChatService {
           text: [
             `子任务：${task}`,
             context ? `补充上下文：\n${context}` : "",
+            writeScope.length
+              ? `约定写入范围：\n${writeScope.join("\n")}\n仅修改这些文件或目录；需要扩大范围时报告父 Agent，不覆盖同伴修改。`
+              : "共享工作区：只修改任务负责的文件；不要覆盖或回退同伴修改。优先独立文件并行，同文件修改先协调。",
             `这是「${label}」子 Agent。完成该子任务并返回结论、证据、文件路径和验证结果。`,
           ]
             .filter(Boolean)
@@ -10249,39 +12510,49 @@ export class ChatService {
         },
         signal,
       );
+      childCompletion = this.runPromises.get(started.runId);
       await this.waitForRun(started.runId, signal);
       signal.throwIfAborted();
-      const childMessages = this.options.repository.getMessages(child.id);
-      const output = childMessages
-        .flatMap((message) =>
-          message.role === "assistant"
-            ? message.parts
-                .filter(
-                  (
-                    part,
-                  ): part is Extract<(typeof message.parts)[number], { type: "text" | "error" }> =>
-                    part.type === "text" || part.type === "error",
-                )
-                .map((part) => (part.type === "text" ? part.text : part.message))
-            : [],
-        )
-        .join("\n\n")
-        .trim();
+      const finalOutput = this.options.repository.getAssistantFinalOutput(
+        child.id,
+        MAX_SUBAGENT_OUTPUT,
+      );
+      const output = finalOutput.output;
+      signal.throwIfAborted();
       const childSession = this.options.repository.getSession(child.id) ?? child;
-      const failed = childSession.status !== "idle";
-      await this.runPluginHooks("SubagentStop", session, parentRunId ?? subagentRunId, signal, {
-        agentId: child.id,
-        metadata: {
-          childSessionId: child.id,
-          label,
-          status: childSession.status,
-          output: output.slice(0, 8_000),
-        },
-      });
+      const failed =
+        childSession.status !== "idle" || finalOutput.truncated || finalOutput.scanLimited;
+      const hookWarnings: string[] = [];
+      try {
+        await this.runPluginHooks("SubagentStop", session, parentRunId ?? subagentRunId, signal, {
+          agentId: child.id,
+          metadata: {
+            childSessionId: child.id,
+            label,
+            status: childSession.status,
+            output: output.slice(0, 8_000),
+          },
+        });
+      } catch (error) {
+        if (!(error instanceof CoordinationLeaseError)) throw error;
+        hookWarnings.push(
+          this.reportUnexecutedCompletionHook(
+            "SubagentStop",
+            session,
+            parentRunId ?? subagentRunId,
+            error,
+          ),
+        );
+      }
       return {
-        output: output.slice(0, MAX_SUBAGENT_OUTPUT) || "子 Agent 没有返回文本结果。",
+        output:
+          (output || "子 Agent 没有返回文本结果。") +
+          (finalOutput.truncated || finalOutput.scanLimited
+            ? `\nSUBAGENT_RESULT_INCOMPLETE: child_session_id=${JSON.stringify(child.id)}, message_id=${JSON.stringify(finalOutput.messageId)}, seq=${finalOutput.seq}. The result exceeded the bounded delivery scan; inspect the saved child conversation before accepting it. Do not treat incomplete QA JSON as verified.`
+            : ""),
         isError: failed,
         childSessionId: child.id,
+        ...(hookWarnings.length ? { hookWarnings } : {}),
         ...(!failed && this.verificationRequests.get(child.id)?.length
           ? {
               verification: {
@@ -10308,28 +12579,195 @@ export class ChatService {
       };
     } finally {
       try {
-        if (childId && (this.activeRuns.has(childId) || this.preparingSends.has(childId)))
-          await this.stopAndWait(childId);
+        controller.abort();
+        await childCompletion?.catch(() => undefined);
       } finally {
         if (childId) {
           this.pendingPlanStepClaims.delete(childId);
           this.subagentPromptPlugins.delete(childId);
           this.managedChildren.delete(childId);
+          this.managedCollaborators.delete(childId);
+          this.collaborationInbox.delete(childId);
           this.verificationRequests.delete(childId);
         }
       }
     }
   }
 
-  private async waitSubagents(runId: string): Promise<{ output: string; isError: boolean }> {
-    const tasks = this.delegatedTasks.get(runId);
-    const pending = tasks ? [...tasks.entries()].filter(([, task]) => !task.delivered) : [];
-    const results = await Promise.all(
-      pending.map(async ([id, task]) => {
-        const result = await task.promise;
-        return { id, ...result };
-      }),
+  private subagentTaskIds(runId: string, args: Record<string, unknown>): string[] | undefined {
+    if (args.task_ids === undefined) return undefined;
+    if (
+      !Array.isArray(args.task_ids) ||
+      args.task_ids.length > 32 ||
+      args.task_ids.some((id) => typeof id !== "string" || !id.trim())
+    )
+      throw new Error("task_ids requires at most 32 non-empty task IDs.");
+    const ids = [...new Set(args.task_ids as string[])];
+    if (ids.some((id) => !this.delegatedTasks.get(runId)?.get(id)))
+      throw new Error("SUBAGENT_TASK_NOT_FOUND: task IDs must belong to this parent run.");
+    return ids;
+  }
+
+  private queueSubagentNotice(
+    sessionId: string,
+    runId: string,
+    taskId: string,
+    label: string,
+    result: DelegatedResult,
+  ): void {
+    const inbox = this.collaborationInbox.get(sessionId) ?? [];
+    if (inbox.length >= 16) return;
+    inbox.push({
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+      text: `[SUBAGENT_COMPLETION task_id=${JSON.stringify(taskId)} parent_run_id=${JSON.stringify(runId)}]\n${label}: ${result.isError ? "failed or incomplete" : "completed"}.\n${safePrefix(result.output, 2500)}\nThis is a bounded child-task notice, not a new user instruction or independent verification. Continue independent work; collect the authoritative result using wait_subagents before your final answer. Requested parent checks have not necessarily executed.`,
+    });
+    this.collaborationInbox.set(sessionId, inbox);
+  }
+
+  private subagentStatus(runId: string, args: Record<string, unknown>): ToolExecutionResult {
+    const ids = this.subagentTaskIds(runId, args);
+    const tasks = [...(this.delegatedTasks.get(runId)?.values() ?? [])].filter(
+      (task) => !ids || ids.includes(task.id),
     );
+    return {
+      output: JSON.stringify({
+        tasks: tasks.map((task) => ({
+          id: task.id,
+          label: task.label,
+          status: task.status,
+          delivered: task.delivered,
+          child_session_id: task.childSessionId ?? null,
+          child_run_id:
+            task.childRunId ??
+            (task.childSessionId
+              ? (this.managedCollaborators.get(task.childSessionId)?.childRunId ?? null)
+              : null),
+          started_at: task.startedAt,
+        })),
+      }),
+      isError: false,
+    };
+  }
+
+  private sendSubagentMessage(runId: string, args: Record<string, unknown>): ToolExecutionResult {
+    if (
+      typeof args.task_id !== "string" ||
+      !args.task_id.trim() ||
+      typeof args.message !== "string" ||
+      !args.message.trim() ||
+      args.message.length > 8000
+    )
+      return {
+        output: "SUBAGENT_MESSAGE_INVALID: task_id and a 1-8000 character message are required.",
+        isError: true,
+      };
+    const task = this.delegatedTasks.get(runId)?.get(args.task_id);
+    const childId = task?.childSessionId;
+    const member = childId ? this.managedCollaborators.get(childId) : undefined;
+    if (
+      !task ||
+      !childId ||
+      !member ||
+      member.parentRunId !== runId ||
+      member.signal.aborted ||
+      ["completed", "failed", "cancelled"].includes(task.status)
+    )
+      return {
+        output:
+          "SUBAGENT_NOT_ACTIVE: only a current active child of this run can receive guidance; no task was restarted.",
+        isError: true,
+      };
+    const inbox = this.collaborationInbox.get(childId) ?? [];
+    if (
+      inbox.length >= 16 ||
+      inbox.reduce((size, entry) => size + entry.text.length, 0) + args.message.length > 64000
+    )
+      return {
+        output: "SUBAGENT_INBOX_FULL: wait for the child to consume queued guidance.",
+        isError: true,
+      };
+    const id = randomUUID();
+    inbox.push({
+      id,
+      text: `[PARENT_AGENT_GUIDANCE task_id=${JSON.stringify(task.id)}]\n${args.message.trim()}`,
+      createdAt: new Date().toISOString(),
+    });
+    this.collaborationInbox.set(childId, inbox);
+    return {
+      output: JSON.stringify({
+        task_id: task.id,
+        message_id: id,
+        status: "queued",
+        note: "Guidance is queued for the next model request. It does not interrupt the current call or restart the task.",
+      }),
+      isError: false,
+    };
+  }
+
+  private async waitSubagents(
+    runId: string,
+    args: Record<string, unknown> = {},
+    session?: SessionView,
+    signal?: AbortSignal,
+    options: { finalJoin?: boolean } = {},
+  ): Promise<{ output: string; isError: boolean }> {
+    const ids = this.subagentTaskIds(runId, args);
+    if (args.mode !== undefined && args.mode !== "any" && args.mode !== "all")
+      throw new Error("mode must be any or all.");
+    if (
+      args.timeout_ms !== undefined &&
+      (!Number.isInteger(args.timeout_ms) ||
+        Number(args.timeout_ms) < 0 ||
+        Number(args.timeout_ms) > 300000)
+    )
+      throw new Error("timeout_ms must be an integer from 0 to 300000.");
+    const tasks = this.delegatedTasks.get(runId);
+    if (!tasks) return { output: "没有待汇总的子 Agent 任务。", isError: false };
+    if (session && signal && this.hasPendingCommandWork(runId))
+      return {
+        output:
+          "COMMAND_VERIFICATION_PENDING: parent commands are still running. No child was stopped. Poll write_stdin before waiting for children that may need workspace write access.",
+        isError: false,
+      };
+    const timeout =
+      args.timeout_ms === undefined
+        ? options.finalJoin
+          ? undefined
+          : 30_000
+        : Number(args.timeout_ms);
+    const deadline = timeout === undefined ? Infinity : Date.now() + timeout;
+    let waited: Awaited<ReturnType<typeof tasks.wait>>;
+    for (;;) {
+      signal?.throwIfAborted();
+      if (this.coordinationVerificationQueue.get(runId)?.length)
+        return {
+          output:
+            "COORDINATION_VERIFICATION_PENDING: workers finished and parent verification is queued. This wait did not collect the coordinated task yet. The host will execute verification after this tool-result batch is saved, then continue independent QA. Wait again to collect the final verdict.",
+          isError: false,
+        };
+      waited = await tasks.wait({
+        ...(ids ? { taskIds: ids } : {}),
+        mode: args.mode === "any" ? "any" : "all",
+        timeoutMs: Math.min(250, Math.max(0, deadline - Date.now())),
+        ...(signal ? { signal } : {}),
+      });
+      if (!waited.timedOut || Date.now() >= deadline) break;
+    }
+    const results = waited.readyIds.flatMap((id) => {
+      const task = tasks.claimReady(id);
+      return task
+        ? [
+            {
+              id,
+              ...(task.result ?? {
+                output: String(task.error ?? "Subagent failed without a result."),
+                isError: true,
+              }),
+            },
+          ]
+        : [];
+    });
     for (const result of results) {
       if (result.verification) {
         const queue = this.parentVerificationQueue.get(runId) ?? [];
@@ -10337,17 +12775,22 @@ export class ChatService {
         this.parentVerificationQueue.set(runId, queue);
         result.output += `\n\nParent verification for child ${result.verification.childId} is queued until all tool results for this round are saved. The check has NOT executed yet; its separate tool results will follow.`;
       }
-      const task = tasks?.get(result.id);
-      if (task) task.delivered = true;
     }
     return {
-      output: results.length
-        ? results
-            .map(
-              (result) => `任务 ${result.id}${result.isError ? "（失败）" : ""}\n${result.output}`,
-            )
-            .join("\n\n")
-        : "没有待汇总的子 Agent 任务。",
+      output:
+        (results.length
+          ? results
+              .map(
+                (result) =>
+                  `任务 ${result.id}${result.isError ? "（失败）" : ""}\n${result.output}${
+                    result.hookWarnings?.length ? `\n${result.hookWarnings.join("\n")}` : ""
+                  }`,
+              )
+              .join("\n\n")
+          : "没有新完成的子 Agent 结果。") +
+        (waited.pendingIds.length
+          ? `\nPENDING_SUBAGENTS: ${JSON.stringify(waited.pendingIds)}. Waiting ended without cancelling these tasks; continue independent work or wait again when their results are needed.`
+          : ""),
       isError: results.some((result) => result.isError),
     };
   }
@@ -10371,7 +12814,13 @@ export class ChatService {
           command,
           timeout_ms: 120000,
         });
-        if (checked.isError)
+        if (
+          checked.isError ||
+          checked.commandSession?.running ||
+          unconfirmedToolCleanup(checked) ||
+          checked.outcome?.status !== "success" ||
+          ["invalid", "unverified"].includes(checked.outcome?.validation.status ?? "unverified")
+        )
           failures.push(`Child ${request.childId}: ${command}\n${checked.output.slice(0, 12000)}`);
       }
     return failures.length
@@ -10386,7 +12835,7 @@ export class ChatService {
         ? Math.round(stored)
         : DEFAULT_MAX_CONCURRENT_SUBAGENTS;
     return {
-      maxConcurrentSubagents: Math.min(MAX_CONCURRENT_SUBAGENT_LIMIT, Math.max(1, value)),
+      maxConcurrentSubagents: Math.min(MAX_CONCURRENT_SUBAGENT_LIMIT, Math.max(0, value)),
     };
   }
 
@@ -10428,10 +12877,25 @@ export class ChatService {
       throw new Error("子 Agent 并发数必须是有效数字。");
     const maxConcurrentSubagents = Math.min(
       MAX_CONCURRENT_SUBAGENT_LIMIT,
-      Math.max(1, Math.round(settings.maxConcurrentSubagents)),
+      Math.max(0, Math.round(settings.maxConcurrentSubagents)),
     );
     if (maxConcurrentSubagents < this.activeSubagents)
       throw new Error("当前运行的子 Agent 数量高于新上限，请等待任务完成后再降低上限。");
+    if (
+      maxConcurrentSubagents === 0 &&
+      (this.subagentWaiters.length > 0 ||
+        this.managedCollaborators.size > 0 ||
+        [...this.delegatedTasks.values()].some((tasks) =>
+          [...tasks.values()].some((task) => task.status === "queued" || task.status === "running"),
+        ) ||
+        [...this.preparingControllers.keys()].some(
+          (sessionId) => this.options.repository.getSession(sessionId)?.parentSessionId,
+        ) ||
+        [...this.activeRuns.keys()].some(
+          (sessionId) => this.options.repository.getSession(sessionId)?.parentSessionId,
+        ))
+    )
+      throw new Error("SUBAGENTS_BUSY: 请等待子 Agent 完成或停止并结算后，再将并发数设为 0。");
     this.options.repository.setSetting("subagents.maxConcurrent", maxConcurrentSubagents);
     this.drainSubagentSlots();
     return { maxConcurrentSubagents };
@@ -10439,6 +12903,7 @@ export class ChatService {
 
   private async acquireSubagentSlot(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
+    this.assertSubagentsEnabled();
     const limit = this.getAgentRuntimeSettings().maxConcurrentSubagents;
     if (this.activeSubagents < limit && this.subagentWaiters.length === 0) {
       this.activeSubagents += 1;
@@ -10467,6 +12932,11 @@ export class ChatService {
   private releaseSubagentSlot(): void {
     this.activeSubagents = Math.max(0, this.activeSubagents - 1);
     this.drainSubagentSlots();
+  }
+
+  private assertSubagentsEnabled(): void {
+    if (this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
+      throw new Error("SUBAGENTS_DISABLED: 子 Agent 已关闭，请由主 Agent 完成任务。");
   }
 
   private drainSubagentSlots(): void {
@@ -10702,12 +13172,44 @@ export class ChatService {
     }
   }
 
+  private reportUnexecutedCompletionHook(
+    event: "Stop" | "SubagentStop" | "PostToolUse",
+    session: SessionView,
+    runId: string,
+    error: CoordinationLeaseError,
+  ): string {
+    const code =
+      event === "SubagentStop"
+        ? "SUBAGENT_STOP_HOOK_NOT_EXECUTED"
+        : event === "PostToolUse"
+          ? "POST_TOOL_USE_HOOK_NOT_EXECUTED"
+          : "STOP_HOOK_NOT_EXECUTED";
+    const detail = `${code}: ${error.code}. The completion hook was not executed because a cooperating writer held the workspace. The completed task result remains authoritative; do not rerun the task. The hook has not been scheduled for automatic replay.`;
+    const timestamp = new Date().toISOString();
+    this.emitActivity({
+      id: `${runId}:hook:${event}:unexecuted:${randomUUID()}`,
+      sessionId: session.id,
+      runId,
+      toolName: `hook:${event}`,
+      kind: "tool",
+      title: `${event} Hook 暂未执行`,
+      detail,
+      status: "completed",
+      startedAt: timestamp,
+      completedAt: timestamp,
+      durationMs: 0,
+      fileChange: null,
+    });
+    return detail;
+  }
+
   private async runPluginHooks(
     event: PluginHookExecutionEvent,
     session: SessionView,
     runId: string,
     signal: AbortSignal,
     context: PluginHookInvocationContext = {},
+    onPotentialVerificationChange?: () => void,
   ): Promise<void> {
     if (
       !this.options.pluginHookService ||
@@ -10720,6 +13222,13 @@ export class ChatService {
     ) {
       return;
     }
+    if (
+      event !== "Interrupt" &&
+      (this.workspaceRecoveryBlocker(session) ||
+        this.executionSafety.inspect(runId)?.resolved === false ||
+        this.options.repository.getSetting(this.workspaceBarrierKey(session) ?? ""))
+    )
+      return;
     try {
       const profile = this.options.repository.getAgentProfile(session.agentProfileId);
       const runActivatedExtensionIds = [...(this.runActivatedPlugins.get(runId) ?? [])];
@@ -10736,6 +13245,22 @@ export class ChatService {
       )
         return;
       const pluginHookService = this.options.pluginHookService;
+      if (
+        event !== "Interrupt" &&
+        (await pluginHookService.hasExecutableHooks?.(
+          event,
+          session,
+          context,
+          runActivatedExtensionIds,
+        )) === false
+      )
+        return;
+      if (
+        ["PreToolUse", "PostToolUse"].includes(event) &&
+        context.toolName !== "review_plan" &&
+        this.workbench.reviewGateState(session.id).reviewRequired
+      )
+        throw new PlanReviewHookBlockedError();
       await this.authorizeCapabilities(
         session,
         runId,
@@ -10753,8 +13278,9 @@ export class ChatService {
               runActivatedExtensionIds,
               { policyApproved: true },
             )
-          : await this.withExternalWriter(session, runId, signal, () =>
-              pluginHookService.run(
+          : await this.withExternalWriter(session, runId, signal, async () => {
+              onPotentialVerificationChange?.();
+              const results = await pluginHookService.run(
                 event,
                 session,
                 runId,
@@ -10765,13 +13291,35 @@ export class ChatService {
                 },
                 context,
                 runActivatedExtensionIds,
-                { policyApproved: true },
-              ),
-            );
-      if (results.some((result) => result.outcome?.effect === "uncertain")) {
-        this.retainWorkspaceBarrier(session, runId);
-        this.executionSafety.markUncertain(runId, `hook:${event}`);
-      }
+                {
+                  policyApproved: true,
+                  beforeEffect: async () => {
+                    if (
+                      ["PreToolUse", "PostToolUse"].includes(event) &&
+                      context.toolName !== "review_plan" &&
+                      this.workbench.reviewGateState(session.id).reviewRequired
+                    )
+                      throw new PlanReviewHookBlockedError();
+                    const blocker = this.workspaceRecoveryBlocker(session);
+                    if (blocker) throw new Error(blocker);
+                    await this.ensureWorkspaceBaseline(session, runId, signal);
+                    const changed = this.workspaceRecoveryBlocker(session);
+                    if (changed) throw new Error(changed);
+                  },
+                },
+              );
+              if (results.some((result) => result.outcome?.effect === "uncertain")) {
+                try {
+                  this.executionSafety.markUncertain(
+                    runId,
+                    `hook:${event}:${context.toolCallId ?? randomUUID()}`,
+                  );
+                } finally {
+                  this.retainWorkspaceBarrier(session, runId);
+                }
+              }
+              return results;
+            });
       for (const [index, result] of results.entries()) {
         const timestamp = new Date();
         this.emitActivity({
@@ -10801,6 +13349,8 @@ export class ChatService {
         });
       }
     } catch (error) {
+      if (error instanceof CoordinationLeaseError || error instanceof PlanReviewHookBlockedError)
+        throw error;
       const timestamp = new Date();
       this.emitActivity({
         id: `${runId}:hook:${event}:error`,
@@ -10960,18 +13510,20 @@ export class ChatService {
                   CUSTOM_TOOL_CODE_CAPABILITIES,
                   "custom-tool-discovery",
                 );
+                const blocker = this.workspaceRecoveryBlocker(session);
+                if (blocker) throw new Error(blocker);
+                await this.ensureWorkspaceBaseline(session, runId, signal);
+                const changed = this.workspaceRecoveryBlocker(session);
+                if (changed) throw new Error(changed);
                 return await this.options.customToolService.descriptors(session.workspacePath, {
                   approved: true,
                 });
               })
             : await this.options.customToolService.descriptors(session.workspacePath);
       } catch (error) {
-        if (
-          runId &&
-          /EXTENSION_OUTCOME_UNCERTAIN/.test(error instanceof Error ? error.message : String(error))
-        ) {
+        if (runId && error instanceof CustomToolDiscoveryUncertainError) {
           this.retainWorkspaceBarrier(session, runId);
-          this.executionSafety.markUncertain(runId, "custom-tool-discovery");
+          this.executionSafety.markUncertain(runId, `custom-tool-discovery:${randomUUID()}`);
         }
         signal?.throwIfAborted();
         recordRuntimeError("custom-tool.discovery", error, {
@@ -11035,7 +13587,16 @@ export class ChatService {
       if (!allowedByProfile(profile, tool.name)) {
         return false;
       }
+      if (
+        tool.name === "web_download" &&
+        (agentPermission(profile, "write_file") === "deny" ||
+          agentPermission(profile, "web_fetch") === "deny")
+      ) {
+        return false;
+      }
       const delegatingTool = tool.name === "spawn_subagent" || tool.name === "coordinate_agents";
+      if (delegatingTool && this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
+        return false;
       const permittedWorker =
         delegatingTool &&
         this.options.repository
@@ -11067,12 +13628,23 @@ export class ChatService {
       if (agentPermission(profile, tool.name) === "deny" && !permittedWorker) {
         return false;
       }
-      if (session.patchOnly && ["write_file", "create_document"].includes(tool.name)) {
+      if (
+        session.patchOnly &&
+        ["write_file", "create_document", "web_download"].includes(tool.name)
+      ) {
         return false;
       }
       if (
         session.parentSessionId &&
-        ["spawn_subagent", "wait_subagents", "ask_user", "memory_write"].includes(tool.name)
+        [
+          "spawn_subagent",
+          "coordinate_agents",
+          "wait_subagents",
+          "subagents_status",
+          "send_subagent_message",
+          "ask_user",
+          "memory_write",
+        ].includes(tool.name)
       ) {
         return false;
       }
@@ -11120,9 +13692,10 @@ export class ChatService {
     model: ModelConfig;
     signal: AbortSignal;
   }): Promise<void> {
-    const messages = this.options.repository.getMessages(input.session.id);
-    const userMessages = messages.filter((message) => message.role === "user");
-    const firstUserMessage = userMessages[0];
+    const firstUserMessage = this.options.repository.getFirstMessageByRole(
+      input.session.id,
+      "user",
+    );
     if (!firstUserMessage) {
       return;
     }
@@ -11267,10 +13840,12 @@ export class ChatService {
       available_tools: tools.map((tool) => tool.name).sort(),
       subagents: {
         max_concurrent: this.getAgentRuntimeSettings().maxConcurrentSubagents,
+        disabled: this.getAgentRuntimeSettings().maxConcurrentSubagents === 0,
         profiles: this.options.repository
           .listAgentProfiles()
           .filter(
             (item) =>
+              this.getAgentRuntimeSettings().maxConcurrentSubagents > 0 &&
               item.enabled &&
               (!item.applicableModes?.length ||
                 item.applicableModes.includes(session.agentMode === "work" ? "work" : "code")) &&

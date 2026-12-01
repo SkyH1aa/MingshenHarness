@@ -14,6 +14,7 @@ import type { FileDiff, FileDiffLine } from "../../../shared/domain";
 import type {
   LocalReviewCommentDraft,
   LocalReviewCommentsInput,
+  LocalReviewFile,
   LocalReviewRequest,
   LocalReviewScope,
   LocalReviewSnapshot,
@@ -26,6 +27,7 @@ import "../local-review.css";
 interface LocalReviewProps {
   sessionId: string | null;
   root: string | null;
+  active?: boolean;
   onOpenFile: (path: string) => void;
   onComment: (text: string) => Promise<void> | void;
 }
@@ -52,6 +54,20 @@ interface PendingComment {
 }
 
 const MAX_PENDING_COMMENT_CHARACTERS = 20_000;
+
+export function reviewCountsUnavailable(
+  file: Pick<LocalReviewFile, "diff" | "additions" | "deletions" | "countsAvailable">,
+  warnings: readonly string[],
+): boolean {
+  return (
+    file.countsAvailable === false ||
+    (file.countsAvailable === undefined &&
+      !file.diff &&
+      file.additions === 0 &&
+      file.deletions === 0 &&
+      warnings.length > 0)
+  );
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -106,7 +122,13 @@ function scopeOptions(en: boolean): Array<{
   ];
 }
 
-export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalReviewProps) {
+export function LocalReview({
+  sessionId,
+  root,
+  active = true,
+  onOpenFile,
+  onComment,
+}: LocalReviewProps) {
   const en = useLocale() === "en";
   const scopes = useMemo(() => scopeOptions(en), [en]);
   const [scope, setScope] = useState<LocalReviewScope>("git");
@@ -123,6 +145,8 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
   const loadVersion = useRef(0);
   const mounted = useRef(false);
   const submitInFlight = useRef<object | null>(null);
+  const isActive = useRef(active);
+  isActive.current = active;
   const currentSession = useRef({ sessionId, root });
   currentSession.current = { sessionId, root };
 
@@ -149,6 +173,7 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
     const requestVersion = ++loadVersion.current;
     const isCurrentLoad = () =>
       mounted.current &&
+      isActive.current &&
       requestVersion === loadVersion.current &&
       currentSession.current.sessionId === sessionId &&
       currentSession.current.root === root;
@@ -179,8 +204,13 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
   }, [baseRef, root, scope, sessionId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (active) {
+      void load();
+    } else {
+      loadVersion.current += 1;
+      setLoading(false);
+    }
+  }, [active, load]);
 
   useEffect(() => {
     if (!snapshot) {
@@ -207,6 +237,20 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
 
   const selectedFile =
     snapshot?.files.find((file) => file.path === selectedPath) ?? snapshot?.files[0] ?? null;
+  const { fileWarnings, generalWarnings } = useMemo(() => {
+    const byPath = new Map<string, string[]>();
+    const general: string[] = [];
+    const paths = (snapshot?.files ?? [])
+      .map((file) => file.path)
+      .sort((a, b) => b.length - a.length);
+    for (const warning of snapshot?.warnings ?? []) {
+      const path = paths.find((candidate) => warning.startsWith(`${candidate} `));
+      if (path) byPath.set(path, [...(byPath.get(path) ?? []), warning]);
+      else general.push(warning);
+    }
+    return { fileWarnings: byPath, generalWarnings: general };
+  }, [snapshot]);
+  const selectedWarnings = selectedFile ? (fileWarnings.get(selectedFile.path) ?? []) : [];
   const selectionInfo =
     selectedFile?.diff && selection ? resolveSelection(selectedFile.diff, selection) : null;
   const selectedIndexes = useMemo(
@@ -410,14 +454,26 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
           <span>{error}</span>
         </div>
       ) : null}
-      {snapshot?.warnings.length ? (
+      {generalWarnings.length ? (
         <div className="local-review__warnings">
-          {snapshot.warnings.slice(0, 3).map((warning) => (
+          {generalWarnings.slice(0, 2).map((warning) => (
             <p key={warning}>
               <AlertTriangle aria-hidden="true" size={12} />
               {warning}
             </p>
           ))}
+          {generalWarnings.length > 2 ? (
+            <details>
+              <summary>
+                {en
+                  ? `More warnings (${generalWarnings.length - 2})`
+                  : `更多警告（${generalWarnings.length - 2}）`}
+              </summary>
+              {generalWarnings.slice(2).map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+            </details>
+          ) : null}
         </div>
       ) : null}
 
@@ -457,6 +513,8 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
           <fieldset className="local-review__files" aria-label={en ? "Changed files" : "变更文件"}>
             {snapshot.files.map((file) => {
               const stale = staleFiles.includes(file.path);
+              const warnings = fileWarnings.get(file.path) ?? [];
+              const countUnavailable = reviewCountsUnavailable(file, warnings);
               return (
                 <div
                   key={file.path}
@@ -490,8 +548,25 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
                           : "M"}
                     </span>
                     <span>{file.path}</span>
-                    <small>
-                      +{formatCount(file.additions)} -{formatCount(file.deletions)}
+                    <small
+                      title={
+                        warnings.join("\n") ||
+                        (countUnavailable
+                          ? en
+                            ? "Line counts unavailable"
+                            : "行数统计不可用"
+                          : undefined)
+                      }
+                    >
+                      {warnings.length || countUnavailable ? (
+                        <AlertTriangle
+                          aria-label={en ? "File has review warnings" : "文件有审阅警告"}
+                          size={12}
+                        />
+                      ) : null}
+                      {countUnavailable
+                        ? "—"
+                        : `+${formatCount(file.additions)} -${formatCount(file.deletions)}`}
                     </small>
                   </button>
                   {file.changeType !== "deleted" ? (
@@ -516,7 +591,11 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
                 <div>
                   <code title={selectedFile.path}>{selectedFile.path}</code>
                   <span>
-                    +{selectedFile.additions} -{selectedFile.deletions}
+                    {reviewCountsUnavailable(selectedFile, selectedWarnings)
+                      ? en
+                        ? "Line counts unavailable"
+                        : "行数统计不可用"
+                      : `+${selectedFile.additions} -${selectedFile.deletions}`}
                   </span>
                 </div>
                 {selectedFile.diff ? (
@@ -532,6 +611,17 @@ export function LocalReview({ sessionId, root, onOpenFile, onComment }: LocalRev
                   />
                 ) : null}
               </header>
+
+              {selectedWarnings.length ? (
+                <div className="local-review__warnings local-review__file-warnings">
+                  {selectedWarnings.map((warning) => (
+                    <p key={warning}>
+                      <AlertTriangle aria-hidden="true" size={12} />
+                      <span>{warning}</span>
+                    </p>
+                  ))}
+                </div>
+              ) : null}
 
               {selectedFile.diff ? (
                 <>

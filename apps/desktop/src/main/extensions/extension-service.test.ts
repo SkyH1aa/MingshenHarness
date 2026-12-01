@@ -306,9 +306,19 @@ describe("ExtensionService", () => {
       "spreadsheet-audit",
     ]);
     const spreadsheet = resources.find((entry) => entry.name === "spreadsheet-audit");
-    expect(await workspace.service.readSessionSkill(session.id, spreadsheet?.id ?? "")).toContain(
+    const owner = spreadsheet && workspace.repository.getExtension(spreadsheet.extensionId);
+    if (!spreadsheet || !owner) throw new Error("spreadsheet fixture missing");
+    fileReadFixture.paths = [];
+    const catalogScan = vi.spyOn(workspace.service, "listSessionSkills");
+    expect(await workspace.service.readSessionSkill(session.id, spreadsheet.id)).toContain(
       "UNLOADED-BODY",
     );
+    expect(catalogScan).not.toHaveBeenCalled();
+    expect(fileReadFixture.paths).toEqual([join(owner.installedPath, "SKILL.md")]);
+    await expect(
+      workspace.service.readSessionSkill(session.id, "spreadsheet-audit"),
+    ).resolves.toContain("UNLOADED-BODY");
+    expect(catalogScan).toHaveBeenCalledOnce();
 
     const firstPage = await workspace.service.discoverCapabilities(session.id, {
       query: "",
@@ -454,6 +464,33 @@ describe("ExtensionService", () => {
     expect(requiredExtension?.type).toBe("plugin");
     if (!optionalExtension || !requiredExtension) throw new Error("plugin fixture import failed");
 
+    const requiredSkillId = `${requiredExtension.id}/skills/plugin-skill/SKILL.md`;
+    await expect(workspace.service.readSessionSkill(session.id, requiredSkillId)).rejects.toThrow(
+      "SKILL_NOT_FOUND",
+    );
+    await expect(
+      workspace.service.readSessionSkill(session.id, `${optionalExtension.id}/../SKILL.md`),
+    ).rejects.toThrow();
+    await expect(
+      workspace.service.readSessionSkill(
+        session.id,
+        `${optionalExtension.id}/skills/PLUGIN-SKILL/SKILL.md`,
+      ),
+    ).rejects.toThrow();
+    await mkdir(join(optionalExtension.installedPath, "node_modules", "hidden"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(optionalExtension.installedPath, "node_modules", "hidden", "SKILL.md"),
+      "# Hidden",
+    );
+    await expect(
+      workspace.service.readSessionSkill(
+        session.id,
+        `${optionalExtension.id}/node_modules/hidden/SKILL.md`,
+      ),
+    ).rejects.toThrow();
+
     const discovered = await workspace.service.discoverCapabilities(session.id, {
       query: "plugin",
       kind: "plugin",
@@ -503,6 +540,12 @@ describe("ExtensionService", () => {
     ).toBeNull();
 
     workspace.repository.setSessionExtension(session.id, requiredExtension.id, true);
+    await expect(
+      workspace.service.readSessionSkill(session.id, requiredSkillId),
+    ).resolves.toContain("Private skill body.");
+    await expect(workspace.service.readSessionSkill(session.id, "plugin-skill")).rejects.toThrow(
+      "AMBIGUOUS",
+    );
     expect(
       workspace.service.getAvailablePluginMcpServerIds(session.id, [optionalExtension.id]),
     ).toEqual(new Set([optionalServerId, requiredServerId]));

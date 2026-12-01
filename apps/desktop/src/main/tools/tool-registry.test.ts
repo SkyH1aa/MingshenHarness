@@ -113,7 +113,50 @@ describe("ToolRegistry document reading", () => {
     expect(descriptor?.description).toContain("cannot create another subagent");
     expect(descriptor?.parameters).toMatchObject({
       required: ["task"],
+      properties: {
+        write_scope: {
+          type: "array",
+          maxItems: 32,
+          items: { type: "string", minLength: 1, maxLength: 1024 },
+        },
+      },
     });
+    expect(descriptor?.description).toContain("not operating-system isolation");
+  });
+
+  it("exposes bounded parent subagent coordination tools with an optional wait contract", () => {
+    const tools = new ToolRegistry().descriptors();
+    const wait = tools.find((tool) => tool.name === "wait_subagents");
+    const status = tools.find((tool) => tool.name === "subagents_status");
+    const message = tools.find((tool) => tool.name === "send_subagent_message");
+    expect(wait?.parameters).toMatchObject({
+      type: "object",
+      properties: {
+        task_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 } },
+        mode: { type: "string", enum: ["any", "all"] },
+        timeout_ms: { type: "integer", minimum: 0, maximum: 300000 },
+      },
+      additionalProperties: false,
+    });
+    expect(wait?.parameters).not.toHaveProperty("required");
+    expect(status?.parameters).toMatchObject({
+      type: "object",
+      properties: {
+        task_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 } },
+      },
+      additionalProperties: false,
+    });
+    expect(message?.parameters).toMatchObject({
+      type: "object",
+      properties: {
+        task_id: { type: "string", minLength: 1 },
+        message: { type: "string", minLength: 1, maxLength: 8000 },
+      },
+      required: ["task_id", "message"],
+      additionalProperties: false,
+    });
+    expect(message?.description).toContain("next model request");
+    expect(message?.description).toContain("does not interrupt");
   });
 
   it("exposes the built-in GitHub plugin tools without a GitHub browser shortcut", () => {

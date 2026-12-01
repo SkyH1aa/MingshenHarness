@@ -16,6 +16,7 @@ import { ApprovalBroker } from "../permissions/approval-broker";
 import { AutomaticApprovalService } from "../permissions/automatic-approval-service";
 import { PermissionStore } from "../permissions/permission-store";
 import { QuestionBroker } from "../permissions/question-broker";
+import { ManagedPolicyService } from "../policy/managed-policy-service";
 import type { StreamToolDefinition } from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
@@ -133,6 +134,7 @@ async function fixture() {
   const registry = new ToolRegistry({
     fileOperation,
     confirmRunStopped,
+    runCleanupState: () => "clear",
   } as unknown as NativeSandboxService);
   const execute = vi.spyOn(registry, "execute");
   const chat = new ChatService({
@@ -230,6 +232,7 @@ describe("document authoring runtime policy", () => {
       "read_file",
       "create_document",
       "office_document",
+      "web_download",
       "use_skill",
       "read_tool_output",
       "run_command",
@@ -260,6 +263,162 @@ describe("document authoring runtime policy", () => {
     );
     expect(direct.isError).toBe(true);
     await expect(access(join(f.root, "blocked.txt"))).rejects.toThrow();
+  });
+
+  it.each(["code", "work"] as const)(
+    "exposes web downloads in %s only with both network and write permissions",
+    async (agentMode) => {
+      const f = await fixture();
+      const session = { ...f.current(), agentMode };
+      const names = async () =>
+        (await f.internal.availableTools(session, model)).map((tool) => tool.name);
+      for (const toolAllowlist of [["write_file"], ["web_fetch"], ["read_file"]]) {
+        f.saveProfile({ toolAllowlist });
+        expect(await names()).not.toContain("web_download");
+        expect(
+          (await f.call("web_download", { url: "https://files.example/a", path: "a" }, { session }))
+            .isError,
+        ).toBe(true);
+      }
+      f.saveProfile({ toolAllowlist: ["write_file", "web_fetch"] });
+      expect(await names()).toContain("web_download");
+      expect(f.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { write_file: "deny", web_download: "allow" },
+    { web_fetch: "deny", web_download: "allow" },
+    { "edit:report.pdf": "deny", web_download: "allow" },
+    { "web_fetch:https://files.example/*": "deny", web_download: "allow" },
+  ] as const)("does not bypass inherited download denials %#", async (permissions) => {
+    const f = await fixture();
+    f.saveProfile({ toolAllowlist: ["write_file", "web_fetch"], permissions });
+    const result = await f.call("web_download", {
+      url: "https://files.example/report.pdf",
+      path: "report.pdf",
+    });
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("禁止") });
+    expect(f.execute).not.toHaveBeenCalled();
+    await expect(access(join(f.root, "report.pdf"))).rejects.toThrow();
+    if ("write_file" in permissions || "web_fetch" in permissions)
+      expect(await f.tools()).not.toContain("web_download");
+  });
+
+  it.each(["plan", "readOnly", "patchOnly"] as const)(
+    "hides and rejects downloads under %s policy",
+    async (policy) => {
+      const f = await fixture();
+      f.saveProfile({ toolAllowlist: ["write_file", "web_fetch"] });
+      if (policy === "plan") {
+        f.repository.updateSession(f.session.id, { agentProfileId: "plan" });
+      } else if (policy === "readOnly") {
+        f.saveProfile({ toolAllowlist: ["write_file", "web_fetch"], readOnly: true });
+      } else {
+        f.repository.updateSession(f.session.id, { patchOnly: true });
+      }
+      expect(await f.tools()).not.toContain("web_download");
+      expect(
+        (await f.call("web_download", { url: "https://files.example/a", path: "a" })).isError,
+      ).toBe(true);
+      expect(f.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks every destination against current profile rules and management policy", async () => {
+    const f = await fixture();
+    f.saveProfile({
+      toolAllowlist: ["write_file", "web_fetch"],
+      permissions: {
+        "web_fetch:https://ask.example/*": "ask",
+        "web_fetch:https://blocked.example/*": "deny",
+      },
+    });
+    const machinePolicyPath = join(f.root, "managed-policy.json");
+    await writeFile(machinePolicyPath, JSON.stringify({ version: 1 }));
+    const internal = f.chat as unknown as { options: { managedPolicy: ManagedPolicyService } };
+    internal.options.managedPolicy = new ManagedPolicyService(f.repository, { machinePolicyPath });
+    let askResult = "";
+    let blockedResult = "";
+    let policyResult = "";
+    let changedProfileResult = "";
+    f.execute.mockImplementationOnce(async (_name, _args, context) => {
+      const authorize = context.authorizeWebDownloadDestination;
+      if (!authorize) throw new Error("Download destination check missing.");
+      askResult = (await authorize("https://ask.example/file", context.signal)).decision;
+      try {
+        await authorize("https://blocked.example/file", context.signal);
+      } catch (error) {
+        blockedResult = String(error);
+      }
+      await writeFile(
+        machinePolicyPath,
+        JSON.stringify({ version: 1, capabilities: { "network.request": "deny" } }),
+      );
+      try {
+        await authorize("https://allowed.example/file", context.signal);
+      } catch (error) {
+        policyResult = String(error);
+      }
+      await writeFile(machinePolicyPath, JSON.stringify({ version: 1 }));
+      f.saveProfile({
+        toolAllowlist: ["write_file", "web_fetch"],
+        permissions: { write_file: "deny" },
+      });
+      try {
+        await authorize("https://allowed.example/file", context.signal);
+      } catch (error) {
+        changedProfileResult = String(error);
+      }
+      return { isError: true, output: "fixture completed without network" };
+    });
+    await f.call("web_download", { url: "https://allowed.example/start", path: "a" });
+    expect(askResult).toBe("ask");
+    expect(blockedResult).toContain("禁止访问");
+    expect(policyResult).toContain("POLICY_BLOCKED");
+    expect(changedProfileResult).toContain("禁止访问");
+  });
+
+  it("fails closed if Agent permissions change while management approval is pending", async () => {
+    const f = await fixture();
+    f.saveProfile({ toolAllowlist: ["write_file", "web_fetch"] });
+    const internal = f.chat as unknown as {
+      checkManagedToolPolicy: (...args: unknown[]) => Promise<ToolExecutionResult | null>;
+    };
+    let release!: () => void;
+    let notifyStarted!: () => void;
+    const waiting = new Promise<void>((resolvePromise) => {
+      release = resolvePromise;
+    });
+    const started = new Promise<void>((resolvePromise) => {
+      notifyStarted = resolvePromise;
+    });
+    const policy = vi.spyOn(internal, "checkManagedToolPolicy").mockResolvedValue(null);
+    let outcome = "";
+    f.execute.mockImplementationOnce(async (_name, _args, context) => {
+      policy.mockImplementationOnce(async () => {
+        notifyStarted();
+        await waiting;
+        return null;
+      });
+      const authorize = context.authorizeWebDownloadDestination;
+      if (!authorize) throw new Error("Download destination check missing.");
+      const pending = authorize("https://allowed.example/file", context.signal);
+      await started;
+      f.saveProfile({
+        toolAllowlist: ["write_file", "web_fetch"],
+        permissions: { write_file: "deny" },
+      });
+      release();
+      try {
+        await pending;
+      } catch (error) {
+        outcome = String(error);
+      }
+      return { isError: true, output: "fixture completed without network" };
+    });
+    await f.call("web_download", { url: "https://allowed.example/file", path: "a" });
+    expect(outcome).toContain("审批期间变化");
   });
 
   it("archives a large actual tool result and recovers later pages by call ID", async () => {
@@ -342,6 +501,41 @@ describe("document authoring runtime policy", () => {
       ).isError,
     ).toBe(false);
     await expect(access(join(f.root, "blocked.xlsx"))).rejects.toThrow();
+  });
+
+  it("does not treat a successfully managed Office deletion as a missing delivery", async () => {
+    const f = await fixture();
+    f.saveProfile({ toolAllowlist: ["delete_file", "read_file", "write_file"] });
+    const work = { ...f.current(), agentMode: "work" as const };
+    await writeFile(join(f.root, "obsolete.docx"), "old document");
+    const deleted = await f.call("delete_file", { path: "obsolete.docx" }, { session: work });
+    expect(deleted).toMatchObject({
+      isError: false,
+      fileChange: { changeType: "deleted", path: join(f.root, "obsolete.docx") },
+    });
+    expect(
+      f.internal.fileVersions.get("runtime")?.get(resolve(f.root, "obsolete.docx").toLowerCase()),
+    ).toBe("missing");
+    const internal = f.chat as unknown as {
+      options: { officeDelivery: object };
+      verifyOfficeDeliveryArtifact: () => Promise<unknown>;
+      finalizeOfficeDeliveryArtifacts: (input: {
+        session: SessionView;
+        runId: string;
+        signal: AbortSignal;
+        changes: NonNullable<ToolExecutionResult["fileChange"]>[];
+      }) => Promise<void>;
+    };
+    internal.options.officeDelivery = {};
+    const verify = vi.spyOn(internal, "verifyOfficeDeliveryArtifact");
+    await internal.finalizeOfficeDeliveryArtifacts({
+      session: work,
+      runId: "runtime",
+      signal: f.controller.signal,
+      changes: [deleted.fileChange as NonNullable<ToolExecutionResult["fileChange"]>],
+    });
+    expect(verify).not.toHaveBeenCalled();
+    await expect(access(join(f.root, "obsolete.docx"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   const oldDraft = (bytes: Buffer) => ({
@@ -596,6 +790,15 @@ describe("document authoring runtime policy", () => {
     const f = await fixture();
     f.internal.executionSafety.begin(f.session.id, "recovery");
     f.internal.executionSafety.markUncertain("recovery", "unknown-write");
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId: "recovery",
+      state: "running",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: "unknown-write", name: "write_file", state: "executing" }],
+    });
     const call = (name: string, args: Record<string, unknown>, callId?: string) =>
       f.call(name, args, { runId: "recovery", ...(callId ? { callId } : {}) });
     expect((await call("create_document", document())).output).toContain(
@@ -612,11 +815,16 @@ describe("document authoring runtime policy", () => {
     expect((await call("create_document", document())).output).toContain(
       "RECOVERY_INSPECTION_REQUIRED",
     );
+    let settled: ToolExecutionResult | undefined;
     const pending = call("resolve_interrupted", {
       evidence_call_ids: ["real-inspection"],
       summary: "Read the current file and confirmed that the interrupted operation has stopped.",
+    }).then((result) => {
+      settled = result;
+      return result;
     });
-    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    await vi.waitFor(() => expect(Boolean(settled) || f.questions.list().length > 0).toBe(true));
+    expect(f.questions.list(), settled?.output).toHaveLength(1);
     f.questions.answer({
       questionId: f.questions.list()[0]?.id as string,
       answers: [{ id: "recovery", selectedOptions: ["继续执行"], otherText: "" }],

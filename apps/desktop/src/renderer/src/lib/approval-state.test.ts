@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ApprovalRequest, QuestionRequest } from "../../../shared/domain";
-import { approvalsFromSnapshot, newerPendingState, questionsFromSnapshot } from "./approval-state";
+import {
+  approvalsFromSnapshot,
+  newerPendingState,
+  questionsFromSnapshot,
+  waitingForPendingRequest,
+} from "./approval-state";
 
 const request = (id: string, sessionId = "s") => ({ id, sessionId }) as ApprovalRequest;
 
@@ -36,5 +41,20 @@ describe("approval renderer state", () => {
       other: parallel,
     });
     expect(questionsFromSnapshot({ revision: 4, requests: [] })).toEqual({});
+  });
+  it("offers request resynchronization while a user question or approval is missing", () => {
+    const approval = request("a");
+    const question = { id: "q", sessionId: "s", kind: "recovery" } as QuestionRequest;
+    expect(waitingForPendingRequest("waiting_user", "waiting_approval", null, null)).toBe(true);
+    expect(waitingForPendingRequest("waiting_approval", "waiting_approval", null, null)).toBe(true);
+    expect(waitingForPendingRequest(null, "waiting_approval", null, null)).toBe(true);
+    expect(waitingForPendingRequest("waiting_user", "waiting_approval", null, question)).toBe(
+      false,
+    );
+    expect(waitingForPendingRequest("waiting_approval", "waiting_approval", approval, null)).toBe(
+      false,
+    );
+    expect(waitingForPendingRequest("running", "waiting_approval", null, null)).toBe(false);
+    expect(waitingForPendingRequest("completed", "waiting_approval", null, null)).toBe(false);
   });
 });

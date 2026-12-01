@@ -1,4 +1,4 @@
-import type { AgentMode, SessionView } from "./domain";
+import type { AgentMode, SessionMessage, SessionView } from "./domain";
 
 export type SessionBatchTarget = Pick<
   SessionView,
@@ -30,7 +30,60 @@ export interface SessionCatalogDelta {
 }
 export interface SessionWorkspaceGroup {
   path: string | null;
+  displayName?: string | null;
   total: number;
   latest: string;
   children: number;
+}
+
+export interface SessionProjectNameInput {
+  workspacePath: string;
+  /** null restores the directory name; the directory itself is never renamed. */
+  displayName: string | null;
+}
+
+export interface SessionMessagePageInput {
+  sessionId: string;
+  beforeSeq?: number;
+  afterSeq?: number;
+  aroundMessageId?: string;
+  limit?: number;
+  includeQuestions?: boolean;
+  /** Reuse a previous count for cursor pagination; it may be stale. */
+  totalHint?: number;
+}
+
+export interface SessionQuestionMarker {
+  id: string;
+  seq: number;
+  ordinal: number;
+  title: string;
+}
+
+export interface SessionMessagePage {
+  messages: SessionMessage[];
+  hasEarlier: boolean;
+  hasLater: boolean;
+  firstSeq: number | null;
+  lastSeq: number | null;
+  total: number;
+  /** True when total was supplied by the caller instead of counted for this page. */
+  totalIsEstimate?: boolean;
+  questions?: SessionQuestionMarker[];
+  totalQuestions?: number;
+  truncatedMessageIds: string[];
+}
+
+export interface SessionMessageTextInput {
+  sessionId: string;
+  messageId: string;
+  /** Unicode character offset in the stored parts JSON (SQLite substr semantics). */
+  offset?: number;
+}
+
+export interface SessionMessageTextPage {
+  text: string;
+  offset: number;
+  nextOffset: number | null;
+  totalCharacters: number;
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { DockerCleanupUnconfirmedError } from "../workspace/docker-service";
 import { CodeIndexService, type IndexSnapshot } from "./code-index-service";
 
 describe("incremental local code index", () => {
@@ -59,6 +60,26 @@ describe("incremental local code index", () => {
         controller.signal,
       ),
     ).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("propagates an unconfirmed container cleanup rather than reporting an index warning", async () => {
+    const save = vi.fn();
+    const error = new DockerCleanupUnconfirmedError("container still running");
+    await expect(
+      new CodeIndexService().query(
+        "root",
+        {},
+        {
+          list: async () => [{ path: "a.ts", fingerprint: "1" }],
+          read: async () => {
+            throw error;
+          },
+          save,
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(error);
     expect(save).not.toHaveBeenCalled();
   });
 });

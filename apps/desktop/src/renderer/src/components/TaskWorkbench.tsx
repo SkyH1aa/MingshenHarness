@@ -163,7 +163,7 @@ export function TaskWorkbench({
   }, [session.id]);
   const childIds = children.map((child) => child.id).join(",");
   useEffect(() => {
-    if (tab !== "agents" && !(orbit && docked && tab === "plan")) return;
+    if (tab !== "agents") return;
     let alive = true;
     for (const id of childIds.split(",").filter(Boolean)) {
       void window.mingshen
@@ -196,7 +196,7 @@ export function TaskWorkbench({
     return () => {
       alive = false;
     };
-  }, [childIds, tab, orbit, docked]);
+  }, [childIds, tab]);
   useEffect(() => {
     let alive = true;
     void window.mingshen
@@ -688,11 +688,21 @@ export function TaskWorkbench({
                             <Square size={14} />
                           )}
                         </button>
-                        <span>
+                        <span className="plan-step__content">
                           <strong>
                             {orbit ? "" : `${index + 1}. `}
                             {step.content}
                           </strong>
+                          <small className="plan-step__status">
+                            {claim ? (
+                              <>
+                                <span>{claimStatusText(claim.status)}</span>
+                                <span className="plan-step__owner">{claim.ownerSessionId}</span>
+                              </>
+                            ) : (
+                              tr(display.label)
+                            )}
+                          </small>
                           {step.dependsOn?.length ? (
                             <small>
                               {tr("依赖步骤")}{" "}
@@ -702,11 +712,6 @@ export function TaskWorkbench({
                             </small>
                           ) : null}
                         </span>
-                        <small>
-                          {claim
-                            ? `${claim.ownerSessionId} · ${claimStatusText(claim.status)}`
-                            : tr(display.label)}
-                        </small>
                         <button
                           type="button"
                           className="icon-button"
@@ -934,43 +939,6 @@ export function TaskWorkbench({
               </p>
             ) : null}
           </div>
-          {orbit && docked && tab === "plan" && !editing && children.length > 0 ? (
-            <section className="orbit-agent-summary" aria-label={tr("Agent 任务树")}>
-              <header>
-                <GitFork aria-hidden="true" size={13} />
-                <span>Agent</span>
-                <button
-                  type="button"
-                  title={tr("查看子 Agent 任务树")}
-                  onClick={() => setTab("agents")}
-                >
-                  {Math.max(children.length, childrenTotal)}
-                  <ChevronRight aria-hidden="true" size={13} />
-                </button>
-              </header>
-              {children.slice(0, 3).map((child) => (
-                <button
-                  className="orbit-agent-summary__row"
-                  type="button"
-                  key={child.id}
-                  data-agent-session={child.id}
-                  data-agent-status={queuedIds.has(child.id) ? "queued" : child.status}
-                  aria-label={tr("展开 {0} 的输出", [child.title])}
-                  title={tr("展开 {0} 的输出", [child.title])}
-                  onClick={() => {
-                    setTab("agents");
-                    outputToReveal.current = child.id;
-                    setExpandedAgents((current) => new Set([...current, child.id]));
-                  }}
-                >
-                  <GitFork aria-hidden="true" size={13} />
-                  <span>{runtimeText(child.title)}</span>
-                  <small>{agentSessionState(child, queuedIds.has(child.id))}</small>
-                  <ChevronRight aria-hidden="true" size={13} />
-                </button>
-              ))}
-            </section>
-          ) : null}
         </>
       ) : null}
       {error ? (

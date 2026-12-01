@@ -354,11 +354,10 @@
 :root[data-interface-style="orbit"] .task-workbench--orbit .task-workbench__body { flex: 1; min-height: 0; max-height: none; padding: 8px 12px; overflow: auto; }
 :root[data-interface-style="orbit"] .task-workbench--orbit[data-task-collapsed="true"] > :not(.task-workbench__header) { display: none; }
 :root[data-interface-style="orbit"] .task-workbench--orbit[data-task-collapsed="true"] > .task-workbench__header { min-height: 39px; padding-block: 3px; }
-:root[data-interface-style="orbit"] .task-workbench--orbit .plan-step { padding: 6px 0; gap: 8px; align-items: center; }
+:root[data-interface-style="orbit"] .task-workbench--orbit .plan-step { padding: 6px 0; gap: 8px; align-items: flex-start; }
 :root[data-interface-style="orbit"] .task-workbench--orbit .plan-step > .icon-button { width: 32px; height: 32px; flex-shrink: 0; padding: 0; }
 :root[data-interface-style="orbit"] .task-workbench--orbit .plan-step strong { font-size: 13px; }
 :root[data-interface-style="orbit"] .task-workbench--orbit .plan-step--completed strong { text-decoration: none; color: var(--text); }
-:root[data-interface-style="orbit"] .task-workbench--orbit .plan-step > small { font-size: 12px; }
 :root[data-interface-style="orbit"] .orbit-agent-summary { flex-shrink: 0; max-height: 100px; overflow: auto; margin: 0 12px; padding: 4px 0; border-top: 1px solid var(--line); }
 :root[data-interface-style="orbit"] .orbit-agent-summary > header { display: none; }
 :root[data-interface-style="orbit"] .orbit-agent-summary__row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 0; border: 0; background: transparent; text-align: left; font-size: 12px; }

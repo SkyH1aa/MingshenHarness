@@ -30,6 +30,52 @@ const input: CoordinationStartInput = {
 };
 
 describe("CoordinationService", () => {
+  it("keeps the parent runtime identity separate from the coordination identity", () => {
+    const f = fixture();
+    const observed: Array<{ runId: string; parentRunId?: string; phase: string; status: string }> =
+      [];
+    const service = new CoordinationService(f.repository, (state, event) => {
+      observed.push({
+        runId: state.runId,
+        ...(state.parentRunId ? { parentRunId: state.parentRunId } : {}),
+        phase: state.phase,
+        status: event.status,
+      });
+    });
+
+    service.start({ ...input, parentRunId: "parent-run" });
+    service.phase(input.sessionId, "executing");
+    service.taskStatus(input.sessionId, "task", "completed");
+    service.phase(input.sessionId, "completed");
+
+    expect(observed).toEqual([
+      { runId: "run", parentRunId: "parent-run", phase: "planned", status: "completed" },
+      { runId: "run", parentRunId: "parent-run", phase: "executing", status: "running" },
+      { runId: "run", parentRunId: "parent-run", phase: "executing", status: "completed" },
+      { runId: "run", parentRunId: "parent-run", phase: "completed", status: "completed" },
+    ]);
+    expect(service.state(input.sessionId)).toMatchObject({
+      runId: "run",
+      parentRunId: "parent-run",
+      phase: "completed",
+    });
+    expect(new CoordinationService(f.repository).state(input.sessionId)).toMatchObject({
+      runId: "run",
+      parentRunId: "parent-run",
+      phase: "completed",
+    });
+  });
+
+  it("continues to read coordination records without a parent runtime identity", () => {
+    const f = fixture();
+    f.service.start(input);
+    f.service.phase(input.sessionId, "failed");
+
+    const legacy = new CoordinationService(f.repository).state(input.sessionId);
+    expect(legacy).toMatchObject({ runId: input.runId, phase: "failed" });
+    expect(legacy).not.toHaveProperty("parentRunId");
+  });
+
   it("persists actual phases and never marks QA passed by default", () => {
     const f = fixture();
     const started = f.service.start(input);

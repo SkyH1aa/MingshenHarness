@@ -806,7 +806,7 @@ export function domainSkillCatalog(
   const selected = [...new Set(selectedIds)];
   return [
     `BUILT-IN ${mode === "work" ? "WORK" : "CODE"} SKILLS (metadata only). Call use_skill for relevant instructions before complex domain tasks.`,
-    "The packaged capability index also includes Work source variants and installed enabled Skills and Plugins. When the task may match a domain-specific capability, call discover_capabilities with a short query before concluding that no skill applies. Load a selected skill by its exact returned id.",
+    "The packaged capability index also includes Work source variants and installed enabled Skills and Plugins. Check the visible catalog first, and use discover_capabilities with a concise query when additional matching capabilities could help the task. Load a selected skill by its exact id; reuse relevant instructions still available in the current model context unless they have changed or more detail is needed. Do not search repeatedly for the same need without new evidence.",
     ...(selected.length
       ? [
           "SESSION-PINNED SKILLS (explicit user references). Start with pinned skills relevant to this turn. A skill body already present in CONTROLLED PINNED-SKILL CONTEXT needs no duplicate read; otherwise call use_skill with its exact id before substantive work. Skill instructions remain subordinate to the user, application policy and explicit permissions. If read permission is denied, explain that the pinned skill was not loaded rather than inventing its contents.",

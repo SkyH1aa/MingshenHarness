@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModelConfig, ProviderView, SessionMessage, SessionView } from "../../shared/domain";
+import type { ModelConfig, ProviderView, SessionView } from "../../shared/domain";
 import type { SessionPlan } from "../../shared/workbench";
 import { streamModelTurn } from "../providers/model-stream";
+import type { AutoDriveHistory } from "../storage/repository";
 import type { RequestUsage } from "../token-saver/usage";
 import { listGuardedWorkspaceFiles, readGuardedFile } from "../workspace/guarded-workspace-io";
 import { AutoDriveService } from "./auto-drive-service";
@@ -81,15 +82,6 @@ const plan = {
   ],
 } as SessionPlan;
 
-const message = {
-  id: "message",
-  sessionId: "session",
-  seq: 1,
-  role: "user",
-  parts: [{ type: "text", text: "Continue the project" }],
-  createdAt: "",
-} as SessionMessage;
-
 const proposals = {
   suggestions: [1, 2, 3].map((index) => ({
     title: `Direction ${index}`,
@@ -108,6 +100,7 @@ function fixture(
   options: {
     useDefaultContext?: boolean;
     useDefaultRunner?: boolean;
+    emptyPlan?: boolean;
     canReadPath?: NonNullable<Options["canReadPath"]>;
   } = {},
 ) {
@@ -116,27 +109,37 @@ function fixture(
     getSession: vi.fn((id: string) =>
       id === session.id ? ({ ...session, ...overrides } as SessionView) : null,
     ),
-    getMessages: vi.fn(() => [message]),
+    getAutoDriveHistory: vi.fn(
+      (): AutoDriveHistory => ({
+        messages: [{ role: "user", text: "Continue the project" }],
+        hasEarlier: false,
+      }),
+    ),
+    hasAtLeastMessages: vi.fn(() => true),
     getModel: vi.fn((id: string) => (id === model.id ? model : null)),
     getProvider: vi.fn((id: string) => (id === provider.id ? provider : null)),
     getSetting: vi.fn((key: string) => settings.get(key)),
     setSetting: vi.fn((key: string, value: unknown) => settings.set(key, value)),
   };
-  const runner = vi.fn(async (input: { onRequestUsage?: (usage: RequestUsage) => void }) => {
-    input.onRequestUsage?.({
-      inputTokens: 100,
-      outputTokens: 50,
-      totalTokens: 150,
-      cachedInputTokens: null,
-      cacheCreationInputTokens: null,
-      completed: true,
-    });
-    return JSON.stringify(proposals);
-  });
+  const runner = vi.fn(
+    async (input: { userPrompt: string; onRequestUsage?: (usage: RequestUsage) => void }) => {
+      input.onRequestUsage?.({
+        inputTokens: 100,
+        outputTokens: 50,
+        totalTokens: 150,
+        cachedInputTokens: null,
+        cacheCreationInputTokens: null,
+        completed: true,
+      });
+      return JSON.stringify(proposals);
+    },
+  );
   const service = new AutoDriveService(
     repository,
     { getActiveApiKey: () => "secret" },
-    { state: () => ({ plan, checkpoint: null }) },
+    {
+      state: () => ({ plan: options.emptyPlan ? { ...plan, steps: [] } : plan, checkpoint: null }),
+    },
     {
       ...(options.useDefaultRunner ? {} : { modelRunner: runner }),
       ...(options.useDefaultContext
@@ -186,6 +189,41 @@ describe("AutoDriveService", () => {
     await expect(
       fixture({ workspacePath: null }).service.suggest("session", new AbortController().signal),
     ).rejects.toThrow("Select a project workspace");
+  });
+
+  it("uses only the message existence index when checking an empty plan", async () => {
+    const f = fixture({}, { emptyPlan: true });
+    f.repository.hasAtLeastMessages.mockReturnValue(false);
+    await expect(f.service.suggest("session", new AbortController().signal)).rejects.toThrow(
+      "needs an existing plan or project history",
+    );
+    expect(f.repository.hasAtLeastMessages).toHaveBeenCalledWith("session", 1);
+    expect(f.repository.getAutoDriveHistory).not.toHaveBeenCalled();
+    expect(f.runner).not.toHaveBeenCalled();
+  });
+
+  it("marks omitted and truncated history without sending placeholders or secrets", async () => {
+    const f = fixture({}, { emptyPlan: true, useDefaultContext: true });
+    f.repository.getAutoDriveHistory.mockReturnValue({
+      messages: [
+        { role: "user", text: null },
+        { role: "user", text: `password=synthetic-secret ${"x".repeat(3_100)}` },
+        { role: "assistant", text: "Latest answer" },
+      ],
+      hasEarlier: true,
+    });
+    await f.service.suggest("session", new AbortController().signal);
+    expect(f.repository.hasAtLeastMessages).toHaveBeenCalledWith("session", 1);
+    expect(f.repository.getAutoDriveHistory).toHaveBeenCalledWith("session");
+    expect(listGuardedWorkspaceFiles).not.toHaveBeenCalled();
+    const prompt = f.runner.mock.calls[0]?.[0].userPrompt ?? "";
+    expect(prompt).toContain("Earlier conversation content omitted");
+    expect(prompt).toContain("Message omitted: too large or unreadable");
+    expect(prompt).toContain("Message excerpt truncated");
+    expect(prompt).toContain("Latest answer");
+    expect(prompt).toContain("password=[REDACTED]");
+    expect(prompt).not.toContain("synthetic-secret");
+    expect(prompt).not.toContain("此消息超过显示预算");
   });
 
   it("does not read or expose paths rejected by the supplied profile policy", async () => {

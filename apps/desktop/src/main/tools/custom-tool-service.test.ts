@@ -1,12 +1,23 @@
 import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
-import { CustomToolService } from "./custom-tool-service";
+import { CustomToolDiscoveryUncertainError, CustomToolService } from "./custom-tool-service";
+
+const sandbox = vi.hoisted(() => ({ home: "" }));
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  homedir: () => sandbox.home,
+}));
 
 const temporaryDirectories: string[] = [];
+
+beforeEach(async () => {
+  sandbox.home = await mkdtemp(join(tmpdir(), "mingshen-custom-home-"));
+  temporaryDirectories.push(sandbox.home);
+});
 
 afterEach(async () => {
   for (const root of temporaryDirectories.splice(0)) {
@@ -15,6 +26,84 @@ afterEach(async () => {
 });
 
 describe("CustomToolService", () => {
+  it("does not classify an oversized source or marker text in a policy denial as executed code", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-custom-discovery-before-start-"));
+    temporaryDirectories.push(root);
+    const directory = join(root, ".mingshen", "tools");
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "oversized.ts"), `/* ${"x".repeat(500_001)} */`);
+    const db = openDatabase(":memory:");
+    const repo = new Repository(db);
+    repo.setProjectTrusted(root, true);
+    const service = new CustomToolService(repo);
+    try {
+      const error = await service.descriptors(root).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(CustomToolDiscoveryUncertainError);
+      expect((error as Error).message).toContain("500 KB");
+
+      service.setManagedPolicy({
+        assertCapability() {
+          throw new Error("EXTENSION_OUTCOME_UNCERTAIN appears in a policy message");
+        },
+        assertToolAllowed() {},
+      });
+      const policyError = await service.descriptors(root).catch((cause: unknown) => cause);
+      expect(policyError).toBeInstanceOf(Error);
+      expect(policyError).not.toBeInstanceOf(CustomToolDiscoveryUncertainError);
+      expect((policyError as Error).message).toContain("EXTENSION_OUTCOME_UNCERTAIN");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("marks discovery failure after executing module code as uncertain and preserves the cause", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-custom-discovery-executed-"));
+    temporaryDirectories.push(root);
+    const directory = join(root, ".mingshen", "tools");
+    await mkdir(directory, { recursive: true });
+    const marker = join(root, "side-effect.txt");
+    await writeFile(
+      join(directory, "unstable.ts"),
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'executed'); throw new Error('fixture failure');`,
+    );
+    const db = openDatabase(":memory:");
+    const repo = new Repository(db);
+    repo.setProjectTrusted(root, true);
+    try {
+      const error = await new CustomToolService(repo)
+        .descriptors(root)
+        .catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(CustomToolDiscoveryUncertainError);
+      expect((error as Error).message).toContain("fixture failure");
+      expect((error as Error).cause).toBeInstanceOf(Error);
+      await expect(access(marker)).resolves.toBeUndefined();
+    } finally {
+      db.close();
+    }
+  }, 20_000);
+
+  it("turns a malformed metadata worker message into a typed failure", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-custom-discovery-message-"));
+    temporaryDirectories.push(root);
+    const directory = join(root, ".mingshen", "tools");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "malformed.ts"),
+      "import { parentPort } from 'node:worker_threads'; parentPort.postMessage(null); await new Promise(() => {});",
+    );
+    const db = openDatabase(":memory:");
+    const repo = new Repository(db);
+    repo.setProjectTrusted(root, true);
+    try {
+      await expect(new CustomToolService(repo).descriptors(root)).rejects.toBeInstanceOf(
+        CustomToolDiscoveryUncertainError,
+      );
+    } finally {
+      db.close();
+    }
+  }, 20_000);
+
   it("lists trusted tool metadata without executing module top-level code", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-custom-tool-list-"));
     temporaryDirectories.push(root);
@@ -87,6 +176,16 @@ describe("CustomToolService", () => {
       );
       expect(result.isError).toBe(false);
       expect(result.output).toBe(`5:${root}`);
+      const scan = vi.spyOn(service, "list");
+      await expect(service.has("read_file", root)).resolves.toBe(false);
+      await expect(service.isReadOnly("read_file", root)).resolves.toBeNull();
+      expect(scan).not.toHaveBeenCalled();
+      await expect(service.has("math", root)).resolves.toBe(true);
+      repository.setProjectTrusted(root, false);
+      await expect(service.has("math", root)).resolves.toBe(false);
+      repository.setProjectTrusted(root, true);
+      await rm(join(tools, "math.ts"));
+      await expect(service.has("math", root)).resolves.toBe(false);
     } finally {
       database.close();
     }

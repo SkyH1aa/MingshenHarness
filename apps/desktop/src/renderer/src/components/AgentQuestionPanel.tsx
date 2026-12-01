@@ -1,4 +1,4 @@
-import { Bot, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, LoaderCircle, ShieldAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AgentQuestionAnswer, QuestionAnswer, QuestionRequest } from "../../../shared/domain";
 import { MAX_QUESTION_ANSWER_LENGTH, requestQuestions } from "../../../shared/questions";
@@ -30,6 +30,8 @@ export function AgentQuestionPanel({
   const mounted = useRef(true);
   const formRef = useRef<HTMLFormElement>(null);
   const question = questions[index] ?? questions[0];
+  const isRecovery = request.kind === "recovery";
+  const title = tr(isRecovery ? "恢复核实" : "Agent 提问");
   const getDraft = (id: string): Draft =>
     Object.hasOwn(drafts, id) ? (drafts[id] ?? blank()) : blank();
   const draft = question ? getDraft(question.id) : blank();
@@ -104,7 +106,7 @@ export function AgentQuestionPanel({
   return (
     <form
       className="question-panel"
-      aria-label={tr("Agent 提问")}
+      aria-label={title}
       ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
@@ -112,8 +114,12 @@ export function AgentQuestionPanel({
       }}
     >
       <div className="question-panel__header">
-        <Bot aria-hidden="true" size={17} />
-        <strong>{tr("Agent 提问")}</strong>
+        {isRecovery ? (
+          <ShieldAlert aria-hidden="true" size={17} />
+        ) : (
+          <Bot aria-hidden="true" size={17} />
+        )}
+        <strong>{title}</strong>
         {questions.length > 1 ? (
           <span>{tr("问题 {0} / {1}", [index + 1, questions.length])}</span>
         ) : null}

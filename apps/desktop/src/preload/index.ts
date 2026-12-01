@@ -1,8 +1,46 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { COMPANION_IPC_CHANNELS } from "../shared/desktop-companion";
 import type { ChatStreamEvent } from "../shared/domain";
+import {
+  HISTORY_IMPORT_BYTE_BUDGET,
+  HISTORY_IMPORT_MAX_SESSIONS,
+  HISTORY_IMPORT_SOURCES,
+  type HistoryImportProgress,
+} from "../shared/history-import";
 import type { ComposerDraftFlushPurpose, MingshenDesktopApi } from "../shared/ipc";
 import { IPC_CHANNELS } from "../shared/ipc";
+
+function isHistoryProgress(value: unknown): value is HistoryImportProgress {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const progress = value as Partial<HistoryImportProgress>;
+  const bounded = (count: unknown, maximum: number): count is number =>
+    typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= maximum;
+  if (
+    typeof progress.operationId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      progress.operationId,
+    ) ||
+    (progress.phase !== "scan" && progress.phase !== "import") ||
+    !(
+      progress.phase === "scan"
+        ? ["discover", "copy", "parse", "complete", "cancelled", "error"]
+        : ["write", "complete", "cancelled", "error"]
+    ).includes(progress.stage ?? "") ||
+    (progress.source !== null &&
+      !(HISTORY_IMPORT_SOURCES as readonly unknown[]).includes(progress.source)) ||
+    progress.byteBudget !== HISTORY_IMPORT_BYTE_BUDGET ||
+    !bounded(progress.bytesProcessed, HISTORY_IMPORT_BYTE_BUDGET) ||
+    !bounded(progress.copiedBytes, HISTORY_IMPORT_BYTE_BUDGET) ||
+    !bounded(progress.sessions, HISTORY_IMPORT_MAX_SESSIONS) ||
+    !bounded(progress.messages, 5_000_000) ||
+    (progress.recordsProcessed !== undefined &&
+      !bounded(progress.recordsProcessed, Number.MAX_SAFE_INTEGER)) ||
+    !bounded(progress.completed, HISTORY_IMPORT_MAX_SESSIONS) ||
+    (progress.total !== null && !bounded(progress.total, HISTORY_IMPORT_MAX_SESSIONS))
+  )
+    return false;
+  return progress.total === null || progress.completed <= (progress.total ?? -1);
+}
 
 const composerDraftFlushListeners = new Set<
   (requestId: string, purpose: ComposerDraftFlushPurpose, sessionId?: string) => void
@@ -160,6 +198,7 @@ const api: MingshenDesktopApi = {
   getProjectContexts: (sessionIds) => ipcRenderer.invoke(IPC_CHANNELS.projectContexts, sessionIds),
   searchWorkspaceFiles: (input) => ipcRenderer.invoke(IPC_CHANNELS.workspaceSearchFiles, input),
   listSessionGroups: () => ipcRenderer.invoke(IPC_CHANNELS.sessionGroups),
+  setProjectDisplayName: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectDisplayNameSet, input),
   listChatGroups: () => ipcRenderer.invoke(IPC_CHANNELS.chatGroupsList),
   createChatGroup: (name) => ipcRenderer.invoke(IPC_CHANNELS.chatGroupCreate, name),
   renameChatGroup: (id, name) => ipcRenderer.invoke(IPC_CHANNELS.chatGroupRename, id, name),
@@ -181,6 +220,50 @@ const api: MingshenDesktopApi = {
     ipcRenderer.invoke(IPC_CHANNELS.providerSetActiveKey, providerId, keyId),
   fetchProviderModels: (providerId) =>
     ipcRenderer.invoke(IPC_CHANNELS.providerFetchModels, providerId),
+  scanLocalModels: (input) => ipcRenderer.invoke(IPC_CHANNELS.localModelsScan, input),
+  importLocalModels: (input) => ipcRenderer.invoke(IPC_CHANNELS.localModelsImport, input),
+  chooseLocalModelFile: (source) => ipcRenderer.invoke(IPC_CHANNELS.localModelsChooseFile, source),
+  scanLocalHistory: (input) => ipcRenderer.invoke(IPC_CHANNELS.historyImportScan, input),
+  importLocalHistory: (input) => ipcRenderer.invoke(IPC_CHANNELS.historyImportApply, input),
+  cancelLocalHistory: (operationId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.historyImportCancel, operationId),
+  onHistoryImportProgress: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      if (!isHistoryProgress(value)) return;
+      const {
+        operationId,
+        phase,
+        stage,
+        source,
+        bytesProcessed,
+        byteBudget,
+        copiedBytes,
+        sessions,
+        messages,
+        recordsProcessed,
+        completed,
+        total,
+      } = value;
+      listener({
+        operationId,
+        phase,
+        stage,
+        source,
+        bytesProcessed,
+        byteBudget,
+        copiedBytes,
+        sessions,
+        messages,
+        ...(recordsProcessed === undefined ? {} : { recordsProcessed }),
+        completed,
+        total,
+      });
+    };
+    ipcRenderer.on(IPC_CHANNELS.historyImportProgress, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.historyImportProgress, handler);
+  },
+  chooseLocalHistoryPath: (source, kind = "directory") =>
+    ipcRenderer.invoke(IPC_CHANNELS.historyImportChoosePath, source, kind),
   testProvider: (providerId, modelConfigId) =>
     ipcRenderer.invoke(IPC_CHANNELS.providerTest, providerId, modelConfigId),
   createModel: (input) => ipcRenderer.invoke(IPC_CHANNELS.modelCreate, input),
@@ -259,6 +342,8 @@ const api: MingshenDesktopApi = {
   removeSession: (sessionId, expected) =>
     ipcRenderer.invoke(IPC_CHANNELS.sessionRemove, sessionId, expected),
   getSessionMessages: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessages, sessionId),
+  getSessionMessagePage: (input) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessagePage, input),
+  getSessionMessageText: (input) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessageText, input),
   markSessionOpened: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionOpened, sessionId),
   getSessionRunState: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionRunState, sessionId),
   getSessionRetention: () => ipcRenderer.invoke(IPC_CHANNELS.sessionRetentionGet),
@@ -298,7 +383,10 @@ const api: MingshenDesktopApi = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.composerDraftChanged, handler);
   },
   rewriteAndSendChat: (input) => ipcRenderer.invoke(IPC_CHANNELS.chatRewrite, input),
-  stopChat: (sessionId, runId) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, sessionId, runId),
+  stopChat: (sessionId: string, runId?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.chatStop, sessionId, runId),
+  stopChatRequest: (sessionId, idempotencyKey) =>
+    ipcRenderer.invoke(IPC_CHANNELS.chatStopRequest, sessionId, idempotencyKey),
   getRunSteering: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringGet, sessionId),
   steerRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringSend, input),
   listQueuedPrompts: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptList, sessionId),
@@ -423,6 +511,13 @@ const api: MingshenDesktopApi = {
   runDiagnostics: (workspacePath, changedPaths) =>
     ipcRenderer.invoke(IPC_CHANNELS.diagnosticsRun, workspacePath, changedPaths),
   listSnapshots: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.snapshotsList, sessionId),
+  listSnapshotWorkspaces: () => ipcRenderer.invoke(IPC_CHANNELS.snapshotWorkspacesList),
+  listWorkspaceSnapshots: (workspacePath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.workspaceSnapshotsList, workspacePath),
+  deleteSnapshot: (snapshotId, workspacePath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.snapshotDelete, snapshotId, workspacePath),
+  getSnapshotRetention: () => ipcRenderer.invoke(IPC_CHANNELS.snapshotRetentionGet),
+  setSnapshotRetention: (input) => ipcRenderer.invoke(IPC_CHANNELS.snapshotRetentionSet, input),
   restoreSnapshot: (snapshotId, workspacePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.snapshotRestore, snapshotId, workspacePath),
   listTrajectories: (sessionId, runId) =>

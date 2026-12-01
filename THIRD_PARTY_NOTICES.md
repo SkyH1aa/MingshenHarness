@@ -1,6 +1,6 @@
 # Third-party software and runtime distributions
 
-Mingshen Harness 1.3.4 retains third-party rights. A source license selected for this
+Mingshen Harness 1.3.8 retains third-party rights. A source license selected for this
 project does not relicense third-party components, names or logos. This document is
 a distribution inventory, not a replacement for the licenses shipped by dependencies.
 
@@ -30,6 +30,8 @@ a distribution inventory, not a replacement for the licenses shipped by dependen
 | @tesseract.js-data/eng and chi_sim 1.0.0 | MIT package / upstream Tesseract traineddata Apache-2.0; https://github.com/naptha/tessdata |
 | SheetJS CE 0.20.3 | Apache-2.0; official distribution https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz |
 | YAML | ISC; https://github.com/eemeli/yaml |
+| jsonc-parser 3.3.1 | MIT; https://github.com/microsoft/node-jsonc-parser (JSON with comments parsing for user-selected local model configuration) |
+| smol-toml 1.9.1 | BSD-3-Clause; https://github.com/squirrelchat/smol-toml (TOML parsing for user-selected local model configuration) |
 | Zod | MIT; https://github.com/colinhacks/zod |
 | cross-spawn | MIT; https://github.com/moxystudio/node-cross-spawn |
 | diff 9.0.0 | BSD-3-Clause; https://github.com/kpdecker/jsdiff (bounded, in-memory line comparison for local review) |
@@ -45,8 +47,59 @@ a distribution inventory, not a replacement for the licenses shipped by dependen
 | TencentDB Agent Memory 2.0.3 local L1 subset | MIT; Copyright (C) 2026 Tencent. All rights reserved. https://github.com/TencentCloud/TencentDB-Agent-Memory, pinned commit `084bed45cad6bb7f877455082cee82835d65671a`; original license, subset notice and hashes are retained under `third_party/tencentdb-agent-memory/` and copied into the runtime resource |
 
 Retain dependency LICENSE/NOTICE files, Chromium notices and Electron license files
-when preparing a redistributable. The present task does not create an installer or
-certify that a future package has preserved every required notice.
+when preparing a redistributable. Inclusion in this inventory does not certify that
+a particular package has preserved every required notice.
+
+## jsonc-parser license
+
+The MIT License (MIT)
+
+Copyright (c) Microsoft
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## smol-toml license
+
+Copyright (c) Squirrel Chat et al., All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## jsdiff license
 

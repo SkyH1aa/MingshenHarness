@@ -222,10 +222,7 @@ export class DesktopController {
   }
   private updateTray(): void {
     const en = this.repository.getSetting("desktop.locale") === "en";
-    const recent = this.repository
-      .listSessions()
-      .filter((session) => !session.archived)
-      .slice(0, 5);
+    const recent = this.repository.listTrayRecentSessions();
     this.tray?.setContextMenu(
       Menu.buildFromTemplate([
         { label: en ? "Open Mingshen Harness" : "打开 Mingshen Harness", click: () => this.show() },

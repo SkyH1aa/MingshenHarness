@@ -598,4 +598,79 @@ describe("exclusive project memory backend", () => {
     expect(projectMemoryBackend(repository, root)).toBe("native");
     expect(projectMemoryBackend(repository, other)).toBe("native");
   });
+
+  it("preserves pinned and archived owner precedence for physical workspace aliases without loading full sessions", async () => {
+    const other = join(root, "other-owner");
+    const worktree = join(root, "shared-worktree");
+    const alias = join(root, "worktree-alias");
+    await mkdir(other);
+    await mkdir(worktree);
+    const parent = repository.insertSession({
+      ...choice(providerId, modelId, root),
+      title: "First owner",
+      agentProfileId: "primary",
+      systemPrompt: "",
+    });
+    const otherParent = repository.insertSession({
+      ...choice(providerId, modelId, other),
+      title: "Second owner",
+      agentProfileId: "primary",
+      systemPrompt: "",
+    });
+    const archivedChild = repository.insertSession({
+      ...choice(providerId, modelId, alias),
+      title: "Archived child",
+      agentProfileId: "primary",
+      parentSessionId: parent.id,
+      systemPrompt: "",
+    });
+    repository.insertSession({
+      ...choice(providerId, modelId, worktree),
+      title: "Other child",
+      agentProfileId: "primary",
+      parentSessionId: otherParent.id,
+      systemPrompt: "",
+    });
+    database
+      .prepare("update sessions set pinned = 1, archived = 1 where id = ?")
+      .run(archivedChild.id);
+    repository.setSetting(projectMemoryBackendKey(root), {
+      backend: "native",
+      explicitSelection: true,
+    });
+    repository.setSetting(projectMemoryBackendKey(other), {
+      backend: "tencentdb",
+      explicitSelection: true,
+    });
+
+    const nativeRealpath = realpathSync.native;
+    const physicalPath = vi
+      .spyOn(realpathSync, "native")
+      .mockImplementation((path) => nativeRealpath(String(path) === alias ? worktree : path));
+    const listSessions = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
+    try {
+      expect(projectMemorySelection(repository, worktree)).toEqual({
+        backend: "native",
+        locked: true,
+      });
+      expect(() => projectMemoryConfigurationRoot(repository, worktree)).toThrow(
+        "multiple project memory owners",
+      );
+      expect(listSessions).not.toHaveBeenCalled();
+      expect(getSession).not.toHaveBeenCalled();
+      database.prepare("update sessions set pinned = 0 where id = ?").run(archivedChild.id);
+      database
+        .prepare("update sessions set updated_at = ? where id = ?")
+        .run("2000-01-01T00:00:00.000Z", archivedChild.id);
+      expect(projectMemorySelection(repository, worktree)).toEqual({
+        backend: "tencentdb",
+        locked: true,
+      });
+    } finally {
+      listSessions.mockRestore();
+      getSession.mockRestore();
+      physicalPath.mockRestore();
+    }
+  });
 });

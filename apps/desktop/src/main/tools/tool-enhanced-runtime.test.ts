@@ -311,6 +311,28 @@ describe("image tool feedback", () => {
 });
 
 describe("persistent command tool boundaries", () => {
+  it("propagates a natural nonzero command exit through exec and subsequent polling", async () => {
+    const f = await fixture();
+    const started = await f.registry.execute(
+      "exec_command",
+      { command: "Write-Output fixture", yield_time_ms: 0 },
+      f.context,
+    );
+    expect(started.commandSession?.running).toBe(true);
+    processFixture?.emit("close", 7);
+    const result = await f.registry.execute(
+      "write_stdin",
+      { session_id: started.commandSession?.id, yield_time_ms: 1000 },
+      { ...f.context, toolName: "write_stdin" },
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      commandExecutionSettled: true,
+      commandSession: { running: false },
+    });
+    expect(result.output).toContain("exit_code: 7");
+  });
+
   it("routes protected commands through the native launcher and preserves child read-only scope", async () => {
     const prepareCommand = vi.fn(async () => ({
       executable: "trusted-executor",

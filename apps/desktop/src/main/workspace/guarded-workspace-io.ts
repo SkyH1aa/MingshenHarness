@@ -120,6 +120,11 @@ public class GuardWriteResult {
   public string sha256;
 }
 
+public class GuardDeleteResult {
+  public string status;
+  public string sha256;
+}
+
 public class GuardRecoveryResult {
   public string state;
   public string backupPath;
@@ -136,6 +141,7 @@ public class GuardResponse {
   public bool ok;
   public object result;
   public string error;
+  public string errorCode;
 }
 
 public sealed class GuardException : Exception {
@@ -367,6 +373,7 @@ public static class MingshenWorkspaceGuard {
       string[] parts = NormalizeRelative(relativePath);
       List<SafeFileHandle> parents = new List<SafeFileHandle>();
       string current = rootPath;
+      bool createdParents = false;
       try {
         for (int index = 0; index < parts.Length - 1; index++) {
           current = Path.Combine(current, parts[index]);
@@ -383,6 +390,7 @@ public static class MingshenWorkspaceGuard {
             if (!createParents || error.code != "missing") throw;
             try {
               Directory.CreateDirectory(current);
+              createdParents = true;
             } catch (IOException cause) {
               throw MapIoError(cause);
             } catch (UnauthorizedAccessException cause) {
@@ -399,7 +407,7 @@ public static class MingshenWorkspaceGuard {
           }
         }
         string fullPath = Path.Combine(rootPath, String.Join("\\", parts));
-        return new PinnedPath(this, parents, fullPath);
+        return new PinnedPath(this, parents, fullPath, createdParents);
       } catch {
         DisposeAll(parents);
         throw;
@@ -441,11 +449,13 @@ public static class MingshenWorkspaceGuard {
     private readonly GuardRoot root;
     private readonly List<SafeFileHandle> parents;
     public readonly string FullPath;
+    public readonly bool CreatedParents;
 
-    public PinnedPath(GuardRoot root, List<SafeFileHandle> parents, string fullPath) {
+    public PinnedPath(GuardRoot root, List<SafeFileHandle> parents, string fullPath, bool createdParents) {
       this.root = root;
       this.parents = parents;
       FullPath = fullPath;
+      CreatedParents = createdParents;
     }
 
     public SafeFileHandle OpenFile(
@@ -537,7 +547,8 @@ public static class MingshenWorkspaceGuard {
       return new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.Serialize(new GuardResponse {
         id = request == null ? null : request.id,
         ok = false,
-        error = error
+        error = error,
+        errorCode = cause is GuardException ? ((GuardException)cause).code : null
       });
     }
   }
@@ -563,6 +574,8 @@ public static class MingshenWorkspaceGuard {
             request.backupPath,
             request.createParents,
             request.holdMilliseconds);
+        case "delete-if-hash":
+          return DeleteIfHash(root, request.path, request.expectedHash, request.holdMilliseconds);
         case "recover-write":
           return RecoverWrite(
             root,
@@ -928,6 +941,33 @@ public static class MingshenWorkspaceGuard {
     }
   }
 
+  private static GuardDeleteResult DeleteIfHash(
+    GuardRoot root,
+    string path,
+    string expectedHash,
+    int holdMilliseconds) {
+    string relative = NormalizeRelativeText(path);
+    if (relative.Length == 0)
+      throw new GuardException("invalid-path", "删除目标不能是工作区根目录。");
+    if (String.IsNullOrWhiteSpace(expectedHash) || !Sha256Pattern.IsMatch(expectedHash))
+      throw new GuardException("protocol", "删除请求必须提供完整的 SHA-256。");
+    using (PinnedPath target = root.OpenParent(relative, false))
+    using (SafeFileHandle handle = target.OpenFile(
+      GENERIC_READ | DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+      FILE_SHARE_READ,
+      OPEN_EXISTING,
+      false)) {
+      BY_HANDLE_FILE_INFORMATION information = GetInformation(handle);
+      string actualHash = HashHandle(handle, FileSize(information));
+      if (!String.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+        return new GuardDeleteResult { status = "conflict", sha256 = actualHash };
+      if (holdMilliseconds > 0) Thread.Sleep(Math.Min(holdMilliseconds, 5000));
+      MarkForDeletion(handle, information.FileAttributes);
+      SleepAfterDeleteForTest();
+      return new GuardDeleteResult { status = "deleted", sha256 = actualHash };
+    }
+  }
+
   private static GuardReadResult Read(GuardRoot root, string path, long maxBytes) {
     string relative = NormalizeRelativeText(path);
     using (PinnedPath target = root.OpenParent(relative, false))
@@ -1011,6 +1051,7 @@ public static class MingshenWorkspaceGuard {
         throw new GuardException("protocol", "备份文件必须与写入目标位于同一目录。");
 
       try {
+        if (target.CreatedParents) SleepAfterParentCreationForTest();
         if (expectMissing) {
           try {
             using (SafeFileHandle unexpected = target.OpenFile(
@@ -1018,7 +1059,9 @@ public static class MingshenWorkspaceGuard {
               FILE_SHARE_READ,
               OPEN_EXISTING,
               false))
-              throw new GuardException("exists", "目标文件已存在，拒绝创建覆盖。");
+              throw new GuardException(
+                target.CreatedParents ? "conflict" : "write-precondition-rejected",
+                "目标文件已存在，拒绝创建覆盖。");
           } catch (GuardException error) {
             if (error.code != "missing") throw;
           }
@@ -1030,13 +1073,17 @@ public static class MingshenWorkspaceGuard {
               OPEN_EXISTING,
               false);
           } catch (GuardException error) {
+            if (error.code == "missing" && !target.CreatedParents)
+              throw new GuardException(
+                "write-precondition-rejected",
+                "EXTERNAL_FILE_CHANGED: 目标文件已不存在；本次写入未执行。");
             throw new GuardException(error.code, "无法锁定当前目标：" + error.Message);
           }
           existingInformation = GetInformation(existingHandle);
           string currentHash = HashHandle(existingHandle, FileSize(existingInformation));
           if (!String.Equals(currentHash, expected, StringComparison.OrdinalIgnoreCase))
             throw new GuardException(
-              "conflict",
+              target.CreatedParents ? "conflict" : "write-precondition-rejected",
               "EXTERNAL_FILE_CHANGED: 文件已被其他程序修改，期望哈希与当前内容不一致；本次写入未执行。");
         }
 
@@ -1187,16 +1234,13 @@ public static class MingshenWorkspaceGuard {
     using (RecoveryFile temporary = new RecoveryFile(root, temporaryRelative))
     using (RecoveryFile backup = new RecoveryFile(root, backupRelative)) {
       if (expectMissing) {
-        if (target.Exists && String.Equals(target.Hash, replacement, StringComparison.Ordinal))
-          MarkForDeletion(target.Handle, target.Information.FileAttributes);
+        // A matching hash does not prove that this request created the target.
+        // An external writer may have independently created the same content.
         if (temporary.Exists &&
             String.Equals(temporary.Hash, replacement, StringComparison.Ordinal))
           MarkForDeletion(temporary.Handle, temporary.Information.FileAttributes);
         return new GuardRecoveryResult {
-          state = !target.Exists ||
-            String.Equals(target.Hash, replacement, StringComparison.Ordinal)
-            ? "restored"
-            : "preserved",
+          state = target.Exists ? "preserved" : "restored",
           backupPath = backupRelative
         };
       }
@@ -1372,6 +1416,26 @@ public static class MingshenWorkspaceGuard {
   private static void SleepAfterCommitGapForTest() {
     string raw = Environment.GetEnvironmentVariable(
       "MINGSHEN_GUARDED_WRITE_TEST_AFTER_COMMIT_GAP_MS");
+    int delay;
+    if (!String.IsNullOrWhiteSpace(raw) &&
+        Int32.TryParse(raw, out delay) &&
+        delay > 0)
+      Thread.Sleep(Math.Min(delay, 5000));
+  }
+
+  private static void SleepAfterDeleteForTest() {
+    string raw = Environment.GetEnvironmentVariable(
+      "MINGSHEN_GUARDED_DELETE_TEST_AFTER_MARK_MS");
+    int delay;
+    if (!String.IsNullOrWhiteSpace(raw) &&
+        Int32.TryParse(raw, out delay) &&
+        delay > 0)
+      Thread.Sleep(Math.Min(delay, 5000));
+  }
+
+  private static void SleepAfterParentCreationForTest() {
+    string raw = Environment.GetEnvironmentVariable(
+      "MINGSHEN_GUARDED_WRITE_TEST_AFTER_PARENT_MS");
     int delay;
     if (!String.IsNullOrWhiteSpace(raw) &&
         Int32.TryParse(raw, out delay) &&
@@ -1668,6 +1732,16 @@ interface GuardResponse {
   ok: boolean;
   result?: unknown;
   error?: string;
+  errorCode?: string | null;
+}
+
+export class GuardedWritePreconditionError extends Error {
+  readonly code = "GUARDED_WRITE_PRECONDITION_REJECTED";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "GuardedWritePreconditionError";
+  }
 }
 
 interface PendingLine {
@@ -1782,7 +1856,15 @@ class GuardedIoWorker {
       await this.stop().catch(() => undefined);
       throw this.protocolFailure;
     }
-    if (!response.ok) throw new Error(response.error || "受保护文件操作失败。");
+    if (!response.ok) {
+      const message = response.error || "受保护文件操作失败。";
+      if (
+        (request as { kind?: unknown }).kind === "write" &&
+        response.errorCode === "write-precondition-rejected"
+      )
+        throw new GuardedWritePreconditionError(message);
+      throw new Error(message);
+    }
     return response;
   }
 
@@ -2041,6 +2123,14 @@ export interface GuardedWriteOptions extends GuardedIoOptions {
   holdMilliseconds?: number;
 }
 
+export interface GuardedDeleteOptions extends GuardedIoOptions {
+  holdMilliseconds?: number;
+}
+
+export type GuardedDeleteResult =
+  | { status: "deleted"; sha256: string }
+  | { status: "conflict"; sha256: string };
+
 export interface GuardedFileInspection {
   path: string;
   state: "file" | "missing";
@@ -2159,6 +2249,44 @@ export async function readGuardedFile(
   return { buffer: Buffer.from(result.data, "base64"), size: result.size, sha256: result.sha256 };
 }
 
+export async function deleteGuardedFile(
+  root: string,
+  relativePath: string,
+  expectedHash: string,
+  options: GuardedDeleteOptions = {},
+): Promise<GuardedDeleteResult> {
+  assertWindows();
+  if (typeof relativePath !== "string" || !relativePath.trim())
+    throw new Error("受保护删除目标不能为空。");
+  if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/i.test(expectedHash))
+    throw new Error("受保护删除必须提供完整的 SHA-256。");
+  const holdMilliseconds = options.holdMilliseconds ?? 0;
+  if (!Number.isFinite(holdMilliseconds) || holdMilliseconds < 0)
+    throw new Error("受保护删除的 holdMilliseconds 必须是非负数。");
+  const expected = expectedHash.toLowerCase();
+  const result = await runRequest<unknown>(
+    {
+      kind: "delete-if-hash",
+      root,
+      path: relativePath,
+      expectedHash: expected,
+      holdMilliseconds: Math.min(Math.trunc(holdMilliseconds), 5_000),
+    },
+    options,
+  );
+  if (!result || typeof result !== "object" || Array.isArray(result))
+    throw new Error("受保护删除返回了无效结果，删除状态未确认。");
+  const { status, sha256 } = result as { status?: unknown; sha256?: unknown };
+  if (
+    (status !== "deleted" && status !== "conflict") ||
+    typeof sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    (status === "deleted" ? sha256 !== expected : sha256 === expected)
+  )
+    throw new Error("受保护删除返回了无效结果，删除状态未确认。");
+  return { status, sha256 };
+}
+
 export async function writeGuardedFile(
   root: string,
   relativePath: string,
@@ -2195,6 +2323,7 @@ export async function writeGuardedFile(
       options,
     );
   } catch (error) {
+    if (error instanceof GuardedWritePreconditionError) throw error;
     let recoveryState = "unavailable";
     let recoveryDetail = "";
     try {
@@ -2218,7 +2347,9 @@ export async function writeGuardedFile(
       const originalMessage = error instanceof Error ? error.message : String(error);
       const enriched = new Error(
         `${originalMessage}\nRECOVERY_STATE: ${recoveryState}${recoveryDetail}\n` +
-          `RECOVERY_BACKUP: ${backupPath}`,
+          (expectedHash === "missing"
+            ? `RECOVERY_TARGET: ${relativePath}\nInspect the target before retrying.`
+            : `RECOVERY_BACKUP: ${backupPath}`),
       );
       if (error instanceof Error) enriched.name = error.name;
       throw enriched;

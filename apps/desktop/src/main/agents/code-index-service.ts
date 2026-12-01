@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, join, posix } from "node:path";
 import type * as TS from "../../../resources/lsp/typescript/lib/typescript";
+import { isDockerCleanupUnconfirmedError } from "../workspace/docker-service";
+import { isNativeSandboxCleanupUnconfirmedError } from "../workspace/native-sandbox-service";
 import {
   type IndexedReference,
   LANGUAGE_EXTENSIONS,
@@ -309,6 +311,8 @@ export class CodeIndexService {
           break;
         }
       } catch (error) {
+        if (isDockerCleanupUnconfirmedError(error) || isNativeSandboxCleanupUnconfirmedError(error))
+          throw error;
         warnings.push(`${entry.path}: ${String(error).slice(0, 160)}`);
       }
     }

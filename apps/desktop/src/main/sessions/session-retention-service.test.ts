@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { Lang, parse } from "@ast-grep/napi";
 import { transformWithOxc } from "vite";
@@ -9,6 +13,7 @@ import { ChatService } from "../chat/chat-service";
 import { PermissionStore } from "../permissions/permission-store";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
+import { SnapshotService } from "../workspace/snapshot-service";
 import { createSessionBatchGuard } from "./session-batch-guard";
 import { SessionRetentionService } from "./session-retention-service";
 import { SessionService } from "./session-service";
@@ -65,6 +70,13 @@ describe("Conversation retention and lifecycle", () => {
   let sessions: SessionService;
   let busy: Set<string>;
   let remove: ReturnType<typeof vi.fn>;
+  const snapshotFixtures: Array<{
+    root: string;
+    workspace: string;
+    snapshotRoot: string;
+    directory: string;
+    service: SnapshotService;
+  }> = [];
 
   beforeEach(() => {
     database = openDatabase(":memory:");
@@ -80,6 +92,33 @@ describe("Conversation retention and lifecycle", () => {
   afterEach(async () => {
     await retention.dispose();
     database.close();
+    for (const fixture of snapshotFixtures.splice(0)) {
+      await fixture.service.dispose();
+      for (const path of [
+        join(fixture.directory, "files", "keep.txt"),
+        join(fixture.directory, "manifest.json"),
+        join(fixture.workspace, "keep.txt"),
+      ]) {
+        try {
+          await unlink(path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      for (const path of [
+        join(fixture.directory, "files"),
+        fixture.directory,
+        fixture.snapshotRoot,
+        fixture.workspace,
+        fixture.root,
+      ]) {
+        try {
+          await rmdir(path);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+    }
   });
   const create = (daysAgo = 40, parentSessionId?: string) => {
     const session = repository.insertSession({
@@ -101,6 +140,49 @@ describe("Conversation retention and lifecycle", () => {
     const stored = repository.getSession(session.id);
     if (!stored) throw new Error("Fixture session missing");
     return stored;
+  };
+
+  const snapshotFor = async (sessionId: string) => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-retention-snapshot-"));
+    const workspace = join(root, "workspace");
+    const snapshotRoot = join(root, "snapshots");
+    const id = randomUUID();
+    const directory = join(snapshotRoot, id);
+    const service = new SnapshotService(snapshotRoot);
+    snapshotFixtures.push({ root, workspace, snapshotRoot, directory, service });
+    await mkdir(workspace);
+    await mkdir(join(directory, "files"), { recursive: true });
+    await writeFile(join(workspace, "keep.txt"), "current workspace content");
+    await writeFile(join(directory, "files", "keep.txt"), "saved snapshot content");
+    await writeFile(
+      join(directory, "manifest.json"),
+      JSON.stringify({
+        id,
+        sessionId,
+        runId: "snapshot-run",
+        workspacePath: workspace,
+        files: ["keep.txt"],
+        fileCount: 1,
+        totalBytes: Buffer.byteLength("saved snapshot content"),
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    repository.updateSession(sessionId, { workspacePath: workspace });
+    const removeForSession = vi.spyOn(service, "removeForSession");
+    const expectRetained = async () => {
+      expect(removeForSession).not.toHaveBeenCalled();
+      expect(await service.listWorkspace(workspace)).toEqual([
+        expect.objectContaining({ id, sessionId, workspacePath: workspace }),
+      ]);
+      await expect(readFile(join(directory, "files", "keep.txt"), "utf8")).resolves.toBe(
+        "saved snapshot content",
+      );
+      await expect(readFile(join(workspace, "keep.txt"), "utf8")).resolves.toBe(
+        "current workspace content",
+      );
+    };
+    await expectRetained();
+    return { service, expectRetained };
   };
 
   it("defaults to never delete and validates persisted retention choices", async () => {
@@ -256,21 +338,24 @@ describe("Conversation retention and lifecycle", () => {
 
   it("deletes an eligible session through the real ChatService despite its own removal lock", async () => {
     await retention.dispose();
+    const session = create(200);
+    const snapshot = await snapshotFor(session.id);
     const emit = vi.fn();
     const chat = new ChatService({
       repository,
       approvalBroker: { cancelSession: vi.fn() },
       questionBroker: { cancelSession: vi.fn() },
+      snapshotService: snapshot.service,
       permissions: new PermissionStore(),
       emit,
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
     retention = new SessionRetentionService(repository, chat);
     retention.configure({ days: 30 });
-    const session = create(200);
     try {
       await retention.sweep(NOW);
       expect(repository.getSession(session.id)).toBeNull();
       expect(emit).toHaveBeenCalledWith({ type: "session_removed", sessionId: session.id });
+      await snapshot.expectRetained();
     } finally {
       await chat.shutdown();
     }
@@ -326,8 +411,9 @@ describe("Conversation retention and lifecycle", () => {
     },
   );
 
-  it.each(["snapshot", "database"])("keeps a %s deletion failure visible", async (failure) => {
+  it.each(["cleanup", "database"])("keeps a %s deletion failure visible", async (failure) => {
     const session = create();
+    const snapshot = await snapshotFor(session.id);
     if (failure === "database")
       database.exec(`
         create temp trigger fail_session_delete before delete on sessions
@@ -345,10 +431,9 @@ describe("Conversation retention and lifecycle", () => {
       repository,
       approvalBroker: { cancelSession: vi.fn() },
       questionBroker: { cancelSession: vi.fn() },
-      snapshotService: {
-        removeForSession: async () => {
-          if (failure === "snapshot") throw new Error("Fixture snapshot cleanup failed");
-        },
+      snapshotService: snapshot.service,
+      beforeSessionRemoved: async () => {
+        if (failure === "cleanup") throw new Error("Fixture terminal cleanup failed");
       },
       permissions: new PermissionStore(),
       emit,
@@ -360,49 +445,45 @@ describe("Conversation retention and lifecycle", () => {
     })) as (event: unknown, sessionId: string, expected?: SessionBatchTarget[]) => Promise<void>;
     try {
       await expect(removeSession(null, session.id)).rejects.toThrow(
-        failure === "snapshot" ? "snapshot cleanup failed" : "database deletion failed",
+        failure === "cleanup" ? "terminal cleanup failed" : "database deletion failed",
       );
       expect(repository.getSession(session.id)).not.toBeNull();
       expect(completions.handle).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
+      await snapshot.expectRetained();
     } finally {
       await chat.shutdown();
     }
   });
 
   it.each(["self", "existing-child", "new-child"])(
-    "rechecks a %s draft saved while real snapshot cleanup is waiting",
+    "rechecks a %s draft saved while real session cleanup is waiting",
     async (target) => {
       await retention.dispose();
-      let started!: () => void;
+      const parent = create(200);
+      let child = target === "existing-child" ? create(200, parent.id) : null;
+      const snapshot = await snapshotFor(parent.id);
       let release!: () => void;
-      const entered = new Promise<void>((resolve) => {
-        started = resolve;
-      });
       const waiting = new Promise<void>((resolve) => {
         release = resolve;
       });
+      const beforeSessionRemoved = vi.fn(async (_sessionId: string) => await waiting);
       const emit = vi.fn();
       const chat = new ChatService({
         repository,
         approvalBroker: { cancelSession: vi.fn() },
         questionBroker: { cancelSession: vi.fn() },
-        snapshotService: {
-          removeForSession: async () => {
-            started();
-            await waiting;
-          },
-        },
+        snapshotService: snapshot.service,
+        beforeSessionRemoved,
         permissions: new PermissionStore(),
         emit,
       } as unknown as ConstructorParameters<typeof ChatService>[0]);
       retention = new SessionRetentionService(repository, chat);
       retention.configure({ days: 30 });
-      const parent = create(200);
-      let child = target === "existing-child" ? create(200, parent.id) : null;
       try {
         const sweep = retention.sweep(NOW);
-        await entered;
+        await vi.waitFor(() => expect(beforeSessionRemoved).toHaveBeenCalledOnce());
+        expect(beforeSessionRemoved).toHaveBeenCalledWith(child?.id ?? parent.id);
         if (target === "new-child") child = create(200, parent.id);
         const owner = child ?? parent;
         repository.saveComposerDraft({
@@ -417,7 +498,9 @@ describe("Conversation retention and lifecycle", () => {
         await sweep;
         expect(repository.getComposerDraft(owner.id)?.text).toBe("Saved during retention");
         expect(repository.getSession(parent.id)).not.toBeNull();
+        expect(repository.getSession(owner.id)).not.toBeNull();
         expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "session_removed" }));
+        await snapshot.expectRetained();
       } finally {
         release();
         await retention.dispose();
@@ -600,7 +683,7 @@ describe("Conversation retention and lifecycle", () => {
     });
   });
 
-  it("allows shutdown to finish when snapshot cleanup fails and retains the history for retry", async () => {
+  it("allows shutdown to finish when session cleanup fails and retains the history for retry", async () => {
     retention.configure({ days: 30 });
     const session = create();
     let fail!: () => void;

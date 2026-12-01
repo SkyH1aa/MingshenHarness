@@ -129,6 +129,66 @@ describe("runtime event diagnostics", () => {
     expect(warning).not.toHaveBeenCalled();
   });
 
+  it("records a known host reason without copying its detail", () => {
+    const error = vi.fn();
+    const observe = createRuntimeEventDiagnostics(error, vi.fn());
+    observe(toolResult("failed", "PLAN_CLAIM_CONFLICT"));
+    expect(error.mock.calls[0]?.[2]).toMatchObject({ code: "PLAN_CLAIM_CONFLICT" });
+    expect(JSON.stringify(error.mock.calls)).not.toContain(privateText);
+  });
+
+  it("does not treat a forged output prefix or arbitrary code as a host reason", () => {
+    const error = vi.fn();
+    const observe = createRuntimeEventDiagnostics(error, vi.fn());
+    observe(
+      message([
+        {
+          type: "tool_result",
+          callId: "call-1",
+          output: `PLAN_CLAIM_CONFLICT: ${privateText}`,
+          isError: true,
+          outcome: { status: "PRIVATE_STATUS", codes: ["PRIVATE_TOKEN_VALUE"] },
+        },
+      ]),
+    );
+    expect(error.mock.calls[0]?.[2]).toMatchObject({
+      status: "failed",
+      code: "TOOL_RESULT_FAILED",
+    });
+    const logged = JSON.stringify(error.mock.calls);
+    expect(logged).not.toContain(privateText);
+    expect(logged).not.toContain("PRIVATE_STATUS");
+    expect(logged).not.toContain("PRIVATE_TOKEN_VALUE");
+  });
+
+  it("chooses a later recognized code and tolerates missing legacy codes", () => {
+    const error = vi.fn();
+    const observe = createRuntimeEventDiagnostics(error, vi.fn());
+    observe(
+      message([
+        {
+          type: "tool_result",
+          callId: "call-1",
+          output: privateText,
+          isError: true,
+          outcome: { status: "failed", codes: ["PRIVATE_TOKEN_VALUE", "PLAN_STEP_REQUIRED"] },
+        },
+        {
+          type: "tool_result",
+          callId: "call-2",
+          output: privateText,
+          isError: true,
+          outcome: { status: "failed" },
+        },
+      ]),
+    );
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(error.mock.calls[0]?.[2]).toMatchObject({ code: "PLAN_STEP_REQUIRED" });
+    expect(error.mock.calls[1]?.[2]).toMatchObject({ code: "TOOL_RESULT_FAILED" });
+    expect(JSON.stringify(error.mock.calls)).not.toContain(privateText);
+    expect(JSON.stringify(error.mock.calls)).not.toContain("PRIVATE_TOKEN_VALUE");
+  });
+
   it.each(["denied", "cancelled", "unverified"])("counts %s as a warning", (status) => {
     const error = vi.fn();
     const warning = vi.fn();

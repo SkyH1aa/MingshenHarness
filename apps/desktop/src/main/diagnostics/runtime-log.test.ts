@@ -21,6 +21,48 @@ async function fixture() {
 }
 
 describe("local runtime error logs", () => {
+  it("preserves bounded image protocol diagnostics without logging prompts, images or credentials", async () => {
+    const { root, logger } = await fixture();
+    logger.record(
+      "image.generate",
+      new Error(
+        'HTTP 400 Bad Request\n{"error":{"param":"size","message":"private provider echo"}}',
+      ),
+      {
+        operation: "image-studio:generate",
+        providerId: "image-provider",
+        modelId: "image-model",
+        protocol: "openai_images",
+        requestPath: "/images/generations",
+        parameterMode: "standard",
+        imageSize: "3840x3840",
+        responseFormat: "default",
+        ...({ prompt: "PRIVATE_PROMPT", apiKey: "PRIVATE_KEY", image: "PRIVATE_IMAGE" } as object),
+      },
+    );
+    await logger.export(join(root, "image.json"));
+    const text = await readFile(join(root, "image.json"), "utf8");
+    const report = JSON.parse(text);
+    expect(report.entries[0].context).toEqual({
+      status: 400,
+      operation: "image-studio:generate",
+      providerId: "image-provider",
+      modelId: "image-model",
+      protocol: "openai_images",
+      requestPath: "/images/generations",
+      parameterMode: "standard",
+      imageSize: "3840x3840",
+      responseFormat: "default",
+    });
+    for (const secret of [
+      "PRIVATE_PROMPT",
+      "PRIVATE_KEY",
+      "PRIVATE_IMAGE",
+      "private provider echo",
+    ])
+      expect(text).not.toContain(secret);
+  });
+
   it("retains HTTP status, cause, attempt and IDs while removing credentials and echoed model inputs", async () => {
     const { root, logger } = await fixture();
     registerRuntimeSecret("opaque-local-credential-2198");

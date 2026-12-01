@@ -721,6 +721,7 @@ const required = [...new Set([
   ...TENCENT_MEMORY_RESOURCES.map(file => `tencentdb-memory/${file}`),
   'documents/document-worker.cjs',
   'documents/office-com-verify.ps1',
+  ...['worker.cjs', 'staging.cjs', 'safe-io.cjs', 'tool-history-reader.cjs', 'workbuddy.cjs', 'zcode.cjs', 'codex-claude.cjs', 'commandcode.cjs', 'deepseek_harness.cjs', 'opencode.cjs', 'qoder.cjs'].map(file => `history-import/${file}`),
   'prompts/chat.md', 'prompts/work.md',
   ...['code-engineering', 'code-debugging', 'code-verification', 'code-frontend', 'code-platform',
     'work-word', 'work-spreadsheets', 'work-presentations', 'work-analysis', 'work-research',
@@ -751,10 +752,15 @@ const required = [...new Set([
   'sdk/mingshen-client.mjs', 'sdk/mingshen-acp.mjs', 'sdk/mingshen-cli.mjs',
   'sdk/mingshen-cli.cmd', 'sdk/README.md', 'icon.png', 'icon.ico', 'THIRD_PARTY_NOTICES.md',
   'sdk/plugin-dev/mingshen-plugin.mjs', 'sdk/plugin-dev/README.md', 'docs/LOCAL_PLUGINS.md',
+  'docs/LOCAL_MODEL_IMPORT.md',
+  'docs/LOCAL_HISTORY_IMPORT.md',
+  ...['package.json', 'agent.js', 'README.md'].map(file => `magpie-agent-mingshen-harness/${file}`),
   ...bundledSkills,
 ])];
 function sourcePath(item) {
   if (item.startsWith('docs/')) return path.resolve(desktop, '../..', item);
+  if (item.startsWith('magpie-agent-mingshen-harness/'))
+    return path.resolve(desktop, '../../integrations', item);
   if (item === 'THIRD_PARTY_NOTICES.md') return path.resolve(desktop, '../..', item);
   if (item.startsWith('icon.')) return path.join(desktop, 'build', item);
   return path.join(desktop, 'resources', item);
@@ -807,6 +813,12 @@ function check(root, promptRoot) {
     if (root && item.startsWith('prompts/skills/'))
       assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
         createHash('sha256').update(fs.readFileSync(sourcePath(item))).digest('hex'), `Stale bundled skill resource: ${item}`);
+    if (root && item.startsWith('magpie-agent-mingshen-harness/'))
+      assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
+        createHash('sha256').update(fs.readFileSync(sourcePath(item))).digest('hex'), `Stale Magpie integration resource: ${item}`);
+    if (root && item.startsWith('history-import/'))
+      assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
+        createHash('sha256').update(fs.readFileSync(sourcePath(item))).digest('hex'), `Stale history import resource: ${item}`);
     if (item.startsWith('docs/'))
       assert.ok(fs.readFileSync(file, 'utf8').split(/\r?\n/).slice(0, 5).join('\n').includes(version), `Stale embedded document version: ${item}`);
   }

@@ -52,9 +52,9 @@ function fixture(approvals?: ApprovalNotifications, questions?: QuestionNotifica
     setSetting: (key: string, value: unknown) => settings.set(key, value),
     removeSetting: (key: string) => settings.delete(key),
     getSession: (id: string) => sessions.get(id),
-    getMessages: () => [
-      { role: "assistant", parts: [{ type: "text", text: "Fixture completed" }] },
-    ],
+    messagePage: () => ({
+      messages: [{ role: "assistant", parts: [{ type: "text", text: "Fixture completed" }] }],
+    }),
   } as unknown as Repository;
   let focused = true;
   const window = Object.assign(new EventEmitter(), {

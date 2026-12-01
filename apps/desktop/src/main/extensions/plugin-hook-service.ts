@@ -239,6 +239,18 @@ function matcherMatches(matcher: string, value: string): boolean {
   });
 }
 
+function matchingHookActions(
+  hooks: Record<string, unknown>,
+  event: PluginHookExecutionEvent,
+  context: PluginHookInvocationContext,
+): MatchedHookAction[] {
+  return actionsFromManifest(hooks[event]).filter(
+    (entry) =>
+      !["PreToolUse", "PostToolUse"].includes(event) ||
+      matcherMatches(entry.matcher, context.toolName ?? ""),
+  );
+}
+
 function replaceHookVariables(
   value: unknown,
   pluginRoot: string,
@@ -794,13 +806,15 @@ export function formatBeforeModelRequestContext(
 
 export class PluginHookService {
   private managedPolicy: ManagedPolicyService | null;
+  private readonly commandRuntime: HookCommandRuntime | undefined;
 
   constructor(
     private readonly repository: Repository,
     private readonly mcpService: McpService,
-    options: { managedPolicy?: ManagedPolicyService } = {},
+    options: { managedPolicy?: ManagedPolicyService; commandRuntime?: HookCommandRuntime } = {},
   ) {
     this.managedPolicy = options.managedPolicy ?? null;
+    this.commandRuntime = options.commandRuntime;
   }
 
   setManagedPolicy(policy: ManagedPolicyService | null): void {
@@ -846,6 +860,30 @@ export class PluginHookService {
       });
     }
     return plugins;
+  }
+
+  /**
+   * Read-only hint for choosing the action execution path. Actual execution must
+   * reload declarations and enforce its own policy and approvals.
+   */
+  async hasExecutableHooks(
+    event: PluginHookExecutionEvent,
+    session: SessionView,
+    context: PluginHookInvocationContext = {},
+    additionalExtensionIds: readonly string[] = [],
+  ): Promise<boolean> {
+    if (event === "Interrupt" || session.agentMode === "chat" || session.parentSessionId)
+      return false;
+    try {
+      for (const { extension, manifest } of this.enabledPlugins(session, additionalExtensionIds)) {
+        const hooks = await loadExtensionHooks(extension, manifest);
+        if (matchingHookActions(hooks, event, context).length) return true;
+      }
+      return false;
+    } catch {
+      // Let the regular dispatch path report unreadable declarations or repository errors.
+      return true;
+    }
   }
 
   /**
@@ -1087,12 +1125,11 @@ export class PluginHookService {
     capabilities: readonly ManagedCapability[];
     toolName?: string;
     approvedRevision: string | null;
-  }): Promise<void> {
+  }): Promise<string | null> {
     const policy = this.managedPolicy;
-    if (!policy) return;
+    if (!policy) return null;
     if (!input.approvedRevision || policy.status().revision !== input.approvedRevision) {
-      await this.authorizeHookActionPolicy(input);
-      return;
+      return this.authorizeHookActionPolicy(input);
     }
     policy.assertOperational(`插件 ${input.label} Hook`);
     policy.assertPermissionMode(input.session.permissionMode);
@@ -1101,6 +1138,7 @@ export class PluginHookService {
       policy.assertCapability(capability, { approved: true });
     }
     if (input.toolName) policy.assertToolAllowed(input.toolName, { approved: true });
+    return input.approvedRevision;
   }
 
   /**
@@ -1184,7 +1222,7 @@ export class PluginHookService {
     requestApproval: HookApproval,
     context: PluginHookInvocationContext = {},
     additionalExtensionIds: readonly string[] = [],
-    options: { policyApproved?: boolean } = {},
+    options: { policyApproved?: boolean; beforeEffect?: () => Promise<void> } = {},
   ): Promise<HookExecutionResult[]> {
     if (event === "Interrupt")
       return this.runInterrupt(session, runId, signal, context, additionalExtensionIds, options);
@@ -1210,11 +1248,7 @@ export class PluginHookService {
         });
         continue;
       }
-      const actions = actionsFromManifest(hooks[event]).filter(
-        (entry) =>
-          !["PreToolUse", "PostToolUse"].includes(event) ||
-          matcherMatches(entry.matcher, context.toolName ?? ""),
-      );
+      const actions = matchingHookActions(hooks, event, context);
       const variables = hookVariables(event, session, runId, extension.installedPath, context);
 
       for (const { action } of actions) {
@@ -1241,6 +1275,16 @@ export class PluginHookService {
             });
             continue;
           }
+          if (!action.tool.trim()) {
+            results.push({
+              event,
+              extensionId: extension.id,
+              extensionName: extension.name,
+              status: "failed",
+              detail: `${extension.name}: MCP Hook 缺少工具名称。`,
+            });
+            continue;
+          }
           const input = replaceHookVariables(
             action.input,
             extension.installedPath,
@@ -1253,7 +1297,7 @@ export class PluginHookService {
             "mcp.call",
           ];
           if (server.transport !== "stdio") actionCapabilities.push("network.request");
-          const approvedRevision = await this.authorizeHookActionPolicy({
+          let approvedRevision = await this.authorizeHookActionPolicy({
             event,
             session,
             runId,
@@ -1290,7 +1334,7 @@ export class PluginHookService {
             });
             continue;
           }
-          await this.reassertHookActionPolicy({
+          approvedRevision = await this.reassertHookActionPolicy({
             event,
             session,
             runId,
@@ -1301,10 +1345,42 @@ export class PluginHookService {
             toolName: action.tool,
             approvedRevision,
           });
+          signal.throwIfAborted();
+          const currentServer = this.mcpService.findServerByName(action.server);
+          if (
+            currentServer?.id !== server.id ||
+            !currentServer.enabled ||
+            !currentServer.configured
+          ) {
+            results.push({
+              event,
+              extensionId: extension.id,
+              extensionName: extension.name,
+              status: "skipped",
+              detail: `${extension.name}: MCP Server ${action.server} 已更改、停用或未配置。`,
+            });
+            continue;
+          }
+          const configuredTool = currentServer.tools?.find((tool) => tool.name === action.tool);
+          if (configuredTool?.readOnly !== true && options.beforeEffect) {
+            await options.beforeEffect();
+            signal.throwIfAborted();
+            await this.reassertHookActionPolicy({
+              event,
+              session,
+              runId,
+              signal,
+              requestApproval,
+              label: `MCP ${server.name}/${action.tool}`,
+              capabilities: actionCapabilities,
+              toolName: action.tool,
+              approvedRevision,
+            });
+            signal.throwIfAborted();
+          }
           const result = await this.mcpService.callTool(server.id, action.tool, input, signal, {
             approved: true,
           });
-          const configuredTool = server.tools?.find((tool) => tool.name === action.tool);
           const outcome = mcpHookOutcome(result, configuredTool?.readOnly ?? null);
           results.push({
             event,
@@ -1314,6 +1390,8 @@ export class PluginHookService {
             detail: hookResultDetail(extension.name, outcome),
             outcome,
           });
+          // Settle uncertain effects before any later hook can abort or throw.
+          if (outcome.effect === "uncertain") return results;
           continue;
         }
         if (action.type !== "command") continue;
@@ -1343,6 +1421,16 @@ export class PluginHookService {
           extension.installedPath,
           variables,
         ) as string;
+        if (!command.trim()) {
+          results.push({
+            event,
+            extensionId: extension.id,
+            extensionName: extension.name,
+            status: "failed",
+            detail: `${extension.name}: Shell Hook 缺少命令。`,
+          });
+          continue;
+        }
         const blocked = isDangerousCommand(command);
         if (blocked) {
           results.push({
@@ -1361,7 +1449,7 @@ export class PluginHookService {
           "file.read",
           "file.write",
         ];
-        const approvedRevision = await this.authorizeHookActionPolicy({
+        let approvedRevision = await this.authorizeHookActionPolicy({
           event,
           session,
           runId,
@@ -1397,7 +1485,7 @@ export class PluginHookService {
           });
           continue;
         }
-        await this.reassertHookActionPolicy({
+        approvedRevision = await this.reassertHookActionPolicy({
           event,
           session,
           runId,
@@ -1407,6 +1495,22 @@ export class PluginHookService {
           capabilities: actionCapabilities,
           approvedRevision,
         });
+        signal.throwIfAborted();
+        if (options.beforeEffect) {
+          await options.beforeEffect();
+          signal.throwIfAborted();
+          await this.reassertHookActionPolicy({
+            event,
+            session,
+            runId,
+            signal,
+            requestApproval,
+            label: `Shell ${extension.name}`,
+            capabilities: actionCapabilities,
+            approvedRevision,
+          });
+          signal.throwIfAborted();
+        }
         const result = await runHookCommand(
           command,
           session.workspacePath,
@@ -1414,6 +1518,7 @@ export class PluginHookService {
           signal,
           invocationPayload(event, session, runId, extension.installedPath, context),
           extension.installedPath,
+          this.commandRuntime,
         );
         results.push({
           event,
@@ -1423,6 +1528,7 @@ export class PluginHookService {
           detail: hookResultDetail(extension.name, result.outcome),
           outcome: result.outcome,
         });
+        if (result.outcome.effect === "uncertain") return results;
       }
     }
     return results;

@@ -118,6 +118,7 @@ describe("central IPC diagnostics", () => {
       IPC_CHANNELS.imageStudioGenerate,
       IPC_CHANNELS.runtimeLogExport,
       IPC_CHANNELS.chatSend,
+      IPC_CHANNELS.chatStopRequest,
     ])
       expect(registration.channels.has(channel)).toBe(true);
   });

@@ -17,6 +17,7 @@ import type { SessionBuiltinCapabilityService } from "../agents/session-builtin-
 import { validateCompactionChoice } from "../chat/compaction-config";
 import { projectPermission, setApprovalMode } from "../permissions/project-permissions";
 import type { Repository } from "../storage/repository";
+import { ProjectDisplayService } from "./project-display-service";
 import type { ProjectNavigationService } from "./project-navigation-service";
 
 function validateTitle(value: string | undefined): string | undefined {
@@ -69,6 +70,14 @@ export class SessionService {
     return this.repository.listSessions();
   }
 
+  projectGroups() {
+    return new ProjectDisplayService(this.repository).groups();
+  }
+
+  setProjectDisplayName(input: import("../../shared/session-catalog").SessionProjectNameInput) {
+    return new ProjectDisplayService(this.repository).rename(input);
+  }
+
   projectMemorySelection(workspacePath: string | null) {
     if (workspacePath !== null && typeof workspacePath !== "string")
       throw new Error("Invalid project directory.");
@@ -79,17 +88,23 @@ export class SessionService {
     if (workspacePath !== null && typeof workspacePath !== "string") {
       throw new Error("工作目录无效。");
     }
-    const key = (path: string | null) => (path ? canonicalProjectMemoryRoot(path) : "");
-    const source = this.repository
-      .listSessions()
-      .filter(
-        (session) =>
-          !session.archived &&
-          !session.parentSessionId &&
-          session.agentMode !== "chat" &&
-          key(session.workspacePath) === key(workspacePath),
-      )
-      .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))[0];
+    const canonical = new Map<string | null, string>();
+    const key = (path: string | null) => {
+      if (!canonical.has(path)) canonical.set(path, path ? canonicalProjectMemoryRoot(path) : "");
+      return canonical.get(path) ?? "";
+    };
+    const target = key(workspacePath);
+    let sourceId: string | null = null;
+    for (const candidate of this.repository.iterateSessionInheritanceCandidates({
+      agentMode: "workspace",
+      rootOnly: true,
+      order: "recent",
+    })) {
+      if (key(candidate.workspacePath) !== target) continue;
+      sourceId = candidate.id;
+      break;
+    }
+    const source = sourceId ? this.repository.getSession(sourceId) : null;
     if (!source) {
       throw new Error("该工作目录没有可继承配置的主会话，请先通过“新对话”创建。");
     }
@@ -150,19 +165,20 @@ export class SessionService {
       throw new Error("聊天分组不存在。");
     }
 
-    const chats = this.repository
-      .listSessions()
-      .filter(
-        (session) => !session.archived && !session.parentSessionId && session.agentMode === "chat",
-      )
-      .sort(
-        (left, right) =>
-          Date.parse(right.updatedAt) - Date.parse(left.updatedAt) ||
-          Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
-          right.id.localeCompare(left.id),
-      );
-    const source =
-      chats.find((session) => (session.chatGroupId ?? null) === normalizedGroupId) ?? chats[0];
+    const findSource = (chatGroupId?: string | null): SessionView | null => {
+      let sourceId: string | null = null;
+      for (const candidate of this.repository.iterateSessionInheritanceCandidates({
+        agentMode: "chat",
+        rootOnly: true,
+        order: "group",
+        ...(chatGroupId === undefined ? {} : { chatGroupId }),
+      })) {
+        sourceId = candidate.id;
+        break;
+      }
+      return sourceId ? this.repository.getSession(sourceId) : null;
+    };
+    const source = findSource(normalizedGroupId) ?? findSource();
 
     if (!source) {
       for (const provider of this.repository.listProviders()) {

@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { promisify } from "node:util";
 import { formatPatch, OMIT_HEADERS, type StructuredPatch, structuredPatch } from "diff";
 import type {
   FileChange,
   FileDiff,
   FileDiffLine,
-  SessionMessage,
+  RunSummary,
   SessionView,
   TrajectoryEvent,
 } from "../../shared/domain";
@@ -37,6 +38,13 @@ const MAX_COMMENTS = 20;
 const MAX_COMMENT_CHARACTERS = 4_000;
 const MAX_TOTAL_COMMENT_CHARACTERS = 20_000;
 const MAX_QUOTE_CHARACTERS = 2_000;
+const MAX_REVIEW_HISTORY_MESSAGES = 5_000;
+const MAX_REVIEW_HISTORY_BYTES = 32 * 1024 * 1024;
+const MAX_REVIEW_SUMMARIES = 200;
+const MAX_REVIEW_SUMMARY_BYTES = 8 * 1024 * 1024;
+const REVIEW_BATCH_MESSAGES = 64;
+const REVIEW_BATCH_SOURCE_BYTES = 4 * 1024 * 1024;
+const REVIEW_BATCH_SUMMARY_BYTES = 2 * 1024 * 1024;
 const SESSION_PATH = /^[^:]+$/;
 
 interface GitResult {
@@ -71,6 +79,8 @@ interface ReviewSource {
   additions: number;
   deletions: number;
   workingHash: string | null;
+  headBlob?: string | null | undefined;
+  countsAvailable?: boolean;
 }
 
 interface WorkingFile {
@@ -81,7 +91,7 @@ interface WorkingFile {
 
 type ReviewRepository = Pick<
   Repository,
-  "getSession" | "getMessages" | "listTrajectory" | "latestSessionRun"
+  "getSession" | "getReviewSummaryBatch" | "listTrajectory" | "latestSessionRun"
 >;
 
 function splitNullSeparated(value: string): string[] {
@@ -303,19 +313,6 @@ function activityFileChanges(events: TrajectoryEvent[]): FileChange[] {
   return changes;
 }
 
-function sessionSummaries(messages: SessionMessage[]): Array<{
-  runId: string;
-  fileChanges: FileChange[];
-}> {
-  return messages.flatMap((message) =>
-    message.parts.flatMap((part) =>
-      part.type === "run_summary"
-        ? [{ runId: part.summary.runId, fileChanges: part.summary.fileChanges }]
-        : [],
-    ),
-  );
-}
-
 async function mapWithConcurrency<T, R>(
   values: readonly T[],
   concurrency: number,
@@ -533,7 +530,14 @@ export class LocalReviewService {
     const working = await this.readWorkingFile(root, status.path);
     if (working.warning) {
       warnings.push(working.warning);
-      return { status, diff: null, additions: 0, deletions: 0, workingHash: null };
+      return {
+        status,
+        diff: null,
+        additions: 0,
+        deletions: 0,
+        workingHash: null,
+        countsAvailable: false,
+      };
     }
     if (status.changeType === "created" && workingScope) {
       const buffer = working.buffer;
@@ -550,7 +554,14 @@ export class LocalReviewService {
               ? `${status.path} 是二进制文件。`
               : `${status.path} 超过逐行 diff 的大小或行数限制。`,
         );
-        return { status, diff: null, additions: 0, deletions: 0, workingHash: working.hash };
+        return {
+          status,
+          diff: null,
+          additions: 0,
+          deletions: 0,
+          workingHash: working.hash,
+          countsAvailable: false,
+        };
       }
       const created = createdFileDiff(buffer.toString("utf8").replace(/^\uFEFF/, ""));
       if (created.diff?.truncated) warnings.push(`${status.path} 的 diff 已截断。`);
@@ -563,21 +574,22 @@ export class LocalReviewService {
       };
     }
 
+    let headBlob: string | null | undefined;
     try {
       let output: string;
       if (workingScope) {
         const gitPath = context.gitPrefix ? `${context.gitPrefix}/${status.path}` : status.path;
-        const blob = context.headCommit
+        headBlob = context.headCommit
           ? await this.gitBlob(root, context.headCommit, gitPath)
           : null;
-        if (!blob) throw new Error("固定 HEAD 中没有可读取的文件对象。");
-        const kind = await this.gitOptional(root, ["cat-file", "-t", blob]);
-        const sizeText = await this.gitOptional(root, ["cat-file", "-s", blob]);
+        if (!headBlob) throw new Error("固定 HEAD 中没有可读取的文件对象。");
+        const kind = await this.gitOptional(root, ["cat-file", "-t", headBlob]);
+        const sizeText = await this.gitOptional(root, ["cat-file", "-s", headBlob]);
         const size = sizeText && /^\d+$/.test(sizeText) ? Number(sizeText) : NaN;
         if (kind !== "blob" || !Number.isSafeInteger(size) || size > MAX_DIFF_INPUT_BYTES) {
           throw new Error("提交中的文件不是有界的普通 blob。");
         }
-        const before = await this.gitBuffer(root, ["cat-file", "blob", blob]);
+        const before = await this.gitBuffer(root, ["cat-file", "blob", headBlob]);
         const after = working.buffer ?? Buffer.alloc(0);
         if (
           before.length !== size ||
@@ -612,7 +624,8 @@ export class LocalReviewService {
       const additions = parsed.diff?.lines.filter((line) => line.type === "added").length ?? 0;
       const deletions = parsed.diff?.lines.filter((line) => line.type === "removed").length ?? 0;
       if (parsed.truncated) warnings.push(`${status.path} 的 diff 已截断。`);
-      if (!parsed.diff && /binary files|GIT binary patch/i.test(output)) {
+      const binary = !parsed.diff && /binary files|GIT binary patch/i.test(output);
+      if (binary) {
         warnings.push(`${status.path} 是二进制文件，未显示逐行内容。`);
       }
       return {
@@ -621,10 +634,20 @@ export class LocalReviewService {
         additions,
         deletions,
         workingHash: working.hash,
+        headBlob,
+        countsAvailable: !parsed.truncated && !binary,
       };
     } catch (error) {
       warnings.push(`${status.path} 的 diff 无法读取或超过大小预算。${String(error)}`);
-      return { status, diff: null, additions: 0, deletions: 0, workingHash: working.hash };
+      return {
+        status,
+        diff: null,
+        additions: 0,
+        deletions: 0,
+        workingHash: working.hash,
+        headBlob,
+        countsAvailable: false,
+      };
     }
   }
 
@@ -648,9 +671,11 @@ export class LocalReviewService {
       ? `${context.gitPrefix}/${source.status.path}`
       : source.status.path;
     const headBlob =
-      context.isRepository && context.headCommit
-        ? await this.gitBlob(context.root, context.headCommit, gitPath)
-        : null;
+      source.headBlob !== undefined
+        ? source.headBlob
+        : context.isRepository && context.headCommit
+          ? await this.gitBlob(context.root, context.headCommit, gitPath)
+          : null;
     const baseBlob =
       context.isRepository && context.baseCommit && context.scopeIsBranch
         ? await this.gitBlob(context.root, context.baseCommit, gitPath)
@@ -750,18 +775,76 @@ export class LocalReviewService {
     return normalizeGitPath(local);
   }
 
+  private async reviewSummaries(
+    sessionId: string,
+    latestOnly: boolean,
+  ): Promise<{ summaries: Array<Pick<RunSummary, "runId" | "fileChanges">>; truncated: boolean }> {
+    const summaries: Array<Pick<RunSummary, "runId" | "fileChanges">> = [];
+    let beforeSeq: number | null = null;
+    let remainingMessages = MAX_REVIEW_HISTORY_MESSAGES;
+    let remainingSourceBytes = MAX_REVIEW_HISTORY_BYTES;
+    let remainingSummaryBytes = MAX_REVIEW_SUMMARY_BYTES;
+    let truncated = false;
+
+    while (remainingMessages > 0 && remainingSourceBytes > 0) {
+      const batch = this.repository.getReviewSummaryBatch(sessionId, {
+        beforeSeq,
+        maxMessages: Math.min(REVIEW_BATCH_MESSAGES, remainingMessages),
+        maxSourceBytes: Math.min(REVIEW_BATCH_SOURCE_BYTES, remainingSourceBytes),
+        maxSummaryCount: MAX_REVIEW_SUMMARIES - summaries.length,
+        maxSummaryBytes: Math.min(REVIEW_BATCH_SUMMARY_BYTES, remainingSummaryBytes),
+        latestOnly,
+      });
+      summaries.push(...batch.summaries);
+      remainingMessages -= batch.scannedMessages;
+      remainingSourceBytes -= batch.scannedBytes;
+      remainingSummaryBytes -= batch.summaryBytes;
+      if (batch.truncated) {
+        truncated = true;
+        break;
+      }
+      if ((latestOnly && summaries.length) || batch.exhausted) break;
+      if (
+        !batch.scannedMessages ||
+        batch.nextBeforeSeq === null ||
+        remainingMessages <= 0 ||
+        remainingSourceBytes <= 0 ||
+        remainingSummaryBytes <= 0 ||
+        summaries.length >= MAX_REVIEW_SUMMARIES
+      ) {
+        truncated = true;
+        break;
+      }
+      beforeSeq = batch.nextBeforeSeq;
+      await yieldToEventLoop();
+    }
+
+    return { summaries: summaries.reverse(), truncated };
+  }
+
   private async sessionSources(
     session: SessionView,
     scope: "session" | "previous",
     context: SnapshotContext,
   ): Promise<ReviewSource[]> {
-    const summaries = sessionSummaries(this.repository.getMessages(session.id));
+    const result = await this.reviewSummaries(session.id, scope === "previous");
+    const summaries = result.summaries;
+    if (result.truncated) {
+      context.truncated = true;
+      context.warnings.push(
+        scope === "previous"
+          ? "历史记录超过审阅预算或包含无法检查的消息，无法确定上一轮的完整变更。"
+          : "历史记录超过审阅预算或包含无法检查的消息，仅显示已检查部分的变更。",
+      );
+    }
     const latestRun = this.repository.latestSessionRun(session.id);
     let changes: FileChange[];
     if (scope === "previous") {
       changes = summaries.at(-1)?.fileChanges ?? [];
-      context.runId = summaries.at(-1)?.runId ?? latestRun?.runId ?? null;
-      if (!summaries.length) context.warnings.push("当前会话还没有已完成的上一轮变更。");
+      context.runId =
+        summaries.at(-1)?.runId ?? (result.truncated ? null : (latestRun?.runId ?? null));
+      if (!summaries.length && !result.truncated)
+        context.warnings.push("当前会话还没有已完成的上一轮变更。");
     } else {
       changes = summaries.flatMap((summary) => summary.fileChanges);
       context.runId = latestRun?.runId ?? summaries.at(-1)?.runId ?? null;
@@ -770,7 +853,7 @@ export class LocalReviewService {
           ...activityFileChanges(this.repository.listTrajectory(session.id, latestRun.runId)),
         );
       }
-      if (!summaries.length && latestRun?.status !== "running") {
+      if (!summaries.length && !result.truncated && latestRun?.status !== "running") {
         context.warnings.push("当前会话还没有可审阅的文件变更。");
       }
     }
@@ -831,11 +914,14 @@ export class LocalReviewService {
     const root = workspacePath;
     const gitPrefix = gitRoot ? normalizeGitPath(relative(gitRoot, workspacePath)) : "";
     const isRepository = Boolean(gitRoot);
-    const branchOutput = isRepository
-      ? await this.gitOptional(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-      : null;
+    const [branchOutput, branches, headCommit] = isRepository
+      ? await Promise.all([
+          this.gitOptional(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+          this.branches(root),
+          this.resolveCommit(root, "HEAD"),
+        ])
+      : [null, [], null];
     const currentBranch = branchOutput && isSafeRefName(branchOutput) ? branchOutput : null;
-    const branches = isRepository ? await this.branches(root) : [];
     let baseRef = input.baseRef?.trim() || null;
     if (input.scope === "branch") {
       if (!baseRef) baseRef = this.chooseBaseRef(currentBranch, branches);
@@ -843,7 +929,6 @@ export class LocalReviewService {
     } else {
       baseRef = null;
     }
-    const headCommit = isRepository ? await this.resolveCommit(root, "HEAD") : null;
     const baseCommit = isRepository && baseRef ? await this.resolveCommit(root, baseRef) : null;
     if (input.scope === "branch" && baseRef && !baseCommit) {
       throw new Error("所选基准分支没有有效提交。");
@@ -881,6 +966,7 @@ export class LocalReviewService {
       changeType: source.status.changeType,
       additions: source.additions,
       deletions: source.deletions,
+      countsAvailable: source.countsAvailable !== false,
       diff: source.diff,
       version: await this.versionFor(context, source, identity),
     }));

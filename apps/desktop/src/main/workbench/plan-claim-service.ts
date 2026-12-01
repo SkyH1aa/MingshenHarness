@@ -116,6 +116,7 @@ export interface PlanStepTransactionInput {
 export interface MaterializeCoordinationStepsInput {
   sessionId: string;
   revision: number;
+  generation?: number;
   tasks: Array<{
     taskId: string;
     label: string;
@@ -145,6 +146,8 @@ type SettlementInput = SettlePlanStepInput & { expectedVersion?: number };
  * not a history-preserving operation.
  */
 export class PlanClaimService {
+  private readonly deferredCoordinationNotifications = new Set<string>();
+
   constructor(
     private readonly database: DatabaseSync,
     private readonly repository: Repository,
@@ -442,6 +445,13 @@ export class PlanClaimService {
           "claim_version_conflict",
           "The claim changed after it was inspected. Refresh the canonical plan and inspect it again.",
         );
+      const generation = this.ensureGeneration(input.sessionId);
+      const claimGeneration = integer(row.generation);
+      if (claimGeneration !== generation)
+        throw new PlanClaimError(
+          "plan_changed",
+          `The claim belongs to plan generation ${claimGeneration}, but the current plan is generation ${generation}. Inspect the current plan before recovery.`,
+        );
       const summary = input.summary.replaceAll("\u0000", "").trim().slice(0, 4_000);
       if (!summary)
         throw new PlanClaimError(
@@ -465,7 +475,7 @@ export class PlanClaimService {
           `update plan_step_claims
            set status = 'released', summary = ?, evidence_json = ?, updated_at = ?,
              completed_at = ?, claim_version = claim_version + 1
-           where id = ? and session_id = ? and claim_version = ?
+           where id = ? and session_id = ? and generation = ? and claim_version = ?
              and status in ('stale', 'cancel_requested')`,
         )
         .run(
@@ -475,6 +485,7 @@ export class PlanClaimService {
           timestamp,
           input.claimId,
           input.sessionId,
+          generation,
           input.expectedVersion,
         );
       if (Number(updated.changes) !== 1)
@@ -489,7 +500,7 @@ export class PlanClaimService {
       if (step?.status === "in_progress") {
         this.setStepStatus(input.sessionId, stepId, "pending", timestamp);
       }
-      this.touchPlanMetadata(input.sessionId, this.ensureGeneration(input.sessionId), timestamp);
+      this.touchPlanMetadata(input.sessionId, generation, timestamp);
       this.database.exec(`release ${savepoint};`);
       this.changed?.(input.sessionId);
       const claim = this.getClaim(input.claimId);
@@ -585,7 +596,8 @@ export class PlanClaimService {
           claims,
         );
       this.database.exec(`release ${savepoint};`);
-      this.changed?.(input.sessionId);
+      if (!this.deferredCoordinationNotifications.has(input.sessionId))
+        this.changed?.(input.sessionId);
       return written;
     } catch (error) {
       this.rollback(savepoint);
@@ -705,37 +717,115 @@ export class PlanClaimService {
       ownerRunId?: string | null,
     ) => SessionPlan,
   ): Array<{ taskId: string; planStepId: string }> {
-    const current = this.readPlan(input.sessionId);
-    if (current.revision !== input.revision)
-      throw new PlanClaimError(
-        "plan_changed",
-        `Plan changed (revision ${current.revision}). Refresh before linking coordination work.`,
-      );
-    const timestamp = now();
-    const existingIds = new Set(current.steps.map((step) => step.id));
-    const additions: SessionTodo[] = [];
-    const result = input.tasks.map((task, index) => {
-      if (task.planStepId && existingIds.has(task.planStepId))
-        return { taskId: task.taskId, planStepId: task.planStepId };
-      const planStepId =
-        task.planStepId && !existingIds.has(task.planStepId)
-          ? task.planStepId
-          : `coordination-${task.taskId}`;
-      if (existingIds.has(planStepId)) return { taskId: task.taskId, planStepId };
-      existingIds.add(planStepId);
-      additions.push({
-        id: planStepId,
-        content: `${task.label}: ${task.scope}`.slice(0, 4_000),
-        status: "pending",
-        priority: index === 0 ? "high" : "medium",
-        updatedAt: timestamp,
-        dependsOn: [],
+    if (this.deferredCoordinationNotifications.has(input.sessionId))
+      throw new PlanClaimError("plan_changed", "A coordination plan update is already active.");
+    const savepoint = this.savepoint("append_coordination_steps");
+    try {
+      const current = this.readPlan(input.sessionId);
+      if (
+        current.revision !== input.revision ||
+        (input.generation !== undefined && current.generation !== input.generation)
+      )
+        throw new PlanClaimError(
+          "plan_changed",
+          `Plan changed (generation ${current.generation}, revision ${current.revision}). Refresh before linking coordination work.`,
+        );
+      const claims = this.unresolvedClaims(input.sessionId, current.generation);
+      if (claims.some((claim) => claim.status === "active" && claim.revision !== current.revision))
+        throw new PlanClaimError(
+          "plan_changed",
+          "An active claim belongs to an older plan revision. Inspect it before appending coordination work.",
+        );
+      const timestamp = now();
+      const existingIds = new Set(current.steps.map((step) => step.id));
+      const additions: SessionTodo[] = [];
+      const result = input.tasks.map((task, index) => {
+        if (task.planStepId && existingIds.has(task.planStepId))
+          return { taskId: task.taskId, planStepId: task.planStepId };
+        const planStepId =
+          task.planStepId && !existingIds.has(task.planStepId)
+            ? task.planStepId
+            : `coordination-${task.taskId}`;
+        if (existingIds.has(planStepId)) return { taskId: task.taskId, planStepId };
+        existingIds.add(planStepId);
+        additions.push({
+          id: planStepId,
+          content: `${task.label}: ${task.scope}`.slice(0, 4_000),
+          status: "pending",
+          priority: index === 0 ? "high" : "medium",
+          updatedAt: timestamp,
+          dependsOn: [],
+        });
+        return { taskId: task.taskId, planStepId };
       });
-      return { taskId: task.taskId, planStepId };
-    });
-    if (!additions.length) return result;
-    replacePlan(input.sessionId, current.revision, [...current.steps, ...additions], null);
-    return result;
+      if (!additions.length) {
+        this.database.exec(`release ${savepoint};`);
+        return result;
+      }
+
+      let updated: SessionPlan;
+      this.deferredCoordinationNotifications.add(input.sessionId);
+      try {
+        replacePlan(input.sessionId, current.revision, [...current.steps, ...additions], null);
+        updated = this.readPlan(input.sessionId);
+      } finally {
+        this.deferredCoordinationNotifications.delete(input.sessionId);
+      }
+      const expectedSteps = [...current.steps, ...additions];
+      if (
+        updated.generation !== current.generation ||
+        updated.revision !== current.revision + 1 ||
+        updated.paused !== current.paused ||
+        updated.reviewRequired !== current.reviewRequired ||
+        JSON.stringify(updated.breakpoints) !== JSON.stringify(current.breakpoints) ||
+        updated.steps.length !== expectedSteps.length ||
+        expectedSteps.some(
+          (step, index) => !updated.steps[index] || !sameStep(step, updated.steps[index]),
+        ) ||
+        JSON.stringify(this.unresolvedClaims(input.sessionId, current.generation)) !==
+          JSON.stringify(claims)
+      )
+        throw new PlanClaimError(
+          "plan_changed",
+          "The coordination update changed existing plan or claim state. No steps were appended.",
+        );
+
+      const settledAt = now();
+      for (const claim of claims) {
+        if (claim.status !== "active") continue;
+        const changed = this.database
+          .prepare(
+            `update plan_step_claims
+             set revision = ?, claim_version = claim_version + 1, updated_at = ?
+             where id = ? and session_id = ? and generation = ? and revision = ?
+               and owner_session_id = ? and owner_run_id = ? and status = 'active'
+               and claim_version = ? and lease_until >= ?`,
+          )
+          .run(
+            updated.revision,
+            settledAt,
+            claim.id,
+            input.sessionId,
+            current.generation,
+            current.revision,
+            claim.ownerSessionId,
+            claim.ownerRunId,
+            claim.claimVersion,
+            settledAt,
+          );
+        if (Number(changed.changes) !== 1)
+          throw new PlanClaimError(
+            "claim_version_conflict",
+            "An active claim changed or expired while coordination work was appended. Refresh and inspect it.",
+          );
+      }
+      this.database.exec(`release ${savepoint};`);
+      this.changed?.(input.sessionId);
+      return result;
+    } catch (error) {
+      this.rollback(savepoint);
+      throw error;
+    }
   }
 
   private readPlan(sessionId: string): SessionPlan {

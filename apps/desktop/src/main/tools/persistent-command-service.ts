@@ -32,6 +32,7 @@ export interface CommandLaunch {
   env?: NodeJS.ProcessEnv;
   initialInput?: string;
   cleanup?: () => Promise<void>;
+  unverifiedExitCodes?: readonly number[];
 }
 
 export interface CommandSnapshot {
@@ -42,6 +43,28 @@ export interface CommandSnapshot {
   output: string;
   fullOutput?: string;
   isError: boolean;
+  cleanupUnconfirmed?: boolean;
+  commandExecutionSettled?: boolean;
+}
+
+export class PersistentCommandCleanupUnconfirmedError extends Error {
+  readonly cleanupUnconfirmed = true;
+
+  constructor(detail: string) {
+    super(`COMMAND_CLEANUP_UNCONFIRMED: ${detail}`);
+    this.name = "PersistentCommandCleanupUnconfirmedError";
+  }
+}
+
+export function isPersistentCommandCleanupUnconfirmedError(
+  error: unknown,
+): error is PersistentCommandCleanupUnconfirmedError {
+  return (
+    error instanceof PersistentCommandCleanupUnconfirmedError ||
+    (error instanceof Error &&
+      error.name === "PersistentCommandCleanupUnconfirmedError" &&
+      (error as Partial<PersistentCommandCleanupUnconfirmedError>).cleanupUnconfirmed === true)
+  );
 }
 
 interface ManagedCommand extends CommandOwner {
@@ -62,7 +85,9 @@ interface ManagedCommand extends CommandOwner {
   closedAt: number;
   terminationError: string;
   cleanupError: string;
+  closeError: string;
   cleanup: (() => Promise<void>) | undefined;
+  unverifiedExitCodes: readonly number[];
   manualStopConfirmed: boolean;
   closed: Promise<void>;
   resolveClosed: () => void;
@@ -102,6 +127,7 @@ export class PersistentCommandService {
     private readonly dependencies: {
       spawn?: typeof spawn;
       terminate?: (child: ChildProcess) => Promise<void>;
+      closeTimeoutMs?: number;
     } = {},
   ) {}
 
@@ -116,10 +142,22 @@ export class PersistentCommandService {
     return this.info(this.require(id, owner));
   }
 
+  runCleanupState(runId: string): "clear" | "active" | "uncertain" {
+    if (!runId.trim()) throw new Error("Persistent command runId is required.");
+    const commands = [...this.commands.values()].filter((command) => command.runId === runId);
+    if (
+      commands.some(
+        (command) => command.stopping || (!command.finished && !this.unconfirmedCleanup(command)),
+      )
+    )
+      return "active";
+    return commands.some((command) => this.unconfirmedCleanup(command)) ? "uncertain" : "clear";
+  }
+
   confirmRunStopped(runId: string): number {
     const commands = [...this.commands.values()].filter((command) => command.runId === runId);
     const active = commands.filter(
-      (command) => !command.finished && !this.unconfirmedCleanup(command),
+      (command) => command.stopping || (!command.finished && !this.unconfirmedCleanup(command)),
     );
     if (active.length)
       throw new Error(
@@ -178,7 +216,9 @@ export class PersistentCommandService {
       closedAt: 0,
       terminationError: "",
       cleanupError: "",
+      closeError: "",
       cleanup: launch.cleanup,
+      unverifiedExitCodes: launch.unverifiedExitCodes ?? [],
       manualStopConfirmed: false,
       closed,
       resolveClosed,
@@ -292,7 +332,7 @@ export class PersistentCommandService {
     for (const result of results)
       if (result.error === null) this.commands.delete(result.command.id);
     if (errors.length)
-      throw new Error(`COMMAND_CLEANUP_UNCONFIRMED: ${errors.join("\n").slice(0, 4000)}`);
+      throw new PersistentCommandCleanupUnconfirmedError(errors.join("\n").slice(0, 4000));
   }
 
   async shutdown(): Promise<void> {
@@ -305,7 +345,7 @@ export class PersistentCommandService {
       result.status === "rejected" ? [String(result.reason)] : [],
     );
     if (failures.length)
-      throw new Error(`COMMAND_CLEANUP_UNCONFIRMED: ${failures.join("\n").slice(0, 4000)}`);
+      throw new PersistentCommandCleanupUnconfirmedError(failures.join("\n").slice(0, 4000));
   }
 
   private info(command: ManagedCommand): CommandSessionInfo {
@@ -328,6 +368,7 @@ export class PersistentCommandService {
         command.failed ||
         Boolean(command.terminationError) ||
         Boolean(command.cleanupError) ||
+        Boolean(command.closeError) ||
         (command.finished && command.exitCode !== 0),
     };
   }
@@ -344,6 +385,7 @@ export class PersistentCommandService {
     if (command.processClosed) return;
     command.processClosed = true;
     command.exitCode = exitCode;
+    command.closeError = "";
     clearTimeout(command.timer);
     command.signal.removeEventListener("abort", command.abort);
     try {
@@ -366,6 +408,7 @@ export class PersistentCommandService {
           await this.retryUnconfirmedCleanup(command);
           return;
         }
+        command.failed = true;
         command.reason ||= reason;
         let terminationFailure: unknown;
         if (!command.processClosed || command.terminationError)
@@ -381,18 +424,23 @@ export class PersistentCommandService {
             new Promise<never>((_resolve, reject) => {
               timeout = setTimeout(
                 () => reject(new Error("Process close was not confirmed after cancellation.")),
-                15_000,
+                this.dependencies.closeTimeoutMs ?? 15_000,
               );
             }),
           ]);
         } catch (error) {
-          throw terminationFailure ?? error;
+          command.closeError = error instanceof Error ? error.message : String(error);
+          throw new PersistentCommandCleanupUnconfirmedError(
+            [terminationFailure ? String(terminationFailure) : "", command.closeError]
+              .filter(Boolean)
+              .join("\n"),
+          );
         } finally {
           if (timeout) clearTimeout(timeout);
         }
         if (command.manualStopConfirmed) return;
         const unconfirmed = this.unconfirmedCleanup(command);
-        if (unconfirmed) throw new Error(unconfirmed);
+        if (unconfirmed) throw new PersistentCommandCleanupUnconfirmedError(unconfirmed);
       })();
       command.stopping = attempt;
       try {
@@ -421,7 +469,10 @@ export class PersistentCommandService {
       }
     if (command.manualStopConfirmed) return;
     const unconfirmed = this.unconfirmedCleanup(command);
-    if (unconfirmed) throw firstFailure ?? new Error(unconfirmed);
+    if (unconfirmed)
+      throw new PersistentCommandCleanupUnconfirmedError(
+        firstFailure ? `${String(firstFailure)}\n${unconfirmed}` : unconfirmed,
+      );
   }
 
   private async confirmTermination(command: ManagedCommand): Promise<void> {
@@ -448,13 +499,16 @@ export class PersistentCommandService {
   }
 
   private unconfirmedCleanup(command: ManagedCommand): string {
-    return [command.terminationError, command.cleanupError].filter(Boolean).join("\n");
+    return [command.terminationError, command.cleanupError, command.closeError]
+      .filter(Boolean)
+      .join("\n");
   }
 
   private discardCommand(command: ManagedCommand): void {
     command.manualStopConfirmed = true;
     command.terminationError = "";
     command.cleanupError = "";
+    command.closeError = "";
     clearTimeout(command.timer);
     command.signal.removeEventListener("abort", command.abort);
     command.child.stdin?.destroy();
@@ -507,7 +561,18 @@ export class PersistentCommandService {
         command.failed ||
         Boolean(command.terminationError) ||
         Boolean(command.cleanupError) ||
+        Boolean(command.closeError) ||
         (command.finished && command.exitCode !== 0),
+      ...(this.unconfirmedCleanup(command) ? { cleanupUnconfirmed: true } : {}),
+      ...(command.finished &&
+      command.processClosed &&
+      typeof command.exitCode === "number" &&
+      !command.unverifiedExitCodes.includes(command.exitCode) &&
+      !command.reason &&
+      !command.failed &&
+      !this.unconfirmedCleanup(command)
+        ? { commandExecutionSettled: true }
+        : {}),
       output: [
         `command_session: ${command.id}`,
         `status: ${command.finished ? "completed" : "running"}`,

@@ -72,13 +72,35 @@ function assertMemoryDirectorySelection(root: string, backend?: MemoryBackend): 
     );
 }
 
-function topLevelOwner(repository: Repository, session: SessionView): SessionView {
+type MemorySession = Pick<SessionView, "id" | "workspacePath" | "parentSessionId">;
+
+function workspaceMatcher(canonical: string): (workspacePath: string | null) => boolean {
+  const resolvedPaths = new Map<string, string>();
+  return (workspacePath) => {
+    if (!workspacePath) return false;
+    let resolved = resolvedPaths.get(workspacePath);
+    if (resolved === undefined) {
+      resolved = canonicalProjectMemoryRoot(workspacePath);
+      resolvedPaths.set(workspacePath, resolved);
+    }
+    return resolved === canonical;
+  };
+}
+
+function firstWorkspaceSession(repository: Repository, canonical: string): MemorySession | null {
+  const matches = workspaceMatcher(canonical);
+  for (const session of repository.iterateSessionMemoryMetadata())
+    if (matches(session.workspacePath)) return session;
+  return null;
+}
+
+function topLevelOwner(repository: Repository, session: MemorySession): MemorySession {
   let owner = session;
   const visited = new Set<string>();
   while (owner.parentSessionId) {
     if (visited.has(owner.id)) throw new Error("Invalid session ancestry.");
     visited.add(owner.id);
-    const parent = repository.getSession(owner.parentSessionId);
+    const parent = repository.getSessionMemoryMetadata(owner.parentSessionId);
     if (!parent) throw new Error("Project memory owner is missing.");
     owner = parent;
   }
@@ -92,12 +114,7 @@ export function projectMemorySelection(
   if (!root) return { backend: "native", locked: true };
   const canonical = canonicalProjectMemoryRoot(root);
   const stored = storedBackend(repository, root);
-  const existing = repository
-    .listSessions()
-    .find(
-      (session) =>
-        session.workspacePath && canonicalProjectMemoryRoot(session.workspacePath) === canonical,
-    );
+  const existing = firstWorkspaceSession(repository, canonical);
   const owner = existing ? topLevelOwner(repository, existing) : null;
   const inheritedBackend = owner?.workspacePath
     ? (storedBackend(repository, owner.workspacePath) ?? "native")
@@ -159,12 +176,7 @@ export function commitProjectMemoryBackend(
   if (backend !== "native" && backend !== "tencentdb")
     throw new Error("Choose exactly one project memory backend.");
   const canonical = canonicalProjectMemoryRoot(root);
-  const existing = repository
-    .listSessions()
-    .find(
-      (session) =>
-        session.workspacePath && canonicalProjectMemoryRoot(session.workspacePath) === canonical,
-    );
+  const existing = firstWorkspaceSession(repository, canonical);
   const owner = existing ? topLevelOwner(repository, existing) : null;
   if (
     owner?.workspacePath &&
@@ -228,9 +240,10 @@ function existingConfigurationRoot(root: string): string {
 export function projectMemoryConfigurationRoot(repository: Repository, root: string): string {
   const requested = existingConfigurationRoot(root);
   const owners = new Set<string>();
-  for (const session of repository.listSessions()) {
-    if (!session.workspacePath || canonicalProjectMemoryRoot(session.workspacePath) !== requested)
-      continue;
+  const matches = workspaceMatcher(requested);
+  const sessions = [...repository.iterateSessionMemoryMetadata()];
+  for (const session of sessions) {
+    if (!matches(session.workspacePath)) continue;
     const owner = topLevelOwner(repository, session);
     if (!owner.workspacePath) throw new Error("Project memory owner has no project directory.");
     owners.add(existingConfigurationRoot(owner.workspacePath));
@@ -270,21 +283,25 @@ function assertConfigurationIdle(
   root: string,
   isSessionBusy: (sessionId: string) => boolean,
 ): void {
-  const sessions = repository.listSessions();
-  const affected = new Set(
-    sessions
-      .filter(
-        (session) =>
-          session.workspacePath && canonicalProjectMemoryRoot(session.workspacePath) === root,
-      )
-      .map((session) => session.id),
-  );
-  let previousSize = -1;
-  while (previousSize !== affected.size) {
-    previousSize = affected.size;
-    for (const session of sessions)
-      if (session.parentSessionId && affected.has(session.parentSessionId))
-        affected.add(session.id);
+  const sessions = [...repository.iterateSessionMemoryMetadata()];
+  const matches = workspaceMatcher(root);
+  const affected = new Set<string>();
+  const children = new Map<string, string[]>();
+  for (const session of sessions) {
+    if (matches(session.workspacePath)) affected.add(session.id);
+    if (session.parentSessionId) {
+      const siblings = children.get(session.parentSessionId) ?? [];
+      siblings.push(session.id);
+      children.set(session.parentSessionId, siblings);
+    }
+  }
+  const pending = [...affected];
+  for (const parent of pending) {
+    for (const child of children.get(parent) ?? []) {
+      if (affected.has(child)) continue;
+      affected.add(child);
+      pending.push(child);
+    }
   }
   if (
     sessions.some(

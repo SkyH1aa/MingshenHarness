@@ -137,6 +137,7 @@ function fixture(options: FixtureOptions = {}) {
     toolRegistry: {
       descriptors: () => [],
       hasRunningCommands: () => false,
+      runCleanupState: () => "clear",
       commandSessions: () => [],
       cancelRun: async () => undefined,
       confirmRunStopped,
@@ -437,6 +438,93 @@ describe("runtime governance integration", () => {
       await rejected;
       expect(f.runtime.getRun(run?.runId ?? "").status).toBe("interrupted");
       expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await f.close();
+    }
+  });
+
+  it("cancels the submitted key during preparation without stopping a newer request", async () => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const f = fixture({
+      syncWorkspace: async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    });
+    const response = heldResponse("New request");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) =>
+        response.respond(init.signal as AbortSignal),
+      ),
+    );
+    const input = {
+      sessionId: f.session.id,
+      text: "Cancel this preparation",
+      idempotencyKey: "first-request-key",
+    };
+    try {
+      const pending = f.chat.send(input);
+      const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await entered.promise;
+      const first = f.runtime.listRuns(f.session.id)[0];
+      await expect(f.chat.send(input)).resolves.toEqual({ runId: first?.runId });
+      expect(f.chat.stopRequest("other-session", input.idempotencyKey)).toBe(false);
+      expect(f.chat.stopRequest(f.session.id, "wrong-key")).toBe(false);
+      expect(f.chat.stopRequest(f.session.id, input.idempotencyKey)).toBe(true);
+      release.resolve();
+      await rejected;
+      expect(f.runtime.getRun(first?.runId ?? "").status).toBe("interrupted");
+
+      const next = await f.chat.send({
+        sessionId: f.session.id,
+        text: "The newer request",
+        idempotencyKey: "second-request-key",
+      });
+      const nextSignal = await response.started;
+      await expect(f.chat.send(input)).resolves.toEqual({ runId: first?.runId });
+      expect(f.chat.stopRequest(f.session.id, input.idempotencyKey)).toBe(false);
+      expect(nextSignal.aborted).toBe(false);
+      expect(f.chat.stopRequest(f.session.id, "second-request-key")).toBe(true);
+      await f.runCompletion(next.runId);
+      expect(nextSignal.aborted).toBe(true);
+      expect(f.chat.stopRequest(f.session.id, "second-request-key")).toBe(false);
+    } finally {
+      release.resolve();
+      await f.close();
+    }
+  });
+
+  it("binds an edited resend's request key before preparation and leaves history intact on stop", async () => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const f = fixture({
+      syncWorkspace: async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    });
+    const original = f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "user",
+      parts: [{ type: "text", text: "Original message" }],
+    });
+    try {
+      const pending = f.chat.rewriteAndSend({
+        sessionId: f.session.id,
+        messageId: original.id,
+        text: "Revised message",
+        idempotencyKey: "rewrite-key",
+      });
+      const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await entered.promise;
+      expect(f.chat.stopRequest(f.session.id, "rewrite-key")).toBe(true);
+      release.resolve();
+      await rejected;
+      expect(f.repository.getMessage(f.session.id, original.id)?.parts).toEqual(original.parts);
+      expect(f.chat.stopRequest(f.session.id, "rewrite-key")).toBe(false);
     } finally {
       release.resolve();
       await f.close();
@@ -862,6 +950,54 @@ describe("runtime governance integration", () => {
       await expect(
         check("write_stdin", { session_id: "fixture", chars: "new command" }),
       ).resolves.toMatchObject({ isError: true });
+    } finally {
+      await f.close();
+      await rm(machinePolicyPath, { force: true });
+      await rmdir(root);
+    }
+  });
+
+  it("requires every network and file management permission for web downloads", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-download-policy-"));
+    const machinePolicyPath = join(root, "managed-policy.json");
+    await writeFile(machinePolicyPath, JSON.stringify({ version: 1 }), "utf8");
+    const f = fixture({ managedPolicyPath: machinePolicyPath });
+    const internal = f.chat as unknown as {
+      checkManagedToolPolicy: (input: {
+        session: SessionView;
+        runId: string;
+        signal: AbortSignal;
+        toolCall: { index: number; callId: string; name: string; arguments: string };
+      }) => Promise<{ isError: boolean; output: string } | null>;
+    };
+    const check = () =>
+      internal.checkManagedToolPolicy({
+        session: f.session,
+        runId: "download-policy-run",
+        signal: new AbortController().signal,
+        toolCall: {
+          index: 0,
+          callId: "policy-web-download",
+          name: "web_download",
+          arguments: JSON.stringify({ url: "https://files.example/a", path: "a" }),
+        },
+      });
+    try {
+      await expect(check()).resolves.toBeNull();
+      for (const policy of [
+        { capabilities: { "file.write": "deny" } },
+        { capabilities: { "web.fetch": "deny" } },
+        { capabilities: { "network.request": "deny" } },
+        { deniedTools: ["web_fetch"] },
+        { deniedTools: ["write_file"] },
+        { deniedTools: ["web_download"] },
+      ]) {
+        await writeFile(machinePolicyPath, JSON.stringify({ version: 1, ...policy }), "utf8");
+        await expect(check()).resolves.toMatchObject({
+          isError: true,
+          output: expect.stringContaining("POLICY_BLOCKED"),
+        });
+      }
     } finally {
       await f.close();
       await rm(machinePolicyPath, { force: true });
@@ -1415,11 +1551,21 @@ describe("runtime governance integration", () => {
       expect(tracked).toHaveLength(1);
       const claim = [...(tracked?.values() ?? [])][0];
       expect(claim).toMatchObject({ sessionId: f.session.id });
+      f.chat.workbench.checkpoint(f.session.id, {
+        runId: "direct-claim-run",
+        state: "completed",
+        updatedAt: new Date().toISOString(),
+        lastSafeTool: null,
+        lastSafeCallId: null,
+        completedTools: 0,
+        uncertainTools: [],
+      });
       expect(f.internal.settleRunPlanStepClaims("direct-claim-run", "completed", false)).toBe(true);
       expect(f.planClaims.getClaim(claim?.claimId ?? "")).toMatchObject({
-        status: "completed",
-        summary: "The owning run completed normally.",
+        status: "released",
+        summary: expect.stringContaining("Unfinished work is pending, not completed"),
       });
+      expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
       expect(f.internal.activePlanStepClaims.has("direct-claim-run")).toBe(false);
     } finally {
       await f.close();
@@ -1686,28 +1832,191 @@ describe("runtime governance integration", () => {
         .run("2000-01-01T00:00:00.000Z", claimed.claim.id);
       const stale = f.planClaims.listClaims(f.session.id)[0];
       expect(stale).toMatchObject({ id: claimed.claim.id, status: "stale" });
-      expect(() =>
+      await expect(
         f.chat.recoverPlanClaim({
           sessionId: f.session.id,
           claimId: claimed.claim.id,
           expectedVersion: stale?.claimVersion ?? 0,
           summary: "Stopped the child before release.",
         }),
-      ).toThrowError(/unresolved state target/i);
+      ).rejects.toThrowError(/unresolved state target/i);
       expect(
-        f.chat.recoverPlanClaim({
-          sessionId: f.session.id,
-          claimId: claimed.claim.id,
-          expectedVersion: stale?.claimVersion ?? 0,
-          summary: "Inspected the child output and confirmed the uncertain write.",
-          inspectionCallIds: ["inspect-child-files"],
-        }).claim,
+        (
+          await f.chat.recoverPlanClaim({
+            sessionId: f.session.id,
+            claimId: claimed.claim.id,
+            expectedVersion: stale?.claimVersion ?? 0,
+            summary: "Inspected the child output and confirmed the uncertain write.",
+            inspectionCallIds: ["inspect-child-files"],
+          })
+        ).claim,
       ).toMatchObject({
         status: "released",
         evidence: expect.arrayContaining(["inspection:inspect-child-files"]),
       });
       expect(f.confirmRunStopped).toHaveBeenCalledWith(admitted.runId);
     } finally {
+      await f.close();
+    }
+  });
+
+  it("uses the last tool call and result for repeated inspection IDs without loading message bodies", async () => {
+    const f = fixture();
+    const inspect = f.chat as unknown as {
+      planClaimInspectionEvidence: (
+        sessionId: string,
+        supplied: string[],
+        uncertain: string[],
+        barrierUpdatedAt: string | null,
+      ) => Promise<{ valid: string[]; invalid: string[]; requiredCount: number }>;
+    };
+    const call = (callId: string, name: string) => ({
+      type: "tool_call" as const,
+      callId,
+      name,
+      arguments: "{}",
+      status: "completed" as const,
+    });
+    const result = (callId: string, isError: boolean) => ({
+      type: "tool_result" as const,
+      callId,
+      output: "inspection",
+      isError,
+    });
+    const append = (
+      role: "assistant" | "tool",
+      parts: Array<ReturnType<typeof call> | ReturnType<typeof result>>,
+    ) => f.repository.appendMessage({ sessionId: f.session.id, role, parts });
+    try {
+      append("assistant", [call("uncertain-write", "write_file")]);
+      append("tool", [result("uncertain-write", false)]);
+      append("assistant", [call("inspection", "read_file"), call("inspection", "write_file")]);
+      append("tool", [result("inspection", false)]);
+      const getMessages = vi.spyOn(f.repository, "getMessages").mockImplementation(() => {
+        throw new Error("Full message history must not be read.");
+      });
+      const readEvidence = () =>
+        inspect.planClaimInspectionEvidence(
+          f.session.id,
+          ["inspection"],
+          ["uncertain-write", "retained-resources:run"],
+          null,
+        );
+      expect(await readEvidence()).toMatchObject({
+        valid: [],
+        invalid: ["inspection"],
+        requiredCount: 2,
+      });
+
+      append("assistant", [call("inspection", "read_file")]);
+      append("tool", [result("inspection", false), result("inspection", true)]);
+      expect(await readEvidence()).toMatchObject({ valid: [], invalid: ["inspection"] });
+
+      append("tool", [result("inspection", true), result("inspection", false)]);
+      expect(await readEvidence()).toMatchObject({ valid: ["inspection"], invalid: [] });
+
+      append("assistant", [call("inspection", "read_file")]);
+      expect(await readEvidence()).toMatchObject({ valid: [], invalid: ["inspection"] });
+
+      append("tool", [result("inspection", false)]);
+      expect(await readEvidence()).toMatchObject({ valid: ["inspection"], invalid: [] });
+
+      append("assistant", [call("uncertain-write", "write_file")]);
+      append("tool", [result("uncertain-write", false)]);
+      expect(await readEvidence()).toMatchObject({ valid: [], invalid: ["inspection"] });
+      expect(getMessages).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("keeps a stale claim protected when state changes during evidence scanning", async () => {
+    const f = fixture();
+    const plan = f.chat.workbench.update({
+      sessionId: f.session.id,
+      revision: 0,
+      steps: [todo("racing-recovery")],
+    });
+    const run = f.runtime.admitTurn({
+      sessionId: f.session.id,
+      idempotencyKey: "racing-recovery-run",
+      requestHash: "e".repeat(64),
+      source: "desktop",
+    });
+    f.runtime.transitionRun(run.runId, "running", null);
+    const claim = f.planClaims.begin({
+      sessionId: f.session.id,
+      runId: run.runId,
+      ownerSessionId: f.session.id,
+      stepId: "racing-recovery",
+      revision: plan.revision,
+    }).claim;
+    f.runtime.transitionRun(run.runId, "interrupted", "fixture stopped the run");
+    f.database
+      .prepare("update plan_step_claims set lease_until = ? where id = ?")
+      .run("2000-01-01T00:00:00.000Z", claim.id);
+    const stale = f.planClaims.getClaim(claim.id);
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId: run.runId,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [],
+    });
+    type Evidence = { valid: string[]; invalid: string[]; requiredCount: number };
+    const first = deferred<Evidence>();
+    const second = deferred<Evidence>();
+    const third = deferred<Evidence>();
+    const internal = f.chat as unknown as {
+      planClaimInspectionEvidence: (...args: unknown[]) => Promise<Evidence>;
+    };
+    const evidenceScan = vi
+      .spyOn(internal, "planClaimInspectionEvidence")
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockImplementationOnce(() => third.promise);
+    const recover = () =>
+      f.chat.recoverPlanClaim({
+        sessionId: f.session.id,
+        claimId: claim.id,
+        expectedVersion: stale?.claimVersion ?? 0,
+        summary: "Checked retained state.",
+      });
+    try {
+      const duringMutation = recover();
+      await vi.waitFor(() => expect(evidenceScan).toHaveBeenCalledTimes(1));
+      f.repository.setSetting("fixture.recovery-mutation", true);
+      first.resolve({ valid: [], invalid: [], requiredCount: 0 });
+      await expect(duringMutation).rejects.toThrowError(/state changed/i);
+      expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+
+      const duringTool = recover();
+      await vi.waitFor(() => expect(evidenceScan).toHaveBeenCalledTimes(2));
+      f.internal.activeToolCalls.set(run.runId, 1);
+      second.resolve({ valid: [], invalid: [], requiredCount: 0 });
+      await expect(duringTool).rejects.toThrowError(/became active/i);
+      expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+      f.internal.activeToolCalls.delete(run.runId);
+
+      const duringLease = recover();
+      await vi.waitFor(() => expect(evidenceScan).toHaveBeenCalledTimes(3));
+      const controller = new AbortController();
+      const release = await f.internal.fileLocks.acquire(
+        [process.cwd()],
+        true,
+        { sessionId: f.session.id, runId: run.runId, label: "fixture" },
+        controller.signal,
+        async () => false,
+      );
+      release();
+      third.resolve({ valid: [], invalid: [], requiredCount: 0 });
+      await expect(duringLease).rejects.toThrowError(/resources changed/i);
+      expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+      expect(f.confirmRunStopped).not.toHaveBeenCalled();
+    } finally {
+      f.internal.activeToolCalls.delete(run.runId);
       await f.close();
     }
   });
@@ -1800,12 +2109,18 @@ describe("runtime governance integration", () => {
           inspectionCallIds,
         });
 
-      expect(() => recover(["read-before"])).toThrowError(/after the final uncertain effect/i);
-      expect(() => recover(["generic-mcp-read"])).toThrowError(/proven read-only tool result/i);
-      expect(() => recover(["read-after-1"])).toThrowError(
+      await expect(recover(["read-before"])).rejects.toThrowError(
+        /after the final uncertain effect/i,
+      );
+      await expect(recover(["generic-mcp-read"])).rejects.toThrowError(
+        /proven read-only tool result/i,
+      );
+      await expect(recover(["read-after-1"])).rejects.toThrowError(
         /distinct successful inspection call IDs/i,
       );
-      expect(recover(["read-after-1", "read-after-2"]).claim).toMatchObject({ status: "released" });
+      expect((await recover(["read-after-1", "read-after-2"])).claim).toMatchObject({
+        status: "released",
+      });
       expect(f.confirmRunStopped).toHaveBeenCalledWith(runId);
     } finally {
       await f.close();
@@ -1903,7 +2218,7 @@ describe("runtime governance integration", () => {
       f.confirmRunStopped.mockImplementationOnce(() => {
         throw new Error("PROCESS_STILL_ACTIVE");
       });
-      expect(() =>
+      await expect(
         f.chat.recoverPlanClaim({
           sessionId: f.session.id,
           claimId: claim.id,
@@ -1911,20 +2226,22 @@ describe("runtime governance integration", () => {
           summary: "Inspected the write and retained cleanup state.",
           inspectionCallIds: ["cleanup-read-1", "cleanup-read-2"],
         }),
-      ).toThrowError(/could not be confirmed/i);
+      ).rejects.toThrowError(/could not be confirmed/i);
       expect(f.planClaims.getClaim(claim.id)).toMatchObject({ status: "stale" });
       expect(f.internal.fileLocks.hasRun(runId)).toBe(true);
       expect(f.repository.getSetting(barrierKey)).toBeTruthy();
       expect(f.internal.commandEffects.has(runId)).toBe(true);
 
       expect(
-        f.chat.recoverPlanClaim({
-          sessionId: f.session.id,
-          claimId: claim.id,
-          expectedVersion: stale?.claimVersion ?? 0,
-          summary: "Confirmed cleanup and inspected the retained write.",
-          inspectionCallIds: ["cleanup-read-1", "cleanup-read-2"],
-        }).claim,
+        (
+          await f.chat.recoverPlanClaim({
+            sessionId: f.session.id,
+            claimId: claim.id,
+            expectedVersion: stale?.claimVersion ?? 0,
+            summary: "Confirmed cleanup and inspected the retained write.",
+            inspectionCallIds: ["cleanup-read-1", "cleanup-read-2"],
+          })
+        ).claim,
       ).toMatchObject({ status: "released" });
       expect(f.internal.fileLocks.hasRun(runId)).toBe(false);
       expect(f.repository.getSetting(barrierKey)).toBeNull();

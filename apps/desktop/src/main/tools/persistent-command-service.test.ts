@@ -1,5 +1,7 @@
 import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type CommandSnapshot, PersistentCommandService } from "./persistent-command-service";
 
@@ -36,6 +38,105 @@ afterEach(async () => {
 });
 
 describe("persistent command sessions", () => {
+  it("retains a typed unconfirmed result if a terminated process never closes", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321,
+      exitCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      unref: vi.fn(),
+    }) as unknown as ChildProcess;
+    let finishRetry!: () => void;
+    const retryResult = new Promise<void>((resolve) => {
+      finishRetry = resolve;
+    });
+    const terminate = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => retryResult);
+    const service = new PersistentCommandService({
+      spawn: vi.fn(() => child) as unknown as typeof import("node:child_process").spawn,
+      terminate,
+      closeTimeoutMs: 5,
+    });
+    services.push(service);
+    expect(service.runCleanupState(owner.runId)).toBe("clear");
+    const first = await service.start(
+      owner,
+      { command: "fixture", cwd: tmpdir(), securityScope: "host" },
+      nodeLaunch(""),
+      { signal: new AbortController().signal, timeoutMs: 10_000, yieldMs: 0, maxOutputChars: 1000 },
+    );
+    expect(service.runCleanupState(owner.runId)).toBe("active");
+    await expect(
+      service.interact(first.id, owner, { terminate: true, yieldMs: 0, maxOutputChars: 1000 }),
+    ).rejects.toMatchObject({ cleanupUnconfirmed: true });
+    const snapshot = await service.interact(first.id, owner, { yieldMs: 0, maxOutputChars: 1000 });
+    expect(snapshot).toMatchObject({ running: true, isError: true, cleanupUnconfirmed: true });
+    expect(service.runCleanupState(owner.runId)).toBe("uncertain");
+    expect(service.runCleanupState(owner.runId)).toBe("uncertain");
+    expect(service.list(owner.runId)).toHaveLength(1);
+
+    const retry = service.cancelRun(owner.runId);
+    expect(service.runCleanupState(owner.runId)).toBe("active");
+    expect(() => service.confirmRunStopped(owner.runId)).toThrow("COMMAND_RUN_STILL_ACTIVE");
+    finishRetry();
+    await expect(retry).rejects.toMatchObject({ cleanupUnconfirmed: true });
+    expect(service.runCleanupState(owner.runId)).toBe("uncertain");
+    expect(service.confirmRunStopped(owner.runId)).toBe(1);
+    expect(service.runCleanupState(owner.runId)).toBe("clear");
+  });
+
+  it("reports termination as a failure even if the process closes with code zero", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321,
+      exitCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      unref: vi.fn(),
+    }) as unknown as ChildProcess;
+    const service = new PersistentCommandService({
+      spawn: vi.fn(() => child) as unknown as typeof import("node:child_process").spawn,
+      terminate: async () => {
+        queueMicrotask(() => child.emit("close", 0));
+      },
+    });
+    services.push(service);
+    const first = await service.start(
+      owner,
+      { command: "fixture", cwd: tmpdir(), securityScope: "host" },
+      nodeLaunch(""),
+      { signal: new AbortController().signal, timeoutMs: 10_000, yieldMs: 0, maxOutputChars: 1000 },
+    );
+    const stopped = await service.interact(first.id, owner, {
+      terminate: true,
+      yieldMs: 0,
+      maxOutputChars: 1000,
+    });
+    expect(stopped).toMatchObject({ running: false, isError: true, exitCode: 0 });
+    expect(stopped.commandExecutionSettled).toBeUndefined();
+  });
+
+  it("does not mark ambiguous Docker CLI exit 125 as a settled command", async () => {
+    const service = fixture();
+    const first = await service.start(
+      owner,
+      { command: "docker fixture", cwd: tmpdir(), securityScope: "docker" },
+      { ...nodeLaunch("process.exit(125)"), unverifiedExitCodes: [125] },
+      {
+        signal: new AbortController().signal,
+        timeoutMs: 10_000,
+        yieldMs: 1000,
+        maxOutputChars: 1000,
+      },
+    );
+    const result = await untilComplete(service, first);
+    expect(result).toMatchObject({ isError: true, exitCode: 125 });
+    expect(result.commandExecutionSettled).toBeUndefined();
+  });
+
   it("returns early, accepts stdin, retains completed output and prevents cross-run access", async () => {
     const service = fixture();
     const snapshot = await service.start(
@@ -102,6 +203,7 @@ describe("persistent command sessions", () => {
     expect(first.output.length).toBeLessThan(2000);
     expect(first.isError).toBe(true);
     expect(first.exitCode).toBe(7);
+    expect(first.commandExecutionSettled).toBe(true);
     const next = await service.interact(first.id, owner, { yieldMs: 0, maxOutputChars: 1000 });
     expect(next.output).not.toContain("older output characters omitted");
     expect(next.output).toContain("x".repeat(1000));
@@ -253,6 +355,7 @@ describe("persistent command sessions", () => {
     const last = await untilComplete(service, first);
     expect(last.isError).toBe(true);
     expect(last.output).toContain("timed out");
+    expect(last.commandExecutionSettled).toBeUndefined();
   });
 
   it("retains a cleanup failure and rejects releasing its run", async () => {
@@ -276,6 +379,8 @@ describe("persistent command sessions", () => {
     const last = await untilComplete(service, first);
     expect(last.isError).toBe(true);
     expect(last.output).toContain("COMMAND_CLEANUP_UNCONFIRMED");
+    expect(last.cleanupUnconfirmed).toBe(true);
+    expect(last.commandExecutionSettled).toBeUndefined();
     await expect(service.cancelRun(owner.runId)).rejects.toThrow("COMMAND_CLEANUP_UNCONFIRMED");
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
     try {
@@ -459,7 +564,7 @@ describe("persistent command sessions", () => {
     expect(service.list(owner.runId)).toEqual([]);
   });
 
-  it("keeps manual confirmation authoritative when cleanup finishes late with an error", async () => {
+  it("defers manual confirmation until in-flight cleanup finishes", async () => {
     let child!: ChildProcess;
     let terminationAttempted!: () => void;
     let cleanupStarted!: () => void;
@@ -497,11 +602,14 @@ describe("persistent command sessions", () => {
     await attempted;
     child.kill();
     await cleanupPending;
-    expect(service.confirmRunStopped(owner.runId)).toBe(1);
+    expect(service.runCleanupState(owner.runId)).toBe("active");
+    expect(() => service.confirmRunStopped(owner.runId)).toThrow("COMMAND_RUN_STILL_ACTIVE");
     finishCleanup();
 
-    await expect(cancel).resolves.toBeUndefined();
+    await expect(cancel).rejects.toMatchObject({ cleanupUnconfirmed: true });
     expect(cleanup).toHaveBeenCalledOnce();
+    expect(service.runCleanupState(owner.runId)).toBe("uncertain");
+    expect(service.confirmRunStopped(owner.runId)).toBe(1);
     expect(service.list(owner.runId)).toEqual([]);
   });
 
@@ -531,6 +639,7 @@ describe("persistent command sessions", () => {
       { signal: new AbortController().signal, timeoutMs: 10_000, yieldMs: 0, maxOutputChars: 1000 },
     );
 
+    expect(service.runCleanupState(owner.runId)).toBe("active");
     expect(() => service.confirmRunStopped(owner.runId)).toThrow("COMMAND_RUN_STILL_ACTIVE");
     expect(
       service

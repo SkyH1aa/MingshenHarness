@@ -44,6 +44,7 @@ import { PROTOCOL_LABELS } from "../lib/format";
 import { orderCatalogProviders } from "../lib/model-catalog";
 import { useProviderOrderDrag } from "../lib/use-provider-order-drag";
 import { useDialog } from "./DialogProvider";
+import { LocalModelImport } from "./LocalModelImport";
 import { ModelCatalogFeedback, useModelCatalog } from "./ModelCatalogPreferences";
 import { ProviderCacheFields, ProviderCacheSettings } from "./ProviderCacheSettings";
 
@@ -166,6 +167,8 @@ export function ProviderSetup({ providers, onChanged, compact = false }: Provide
           ) : null}
         </header>
       )}
+
+      <LocalModelImport onChanged={onChanged} />
 
       {showForm ? (
         <ProviderForm

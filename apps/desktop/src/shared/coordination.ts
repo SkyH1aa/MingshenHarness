@@ -52,6 +52,7 @@ export interface CoordinationVerificationView {
 export interface CoordinationStateView {
   sessionId: string;
   runId: string;
+  parentRunId?: string;
   goal: string;
   phase: CoordinationPhase;
   tasks: CoordinationTaskView[];

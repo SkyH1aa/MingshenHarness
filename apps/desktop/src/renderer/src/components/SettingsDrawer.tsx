@@ -50,6 +50,7 @@ import { useDialog } from "./DialogProvider";
 import { ExtensionSettings } from "./ExtensionSettings";
 import { GitHubPluginSettings } from "./GitHubPluginSettings";
 import { GlobalShortcutsSettings } from "./GlobalShortcutsSettings";
+import { HistoryImport } from "./HistoryImport";
 import { InterfaceStylePicker } from "./InterfaceStylePicker";
 import { LayoutPicker } from "./LayoutPicker";
 import { McpSettings } from "./McpSettings";
@@ -922,6 +923,34 @@ function DataSettings({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [noticeValues, setNoticeValues] = useState<string[]>([]);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [sessionListRevision, setSessionListRevision] = useState(0);
+  const sessionBusyRef = useRef(false);
+  const historyBusyRef = useRef(false);
+  const onSessionBusyChange = useCallback(
+    (value: boolean) => {
+      sessionBusyRef.current = value;
+      setSessionBusy(value);
+      onManagementBusyChange(value || historyBusyRef.current);
+    },
+    [onManagementBusyChange],
+  );
+  const onHistoryBusyChange = useCallback(
+    (value: boolean) => {
+      historyBusyRef.current = value;
+      setHistoryBusy(value);
+      onManagementBusyChange(value || sessionBusyRef.current);
+    },
+    [onManagementBusyChange],
+  );
+  const onHistoryChanged = useCallback(async () => {
+    try {
+      await onChanged();
+    } finally {
+      setSessionListRevision((current) => current + 1);
+    }
+  }, [onChanged]);
   useEffect(() => {
     void window.mingshen
       .getSessionRetention()
@@ -956,10 +985,18 @@ function DataSettings({
   };
   return (
     <div className="settings-page">
-      <SessionManagementSettings
-        activeSessionId={activeSessionId}
-        onChanged={onChanged}
-        onBusyChange={onManagementBusyChange}
+      <fieldset className="history-import__management" disabled={historyBusy || busy}>
+        <SessionManagementSettings
+          key={sessionListRevision}
+          activeSessionId={activeSessionId}
+          onChanged={onChanged}
+          onBusyChange={onSessionBusyChange}
+        />
+      </fieldset>
+      <HistoryImport
+        disabled={sessionBusy || busy}
+        onChanged={onHistoryChanged}
+        onBusyChange={onHistoryBusyChange}
       />
       <section className="settings-block">
         <div className="settings-block__heading">

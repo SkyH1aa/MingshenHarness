@@ -39,7 +39,9 @@ import type { ProviderView } from "../../../shared/domain";
 import {
   alignImageStudioDimension,
   emptyImageStudioWorkspace,
+  IMAGE_STUDIO_COMPATIBLE_SIZES,
   IMAGE_STUDIO_MAX_ASSETS,
+  IMAGE_STUDIO_MAX_COMPATIBLE_COUNT,
   IMAGE_STUDIO_MAX_DIMENSION,
   IMAGE_STUDIO_MAX_DOCUMENTS,
   IMAGE_STUDIO_MAX_EXPORT_BYTES,
@@ -49,22 +51,27 @@ import {
   IMAGE_STUDIO_MAX_REFERENCE_IMAGES,
   IMAGE_STUDIO_MAX_SINGLE_BYTES,
   IMAGE_STUDIO_MIN_DIMENSION,
+  type ImageStudioApiProtocol,
   type ImageStudioAspectRatio,
   type ImageStudioAsset,
   type ImageStudioCanvas,
   type ImageStudioCanvasSummary,
+  type ImageStudioCompatibleSize,
   type ImageStudioExportProgress,
   type ImageStudioGenerateInput,
   type ImageStudioGenerationSettings,
   type ImageStudioGenerationWarning,
   type ImageStudioLayer,
+  type ImageStudioParameterMode,
   type ImageStudioQuality,
   type ImageStudioRemoteImage,
   type ImageStudioRemotePreview,
   type ImageStudioResolution,
+  type ImageStudioResponseFormat,
   type ImageStudioWorkspace,
   imageStudioAssetPromptRestore,
   imageStudioPresetDimensions,
+  resolveImageStudioApiProtocol,
   selectImageStudioReferenceIds,
   withinImageStudioByteBudget,
 } from "../../../shared/image-studio";
@@ -99,6 +106,29 @@ export interface ImageStudioProps {
   onOpenProviderSettings?: () => void;
 }
 
+function imageGenerationProtocol(
+  provider: ProviderView | undefined,
+  selection: ImageStudioApiProtocol | undefined,
+): Exclude<ImageStudioApiProtocol, "provider"> | null {
+  if (!provider) return null;
+  return resolveImageStudioApiProtocol(selection, provider.protocol);
+}
+
+function imageGenerationEndpoint(
+  provider: ProviderView | undefined,
+  generation: ImageStudioGenerationSettings,
+): string | null {
+  const protocol = imageGenerationProtocol(provider, generation.apiProtocol);
+  if (!provider || !protocol) return null;
+  const path =
+    protocol === "openai_images"
+      ? `/images/${generation.referenceEnabled ? "edits" : "generations"}`
+      : protocol === "openai_chat_completions"
+        ? "/chat/completions"
+        : "/responses";
+  return `${provider.baseUrl}${path}`;
+}
+
 interface LayerInteraction {
   type: "pan" | "move" | "resize";
   startX: number;
@@ -130,7 +160,10 @@ type GenerationRequestStatus = "running" | "cancelling" | "completed" | "failed"
 interface GenerationRequestView {
   id: string;
   prompt: string;
+  providerId: string;
   modelId: string;
+  protocol: Exclude<ImageStudioApiProtocol, "provider">;
+  parameterMode: ImageStudioParameterMode;
   targetDocumentId: string | null;
   status: GenerationRequestStatus;
   startedAt: number;
@@ -848,6 +881,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   const [exportProgress, setExportProgress] = useState<ImageStudioExportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [compatibilityNotice, setCompatibilityNotice] = useState<string | null>(null);
   const [generationWarnings, setGenerationWarnings] = useState<ImageStudioGenerationWarning[]>([]);
   const [generationRequests, setGenerationRequests] = useState<GenerationRequestView[]>([]);
   const [remoteImages, setRemoteImages] = useState<ImageStudioRemoteImage[]>([]);
@@ -880,6 +914,8 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   const fileInputRef = useRef<HTMLInputElement>(null);
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const bundleInputRef = useRef<HTMLInputElement>(null);
+  const compatibleSizeRef = useRef<HTMLSelectElement>(null);
+  const focusCompatibleSize = useRef(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const interaction = useRef<LayerInteraction | null>(null);
@@ -942,6 +978,12 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   useEffect(() => {
     setImageCountDraft(String(workspace.generation.imageCount));
   }, [workspace.generation.imageCount]);
+
+  useEffect(() => {
+    if (workspace.generation.parameterMode !== "compatible" || !focusCompatibleSize.current) return;
+    focusCompatibleSize.current = false;
+    compatibleSizeRef.current?.focus();
+  }, [workspace.generation.parameterMode]);
 
   useEffect(() => {
     mounted.current = true;
@@ -1153,6 +1195,29 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
     }));
   };
 
+  const enableCompatibleMode = (fromError = false) => {
+    const currentCount = workspaceRef.current.generation.imageCount;
+    const adjusted = currentCount > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT;
+    updateGeneration({
+      parameterMode: "compatible",
+      ...(adjusted ? { imageCount: IMAGE_STUDIO_MAX_COMPATIBLE_COUNT } : {}),
+    });
+    setError(null);
+    setCompatibilityNotice(
+      adjusted
+        ? tx(
+            `白名单兼容模式最多生成 ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT} 张，数量已由 ${currentCount} 张调整为 ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT} 张。请核对兼容尺寸后手动生成。`,
+            `Whitelist compatibility supports at most ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT} images. Count changed from ${currentCount} to ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT}. Check the compatible size before generating.`,
+          )
+        : fromError
+          ? tx(
+              "已启用白名单兼容。请核对尺寸和数量，再手动生成；没有自动重发请求。",
+              "Whitelist compatibility is enabled. Check the size and count, then generate manually. No request was resent.",
+            )
+          : null,
+    );
+  };
+
   const chooseResolution = (resolution: ImageStudioResolution) => {
     if (resolution === "auto") {
       updateGeneration({ resolution, aspectRatio: "auto" });
@@ -1278,7 +1343,6 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
     );
     if (!remaining.length) {
       setRemoteDialogOpen(false);
-      setRemoteWarning(null);
     }
   };
 
@@ -1375,6 +1439,11 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
         setGenerationWarnings((currentWarnings) => [...currentWarnings, ...result.warnings]);
       setAssetsExpanded(true);
       removeRemoteImages([id]);
+      const savedWarnings = result.remoteWarnings ?? [];
+      if (savedWarnings.length)
+        setRemoteWarning((current) =>
+          [...new Set([...(current ? current.split("\n") : []), ...savedWarnings])].join("\n"),
+        );
       showNotice(
         tx(
           `已下载 ${result.generatedAssets.length} 张图片到素材库`,
@@ -2049,8 +2118,31 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
       return;
     }
     const imageModel = snapshot.imageModel;
+    const imageProvider = providers.find((provider) => provider.id === imageModel.providerId);
+    const requestProtocol = imageGenerationProtocol(imageProvider, snapshot.generation.apiProtocol);
+    if (!requestProtocol || !imageGenerationEndpoint(imageProvider, snapshot.generation)) {
+      setError(
+        tx(
+          "所选图片供应商或生成接口不可用，请检查供应商配置或选择支持的接口。",
+          "The image provider or generation API is unavailable. Check the provider settings or choose a supported API.",
+        ),
+      );
+      return;
+    }
     if (!snapshot.prompt.trim()) {
       setError(tx("提示词不能为空。", "The prompt cannot be empty."));
+      return;
+    }
+    if (
+      snapshot.generation.parameterMode === "compatible" &&
+      snapshot.generation.imageCount > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT
+    ) {
+      setError(
+        tx(
+          `白名单兼容模式每次最多 ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT} 张，请先调整数量。`,
+          `Whitelist compatibility supports at most ${IMAGE_STUDIO_MAX_COMPATIBLE_COUNT} images per request. Adjust the count first.`,
+        ),
+      );
       return;
     }
     const requestReferenceIds = snapshot.generation.referenceEnabled
@@ -2070,7 +2162,10 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
     const request: GenerationRequestView = {
       id: requestId,
       prompt: snapshot.prompt,
+      providerId: imageModel.providerId,
       modelId: imageModel.modelId,
+      protocol: requestProtocol,
+      parameterMode: snapshot.generation.parameterMode ?? "standard",
       targetDocumentId: snapshot.activeDocumentId,
       status: "running",
       startedAt: Date.now(),
@@ -2128,6 +2223,10 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
           if (!mounted.current || !isGenerationRunning(requestId)) return;
           const remoteResults = result.remoteImages ?? [];
           const remoteWarnings = result.remoteWarnings ?? [];
+          if (remoteWarnings.length)
+            setRemoteWarning((current) =>
+              [...new Set([...(current ? current.split("\n") : []), ...remoteWarnings])].join("\n"),
+            );
           const cancelledLate = cancellingGenerationRequestIds.current.has(requestId);
           activeGenerationRequestIds.current.delete(requestId);
           cancellingGenerationRequestIds.current.delete(requestId);
@@ -2163,7 +2262,6 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
             remoteImagesRef.current = nextRemoteImages;
             setRemoteImages(nextRemoteImages);
             setSelectedRemoteId(remoteResults[0]?.id ?? nextRemoteImages[0]?.id ?? null);
-            setRemoteWarning(remoteWarnings.join("\n") || null);
             setRemoteNow(Date.now());
             if (activeRef.current) setRemoteDialogOpen(true);
           }
@@ -2663,6 +2761,20 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
     providers
       .find((provider) => provider.id === workspace.textModel?.providerId)
       ?.models.find((model) => model.id === workspace.textModel?.modelId);
+  const imageProvider = providers.find(
+    (provider) => provider.id === workspace.imageModel?.providerId,
+  );
+  const effectiveImageProtocol = imageGenerationProtocol(
+    imageProvider,
+    workspace.generation.apiProtocol,
+  );
+  const generationEndpoint = imageGenerationEndpoint(imageProvider, workspace.generation);
+  const minimalGeneration = workspace.generation.parameterMode === "minimal";
+  const compatibleGeneration = workspace.generation.parameterMode === "compatible";
+  const standardVisualSettings = !minimalGeneration && !compatibleGeneration;
+  const selectedImageProtocol = resolveImageStudioApiProtocol(workspace.generation.apiProtocol);
+  const responseFormatAvailable =
+    standardVisualSettings && effectiveImageProtocol === "openai_images";
   const canvasMutationBusy =
     busy === "canvas-close" ||
     busy === "canvas-delete" ||
@@ -3493,6 +3605,153 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                 <strong>{tx("生成参数", "Generation settings")}</strong>
               </span>
             </div>
+            <label className="field image-generation-settings__select">
+              <span>{tx("生成接口", "Generation API")}</span>
+              <select
+                data-testid="image-api-protocol"
+                value={
+                  resolveImageStudioApiProtocol(workspace.generation.apiProtocol) ?? "openai_images"
+                }
+                onChange={(event) => {
+                  const apiProtocol = event.target.value as ImageStudioApiProtocol;
+                  if (compatibleGeneration && apiProtocol !== "openai_images") {
+                    updateGeneration({ apiProtocol, parameterMode: "standard" });
+                    setCompatibilityNotice(
+                      tx(
+                        "白名单兼容仅适用于 Images，参数模式已切换为按设置。请核对参数后生成。",
+                        "Whitelist compatibility is only available for Images. Parameter mode changed to Use settings; check the settings before generating.",
+                      ),
+                    );
+                  } else {
+                    updateGeneration({ apiProtocol });
+                    setCompatibilityNotice(null);
+                  }
+                }}
+              >
+                <option value="openai_images">OpenAI Images</option>
+                <option value="openai_chat_completions">OpenAI Chat Completions</option>
+                <option value="openai_responses">OpenAI Responses</option>
+              </select>
+              <small>
+                {tx(
+                  "默认使用 Images；对话生图模型请明确选择对应接口。",
+                  "Images is the default. Select the matching API for chat-based image models.",
+                )}
+              </small>
+            </label>
+            <p
+              className="image-generation-settings__endpoint"
+              data-testid="image-generation-endpoint"
+            >
+              {generationEndpoint ? (
+                <>
+                  <span>{tx("请求地址", "Request endpoint")}</span>
+                  <output title={generationEndpoint}>{generationEndpoint}</output>
+                </>
+              ) : workspace.imageModel ? (
+                tx(
+                  "供应商协议不支持生图，请检查供应商配置或选择支持的生成接口。",
+                  "The provider protocol does not support image generation. Check its settings or choose a supported API.",
+                )
+              ) : (
+                tx(
+                  "选择图片模型后显示请求地址。",
+                  "Select an image model to see the request endpoint.",
+                )
+              )}
+            </p>
+            <label className="field image-generation-settings__select">
+              <span>{tx("参数模式", "Parameter mode")}</span>
+              <select
+                data-testid="image-parameter-mode"
+                value={workspace.generation.parameterMode ?? "standard"}
+                onChange={(event) => {
+                  const parameterMode = event.target.value as ImageStudioParameterMode;
+                  if (parameterMode === "compatible") enableCompatibleMode();
+                  else {
+                    updateGeneration({ parameterMode });
+                    setCompatibilityNotice(null);
+                  }
+                }}
+              >
+                <option value="standard">{tx("按设置", "Use settings")}</option>
+                <option value="minimal">{tx("基础请求", "Basic request")}</option>
+                <option value="compatible" disabled={selectedImageProtocol !== "openai_images"}>
+                  {tx("白名单兼容", "Whitelist compatibility")}
+                </option>
+              </select>
+            </label>
+            {minimalGeneration ? (
+              <p className="image-generation-settings__note">
+                {tx(
+                  "尺寸、质量和背景使用模型默认值，原设置会保留。",
+                  "The model chooses size, quality and background. Your settings are preserved.",
+                )}
+              </p>
+            ) : null}
+            {compatibilityNotice ? (
+              <p
+                className="image-generation-settings__note image-generation-settings__notice"
+                role="status"
+                data-testid="image-compatible-change-notice"
+              >
+                {compatibilityNotice}
+              </p>
+            ) : null}
+            {compatibleGeneration ? (
+              <>
+                <label className="field image-generation-settings__select">
+                  <span>{tx("兼容尺寸", "Compatible size")}</span>
+                  <select
+                    ref={compatibleSizeRef}
+                    data-testid="image-compatible-size"
+                    value={workspace.generation.compatibleSize ?? "auto"}
+                    onChange={(event) =>
+                      updateGeneration({
+                        compatibleSize: event.target.value as ImageStudioCompatibleSize,
+                      })
+                    }
+                  >
+                    {IMAGE_STUDIO_COMPATIBLE_SIZES.map((size) => (
+                      <option key={size} value={size}>
+                        {size === "auto" ? tx("自动", "Auto") : size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p
+                  className="image-generation-settings__note image-generation-settings__compatible-note"
+                  data-testid="image-compatible-note"
+                >
+                  {tx(
+                    "每次最多 4 张；质量、背景和返回格式不发送，原设置会保留。请按供应商支持选择尺寸，各模型支持情况可能不同。",
+                    "Up to 4 images per request. Quality, background and response format are not sent; your settings are preserved. Choose a size supported by your provider and model.",
+                  )}
+                </p>
+              </>
+            ) : null}
+            <label className="field image-generation-settings__select">
+              <span>{tx("返回格式", "Response format")}</span>
+              <select
+                data-testid="image-response-format"
+                value={workspace.generation.responseFormat ?? "default"}
+                disabled={!responseFormatAvailable}
+                onChange={(event) =>
+                  updateGeneration({
+                    responseFormat: event.target.value as ImageStudioResponseFormat,
+                  })
+                }
+              >
+                <option value="default">{tx("供应商默认", "Provider default")}</option>
+                <option value="b64_json">Base64 JSON</option>
+                <option value="url">URL</option>
+              </select>
+              {!responseFormatAvailable ? (
+                <small>
+                  {tx("当前模式不发送返回格式。", "Response format is not sent in this mode.")}
+                </small>
+              ) : null}
+            </label>
             <fieldset className="image-generation-settings__block">
               <legend className="image-setting-label">{tx("质量", "Quality")}</legend>
               <div className="image-choice-grid image-choice-grid--quality">
@@ -3500,6 +3759,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   <button
                     key={option.value}
                     type="button"
+                    disabled={!standardVisualSettings}
                     aria-pressed={workspace.generation.quality === option.value}
                     className={workspace.generation.quality === option.value ? "is-selected" : ""}
                     onClick={() => updateGeneration({ quality: option.value })}
@@ -3517,6 +3777,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   <input
                     type="checkbox"
                     checked={workspace.generation.alignTo16}
+                    disabled={!standardVisualSettings}
                     onChange={(event) => {
                       const alignTo16 = event.target.checked;
                       updateGeneration((current) => ({
@@ -3540,7 +3801,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     max={IMAGE_STUDIO_MAX_DIMENSION}
                     step={workspace.generation.alignTo16 ? 16 : 1}
                     value={workspace.generation.width}
-                    disabled={workspace.generation.resolution === "auto"}
+                    disabled={!standardVisualSettings || workspace.generation.resolution === "auto"}
                     onChange={(event) => updateDimension("width", event.target.value)}
                   />
                 </label>
@@ -3555,7 +3816,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     max={IMAGE_STUDIO_MAX_DIMENSION}
                     step={workspace.generation.alignTo16 ? 16 : 1}
                     value={workspace.generation.height}
-                    disabled={workspace.generation.resolution === "auto"}
+                    disabled={!standardVisualSettings || workspace.generation.resolution === "auto"}
                     onChange={(event) => updateDimension("height", event.target.value)}
                   />
                 </label>
@@ -3568,6 +3829,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   <button
                     key={option.value}
                     type="button"
+                    disabled={!standardVisualSettings}
                     aria-pressed={workspace.generation.resolution === option.value}
                     className={
                       workspace.generation.resolution === option.value ? "is-selected" : ""
@@ -3590,7 +3852,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     className={
                       workspace.generation.aspectRatio === option.value ? "is-selected" : ""
                     }
-                    disabled={workspace.generation.resolution === "auto"}
+                    disabled={!standardVisualSettings || workspace.generation.resolution === "auto"}
                     onClick={() => chooseAspectRatio(option.value)}
                   >
                     {option.ratio ? (
@@ -3613,6 +3875,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
               <input
                 type="checkbox"
                 checked={workspace.generation.transparentBackground}
+                disabled={!standardVisualSettings}
                 onChange={(event) =>
                   updateGeneration({ transparentBackground: event.target.checked })
                 }
@@ -3620,6 +3883,12 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
             </label>
             <fieldset className="image-generation-settings__block">
               <legend className="image-setting-label">{tx("图片数量", "Image count")}</legend>
+              {compatibleGeneration &&
+              workspace.generation.imageCount > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT ? (
+                <p className="image-generation-settings__notice" role="alert">
+                  {tx("请先将数量调整为 1 至 4 张。", "Choose 1 to 4 images before generating.")}
+                </p>
+              ) : null}
               <div className="image-choice-grid image-choice-grid--count">
                 {Array.from({ length: 10 }, (_, index) => index + 1).map((count) => (
                   <button
@@ -3628,6 +3897,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     aria-label={en ? `${count} ${count === 1 ? "image" : "images"}` : `${count} 张`}
                     aria-pressed={workspace.generation.imageCount === count}
                     className={workspace.generation.imageCount === count ? "is-selected" : ""}
+                    disabled={compatibleGeneration && count > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT}
                     onClick={() => updateGeneration({ imageCount: count })}
                   >
                     {en ? count : `${count} 张`}
@@ -3638,7 +3908,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   <input
                     type="number"
                     min={1}
-                    max={10}
+                    max={compatibleGeneration ? IMAGE_STUDIO_MAX_COMPATIBLE_COUNT : 10}
                     step={1}
                     value={imageCountDraft}
                     aria-label={tx("自定义图片数量", "Custom image count")}
@@ -3648,7 +3918,13 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     onBlur={() => {
                       const count = Number(imageCountDraft);
                       const normalized = Number.isFinite(count)
-                        ? clamp(Math.round(count), 1, 10)
+                        ? clamp(
+                            Math.round(count),
+                            1,
+                            workspaceRef.current.generation.parameterMode === "compatible"
+                              ? IMAGE_STUDIO_MAX_COMPATIBLE_COUNT
+                              : 10,
+                          )
                         : workspaceRef.current.generation.imageCount;
                       setImageCountDraft(String(normalized));
                       updateGeneration({ imageCount: normalized });
@@ -3658,10 +3934,25 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
               </div>
             </fieldset>
             <p className="image-generation-settings__note">
-              {tx(
-                "质量档位、透明背景与自定义尺寸取决于图片模型支持；不支持时会显示供应商错误，不会静默降级。",
-                "Quality, transparency and custom dimensions depend on the image model. Unsupported settings surface the provider error instead of silently falling back.",
-              )}
+              {effectiveImageProtocol === "openai_chat_completions"
+                ? tx(
+                    "数量、尺寸、质量和背景作为提示要求；是否生效取决于模型。",
+                    "Count, size, quality and background are prompt requests; support depends on the model.",
+                  )
+                : effectiveImageProtocol === "openai_responses"
+                  ? tx(
+                      "按设置模式发送尺寸、质量和背景等生图工具参数；图片数量作为提示要求。请选择支持 Responses 生图工具的模型，仅支持 Images 接口的模型不可用；不会自动替换模型。",
+                      "Settings mode sends size, quality and background as image tool parameters; image count is a prompt request. Choose a model that supports the Responses image tool. Images-only models are not compatible; the selected model is never replaced automatically.",
+                    )
+                  : compatibleGeneration
+                    ? tx(
+                        "白名单兼容仅发送模型、提示词、数量、兼容尺寸和已选参考图；其他参数保留但不发送。",
+                        "Whitelist compatibility sends only the model, prompt, count, compatible size and selected references. Other settings are preserved but omitted.",
+                      )
+                    : tx(
+                        "质量档位、透明背景与自定义尺寸取决于图片模型支持；不支持时会显示供应商错误。",
+                        "Quality, transparency and custom dimensions depend on the image model. Unsupported settings surface the provider error.",
+                      )}
             </p>
           </section>
 
@@ -3918,8 +4209,11 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                 data-testid="image-generate"
                 disabled={
                   !workspace.imageModel ||
+                  !generationEndpoint ||
                   !workspace.prompt.trim() ||
                   generationCapacityReached ||
+                  (compatibleGeneration &&
+                    workspace.generation.imageCount > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT) ||
                   (workspace.generation.referenceEnabled && !referenceAssetIds.length)
                 }
                 title={
@@ -3928,9 +4222,14 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                         `已有 ${IMAGE_STUDIO_MAX_CONCURRENT_GENERATIONS} 个生图请求在运行`,
                         `${IMAGE_STUDIO_MAX_CONCURRENT_GENERATIONS} image requests are already running`,
                       )
-                    : workspace.generation.referenceEnabled && !referenceAssetIds.length
-                      ? tx("请先勾选或上传参考图", "Select or upload a reference image first")
-                      : undefined
+                    : workspace.imageModel && !generationEndpoint
+                      ? tx("请检查供应商或生成接口配置", "Check the provider or generation API")
+                      : compatibleGeneration &&
+                          workspace.generation.imageCount > IMAGE_STUDIO_MAX_COMPATIBLE_COUNT
+                        ? tx("请先将数量调整为 1 至 4 张", "Choose 1 to 4 images first")
+                        : workspace.generation.referenceEnabled && !referenceAssetIds.length
+                          ? tx("请先勾选或上传参考图", "Select or upload a reference image first")
+                          : undefined
                 }
                 onClick={() => void generate()}
               >
@@ -3983,6 +4282,16 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                 </header>
                 <div className="image-generation-requests__list" role="log" aria-live="polite">
                   {generationRequests.map((request) => {
+                    const canEnableCompatible =
+                      request.status === "failed" &&
+                      request.protocol === "openai_images" &&
+                      request.parameterMode !== "compatible" &&
+                      !compatibleGeneration &&
+                      selectedImageProtocol === "openai_images" &&
+                      workspace.imageModel?.providerId === request.providerId &&
+                      workspace.imageModel?.modelId === request.modelId &&
+                      /\bHTTP (?:400|422)\b/i.test(request.error ?? "") &&
+                      /\bUnsupported image request\b/i.test(request.error ?? "");
                     const statusLabel =
                       request.status === "running"
                         ? tx("正在生成", "Generating")
@@ -4036,6 +4345,19 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                             <span>{statusLabel}</span>
                             <span>{detail}</span>
                           </small>
+                          {canEnableCompatible ? (
+                            <button
+                              type="button"
+                              className="btn btn--secondary btn--compact image-generation-request__compat"
+                              data-testid="image-enable-compatible"
+                              onClick={() => {
+                                focusCompatibleSize.current = true;
+                                enableCompatibleMode(true);
+                              }}
+                            >
+                              {tx("启用白名单兼容", "Enable whitelist compatibility")}
+                            </button>
+                          ) : null}
                           {request.warnings.length || request.remoteWarnings.length ? (
                             <em>
                               {[
@@ -4352,7 +4674,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
         </aside>
       </div>
 
-      {generationWarnings.length && !error ? (
+      {(generationWarnings.length || (remoteWarning && !remoteDialogOpen)) && !error ? (
         <div
           className="image-studio__error image-studio__warning"
           role="status"
@@ -4361,10 +4683,12 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
         >
           <AlertTriangle aria-hidden="true" size={16} />
           <span>
-            {tx(
-              "图片已按实际尺寸保存到素材库。",
-              "Images were saved to the library at their actual dimensions.",
-            )}
+            {generationWarnings.length
+              ? tx(
+                  "图片已按实际尺寸保存到素材库。",
+                  "Images were saved to the library at their actual dimensions.",
+                )
+              : null}
             {generationWarnings.map((warning) => (
               <span key={warning.imageIndex} className="image-studio__warning-detail">
                 {tx(
@@ -4373,11 +4697,22 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                 )}
               </span>
             ))}
+            {remoteWarning && !remoteDialogOpen ? (
+              <span
+                className="image-studio__warning-detail"
+                data-testid="image-remote-save-warning"
+              >
+                {remoteWarning}
+              </span>
+            ) : null}
           </span>
           <button
             type="button"
             aria-label={tx("关闭警告", "Dismiss warning")}
-            onClick={() => setGenerationWarnings([])}
+            onClick={() => {
+              setGenerationWarnings([]);
+              setRemoteWarning(null);
+            }}
           >
             <X aria-hidden="true" size={14} />
           </button>

@@ -96,6 +96,7 @@ import {
   MAX_RUN_STEERING_TOTAL_CHARS,
   type RunSteeringMessage,
 } from "../../../shared/run-steering";
+import type { SessionMessagePage, SessionQuestionMarker } from "../../../shared/session-catalog";
 import { getLocale, tr, useLocale } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 import {
@@ -107,10 +108,12 @@ import {
 } from "../lib/activity-details";
 import { agentLabel } from "../lib/agent-labels";
 import { isAllowedChatAttachment, profileSupportsAgentMode } from "../lib/agent-mode-ui";
+import { waitingForPendingRequest } from "../lib/approval-state";
 import type { LiveRun, SessionUsage } from "../lib/chat-types";
 import { clipboardImages, namedClipboardImage } from "../lib/clipboard-images";
 import type { DraftAttachment } from "../lib/composer-drafts";
 import { composerMarkdown } from "../lib/composer-markdown";
+import { combineFileChangeCounts, fileChangeActivityDetail } from "../lib/file-change-counts";
 import { revealPanelItem } from "../lib/floating-panel";
 import {
   failedRuntimeRunStatus,
@@ -126,7 +129,8 @@ import {
   toolOutcomeInlineLabel,
   toolOutcomeStatusLabel,
 } from "../lib/format";
-import { orbitTranscript } from "../lib/orbit-transcript";
+import { HistorySendIntent } from "../lib/history-send-intent";
+import { orbitTranscript, orderedExecutionParts } from "../lib/orbit-transcript";
 import {
   type BuiltinCommand,
   parseBuiltinCommand,
@@ -136,15 +140,19 @@ import {
 import { composerDrafts, useComposerDraft } from "../lib/use-composer-draft";
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useRunSteering } from "../lib/use-run-steering";
+import { useLocalSendPreparation } from "../lib/use-stop-requests";
 import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { BrandMark } from "./BrandMark";
 import { ComposerAssistControls } from "./ComposerAssistControls";
 import { ComposerEditMenu } from "./ComposerEditMenu";
 import { ContextMeter } from "./ContextMeter";
+import { ConversationSelectionTools } from "./ConversationSelectionTools";
 import { CopyButton } from "./CopyButton";
 import { useDialog } from "./DialogProvider";
 import { ExpandableText } from "./ExpandableText";
 import { ExtensionPicker } from "./ExtensionPicker";
+import { FileChangeCounts } from "./FileChangeCounts";
+import { LargeMessageSource } from "./LargeMessageSource";
 import { MarkdownLite } from "./MarkdownLite";
 import { ModelPicker } from "./ModelPicker";
 import { QuestionNavigator } from "./QuestionNavigator";
@@ -153,6 +161,8 @@ import { RenameSessionDialog } from "./RenameSessionDialog";
 import { RunSteeringTray } from "./RunSteeringTray";
 import { ToolCallDetails } from "./ToolCallDetails";
 import { useUiPreferences } from "./UiPreferences";
+import { VirtualConversation, type VirtualConversationHandle } from "./VirtualConversation";
+import { WorkflowRecords } from "./WorkflowRecords";
 
 interface ChatViewProps {
   notificationDraft?: { sessionId: string; text: string; error: string; id: string } | null;
@@ -166,6 +176,18 @@ interface ChatViewProps {
   builtinCapabilities?: SessionBuiltinCapabilityView[];
   queuedPrompts?: QueuedPromptView[];
   messages: SessionMessage[];
+  historyPage?: SessionMessagePage | null;
+  historyLoading?: boolean;
+  historyError?: string | null;
+  onLoadHistory?: (
+    sessionId: string,
+    query: {
+      beforeSeq?: number;
+      afterSeq?: number;
+      aroundMessageId?: string;
+    },
+  ) => Promise<void>;
+  onCancelHistoryLoad?: (sessionId: string) => void;
   live: LiveRun | null;
   allLive: Record<string, LiveRun>;
   runState: SessionRunState | null;
@@ -189,7 +211,9 @@ interface ChatViewProps {
   ) => Promise<void>;
   onRewriteMessage: (messageId: string, text: string) => Promise<void>;
   onModePreparationChange: (sessionId: string, preparing: boolean) => void;
-  onStop: () => Promise<void>;
+  onStop: (sessionId: string, runId?: string) => Promise<void>;
+  stopping?: boolean;
+  pendingSubmission?: boolean;
   onFork: (sessionId: string) => Promise<void>;
   onCompact: (sessionId: string) => Promise<unknown>;
   onPatch: (input: SessionUpdateInput) => Promise<SessionView>;
@@ -222,6 +246,32 @@ interface ChatViewProps {
 type ToolDetail = NonNullable<ReturnType<typeof toolDetailsForMessage>>;
 const noActiveToolDetails: ReadonlySet<ToolDetail> = new Set();
 const steeringRequests = new Map<string, string>();
+
+function findHistoryAnchor(scroll: HTMLElement): { id: string; offset: number } | null {
+  const viewport = scroll.getBoundingClientRect();
+  for (const selector of ["[data-message-id]", "[data-virtual-conversation-key]"]) {
+    for (const element of scroll.querySelectorAll<HTMLElement>(selector)) {
+      const bounds = element.getBoundingClientRect();
+      if (bounds.height > 0 && bounds.bottom > viewport.top && bounds.top < viewport.bottom) {
+        const id = element.dataset.messageId ?? element.dataset.virtualConversationKey;
+        if (id) return { id, offset: bounds.top - viewport.top };
+      }
+    }
+  }
+  return null;
+}
+
+function historyAnchorElement(scroll: HTMLElement, id: string | null): HTMLElement | undefined {
+  if (!id) return undefined;
+  return (
+    [...scroll.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (element) => element.dataset.messageId === id,
+    ) ??
+    [...scroll.querySelectorAll<HTMLElement>("[data-virtual-conversation-key]")].find(
+      (element) => element.dataset.virtualConversationKey === id,
+    )
+  );
+}
 
 function steeringDraftBlocker(
   text: string,
@@ -370,6 +420,11 @@ export function ChatView({
   builtinCapabilities = [],
   queuedPrompts = [],
   messages,
+  historyPage,
+  historyLoading = false,
+  historyError = null,
+  onLoadHistory,
+  onCancelHistoryLoad,
   live,
   runState,
   usage,
@@ -386,6 +441,8 @@ export function ChatView({
   onRewriteMessage,
   onModePreparationChange,
   onStop,
+  stopping = false,
+  pendingSubmission = false,
   onFork,
   onCompact,
   onPatch,
@@ -410,6 +467,7 @@ export function ChatView({
   const { activeStyle, preferences } = useUiPreferences();
   const orbit = activeStyle === "orbit";
   const sessionId = session?.id ?? null;
+  const localPreparation = useLocalSendPreparation(sessionId);
   const selectedSessionIdRef = useRef(sessionId);
   selectedSessionIdRef.current = sessionId;
   const interactionBlocked = managingSessions || interactionLocked;
@@ -523,9 +581,51 @@ export function ChatView({
       ? null
       : slashItems(draft, commands, extensions);
   const scrollRef = useRef<HTMLElement>(null);
+  const virtualConversationRef = useRef<VirtualConversationHandle>(null);
   const followOutputRef = useRef(true);
   const scrollFrameRef = useRef<number | null>(null);
   const scrollActionsRef = useRef<{ jumpTo: (top: number, follow: boolean) => void } | null>(null);
+  const historyHasLaterRef = useRef(Boolean(historyPage?.hasLater));
+  historyHasLaterRef.current = Boolean(historyPage?.hasLater);
+  const edgeLoadRef = useRef<(direction: number) => void>(() => undefined);
+  const historyRestoreGenerationRef = useRef(0);
+  const lastHistoryRequestRef = useRef<{
+    beforeSeq?: number;
+    afterSeq?: number;
+    aroundMessageId?: string;
+  }>({});
+  const historyDestinationRef = useRef<
+    | {
+        kind: "earlier" | "later";
+        sessionId: string;
+        anchorId: string | null;
+        offset: number;
+        height: number;
+        top: number;
+      }
+    | { kind: "latest"; sessionId: string; automatic?: boolean }
+    | { kind: "question"; sessionId: string; messageId: string }
+    | null
+  >(null);
+  const sendHistoryIntent = useRef(new HistorySendIntent());
+  useLayoutEffect(() => {
+    sendHistoryIntent.current.mount(sessionId);
+    return () => {
+      sendHistoryIntent.current.unmount();
+      historyDestinationRef.current = null;
+    };
+  }, [sessionId]);
+  const markHistoryNavigation = useCallback(() => {
+    sendHistoryIntent.current.navigate();
+    historyRestoreGenerationRef.current += 1;
+    const destination = historyDestinationRef.current;
+    if (destination && destination.kind !== "earlier" && destination.kind !== "later") {
+      historyDestinationRef.current = null;
+      onCancelHistoryLoad?.(destination.sessionId);
+    }
+  }, [onCancelHistoryLoad]);
+  const markHistoryNavigationRef = useRef(markHistoryNavigation);
+  markHistoryNavigationRef.current = markHistoryNavigation;
   const [followingOutput, setFollowingOutput] = useState(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
@@ -559,26 +659,40 @@ export function ChatView({
   const approvalIdRef = useRef(approvalId);
   approvalIdRef.current = approvalId;
   const runtimeStatus = runState?.status ?? null;
-  const waitingForRequest =
-    (runtimeStatus === "waiting_approval" ||
-      (!runtimeStatus && session?.status === "waiting_approval")) &&
-    !approval &&
-    !question;
+  const waitingForRequest = waitingForPendingRequest(
+    runtimeStatus,
+    session?.status,
+    approval,
+    question,
+  );
   const selectedModel = providers
     .find((provider) => provider.id === session?.providerId)
     ?.models.find((model) => model.id === session?.modelId);
   const toolDetails = useMemo(() => collectToolDetails(messages), [messages]);
+  const truncatedMessageIds = useMemo(
+    () => new Set(historyPage?.truncatedMessageIds ?? []),
+    [historyPage?.truncatedMessageIds],
+  );
   const transcript = useMemo(
+    () => orbitTranscript(messages, truncatedMessageIds),
+    [messages, truncatedMessageIds],
+  );
+  const fallbackQuestions = useMemo<SessionQuestionMarker[]>(
     () =>
-      orbit
-        ? orbitTranscript(messages)
-        : messages.map((message, index) => ({
-            messages: [message],
-            execution: false,
-            showAssistantHeader:
-              message.role === "assistant" && (index === 0 || messages[index - 1]?.role === "user"),
-          })),
-    [messages, orbit],
+      messages
+        .filter((message) => message.role === "user")
+        .map((message, index) => ({
+          id: message.id,
+          seq: message.seq,
+          ordinal: index + 1,
+          title:
+            message.parts
+              .filter((part) => part.type === "text")
+              .map((part) => part.text.split(/\r?\n/, 1)[0]?.trim() ?? "")
+              .find(Boolean)
+              ?.slice(0, 120) ?? "",
+        })),
+    [messages],
   );
   const incompatibleAttachments = attachments.filter(
     (attachment) =>
@@ -626,6 +740,20 @@ export function ChatView({
     (runtimeStatus
       ? isActiveRuntimeRunStatus(runtimeStatus)
       : session?.status === "running" || session?.status === "waiting_approval");
+  const stopRunId = isActiveRuntimeRunStatus(runState?.status) ? runState?.runId : live?.runId;
+  const stopPending = stopping || Boolean(localPreparation.current?.cancelled);
+  const stopAvailable = Boolean(stopRunId || pendingSubmission || localPreparation.current);
+  const requestStop = () => {
+    if (!session || stopPending) return;
+    if (localPreparation.current) {
+      if (localPreparation.cancel(session.id)) return;
+    }
+    const targetSession = session.id;
+    void onStop(targetSession, stopRunId).catch((cause) => {
+      if (selectedSessionIdRef.current === targetSession)
+        setError(runtimeText(cause instanceof Error ? cause.message : String(cause)));
+    });
+  };
   const canSteerRun = Boolean(
     session &&
       !session.parentSessionId &&
@@ -684,6 +812,8 @@ export function ChatView({
     if (!element || !content) return;
     let previousTop = element.scrollTop;
     let touchY: number | null = null;
+    let scrollbarDragging = false;
+    let awaitingUserScroll = false;
     followOutputRef.current = true;
     const updatePosition = () => {
       setFollowingOutput(followOutputRef.current);
@@ -726,23 +856,65 @@ export function ChatView({
     };
     const onScroll = () => {
       const top = element.scrollTop;
+      const direction = Math.sign(top - previousTop);
       const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
       const atBottom = bottom - top <= 8;
       // Content shrinking can clamp scrollTop without any upward reading gesture.
       if (top < previousTop - 1 && previousTop <= bottom + 1) pauseFollowing();
-      else if (atBottom && (followOutputRef.current || top > previousTop + 1)) {
+      else if (
+        atBottom &&
+        !historyHasLaterRef.current &&
+        !historyDestinationRef.current &&
+        (followOutputRef.current || top > previousTop + 1)
+      ) {
         followOutputRef.current = true;
         follow();
       }
       previousTop = top;
       updatePosition();
+      const destination = historyDestinationRef.current;
+      if (
+        (awaitingUserScroll || scrollbarDragging) &&
+        destination &&
+        (destination.kind === "earlier" || destination.kind === "later")
+      ) {
+        const anchor = findHistoryAnchor(element);
+        destination.anchorId = anchor?.id ?? null;
+        destination.offset = anchor?.offset ?? 0;
+        destination.height = element.scrollHeight;
+        destination.top = top;
+      }
+      awaitingUserScroll = false;
+      if (scrollbarDragging && direction) checkHistoryEdge(direction);
+    };
+    let edgeFrame: number | null = null;
+    const checkHistoryEdge = (direction: number) => {
+      if (edgeFrame !== null) cancelAnimationFrame(edgeFrame);
+      edgeFrame = requestAnimationFrame(() => {
+        edgeFrame = null;
+        edgeLoadRef.current(direction);
+        awaitingUserScroll = false;
+      });
     };
     const onWheel = (event: WheelEvent) => {
+      if (event.deltaY !== 0) awaitingUserScroll = true;
+      if (event.deltaY !== 0 || event.deltaX !== 0) markHistoryNavigationRef.current();
       if (event.deltaY < 0) pauseFollowing();
+      if (event.deltaY !== 0) checkHistoryEdge(Math.sign(event.deltaY));
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest("input,textarea,select,[contenteditable=true]")) return;
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
+        markHistoryNavigationRef.current();
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
+        awaitingUserScroll = true;
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key))
+        checkHistoryEdge(
+          ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)
+            ? -1
+            : 1,
+        );
       if (target === element && ["Home", "End", "PageUp", "PageDown"].includes(event.key)) {
         event.preventDefault();
         const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
@@ -777,8 +949,21 @@ export function ChatView({
     };
     const onTouchMove = (event: TouchEvent) => {
       const next = event.touches[0]?.clientY ?? null;
+      if (next !== null && touchY !== null && next !== touchY) awaitingUserScroll = true;
+      if (next !== null && touchY !== null && next !== touchY) markHistoryNavigationRef.current();
       if (next !== null && touchY !== null && next > touchY) pauseFollowing();
+      if (next !== null && touchY !== null && next !== touchY)
+        checkHistoryEdge(next > touchY ? -1 : 1);
       touchY = next;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target === element && event.pointerType !== "touch") {
+        scrollbarDragging = true;
+        markHistoryNavigationRef.current();
+      }
+    };
+    const onPointerUp = () => {
+      scrollbarDragging = false;
     };
     const resetTouch = () => {
       touchY = null;
@@ -793,6 +978,8 @@ export function ChatView({
     element.addEventListener("scroll", onScroll, { passive: true });
     element.addEventListener("wheel", onWheel, { passive: true });
     element.addEventListener("keydown", onKey);
+    element.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerup", onPointerUp);
     element.addEventListener("click", onDisclosure, true);
     element.addEventListener("touchstart", onTouchStart, { passive: true });
     element.addEventListener("touchmove", onTouchMove, { passive: true });
@@ -802,10 +989,13 @@ export function ChatView({
     return () => {
       scrollActionsRef.current = null;
       cancelScroll();
+      if (edgeFrame !== null) cancelAnimationFrame(edgeFrame);
       observer.disconnect();
       element.removeEventListener("scroll", onScroll);
       element.removeEventListener("wheel", onWheel);
       element.removeEventListener("keydown", onKey);
+      element.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
       element.removeEventListener("click", onDisclosure, true);
       element.removeEventListener("touchstart", onTouchStart);
       element.removeEventListener("touchmove", onTouchMove);
@@ -1031,18 +1221,182 @@ export function ChatView({
     };
   }, [addFiles]);
 
-  const jumpToQuestion = (messageId: string) => {
+  const jumpToMessage = useCallback(
+    (messageId: string): boolean => {
+      const scroll = scrollRef.current;
+      const target = [
+        ...(scroll?.querySelectorAll<HTMLElement>(".message--user[data-message-id]") ?? []),
+      ].find((element) => element.dataset.messageId === messageId);
+      if (!scroll) return false;
+      if (!target) {
+        const index = transcript.findIndex((entry) =>
+          entry.messages.some((message) => message.id === messageId),
+        );
+        if (index < 0) return false;
+        const generation = historyRestoreGenerationRef.current;
+        virtualConversationRef.current?.scrollToIndex(index);
+        requestAnimationFrame(() => {
+          if (
+            selectedSessionIdRef.current !== sessionId ||
+            historyRestoreGenerationRef.current !== generation
+          )
+            return;
+          const current = scrollRef.current;
+          const mounted = [
+            ...(current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? []),
+          ].find((element) => element.dataset.messageId === messageId);
+          if (!current || !mounted) return;
+          scrollActionsRef.current?.jumpTo(
+            current.scrollTop +
+              mounted.getBoundingClientRect().top -
+              current.getBoundingClientRect().top -
+              20,
+            false,
+          );
+        });
+        return true;
+      }
+      const top =
+        scroll.scrollTop +
+        target.getBoundingClientRect().top -
+        scroll.getBoundingClientRect().top -
+        20;
+      scrollActionsRef.current?.jumpTo(top, false);
+      return true;
+    },
+    [transcript, sessionId],
+  );
+
+  useLayoutEffect(() => {
+    const destination = historyDestinationRef.current;
+    if (!destination || historyLoading || destination.sessionId !== sessionId) return;
+    if (destination.kind === "latest" && destination.automatic) {
+      if (historyError) {
+        historyDestinationRef.current = null;
+        return;
+      }
+      if (!historyPage || historyPage.hasLater) return;
+    }
     const scroll = scrollRef.current;
-    const target = [
-      ...(scroll?.querySelectorAll<HTMLElement>(".message--user[data-message-id]") ?? []),
-    ].find((element) => element.dataset.messageId === messageId);
-    if (!scroll || !target) return;
-    const top =
-      scroll.scrollTop +
-      target.getBoundingClientRect().top -
-      scroll.getBoundingClientRect().top -
-      20;
-    scrollActionsRef.current?.jumpTo(top, false);
+    if (!scroll) return;
+    historyDestinationRef.current = null;
+    if (historyError) return;
+    if (destination.kind === "question") {
+      jumpToMessage(destination.messageId);
+    } else if (destination.kind === "latest") {
+      scrollActionsRef.current?.jumpTo(scroll.scrollHeight, true);
+    } else {
+      const restoreGeneration = historyRestoreGenerationRef.current;
+      const refineAnchor = () => {
+        if (
+          selectedSessionIdRef.current !== destination.sessionId ||
+          historyRestoreGenerationRef.current !== restoreGeneration
+        )
+          return;
+        const current = scrollRef.current;
+        const mounted = current ? historyAnchorElement(current, destination.anchorId) : undefined;
+        if (current && mounted)
+          scrollActionsRef.current?.jumpTo(
+            current.scrollTop +
+              mounted.getBoundingClientRect().top -
+              current.getBoundingClientRect().top -
+              destination.offset,
+            false,
+          );
+      };
+      const anchor = historyAnchorElement(scroll, destination.anchorId);
+      const index = destination.anchorId
+        ? transcript.findIndex((entry) =>
+            entry.messages.some((message) => message.id === destination.anchorId),
+          )
+        : -1;
+      if (!anchor && index >= 0 && virtualConversationRef.current) {
+        virtualConversationRef.current.scrollToIndex(index);
+        requestAnimationFrame(() => {
+          refineAnchor();
+          requestAnimationFrame(refineAnchor);
+        });
+        return;
+      }
+      const top = anchor
+        ? scroll.scrollTop +
+          anchor.getBoundingClientRect().top -
+          scroll.getBoundingClientRect().top -
+          destination.offset
+        : destination.top +
+          (destination.kind === "earlier" ? scroll.scrollHeight - destination.height : 0);
+      scrollActionsRef.current?.jumpTo(top, false);
+      requestAnimationFrame(() => {
+        refineAnchor();
+        requestAnimationFrame(refineAnchor);
+      });
+    }
+  }, [historyPage, historyLoading, historyError, jumpToMessage, sessionId, transcript]);
+
+  const loadHistory = (
+    query: { beforeSeq?: number; afterSeq?: number; aroundMessageId?: string },
+    destination: "earlier" | "later" | "latest" | Pick<SessionQuestionMarker, "id">,
+  ) => {
+    if (!onLoadHistory || !sessionId) return;
+    const edgeRequest = destination === "earlier" || destination === "later";
+    if (edgeRequest && (historyLoading || historyDestinationRef.current)) return;
+    if (!edgeRequest && (historyLoading || historyDestinationRef.current)) {
+      onCancelHistoryLoad?.(sessionId);
+      historyDestinationRef.current = null;
+    }
+    markHistoryNavigation();
+    if (scrollRef.current) scrollActionsRef.current?.jumpTo(scrollRef.current.scrollTop, false);
+    const scroll = scrollRef.current;
+    const anchor = scroll ? findHistoryAnchor(scroll) : null;
+    const nextDestination =
+      typeof destination === "string"
+        ? destination === "latest"
+          ? ({ kind: destination, sessionId } as const)
+          : ({
+              kind: destination,
+              sessionId,
+              anchorId: anchor?.id ?? null,
+              offset: anchor?.offset ?? 0,
+              height: scroll?.scrollHeight ?? 0,
+              top: scroll?.scrollTop ?? 0,
+            } as const)
+        : ({ kind: "question", sessionId, messageId: destination.id } as const);
+    historyDestinationRef.current = nextDestination;
+    lastHistoryRequestRef.current = query;
+    void onLoadHistory(sessionId, query).catch(() => {
+      if (historyDestinationRef.current === nextDestination) historyDestinationRef.current = null;
+    });
+  };
+
+  edgeLoadRef.current = (direction) => {
+    const scroll = scrollRef.current;
+    if (!scroll || historyLoading || historyError || historyDestinationRef.current) return;
+    const threshold = Math.max(160, scroll.clientHeight / 2);
+    if (
+      direction < 0 &&
+      scroll.scrollTop <= threshold &&
+      historyPage?.hasEarlier &&
+      historyPage.firstSeq !== null
+    ) {
+      loadHistory({ beforeSeq: historyPage.firstSeq }, "earlier");
+    } else if (
+      direction > 0 &&
+      scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= threshold &&
+      historyPage?.hasLater &&
+      historyPage.lastSeq !== null
+    ) {
+      loadHistory({ afterSeq: historyPage.lastSeq }, "later");
+    }
+  };
+
+  const jumpToQuestion = (marker: SessionQuestionMarker) => {
+    markHistoryNavigation();
+    if (historyDestinationRef.current && sessionId) {
+      onCancelHistoryLoad?.(sessionId);
+      historyDestinationRef.current = null;
+    }
+    if (jumpToMessage(marker.id)) return;
+    loadHistory({ aroundMessageId: marker.id }, marker);
   };
 
   if (!session) {
@@ -1091,6 +1445,8 @@ export function ChatView({
       (!text && submitted.attachments.length === 0) ||
       sending ||
       running ||
+      pendingSubmission ||
+      localPreparation.current ||
       composerActionRef.current
     ) {
       return;
@@ -1125,6 +1481,12 @@ export function ChatView({
     }
 
     composerActionRef.current = true;
+    const preparation = localPreparation.begin(session.id);
+    if (!preparation) {
+      composerActionRef.current = false;
+      return;
+    }
+    const historyIntent = sendHistoryIntent.current.capture(session.id);
     setSending(true);
     setSendingStartedAt(Date.now());
     setError(null);
@@ -1132,6 +1494,7 @@ export function ChatView({
     let submittedToRun = false;
     try {
       await composerDrafts.flush(session.id);
+      if (preparation.cancelled) return;
       if (composerDrafts.state(session.id).value.revision !== submitted.revision)
         throw new Error(tr("草稿已更改，请检查后重新发送。"));
       const submittedInstruction = temporaryInstruction.trim();
@@ -1146,6 +1509,8 @@ export function ChatView({
           ),
         ),
       );
+      if (preparation.cancelled) return;
+      localPreparation.finish(session.id, preparation);
       await onSend(
         text,
         preparedAttachments,
@@ -1153,6 +1518,14 @@ export function ChatView({
         submittedInstruction ? { temporaryInstruction: submittedInstruction } : undefined,
       );
       submittedToRun = true;
+      if (
+        onLoadHistory &&
+        selectedSessionIdRef.current === session.id &&
+        sendHistoryIntent.current.accept(historyIntent, session.id)
+      ) {
+        historyDestinationRef.current = { kind: "latest", sessionId: session.id, automatic: true };
+        void onLoadHistory(session.id, {}).catch(() => undefined);
+      }
       updateTemporaryInstruction("");
       await composerDrafts.accepted(session.id, submitted.revision);
       if (textareaRef.current) {
@@ -1165,6 +1538,7 @@ export function ChatView({
           : runtimeText(cause instanceof Error ? cause.message : String(cause)),
       );
     } finally {
+      localPreparation.finish(session.id, preparation);
       updateModePreparation(session.id, false);
       composerActionRef.current = false;
       setSending(false);
@@ -1771,8 +2145,7 @@ export function ChatView({
         previous?.changeType === "created" && change.changeType === "modified"
           ? "created"
           : change.changeType,
-      additions: (previous?.additions ?? 0) + change.additions,
-      deletions: (previous?.deletions ?? 0) + change.deletions,
+      ...combineFileChangeCounts(previous, change),
     });
   }
   const liveChangeCount = liveFileChanges.size;
@@ -1783,6 +2156,9 @@ export function ChatView({
   const liveDeletions = [...liveFileChanges.values()].reduce(
     (total, change) => total + change.deletions,
     0,
+  );
+  const liveCountsIncomplete = [...liveFileChanges.values()].some(
+    (change) => change.countsIncomplete,
   );
   const statusLabel = question
     ? tr("等待回答")
@@ -1920,7 +2296,36 @@ export function ChatView({
           aria-label={tr("会话记录")}
         >
           <div className="conversation">
-            {messages.length === 0 && !live && !sending ? (
+            {onLoadHistory && (historyLoading || historyError) ? (
+              <div className="conversation-history-controls" role="status">
+                {historyLoading ? <span>{tr("正在加载会话记录…")}</span> : null}
+                {historyError ? (
+                  <>
+                    <span role="alert">{historyError}</span>
+                    <button
+                      className="btn btn--secondary"
+                      type="button"
+                      disabled={historyLoading}
+                      onClick={() => {
+                        const query = lastHistoryRequestRef.current;
+                        const destination =
+                          query.beforeSeq !== undefined
+                            ? "earlier"
+                            : query.afterSeq !== undefined
+                              ? "later"
+                              : query.aroundMessageId
+                                ? { id: query.aroundMessageId }
+                                : "latest";
+                        loadHistory(query, destination);
+                      }}
+                    >
+                      {tr("重试")}
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            {messages.length === 0 && !live && !sending && !historyLoading && !historyError ? (
               <div className={`conversation-empty${chatMode ? " conversation-empty--chat" : ""}`}>
                 <BrandMark className="conversation-empty__mark" size={46} />
                 <h1>
@@ -2031,84 +2436,102 @@ export function ChatView({
               </div>
             ) : null}
 
-            {transcript.map((entry) => {
-              const first = entry.messages[0];
-              if (!first) return null;
-              const rows = entry.messages.map((message) => (
-                <MessageRow
-                  key={message.id}
-                  message={message}
-                  orbit={orbit}
-                  child={Boolean(session.parentSessionId)}
-                  executionGroup={entry.execution}
-                  toolDetails={toolDetails}
-                  messages={messages}
-                  activeToolDetails={activeToolDetails}
-                  onOpenWorkspace={onOpenWorkspace}
-                  onRewriteMessage={onRewriteMessage}
-                  onRewritePreparationChange={(preparing) =>
-                    updateModePreparation(session.id, preparing)
-                  }
-                  rewriteDisabled={
-                    running ||
-                    sending ||
-                    queueing ||
-                    steering ||
-                    recoveringDraft ||
-                    interactionBlocked
-                  }
-                  editingLocked={interactionBlocked}
-                  workspacePath={session.workspacePath}
-                  onOpenError={setError}
-                  onOpenFile={onOpenFile}
-                  allowLocalFiles={!chatMode}
-                  showAssistantHeader={entry.execution ? false : entry.showAssistantHeader}
-                />
-              ));
-              if (!entry.execution) return rows;
-              const count = entry.messages.reduce(
-                (total, message) =>
-                  total +
-                  message.parts.filter((part) => {
-                    if (part.type !== "tool_call") return false;
+            <VirtualConversation
+              key={session.id}
+              items={transcript}
+              scrollRef={scrollRef}
+              virtualRef={virtualConversationRef}
+              getKey={(entry) => entry.messages[0]?.id ?? "empty"}
+              renderItem={(entry) => {
+                const first = entry.messages[0];
+                if (!first) return null;
+                const rows = entry.messages.map((message) => (
+                  <MessageRow
+                    key={message.id}
+                    message={message}
+                    orbit={orbit}
+                    child={Boolean(session.parentSessionId)}
+                    executionGroup={entry.execution}
+                    toolDetails={toolDetails}
+                    messages={messages}
+                    activeToolDetails={activeToolDetails}
+                    onOpenWorkspace={onOpenWorkspace}
+                    onRewriteMessage={onRewriteMessage}
+                    onRewritePreparationChange={(preparing) =>
+                      updateModePreparation(session.id, preparing)
+                    }
+                    rewriteDisabled={
+                      running ||
+                      sending ||
+                      queueing ||
+                      steering ||
+                      recoveringDraft ||
+                      interactionBlocked ||
+                      truncatedMessageIds.has(message.id)
+                    }
+                    truncated={truncatedMessageIds.has(message.id)}
+                    editingLocked={interactionBlocked}
+                    workspacePath={session.workspacePath}
+                    onOpenError={setError}
+                    onOpenFile={onOpenFile}
+                    allowLocalFiles={!chatMode}
+                    showAssistantHeader={entry.execution ? false : entry.showAssistantHeader}
+                  />
+                ));
+                if (!entry.execution) return rows;
+                const calls = entry.messages.flatMap((message) =>
+                  message.parts.flatMap((part) => {
+                    if (part.type !== "tool_call") return [];
                     const detail = toolDetailsForMessage(toolDetails, message.id, part.callId);
-                    return !detail || !activeToolDetails.has(detail);
-                  }).length,
-                0,
-              );
-              const hasReasoning = entry.messages.some((message) =>
-                message.parts.some((part) => part.type === "reasoning" && part.text.trim()),
-              );
-              return (
-                <div
-                  className="orbit-transcript-group"
-                  key={first.id}
-                  hidden={count === 0 && !hasReasoning}
-                >
-                  {entry.showAssistantHeader ? (
-                    <OrbitMessageMeta
-                      child={Boolean(session.parentSessionId)}
-                      createdAt={first.createdAt}
-                    />
-                  ) : null}
-                  <details className="orbit-execution-records" data-count={count} open>
-                    <summary hidden={count === 0}>
-                      <Workflow aria-hidden="true" size={15} />
-                      <span>{tr("执行记录")}</span>
-                      <span className="orbit-execution-count">{count}</span>
-                      <ChevronDown
-                        className="orbit-execution-chevron"
-                        aria-hidden="true"
-                        size={13}
+                    return !detail || !activeToolDetails.has(detail) ? [part] : [];
+                  }),
+                );
+                const hasReasoning = entry.messages.some((message) =>
+                  message.parts.some((part) => part.type === "reasoning" && part.text.trim()),
+                );
+                const visibleCalls = new Set(calls);
+                const failedCount = entry.messages.reduce(
+                  (total, message) =>
+                    total +
+                    message.parts.filter((part) => {
+                      if (part.type !== "tool_call" || !visibleCalls.has(part)) return false;
+                      const detail = toolDetailsForMessage(toolDetails, message.id, part.callId);
+                      return (
+                        detail?.isError || part.status === "failed" || part.status === "denied"
+                      );
+                    }).length,
+                  0,
+                );
+                return (
+                  <div
+                    className="workflow-transcript-group orbit-transcript-group"
+                    key={first.id}
+                    hidden={calls.length === 0 && !hasReasoning}
+                  >
+                    {entry.showAssistantHeader && orbit ? (
+                      <OrbitMessageMeta
+                        child={Boolean(session.parentSessionId)}
+                        createdAt={first.createdAt}
                       />
-                    </summary>
-                    <div className="orbit-execution-list">{rows}</div>
-                  </details>
-                </div>
-              );
-            })}
+                    ) : entry.showAssistantHeader ? (
+                      <div className="message__meta">
+                        <span>MINGSHEN</span>
+                      </div>
+                    ) : null}
+                    <WorkflowRecords
+                      calls={calls}
+                      hasReasoning={hasReasoning}
+                      failedCount={failedCount}
+                      orbit={orbit}
+                    >
+                      {rows}
+                    </WorkflowRecords>
+                  </div>
+                );
+              }}
+            />
 
-            {displayedActivities.length > 0 ? (
+            {!historyPage?.hasLater && displayedActivities.length > 0 ? (
               <>
                 <ActivityTrail
                   key={live?.runId ?? displayedActivities[0]?.runId}
@@ -2126,14 +2549,18 @@ export function ChatView({
                       {liveChangeCount}
                       {tr("\u4E2A\u6587\u4EF6\u5DF2\u66F4\u6539")}
                     </strong>
-                    <span className="run-summary__added">+{formatCount(liveAdditions)}</span>
-                    <span className="run-summary__deleted">-{formatCount(liveDeletions)}</span>
+                    <FileChangeCounts
+                      additions={liveAdditions}
+                      deletions={liveDeletions}
+                      countsIncomplete={liveCountsIncomplete}
+                      classPrefix="run-summary"
+                    />
                   </button>
                 ) : null}
               </>
             ) : null}
 
-            {live && (live.text || live.reasoning) ? (
+            {!historyPage?.hasLater && live && (live.text || live.reasoning) ? (
               <article className="message message--assistant message--streaming">
                 {orbit ? (
                   <OrbitMessageMeta
@@ -2147,6 +2574,11 @@ export function ChatView({
                     <span>{tr("\u751F\u6210\u4E2D")}</span>
                   </div>
                 )}
+                {live.textTruncated || live.reasoningTruncated ? (
+                  <p className="conversation-history-note">
+                    {tr("实时内容仅显示前一部分，完成后可分段查看完整记录。")}
+                  </p>
+                ) : null}
                 {live.reasoning ? (
                   <details className="reasoning-block" open>
                     <summary>{tr("\u601D\u8003\u6458\u8981")}</summary>
@@ -2168,7 +2600,7 @@ export function ChatView({
                 ) : null}
               </article>
             ) : null}
-            {running || sending || runState ? (
+            {!historyPage?.hasLater && (running || sending || runState) ? (
               <div
                 className={running || sending ? "run-status run-status--active" : "run-status"}
                 role="status"
@@ -2211,7 +2643,9 @@ export function ChatView({
         </section>
         <QuestionNavigator
           key={session.id}
-          messages={messages}
+          markers={historyPage?.questions ?? fallbackQuestions}
+          totalQuestions={historyPage?.totalQuestions ?? fallbackQuestions.length}
+          visibleMessages={messages}
           scrollRef={scrollRef}
           onJump={jumpToQuestion}
         />
@@ -2225,7 +2659,8 @@ export function ChatView({
               onClick={(event) => {
                 if (document.activeElement === event.currentTarget)
                   scrollRef.current?.focus({ preventScroll: true });
-                scrollActionsRef.current?.jumpTo(scrollRef.current?.scrollHeight ?? 0, true);
+                if (historyPage?.hasLater && onLoadHistory) loadHistory({}, "latest");
+                else scrollActionsRef.current?.jumpTo(scrollRef.current?.scrollHeight ?? 0, true);
               }}
             >
               <ArrowDown size={16} aria-hidden="true" />
@@ -2242,15 +2677,17 @@ export function ChatView({
             role="status"
           >
             {tr("正在批量管理会话，输入暂时锁定，草稿会保留。")}
-            {running || sending ? (
+            {running || sending || localPreparation.current || pendingSubmission ? (
               <button
                 className="btn btn--secondary"
                 type="button"
                 data-testid="chat-batch-stop"
-                onClick={() => void onStop()}
+                onClick={requestStop}
+                disabled={stopPending || !stopAvailable}
+                aria-busy={stopPending}
               >
                 <Square aria-hidden="true" size={13} />
-                {tr("停止当前任务")}
+                {tr(stopPending ? "正在停止…" : "停止当前任务")}
               </button>
             ) : null}
           </p>
@@ -2258,10 +2695,16 @@ export function ChatView({
         {!managingSessions && interactionLocked ? (
           <p className="composer-management-status" role="status">
             {tr("正在切换对话，草稿会保留。")}
-            {running || sending ? (
-              <button className="btn btn--secondary" type="button" onClick={() => void onStop()}>
+            {running || sending || localPreparation.current || pendingSubmission ? (
+              <button
+                className="btn btn--secondary"
+                type="button"
+                onClick={requestStop}
+                disabled={stopPending || !stopAvailable}
+                aria-busy={stopPending}
+              >
                 <Square aria-hidden="true" size={13} />
-                {tr("停止当前任务")}
+                {tr(stopPending ? "正在停止…" : "停止当前任务")}
               </button>
             ) : null}
           </p>
@@ -2637,7 +3080,13 @@ export function ChatView({
                 y: event.clientY || bounds.top + 12,
               });
             }}
-            disabled={interactionBlocked || sending || !draftState.ready}
+            disabled={
+              interactionBlocked ||
+              sending ||
+              Boolean(localPreparation.current) ||
+              pendingSubmission ||
+              !draftState.ready
+            }
           />
           {formatted ? (
             <section
@@ -3004,16 +3453,25 @@ export function ChatView({
                     )}
                   </button>
                 ) : null}
-                {running || sending ? (
+                {running || sending || localPreparation.current || pendingSubmission ? (
                   <button
                     className="btn btn--secondary"
                     type="button"
-                    aria-label={tr("\u505C\u6B62")}
+                    aria-label={tr(stopPending ? "正在停止…" : "停止")}
+                    title={tr(
+                      !stopAvailable
+                        ? "正在准备，等待运行开始后可停止"
+                        : stopPending
+                          ? "正在停止…"
+                          : "停止",
+                    )}
+                    aria-busy={stopPending}
+                    disabled={stopPending || !stopAvailable}
                     data-testid="chat-composer-stop"
-                    onClick={() => void onStop()}
+                    onClick={requestStop}
                   >
                     <Square aria-hidden="true" size={14} />
-                    {tr("\u505C\u6B62")}
+                    {tr(stopPending ? "正在停止…" : "停止")}
                   </button>
                 ) : (
                   <button
@@ -3118,6 +3576,18 @@ export function ChatView({
           onSave={(title) => onPatch({ sessionId: session.id, title })}
         />
       ) : null}
+      {!compact ? (
+        <ConversationSelectionTools
+          scrollRef={scrollRef}
+          session={session}
+          providers={providers}
+          disabled={interactionBlocked || !draftState.ready}
+          onAppendQuote={(markdown) => {
+            setDraft((current) => (current ? `${current}\n\n${markdown}\n\n` : `${markdown}\n\n`));
+            requestAnimationFrame(() => textareaRef.current?.focus());
+          }}
+        />
+      ) : null}
     </main>
   );
 }
@@ -3138,7 +3608,7 @@ const ActivityTrail = memo(function ActivityTrail({
   settled?: boolean;
 }) {
   useLocale();
-  const [expanded, setExpanded] = useState(orbit);
+  const [expanded, setExpanded] = useState(false);
   const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
   const current =
     [...activities].reverse().find((activity) => activity.status === "running") ??
@@ -3174,10 +3644,7 @@ const ActivityTrail = memo(function ActivityTrail({
           <strong>{orbit && expanded ? tr("执行记录") : currentLabel}</strong>
           {orbit ? <span className="orbit-execution-count">{activities.length}</span> : null}
           {current?.fileChange ? (
-            <>
-              <span className="activity-row__added">+{current.fileChange.additions}</span>
-              <span className="activity-row__deleted">-{current.fileChange.deletions}</span>
-            </>
+            <FileChangeCounts {...current.fileChange} classPrefix="activity-row" />
           ) : null}
           {currentDetail ? <code>{currentDetail}</code> : null}
         </button>
@@ -3208,7 +3675,9 @@ const ActivityTrail = memo(function ActivityTrail({
             const details = [activityDetailsText(activity, toolDetails), outcomeDetails]
               .filter(Boolean)
               .join("\n\n");
-            const detailPreview = [activity.detail, outcomeLabel].filter(Boolean).join(" \u00B7 ");
+            const detailPreview = [fileChangeActivityDetail(activity.detail, change), outcomeLabel]
+              .filter(Boolean)
+              .join(" \u00B7 ");
             const failed =
               activity.status === "failed" ||
               Boolean(toolOutcome && toolOutcomeHasRisk(toolOutcome));
@@ -3246,8 +3715,7 @@ const ActivityTrail = memo(function ActivityTrail({
                       onClick={() => onOpenFile(change.path)}
                     >
                       <span className="activity-row__title">{runtimeText(activity.title)}</span>
-                      <span className="activity-row__added">+{change.additions}</span>
-                      <span className="activity-row__deleted">-{change.deletions}</span>
+                      <FileChangeCounts {...change} classPrefix="activity-row" />
                     </button>
                   ) : (
                     <ExpandableText
@@ -3324,6 +3792,7 @@ const ActivityTrail = memo(function ActivityTrail({
                     path={change.path}
                     additions={change.additions}
                     deletions={change.deletions}
+                    countsIncomplete={change.countsIncomplete}
                     diff={change.diff}
                     onOpenFile={onOpenFile}
                   />
@@ -3340,12 +3809,14 @@ export function DiffPreview({
   path,
   additions,
   deletions,
+  countsIncomplete,
   diff,
   onOpenFile,
 }: {
   path: string;
   additions: number;
   deletions: number;
+  countsIncomplete?: boolean | undefined;
   diff: FileDiff;
   onOpenFile: (path: string) => void;
 }) {
@@ -3360,8 +3831,12 @@ export function DiffPreview({
           <FilePenLine aria-hidden="true" size={14} />
           <code>{path}</code>
         </button>
-        <span className="activity-diff__added">+{formatCount(additions)}</span>
-        <span className="activity-diff__deleted">-{formatCount(deletions)}</span>
+        <FileChangeCounts
+          additions={additions}
+          deletions={deletions}
+          countsIncomplete={countsIncomplete}
+          classPrefix="activity-diff"
+        />
       </header>
       <div className="activity-diff__code">
         {diff.lines.map((line) => (
@@ -3437,8 +3912,7 @@ function RunSummaryCard({
           onClick={() => onOpenFile(change.path)}
         >
           <code>{change.path}</code>
-          <span className="run-summary__added">+{change.additions}</span>
-          <span className="run-summary__deleted">-{change.deletions}</span>
+          <FileChangeCounts {...change} classPrefix="run-summary" />
         </button>
         {change.diff ? (
           <button
@@ -3467,6 +3941,7 @@ function RunSummaryCard({
           path={change.path}
           additions={change.additions}
           deletions={change.deletions}
+          countsIncomplete={change.countsIncomplete}
           diff={change.diff}
           onOpenFile={onOpenFile}
         />
@@ -3617,6 +4092,7 @@ const MessageRow = memo(function MessageRow({
   onRewriteMessage,
   onRewritePreparationChange,
   rewriteDisabled,
+  truncated,
   editingLocked,
   workspacePath,
   onOpenError,
@@ -3635,6 +4111,7 @@ const MessageRow = memo(function MessageRow({
   onRewriteMessage: (messageId: string, text: string) => Promise<void>;
   onRewritePreparationChange: (preparing: boolean) => void;
   rewriteDisabled: boolean;
+  truncated: boolean;
   editingLocked: boolean;
   workspacePath: string | null;
   onOpenError: (message: string) => void;
@@ -3763,6 +4240,7 @@ const MessageRow = memo(function MessageRow({
         className="message message--user"
         id={`message-${message.id}`}
         data-message-id={message.id}
+        data-message-seq={message.seq}
         data-unsaved={editing && editDraft !== text}
       >
         {orbit ? (
@@ -3818,7 +4296,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         ) : (
           <>
-            {text ? (
+            {text && !truncated ? (
               <div className="message__content">
                 <MarkdownLite
                   text={text}
@@ -3836,12 +4314,21 @@ const MessageRow = memo(function MessageRow({
                 allowLocalFiles={allowLocalFiles}
               />
             ) : null}
+            {truncated ? (
+              <>
+                <p className="conversation-history-note">
+                  {tr("这条消息仅显示部分内容，不能编辑或重新发送。")}
+                </p>
+                <LargeMessageSource sessionId={message.sessionId} messageId={message.id} />
+              </>
+            ) : null}
             <fieldset className="message-actions" aria-label={tr("\u6D88\u606F\u64CD\u4F5C")}>
               <button
                 className="message-action"
                 type="button"
                 title={tr("\u590D\u5236\u6D88\u606F")}
                 aria-label={tr("\u590D\u5236\u6D88\u606F")}
+                disabled={truncated}
                 onClick={() => void copy()}
               >
                 {copied ? (
@@ -3887,11 +4374,61 @@ const MessageRow = memo(function MessageRow({
   }
 
   if (message.role === "tool") {
-    return null;
+    return truncated ? (
+      <article className="message message--assistant" data-message-id={message.id}>
+        <p className="conversation-history-note">{tr("工具消息仅显示部分内容。")}</p>
+        <LargeMessageSource sessionId={message.sessionId} messageId={message.id} />
+      </article>
+    ) : null;
+  }
+
+  const renderToolCall = (toolCall: (typeof visibleToolCalls)[number]) => {
+    const detail = toolDetailsForMessage(toolDetails, message.id, toolCall.callId);
+    const outcome = toolOutcomeForToolCall(messages, message, toolCall.callId);
+    return (
+      <Fragment key={toolCall.callId}>
+        <ToolCallDetails
+          toolCall={toolCall}
+          output={detail?.output}
+          isError={detail?.isError}
+          orbit={orbit}
+        />
+        {outcome ? (
+          <ExpandableText
+            className="activity-file-details"
+            label={tr("工具结果校验")}
+            preview={toolOutcomeInlineLabel(outcome)}
+            text={toolOutcomeDetailLines(outcome).join("\n")}
+            tone={toolOutcomeHasRisk(outcome) ? "error" : undefined}
+          />
+        ) : null}
+      </Fragment>
+    );
+  };
+
+  if (executionGroup) {
+    const visibleCalls = new Set(visibleToolCalls);
+    return (
+      <article
+        className="message message--assistant message--execution"
+        data-message-id={message.id}
+      >
+        {orderedExecutionParts(message, visibleCalls).map(({ part, index }) =>
+          part.type === "reasoning" ? (
+            <details className="reasoning-block" key={`reasoning:${index}`}>
+              <summary>{tr("思考摘要")}</summary>
+              <p>{part.text}</p>
+            </details>
+          ) : (
+            renderToolCall(part)
+          ),
+        )}
+      </article>
+    );
   }
 
   return (
-    <article className={`message message--assistant${executionGroup ? " message--execution" : ""}`}>
+    <article className="message message--assistant" data-message-id={message.id}>
       {showAssistantHeader ? (
         orbit ? (
           <OrbitMessageMeta child={child} createdAt={message.createdAt} />
@@ -3907,7 +4444,7 @@ const MessageRow = memo(function MessageRow({
           <p>{reasoning}</p>
         </details>
       ) : null}
-      {text ? (
+      {text && !truncated ? (
         <div className="message__content">
           <MarkdownLite
             text={text}
@@ -3918,33 +4455,29 @@ const MessageRow = memo(function MessageRow({
           />
         </div>
       ) : null}
-      {visibleToolCalls.map((toolCall) => {
-        const detail = toolDetailsForMessage(toolDetails, message.id, toolCall.callId);
-        const outcome = toolOutcomeForToolCall(messages, message, toolCall.callId);
-        return (
-          <Fragment key={toolCall.callId}>
-            <ToolCallDetails
-              toolCall={toolCall}
-              output={detail?.output}
-              isError={detail?.isError}
-              orbit={orbit}
-            />
-            {outcome ? (
-              <ExpandableText
-                className="activity-file-details"
-                label={tr("工具结果校验")}
-                preview={toolOutcomeInlineLabel(outcome)}
-                text={toolOutcomeDetailLines(outcome).join("\n")}
-                tone={toolOutcomeHasRisk(outcome) ? "error" : undefined}
-              />
-            ) : null}
-          </Fragment>
-        );
-      })}
+      {truncated ? (
+        <>
+          <p className="conversation-history-note">{tr("这条消息仅显示部分内容。")}</p>
+          <LargeMessageSource sessionId={message.sessionId} messageId={message.id} />
+        </>
+      ) : null}
+      <WorkflowRecords
+        calls={visibleToolCalls}
+        hasReasoning={false}
+        failedCount={
+          visibleToolCalls.filter((call) => {
+            const detail = toolDetailsForMessage(toolDetails, message.id, call.callId);
+            return detail?.isError || call.status === "failed" || call.status === "denied";
+          }).length
+        }
+        orbit={orbit}
+      >
+        {visibleToolCalls.map(renderToolCall)}
+      </WorkflowRecords>
       {error?.type === "error" ? (
         <ExpandableText className="message-error" text={error.message} tone="error" />
       ) : null}
-      {text && toolCalls.length === 0 ? (
+      {text && toolCalls.length === 0 && !truncated ? (
         <fieldset
           className="message-actions message-actions--assistant"
           aria-label={tr("消息操作")}

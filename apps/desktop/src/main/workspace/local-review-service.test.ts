@@ -3,14 +3,16 @@ import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type {
   FileChange,
+  RunSummary,
   SessionMessage,
   SessionRunState,
   SessionView,
   TrajectoryEvent,
 } from "../../shared/domain";
+import type { Repository } from "../storage/repository";
 import { createFileDiff } from "./file-diff";
 import { stopGuardedWorkspaceIo } from "./guarded-workspace-io";
 import { LocalReviewService } from "./local-review-service";
@@ -102,13 +104,90 @@ function repository(input: {
       id === "session-review"
         ? { ...session(input.workspacePath), ...input.sessionOverrides }
         : null,
-    getMessages: () => input.messages ?? [],
+    getMessages: () => {
+      throw new Error("Local review must not load complete messages.");
+    },
+    getReviewSummaryBatch: (
+      _sessionId: string,
+      options: Parameters<Repository["getReviewSummaryBatch"]>[1],
+    ) => {
+      const candidates = (input.messages ?? [])
+        .filter((item) => options.beforeSeq === null || item.seq < options.beforeSeq)
+        .sort((left, right) => right.seq - left.seq);
+      const summaries: Array<Pick<RunSummary, "runId" | "fileChanges">> = [];
+      let scannedMessages = 0;
+      let scannedBytes = 0;
+      let summaryBytes = 0;
+      let nextBeforeSeq: number | null = null;
+      let truncated = false;
+      for (const item of candidates.slice(0, options.maxMessages)) {
+        const bytes = Buffer.byteLength(JSON.stringify(item.parts));
+        if (scannedBytes + bytes > options.maxSourceBytes) {
+          truncated = scannedMessages === 0;
+          break;
+        }
+        scannedMessages++;
+        scannedBytes += bytes;
+        nextBeforeSeq = item.seq;
+        for (const part of [...item.parts].reverse()) {
+          if (part.type !== "run_summary") continue;
+          const summary = { runId: part.summary.runId, fileChanges: part.summary.fileChanges };
+          const size = Buffer.byteLength(JSON.stringify(summary));
+          if (
+            summaries.length >= options.maxSummaryCount ||
+            summaryBytes + size > options.maxSummaryBytes
+          ) {
+            truncated = true;
+            break;
+          }
+          summaries.push(summary);
+          summaryBytes += size;
+          if (options.latestOnly) break;
+        }
+        if (truncated || (options.latestOnly && summaries.length)) break;
+      }
+      return {
+        summaries,
+        nextBeforeSeq,
+        scannedMessages,
+        scannedBytes,
+        summaryBytes,
+        truncated,
+        exhausted: !truncated && scannedMessages === candidates.length,
+      };
+    },
     listTrajectory: () => input.trajectory ?? [],
     latestSessionRun: () => input.latestRun ?? null,
   } as never;
 }
 
 describe("LocalReviewService", () => {
+  it("reuses the pinned HEAD blob for the diff and version while detecting later edits", async () => {
+    const { root } = await gitRepository();
+    await writeFile(join(root, "tracked.txt"), "alpha\nfirst change\ngamma\n");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const blobLookup = vi.spyOn(
+      service as unknown as {
+        gitBlob: (root: string, revision: string, path: string) => Promise<string | null>;
+      },
+      "gitBlob",
+    );
+    const request = { sessionId: "session-review", scope: "git" as const };
+    const first = await service.get(request);
+    const firstFile = first.files.find((file) => file.path === "tracked.txt");
+    expect(firstFile?.countsAvailable).toBe(true);
+    expect(firstFile?.diff?.lines.some((line) => line.text === "first change")).toBe(true);
+    expect(blobLookup.mock.calls.filter((call) => call[2] === "tracked.txt")).toHaveLength(1);
+
+    await writeFile(join(root, "tracked.txt"), "alpha\nsecond change\ngamma\n");
+    const second = await service.get(request);
+    const secondFile = second.files.find((file) => file.path === "tracked.txt");
+    expect(secondFile?.countsAvailable).toBe(true);
+    expect(secondFile?.diff?.lines.some((line) => line.text === "second change")).toBe(true);
+    expect(secondFile?.version).not.toBe(firstFile?.version);
+    expect(blobLookup.mock.calls.filter((call) => call[2] === "tracked.txt")).toHaveLength(2);
+  });
+
   it("lists working changes and untracked files with valid selectable lines", async () => {
     const { root, git } = await gitRepository();
     await writeFile(join(root, "tracked.txt"), "alpha\nchanged\ngamma\n");
@@ -244,7 +323,10 @@ describe("LocalReviewService", () => {
     const service = new LocalReviewService(repository({ workspacePath: root }));
 
     const snapshot = await service.get({ sessionId: "session-review", scope: "git" });
-    expect(snapshot.files.find((file) => file.path === "binary.bin")?.diff).toBeNull();
+    expect(snapshot.files.find((file) => file.path === "binary.bin")).toMatchObject({
+      diff: null,
+      countsAvailable: false,
+    });
     expect(snapshot.warnings.join("\n")).toContain("二进制");
   }, 20_000);
 
@@ -383,6 +465,81 @@ describe("LocalReviewService", () => {
     expect(sessionReview.files.map((file) => file.path)).toEqual(["first.md", "second.md"]);
     expect(previousReview.files.map((file) => file.path)).toEqual(["second.md"]);
     expect(previousReview.runId).toBe("run-2");
+  }, 10_000);
+
+  it("finds the real previous summary across batches of later non-summary messages", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-previous-review-"));
+    roots.push(root);
+    const prior = message(1, "run-last-summary", [
+      { path: "last.md", changeType: "modified", additions: 1, deletions: 0 },
+    ]);
+    const later: SessionMessage[] = Array.from({ length: 130 }, (_, index) => ({
+      id: `later-${index}`,
+      sessionId: "session-review",
+      seq: index + 2,
+      role: "user" as const,
+      parts: [{ type: "text" as const, text: "ordinary message" }],
+      createdAt: "2026-11-20T00:00:00.000Z",
+    }));
+    const service = new LocalReviewService(
+      repository({ workspacePath: root, messages: [prior, ...later] }),
+    );
+
+    const snapshot = await service.get({ sessionId: "session-review", scope: "previous" });
+
+    expect(snapshot.runId).toBe("run-last-summary");
+    expect(snapshot.files.map((file) => file.path)).toEqual(["last.md"]);
+    expect(snapshot.truncated).toBe(false);
+  }, 10_000);
+
+  it("does not report an older summary as previous when a newer message exceeds the budget", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-previous-large-"));
+    roots.push(root);
+    const older = message(1, "older-run", [
+      { path: "older.md", changeType: "modified", additions: 1, deletions: 0 },
+    ]);
+    const large: SessionMessage = {
+      id: "large-message",
+      sessionId: "session-review",
+      seq: 2,
+      role: "user",
+      parts: [{ type: "text", text: "x".repeat(4 * 1024 * 1024) }],
+      createdAt: "2026-11-20T00:00:00.000Z",
+    };
+    const service = new LocalReviewService(
+      repository({ workspacePath: root, messages: [older, large] }),
+    );
+
+    const snapshot = await service.get({ sessionId: "session-review", scope: "previous" });
+
+    expect(snapshot.runId).toBeNull();
+    expect(snapshot.files).toEqual([]);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.warnings.join("\n")).toContain("无法确定上一轮");
+    expect(snapshot.warnings.join("\n")).not.toContain("还没有已完成");
+  }, 10_000);
+
+  it("marks the session review incomplete when its summary limit is reached", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-session-limited-"));
+    roots.push(root);
+    const messages = Array.from({ length: 202 }, (_, index) =>
+      message(index + 1, `run-${index + 1}`, [
+        {
+          path: index === 0 ? "older.md" : index === 201 ? "newest.md" : "shared.md",
+          changeType: "modified",
+          additions: 1,
+          deletions: 0,
+        },
+      ]),
+    );
+    const service = new LocalReviewService(repository({ workspacePath: root, messages }));
+
+    const snapshot = await service.get({ sessionId: "session-review", scope: "session" });
+
+    expect(snapshot.files.map((file) => file.path)).toEqual(["newest.md", "shared.md"]);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.warnings.join("\n")).toContain("仅显示已检查部分");
+    expect(snapshot.runId).toBe("run-202");
   }, 10_000);
 
   it("keeps Git and branch results within a nested workspace", async () => {

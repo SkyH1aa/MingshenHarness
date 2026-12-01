@@ -20,7 +20,12 @@ type LogContext = Partial<
     | "attempt"
     | "code"
     | "status"
-    | "durationMs",
+    | "durationMs"
+    | "protocol"
+    | "requestPath"
+    | "parameterMode"
+    | "imageSize"
+    | "responseFormat",
     string | number | null
   >
 >;
@@ -51,6 +56,11 @@ const CONTEXT_KEYS = new Set([
   "code",
   "status",
   "durationMs",
+  "protocol",
+  "requestPath",
+  "parameterMode",
+  "imageSize",
+  "responseFormat",
 ]);
 const knownSecrets = new Set<string>();
 let current: RuntimeLogService | null = null;

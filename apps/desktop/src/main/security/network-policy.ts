@@ -31,10 +31,14 @@ export function isPrivateAddress(raw: string): boolean {
     (a === 198 && [18, 19].includes(b))
   );
 }
-export async function assertPublicUrl(value: string | URL): Promise<URL> {
+function parsePublicHttpUrl(value: string | URL): URL {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
     throw new Error("Only HTTP(S) URLs without embedded credentials are allowed.");
+  return url;
+}
+export async function assertPublicUrl(value: string | URL): Promise<URL> {
+  const url = parsePublicHttpUrl(value);
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   if (hostname.toLowerCase() === "localhost" || /\.(?:localhost|local|internal)$/i.test(hostname))
     throw new Error("Private network targets are blocked for Agent web fetch.");
@@ -45,9 +49,20 @@ export async function assertPublicUrl(value: string | URL): Promise<URL> {
     );
   return url;
 }
-export async function publicFetch(value: string | URL, init: RequestInit = {}): Promise<Response> {
-  let url = await assertPublicUrl(value);
+async function boundedPublicFetch(
+  value: string | URL,
+  init: RequestInit,
+  maxBytes: number,
+  beforeRequest?: (previous: URL | null, next: URL) => Promise<void>,
+): Promise<Response> {
+  let url = parsePublicHttpUrl(value);
+  let previous: URL | null = null;
   for (let index = 0; index <= 5; index++) {
+    init.signal?.throwIfAborted();
+    await beforeRequest?.(previous, url);
+    init.signal?.throwIfAborted();
+    url = await assertPublicUrl(url);
+    init.signal?.throwIfAborted();
     const response = await new Promise<Response>((resolveResponse, reject) => {
       const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(
         url,
@@ -71,25 +86,31 @@ export async function publicFetch(value: string | URL, init: RequestInit = {}): 
           const chunks: Buffer[] = [];
           incoming.on("data", (chunk: Buffer) => {
             total += chunk.length;
-            if (total > 2 * 1024 * 1024) {
-              incoming.destroy(new Error("Web response exceeds 2 MiB."));
+            if (total > maxBytes) {
+              incoming.destroy(new Error(`Web response exceeds ${maxBytes / (1024 * 1024)} MiB.`));
               return;
             }
             chunks.push(chunk);
           });
           incoming.on("error", reject);
+          incoming.on("aborted", () => reject(new Error("Web response was interrupted.")));
           incoming.on("end", () => {
-            const headers = new Headers();
-            for (const [key, entry] of Object.entries(incoming.headers))
-              if (entry !== undefined)
-                headers.set(key, Array.isArray(entry) ? entry.join(", ") : entry);
-            const status = incoming.statusCode ?? 502;
-            resolveResponse(
-              new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), {
-                status,
-                headers,
-              }),
-            );
+            try {
+              const headers = new Headers();
+              for (const [key, entry] of Object.entries(incoming.headers))
+                if (entry !== undefined)
+                  headers.set(key, Array.isArray(entry) ? entry.join(", ") : entry);
+              const status = incoming.statusCode ?? 502;
+              if (status < 200 || status > 599) throw new Error("Invalid HTTP response status.");
+              resolveResponse(
+                new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), {
+                  status,
+                  headers,
+                }),
+              );
+            } catch (error) {
+              reject(error);
+            }
           });
         },
       );
@@ -100,7 +121,27 @@ export async function publicFetch(value: string | URL, init: RequestInit = {}): 
     const location = response.headers.get("location");
     await response.body?.cancel();
     if (!location || index === 5) throw new Error("Invalid or excessive redirects.");
-    url = await assertPublicUrl(new URL(location, url));
+    previous = url;
+    url = parsePublicHttpUrl(new URL(location, url));
   }
   throw new Error("Excessive redirects.");
+}
+
+export async function publicFetch(value: string | URL, init: RequestInit = {}): Promise<Response> {
+  return await boundedPublicFetch(value, init, 2 * 1024 * 1024);
+}
+
+/** A bounded binary download using the same public-address and redirect checks as web_fetch. */
+export async function publicDownload(
+  value: string | URL,
+  signal: AbortSignal,
+  userAgent: string,
+  beforeRequest?: (previous: URL | null, next: URL) => Promise<void>,
+): Promise<Response> {
+  return await boundedPublicFetch(
+    value,
+    { signal, headers: { "User-Agent": userAgent, "Accept-Encoding": "identity" } },
+    25 * 1024 * 1024,
+    beforeRequest,
+  );
 }

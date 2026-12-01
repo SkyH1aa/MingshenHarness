@@ -8,7 +8,7 @@ const serverUrl = (process.env.MINGSHEN_SERVER_URL || "http://127.0.0.1:4096").r
   "",
 );
 const token = process.env.MINGSHEN_SERVER_TOKEN || "";
-const version = process.env.MINGSHEN_VERSION || "1.3.7";
+const version = process.env.MINGSHEN_VERSION || "1.3.8";
 const defaultAbortTimeoutMs = 10_000;
 const configuredAbortTimeoutMs = Number(process.env.MINGSHEN_ABORT_TIMEOUT_MS);
 const abortTimeoutMs =

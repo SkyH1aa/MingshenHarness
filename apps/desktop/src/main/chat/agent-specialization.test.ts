@@ -83,11 +83,14 @@ describe("Agent specialization boundaries", () => {
     expect(domainSkillCatalog(work)).toContain("builtin:harness-plugin-api");
     expect(domainSkillCatalog(work)).toContain("74 design skeletons");
     expect(domainSkillCatalog(work)).toContain("discover_capabilities");
+    expect(domainSkillCatalog(work)).toContain("still available in the current model context");
+    expect(domainSkillCatalog(work)).toContain("additional matching capabilities could help");
     expect(domainSkillCatalog(work)).not.toContain("builtin:code-platform");
     const code = { agentMode: "code" } as SessionView;
     expect(domainSkillCatalog(code)).toContain("builtin:skill-creator");
     expect(domainSkillCatalog(code)).toContain("builtin:plugin-creator");
     expect(domainSkillCatalog(code)).toContain("builtin:harness-plugin-api");
+    expect(domainSkillCatalog(code)).toContain("additional matching capabilities could help");
     expect(domainSkillCatalog(code)).not.toContain("builtin:work-pdf");
     expect(domainSkillCatalog(code)).not.toContain("builtin:work-ppt-master");
     expect(domainSkillCatalog(code)).not.toContain("builtin:work-asd-ste100");

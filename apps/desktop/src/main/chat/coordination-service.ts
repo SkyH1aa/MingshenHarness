@@ -37,6 +37,7 @@ export interface CoordinationServiceOptions {
 export interface CoordinationStartInput {
   sessionId: string;
   runId: string;
+  parentRunId?: string;
   goal: string;
   tasks: CoordinationTaskInput[];
   qaAgentProfileId: string;
@@ -169,6 +170,7 @@ export class CoordinationService {
     const state: CoordinationStateView = {
       sessionId: input.sessionId,
       runId: input.runId,
+      ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
       goal: input.goal,
       phase: "planned",
       tasks: tasks.map((task) => ({

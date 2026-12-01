@@ -1,0 +1,72 @@
+.workflow-records {
+  min-width: 0;
+  margin: 12px 0;
+  border-block: 1px solid var(--line);
+}
+
+.workflow-records > summary {
+  display: flex;
+  min-height: 36px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+}
+
+.workflow-records > summary::-webkit-details-marker {
+  display: none;
+}
+
+.workflow-records > summary:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.workflow-records__label {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflow-records__chevron {
+  flex: 0 0 auto;
+  transition: transform var(--feedback-duration) var(--ease-ui);
+}
+
+.workflow-records__failed {
+  flex: 0 0 auto;
+  color: var(--danger);
+}
+
+.workflow-records[open] > summary .workflow-records__chevron {
+  transform: rotate(180deg);
+}
+
+.workflow-records__list {
+  min-width: 0;
+  padding: 4px 0 12px 15px;
+  border-left: 1px solid var(--line);
+}
+
+.workflow-records__list .message--execution {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+:root[data-interface-style="orbit"] .workflow-records .workflow-records__list {
+  margin-top: 4px;
+  padding: 4px 0 12px 15px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-records__chevron {
+    transition: none;
+  }
+}

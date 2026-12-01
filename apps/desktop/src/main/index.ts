@@ -18,9 +18,11 @@ import {
 } from "electron";
 import { COMPANION_IPC_CHANNELS } from "../shared/desktop-companion";
 import type { BootstrapData, ChatStreamEvent, SessionUpdateInput } from "../shared/domain";
+import { HISTORY_IMPORT_SOURCES } from "../shared/history-import";
 import { IMAGE_STUDIO_MAX_ASSETS } from "../shared/image-studio";
 import type { AppInfo } from "../shared/ipc";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { LOCAL_MODEL_SOURCES } from "../shared/local-models";
 import { localizeError } from "../shared/localized-errors";
 import { MANAGED_POLICY_USER_SETTING } from "../shared/managed-policy";
 import { normalizeModelWatchdogSettings } from "../shared/model-watchdog";
@@ -1456,7 +1458,7 @@ function registerIpcHandlers(): void {
               sessionCatalog: {
                 revision: page.revision,
                 total: page.total,
-                groups: current.repository.sessionGroups(),
+                groups: current.sessionService.projectGroups(),
               },
             }
           : {}),
@@ -1498,7 +1500,12 @@ function registerIpcHandlers(): void {
       throw new Error("Invalid project-context session list.");
     return requireServices().projectNavigationService.list(sessionIds);
   });
-  ipcMain.handle(IPC_CHANNELS.sessionGroups, () => requireServices().repository.sessionGroups());
+  ipcMain.handle(IPC_CHANNELS.sessionGroups, () =>
+    requireServices().sessionService.projectGroups(),
+  );
+  ipcMain.handle(IPC_CHANNELS.projectDisplayNameSet, (_event, input) =>
+    requireServices().sessionService.setProjectDisplayName(input),
+  );
   ipcMain.handle(IPC_CHANNELS.chatGroupsList, () =>
     requireServices().sessionService.listChatGroups(),
   );
@@ -1537,6 +1544,101 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.providerCreate, (_event, input) => {
     return requireServices().providerService.createProvider(input);
   });
+
+  ipcMain.handle(IPC_CHANNELS.localModelsScan, (_event, input) =>
+    requireServices().localModelImportService.scan(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.localModelsImport, (_event, input) =>
+    requireServices().localModelImportService.import(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.localModelsChooseFile, async (_event, source: unknown) => {
+    if (
+      typeof source !== "string" ||
+      !LOCAL_MODEL_SOURCES.includes(source as (typeof LOCAL_MODEL_SOURCES)[number])
+    )
+      throw new Error("本地模型来源无效。");
+    const current = requireServices();
+    const assertPolicy = () => {
+      current.managedPolicy.assertOperational("本地模型配置导入");
+      current.managedPolicy.assertCapability("file.read", { approved: true });
+    };
+    assertPolicy();
+    const options: OpenDialogOptions = {
+      title: "选择本地模型配置文件",
+      properties: ["openFile"],
+      filters: [
+        {
+          name: "Model configuration",
+          extensions: ["json", "jsonc", "toml", "yml", "yaml", "db", "sqlite", "sqlite3", "vscdb"],
+        },
+      ],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    assertPolicy();
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.historyImportScan, (event, input) =>
+    requireServices().historyImportService.scan(input, (progress) => {
+      if (event.sender.isDestroyed()) return;
+      try {
+        event.sender.send(IPC_CHANNELS.historyImportProgress, progress);
+      } catch {
+        // The requesting window may be destroyed while its progress is being delivered.
+      }
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.historyImportApply, (event, input) =>
+    requireServices().historyImportService.import(input, (progress) => {
+      if (event.sender.isDestroyed()) return;
+      try {
+        event.sender.send(IPC_CHANNELS.historyImportProgress, progress);
+      } catch {
+        // The requesting window may be destroyed while its progress is being delivered.
+      }
+    }),
+  );
+  ipcMain.handle(IPC_CHANNELS.historyImportCancel, (_event, operationId) =>
+    requireServices().historyImportService.cancel(operationId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.historyImportChoosePath,
+    async (_event, source: unknown, kind: unknown = "directory") => {
+      if (
+        typeof source !== "string" ||
+        !HISTORY_IMPORT_SOURCES.includes(source as (typeof HISTORY_IMPORT_SOURCES)[number]) ||
+        (kind !== "directory" && kind !== "file")
+      )
+        throw new Error("历史会话来源或路径类型无效。");
+      const current = requireServices();
+      const assertPolicy = () => {
+        current.managedPolicy.assertOperational("历史会话导入");
+        current.managedPolicy.assertCapability("file.read", { approved: true });
+      };
+      assertPolicy();
+      const options: OpenDialogOptions = {
+        title: kind === "file" ? "选择会话历史文件" : "选择 Agent 会话数据目录",
+        properties: [kind === "file" ? "openFile" : "openDirectory"],
+        ...(kind === "file"
+          ? {
+              filters: [
+                {
+                  name: "Session history",
+                  extensions: ["jsonl", "json", "zst", "zstd", "db", "sqlite", "sqlite3"],
+                },
+              ],
+            }
+          : {}),
+      };
+      const result = mainWindow
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      assertPolicy();
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.providerUpdate, (_event, input) => {
     const current = requireServices();
@@ -1840,6 +1942,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.sessionMessages, (_event, sessionId: string) => {
     return requireServices().sessionService.getMessages(sessionId);
   });
+  ipcMain.handle(IPC_CHANNELS.sessionMessagePage, (_event, input) =>
+    requireServices().repository.messagePage(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.sessionMessageText, (_event, input) =>
+    requireServices().repository.messageTextPage(input),
+  );
   ipcMain.handle(IPC_CHANNELS.sessionOpened, (_event, sessionId: string | null) => {
     if (sessionId !== null && typeof sessionId !== "string") throw new Error("Invalid session ID");
     const services = requireServices();
@@ -1925,12 +2033,26 @@ function registerIpcHandlers(): void {
     try {
       run = services.runtimeService.getRun(runId);
     } catch {
-      return;
+      return false;
     }
     if (run.sessionId !== sessionId)
       throw new Error("The selected run does not belong to this session.");
-    services.chatService.stopRun(runId);
+    return services.chatService.stopRun(runId);
   });
+  ipcMain.handle(
+    IPC_CHANNELS.chatStopRequest,
+    (_event, sessionId: unknown, idempotencyKey: unknown) => {
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128)
+        throw new Error("Invalid session ID.");
+      if (
+        typeof idempotencyKey !== "string" ||
+        !idempotencyKey.trim() ||
+        idempotencyKey.length > 240
+      )
+        throw new Error("Invalid idempotency key.");
+      return requireServices().chatService.stopRequest(sessionId, idempotencyKey);
+    },
+  );
   ipcMain.handle(IPC_CHANNELS.chatCompact, (_event, sessionId: string) => {
     if (typeof sessionId !== "string") throw new Error("Invalid session ID.");
     return requireServices().chatService.compactSession(sessionId);
@@ -2360,6 +2482,27 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.snapshotsList, (_event, sessionId: string) => {
     return requireServices().snapshotService.list(sessionId);
   });
+
+  ipcMain.handle(IPC_CHANNELS.snapshotWorkspacesList, () =>
+    requireServices().snapshotService.listWorkspaces(),
+  );
+  ipcMain.handle(IPC_CHANNELS.workspaceSnapshotsList, (_event, workspacePath: string) =>
+    requireServices().snapshotService.listWorkspace(workspacePath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.snapshotDelete,
+    (_event, snapshotId: unknown, workspacePath: unknown) => {
+      if (typeof snapshotId !== "string" || typeof workspacePath !== "string" || !workspacePath)
+        throw new Error("快照 ID 或工作目录无效。");
+      return requireServices().snapshotService.remove(snapshotId, workspacePath);
+    },
+  );
+  ipcMain.handle(IPC_CHANNELS.snapshotRetentionGet, () =>
+    requireServices().snapshotService.getRetention(),
+  );
+  ipcMain.handle(IPC_CHANNELS.snapshotRetentionSet, (_event, input: unknown) =>
+    requireServices().snapshotService.setRetention(input),
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.snapshotRestore,

@@ -1610,13 +1610,13 @@ describe("context compaction", () => {
     }
   });
 
-  it("groups host snapshots with real boundaries and retains the most recent complete tool step", () => {
+  it("groups host snapshots with real boundaries and retains the most recent complete tool step", async () => {
     const f = fixture();
     try {
       f.repository.deleteMessagesFromSeq(f.session.id, 1);
       f.append("user", "Continue the same task.");
       const host = new HostContextService(f.repository);
-      host.append(f.session.id, { coding: "Coding rules", permissions: "Approval required" });
+      await host.append(f.session.id, { coding: "Coding rules", permissions: "Approval required" });
       let latestCall = "";
       let latestResult = "";
       for (let index = 1; index <= 2; index++) {
@@ -1645,7 +1645,7 @@ describe("context compaction", () => {
             },
           ],
         });
-        host.append(f.session.id, {
+        await host.append(f.session.id, {
           plan: `Plan revision ${index}`,
           diagnostics: `Check ${index}`,
         });

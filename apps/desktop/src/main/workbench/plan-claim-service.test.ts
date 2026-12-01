@@ -23,9 +23,10 @@ function fixture() {
     patchOnly: false,
   });
   const emit = vi.fn();
-  const claims = new PlanClaimService(db, repository);
+  const changed = vi.fn<(sessionId: string) => void>();
+  const claims = new PlanClaimService(db, repository, changed);
   const service = new SessionWorkbenchService(repository, emit, claims);
-  return { db, repository, session, emit, claims, service };
+  return { db, repository, session, emit, changed, claims, service };
 }
 
 const step = (
@@ -58,6 +59,264 @@ function childSession(repository: Repository, parentSessionId: string) {
 }
 
 describe("persistent plan claims", () => {
+  it("preserves live parent and child claims when coordinated steps are appended", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("parent"), step("child"), step("stale"), step("cancelled")],
+      });
+      const child = childSession(f.repository, f.session.id);
+      const staleOwner = childSession(f.repository, f.session.id);
+      const cancelledOwner = childSession(f.repository, f.session.id);
+      const begin = (stepId: string, runId: string, ownerSessionId: string) =>
+        f.claims.begin({
+          sessionId: f.session.id,
+          ownerSessionId,
+          runId,
+          stepId,
+          revision: plan.revision,
+        }).claim;
+      const parent = begin("parent", "parent-run", f.session.id);
+      const worker = begin("child", "child-run", child.id);
+      const stale = begin("stale", "stale-run", staleOwner.id);
+      const cancelled = begin("cancelled", "cancelled-run", cancelledOwner.id);
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(stale.id);
+      f.db
+        .prepare("update plan_step_claims set status = 'cancel_requested' where id = ?")
+        .run(cancelled.id);
+      const staleBefore = f.claims.getClaim(stale.id);
+      const cancelledBefore = f.claims.getClaim(cancelled.id);
+      const before = f.claims.plan(f.session.id);
+      const notifications: Array<{ revision: number; claimRevision: number | undefined }> = [];
+      f.changed.mockClear();
+      f.changed.mockImplementation((sessionId) => {
+        notifications.push({
+          revision: f.claims.plan(sessionId).revision,
+          claimRevision: f.claims.getClaim(parent.id)?.revision,
+        });
+      });
+
+      const linked = f.service.materializeCoordinationSteps(f.session.id, before.revision, [
+        {
+          taskId: "work-package",
+          label: "Implement",
+          scope: "A separate work package",
+          agentProfileId: "general",
+          planStepId: "coordination-work-package",
+        },
+      ]);
+      const after = f.claims.plan(f.session.id);
+      expect(linked).toEqual([{ taskId: "work-package", planStepId: "coordination-work-package" }]);
+      expect(after.revision).toBe(before.revision + 1);
+      expect(after.generation).toBe(before.generation);
+      expect(f.changed).toHaveBeenCalledTimes(1);
+      expect(f.changed).toHaveBeenCalledWith(f.session.id);
+      expect(notifications).toEqual([{ revision: after.revision, claimRevision: after.revision }]);
+      expect(after.steps.map(({ updatedAt: _updatedAt, ...item }) => item)).toEqual([
+        ...before.steps.map(({ updatedAt: _updatedAt, ...item }) => item),
+        expect.objectContaining({ id: "coordination-work-package", status: "pending" }),
+      ]);
+      for (const original of [parent, worker]) {
+        expect(f.claims.getClaim(original.id)).toMatchObject({
+          id: original.id,
+          ownerSessionId: original.ownerSessionId,
+          ownerRunId: original.ownerRunId,
+          generation: original.generation,
+          revision: after.revision,
+          claimVersion: original.claimVersion + 1,
+          status: "active",
+          leaseUntil: original.leaseUntil,
+        });
+      }
+      expect(f.claims.getClaim(stale.id)).toEqual(staleBefore);
+      expect(f.claims.getClaim(cancelled.id)).toEqual(cancelledBefore);
+      expect(() =>
+        f.claims.settle({
+          claimId: parent.id,
+          ownerRunId: parent.ownerRunId,
+          expectedVersion: parent.claimVersion,
+          status: "completed",
+        }),
+      ).toThrowError(/changed|version/i);
+      expect(
+        f.claims.heartbeat({ claimId: worker.id, ownerRunId: worker.ownerRunId }),
+      ).toMatchObject({
+        revision: after.revision,
+        status: "active",
+      });
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("does not reauthorize a claim whose revision was already obsolete before coordination", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({ sessionId: f.session.id, revision: 0, steps: [step("a")] });
+      const claim = f.claims.begin({
+        sessionId: f.session.id,
+        ownerSessionId: f.session.id,
+        runId: "parent-run",
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      f.db.prepare("update plan_step_claims set revision = ? where id = ?").run(0, claim.id);
+      const before = f.claims.plan(f.session.id);
+      const claimBefore = f.claims.getClaim(claim.id);
+      expect(() =>
+        f.service.materializeCoordinationSteps(f.session.id, before.revision, [
+          { taskId: "new", label: "New", scope: "New work", agentProfileId: "general" },
+        ]),
+      ).toThrow();
+      expect(f.claims.plan(f.session.id)).toEqual(before);
+      expect(f.claims.getClaim(claim.id)).toEqual(claimBefore);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rolls back the coordinated append if a live claim cannot be rebound atomically", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({ sessionId: f.session.id, revision: 0, steps: [step("a")] });
+      const claim = f.claims.begin({
+        sessionId: f.session.id,
+        ownerSessionId: f.session.id,
+        runId: "parent-run",
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const before = f.claims.plan(f.session.id);
+      const metadata = f.repository.getSetting(`workbench.plan.${f.session.id}`);
+      f.changed.mockClear();
+      f.db.exec(`
+        create trigger ignore_coordination_claim_revision
+        before update on plan_step_claims
+        when new.revision <> old.revision
+        begin
+          select raise(ignore);
+        end;
+      `);
+      expect(() =>
+        f.service.materializeCoordinationSteps(f.session.id, before.revision, [
+          { taskId: "new", label: "New", scope: "New work", agentProfileId: "general" },
+        ]),
+      ).toThrow();
+      expect(f.claims.plan(f.session.id)).toEqual(before);
+      expect(f.claims.getClaim(claim.id)).toEqual(claim);
+      expect(f.repository.getSetting(`workbench.plan.${f.session.id}`)).toEqual(metadata);
+      expect(f.changed).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rejects an obsolete revision after the plan advances to a new generation", () => {
+    const f = fixture();
+    try {
+      const old = f.service.update({ sessionId: f.session.id, revision: 0, steps: [step("old")] });
+      const current = f.service.update({
+        sessionId: f.session.id,
+        revision: old.revision,
+        steps: [],
+      });
+      expect(current.generation).toBe(old.generation + 1);
+      expect(() =>
+        f.service.materializeCoordinationSteps(f.session.id, old.revision, [
+          { taskId: "old-work", label: "Old", scope: "Old work", agentProfileId: "general" },
+        ]),
+      ).toThrowError(/plan changed/i);
+      expect(f.claims.plan(f.session.id)).toEqual(current);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rejects a mismatched generation even when revisions match and preserves an old stale claim", () => {
+    const f = fixture();
+    try {
+      const old = f.service.update({ sessionId: f.session.id, revision: 0, steps: [step("old")] });
+      const claim = f.claims.begin({
+        sessionId: f.session.id,
+        ownerSessionId: f.session.id,
+        runId: "old-run",
+        stepId: "old",
+        revision: old.revision,
+      }).claim;
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(claim.id);
+      // Simulate an externally restored or legacy record with a reused plan revision.
+      f.db
+        .prepare("update plan_generations set generation = generation + 1 where session_id = ?")
+        .run(f.session.id);
+      const current = f.claims.plan(f.session.id);
+      const claimBefore = f.claims.getClaim(claim.id);
+      expect(current.revision).toBe(old.revision);
+      expect(current.generation).toBe(old.generation + 1);
+      f.changed.mockClear();
+      expect(() =>
+        f.service.materializeCoordinationSteps(
+          f.session.id,
+          old.revision,
+          [{ taskId: "old-work", label: "Old", scope: "Old work", agentProfileId: "general" }],
+          old.generation,
+        ),
+      ).toThrowError(/plan changed/i);
+      expect(f.claims.plan(f.session.id)).toEqual(current);
+      expect(f.claims.getClaim(claim.id)).toEqual(claimBefore);
+      expect(f.changed).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rolls back if a coordination callback also modifies an existing plan step", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("claimed"), step("unchanged")],
+      });
+      const claim = f.claims.begin({
+        sessionId: f.session.id,
+        ownerSessionId: f.session.id,
+        runId: "parent-run",
+        stepId: "claimed",
+        revision: plan.revision,
+      }).claim;
+      const before = f.claims.plan(f.session.id);
+      expect(() =>
+        f.claims.materializeCoordinationSteps(
+          {
+            sessionId: f.session.id,
+            revision: before.revision,
+            tasks: [{ taskId: "new", label: "New", scope: "New work", agentProfileId: "general" }],
+          },
+          (sessionId, revision, steps, ownerRunId) =>
+            f.service.updateWithOwner(
+              {
+                sessionId,
+                revision,
+                steps: steps.map((item) =>
+                  item.id === "unchanged" ? { ...item, content: "Unexpected edit" } : item,
+                ),
+              },
+              ownerRunId ?? "host:coordination-link",
+              true,
+              false,
+              false,
+            ),
+        ),
+      ).toThrow();
+      expect(f.claims.plan(f.session.id)).toEqual(before);
+      expect(f.claims.getClaim(claim.id)).toEqual(claim);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("atomically claims an eligible canonical step and rejects another owner", () => {
     const f = fixture();
     try {
@@ -281,6 +540,8 @@ describe("persistent plan claims", () => {
       f.db
         .prepare("update plan_step_claims set claim_version = claim_version + 1 where id = ?")
         .run(claimed.claim.id);
+      const planBeforeConflict = f.claims.plan(f.session.id);
+      const metadataBeforeConflict = f.repository.getSetting(`workbench.plan.${f.session.id}`);
       expect(() =>
         f.claims.recover({
           sessionId: f.session.id,
@@ -289,6 +550,10 @@ describe("persistent plan claims", () => {
           summary: "Inspected the stopped run and its effects.",
         }),
       ).toThrowError(/claim changed/i);
+      expect(f.claims.plan(f.session.id)).toEqual(planBeforeConflict);
+      expect(f.repository.getSetting(`workbench.plan.${f.session.id}`)).toEqual(
+        metadataBeforeConflict,
+      );
       const current = f.claims.getClaim(claimed.claim.id);
       const recovered = f.claims.recover({
         sessionId: f.session.id,
@@ -297,6 +562,70 @@ describe("persistent plan claims", () => {
         summary: "Inspected the stopped run and its effects.",
       });
       expect(recovered.claim.status).toBe("released");
+      expect(recovered.plan.steps[0]?.status).toBe("pending");
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rejects recovery from an old generation without changing a reused current step", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("shared")],
+      });
+      const oldClaim = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "old-run",
+        ownerSessionId: f.session.id,
+        stepId: "shared",
+        revision: plan.revision,
+      }).claim;
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(oldClaim.id);
+
+      // Simulate legacy or externally restored state that bypassed normal generation guards.
+      f.db
+        .prepare("update plan_generations set generation = 2 where session_id = ?")
+        .run(f.session.id);
+      f.db
+        .prepare("update session_todos set status = 'pending', content = ? where session_id = ?")
+        .run("Current generation task", f.session.id);
+      const newPlan = f.claims.plan(f.session.id);
+      const currentClaim = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "current-run",
+        ownerSessionId: f.session.id,
+        stepId: "shared",
+        revision: newPlan.revision,
+      }).claim;
+      const inspectedOldClaim = f.claims.getClaim(oldClaim.id);
+      const planBeforeRecovery = f.claims.plan(f.session.id);
+      const metadataBeforeRecovery = f.repository.getSetting(`workbench.plan.${f.session.id}`);
+      let error: unknown;
+      try {
+        f.claims.recover({
+          sessionId: f.session.id,
+          claimId: oldClaim.id,
+          expectedVersion: inspectedOldClaim?.claimVersion ?? 0,
+          summary: "Inspected the old run and its effects.",
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toMatchObject({ code: "plan_changed" });
+      expect(f.claims.getClaim(oldClaim.id)).toEqual(inspectedOldClaim);
+      expect(f.claims.getClaim(currentClaim.id)).toEqual(currentClaim);
+      expect(f.claims.plan(f.session.id)).toEqual(planBeforeRecovery);
+      expect(f.claims.plan(f.session.id).steps[0]).toMatchObject({
+        id: "shared",
+        content: "Current generation task",
+        status: "in_progress",
+      });
+      expect(f.repository.getSetting(`workbench.plan.${f.session.id}`)).toEqual(
+        metadataBeforeRecovery,
+      );
     } finally {
       f.db.close();
     }

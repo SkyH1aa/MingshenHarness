@@ -168,6 +168,10 @@ const errors: Record<string, string> = {
   "子 Agent 并发数必须是有效数字。": "Subagent concurrency must be a valid number.",
   "当前运行的子 Agent 数量高于新上限，请等待任务完成后再降低上限。":
     "More subagents are running than the new limit allows. Wait for them to finish before lowering it.",
+  "SUBAGENTS_BUSY: 请等待子 Agent 完成或停止并结算后，再将并发数设为 0。":
+    "SUBAGENTS_BUSY: Wait for subagents to finish or stop and settle before setting concurrency to 0.",
+  "SUBAGENTS_DISABLED: 子 Agent 已关闭，请由主 Agent 完成任务。":
+    "SUBAGENTS_DISABLED: Subagents are disabled. Continue the task with the primary Agent.",
   "工具调用轮次达到上限，子 Agent 结果已保存。请继续会话以完成汇总。":
     "The tool-step limit was reached. Subagent results were saved. Continue the conversation to complete the summary.",
   "当前 Agent 配置不允许调用该子 Agent。": "This agent profile cannot invoke that subagent.",

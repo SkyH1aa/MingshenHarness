@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextCompactionService } from "../chat/context-compaction-service";
 import type { ProviderService } from "../providers/provider-service";
 import { openDatabase } from "../storage/database";
@@ -152,6 +152,86 @@ describe("conversation forks", () => {
     expect(repository.getSetting(`context.checkpoint.${fork.id}`)).toBeNull();
     expect(repository.forkSession(source.id).parentSessionId).toBeNull();
     expect(repository.listSessions()).toHaveLength(3);
+  });
+  it("copies an early target without loading or budgeting the large later transcript", () => {
+    const source = create();
+    const first = repository.appendMessage({
+      sessionId: source.id,
+      role: "user",
+      parts: [{ type: "text", text: "Keep this prefix" }],
+    });
+    const tail = repository.appendMessage({
+      sessionId: source.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "later" }],
+    });
+    const tailJson = JSON.stringify([{ type: "text", text: "x".repeat(33 * 1024 * 1024) }]);
+    database.prepare("update messages set parts_json = ? where id = ?").run(tailJson, tail.id);
+    const getMessages = vi.spyOn(repository, "getMessages");
+
+    const fork = repository.forkSession(source.id, first.id);
+
+    expect(getMessages).not.toHaveBeenCalled();
+    expect(repository.getMessages(fork.id).map((message) => message.parts)).toEqual([first.parts]);
+    const retained = database
+      .prepare("select octet_length(parts_json) as bytes from messages where id = ?")
+      .get(tail.id) as { bytes: number };
+    expect(retained.bytes).toBe(Buffer.byteLength(tailJson));
+    expect(
+      database.prepare("select forked_from_message_id from sessions where id = ?").get(fork.id),
+    ).toMatchObject({ forked_from_message_id: first.id });
+  });
+  it("rejects an oversized fork before loading bodies or writing any copied state", () => {
+    const source = create();
+    const first = repository.appendMessage({
+      sessionId: source.id,
+      role: "user",
+      parts: [{ type: "text", text: "Keep" }],
+    });
+    const large = repository.appendMessage({
+      sessionId: source.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "later" }],
+    });
+    const largeJson = JSON.stringify([{ type: "text", text: "x".repeat(33 * 1024 * 1024) }]);
+    database.prepare("update messages set parts_json = ? where id = ?").run(largeJson, large.id);
+    const prepare = vi.spyOn(database, "prepare");
+    const before = database.prepare("select total_changes() as count").get() as { count: number };
+
+    expect(() => repository.forkSession(source.id)).toThrow("5000 条消息及 32 MiB");
+
+    expect(prepare.mock.calls.some(([sql]) => String(sql).includes("select * from messages"))).toBe(
+      false,
+    );
+    expect(database.prepare("select total_changes() as count").get()).toEqual(before);
+    expect(repository.listSessions()).toHaveLength(1);
+    expect(repository.getMessage(source.id, first.id)).toEqual(first);
+    expect(
+      database
+        .prepare("select octet_length(parts_json) as bytes from messages where id = ?")
+        .get(large.id),
+    ).toEqual({ bytes: Buffer.byteLength(largeJson) });
+  });
+  it("checks the message-count budget only through the selected target", () => {
+    const source = create();
+    const insert = database.prepare(
+      "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+    );
+    for (let seq = 1; seq <= 5001; seq++)
+      insert.run(
+        `fixture-${seq}`,
+        source.id,
+        seq,
+        "user",
+        '[{"type":"text","text":"x"}]',
+        "2026-01-01T00:00:00.000Z",
+      );
+    expect(() => repository.forkSession(source.id)).toThrow("5000 条消息及 32 MiB");
+    expect(repository.listSessions()).toHaveLength(1);
+
+    const fork = repository.forkSession(source.id, "fixture-5000");
+    expect(repository.getLastMessageSeq(fork.id)).toBe(5000);
+    expect(repository.getLastMessageSeq(source.id)).toBe(5001);
   });
   it("preserves disabled ChatAgent internet access in a conversation fork", () => {
     const source = repository.insertSession({

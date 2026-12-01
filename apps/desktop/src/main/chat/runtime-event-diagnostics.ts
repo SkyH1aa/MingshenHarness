@@ -19,6 +19,46 @@ const OFFICE_FAILURE_CODES = new Set([
   "PDF_PACKAGE_INVALID",
   "VISUAL_INSPECTION_FAILED",
 ]);
+// Outcome codes are diagnostics, not a channel for arbitrary extension content.
+const TOOL_FAILURE_CODES = new Set([
+  "CANCELLED",
+  "CLEANUP_UNCONFIRMED",
+  "CUSTOM_TOOL_UNAVAILABLE",
+  "EXECUTION_DENIED",
+  "EXTENSION_COMMAND_CANCELLED",
+  "EXTENSION_COMMAND_FAILED",
+  "EXTENSION_COMMAND_SPAWN_FAILED",
+  "EXTENSION_COMMAND_TIMEOUT",
+  "EXTENSION_OUTCOME_UNCERTAIN",
+  "INVALID_OUTPUT",
+  "INVALID_TOOL_ENVELOPE",
+  "MCP_OUTCOME_UNCERTAIN",
+  "MCP_POLICY_DENIED",
+  "MCP_SERVER_DISABLED",
+  "MCP_TOOL_NOT_FOUND",
+  "OUTPUT_VALIDATION_CANCELLED",
+  "OUTPUT_VALIDATION_UNAVAILABLE",
+  "PLAN_CLAIM_CONFLICT",
+  "PLAN_CLAIM_ERROR",
+  "PLAN_CLAIM_RECOVERY_REQUIRED",
+  "PLAN_CLAIM_RUN_NOT_ACTIVE",
+  "PLAN_STEP_REQUIRED",
+  "POST_TOOL_USE_HOOK_FAILED",
+  "SIDE_EFFECT_UNCERTAIN",
+  "TOOL_ENVELOPE_VALIDATION_UNAVAILABLE",
+  "TOOL_OUTCOME_SETTLEMENT_FAILED",
+  "TOOL_OUTPUT_RETENTION_FAILED",
+  "TOOL_POLICY_DENIED",
+  "TOOL_RESULT_PERSISTENCE_FAILED",
+]);
+const TOOL_OUTCOME_STATUSES = new Set([
+  "success",
+  "partial",
+  "failed",
+  "denied",
+  "cancelled",
+  "unverified",
+]);
 
 function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   if (map.has(key)) map.delete(key);
@@ -32,6 +72,16 @@ function safeName(value: string): string {
 
 function safeCode(value: string | undefined, fallback: string): string {
   return value && /^[A-Z][A-Z0-9_]{1,79}$/.test(value) ? value : fallback;
+}
+
+function toolFailureCode(codes: unknown): string {
+  if (!Array.isArray(codes)) return "TOOL_RESULT_FAILED";
+  return (
+    codes
+      .slice(0, 32)
+      .find((code): code is string => typeof code === "string" && TOOL_FAILURE_CODES.has(code)) ??
+    "TOOL_RESULT_FAILED"
+  );
 }
 
 /** Records structured tool and Office failures without copying their content into logs. */
@@ -91,8 +141,9 @@ export function createRuntimeEventDiagnostics(
           !recordedToolResults.has(`${event.runId}:${part.callId}`)
         ) {
           boundedSet(recordedToolResults, `${event.runId}:${part.callId}`, true);
-          const status = part.outcome?.status ?? "failed";
-          const code = safeCode(part.outcome?.codes[0], "TOOL_RESULT_FAILED");
+          const rawStatus = part.outcome?.status;
+          const status = rawStatus && TOOL_OUTCOME_STATUSES.has(rawStatus) ? rawStatus : "failed";
+          const code = toolFailureCode(part.outcome?.codes);
           const record =
             status === "denied" || status === "cancelled" || status === "unverified"
               ? warning

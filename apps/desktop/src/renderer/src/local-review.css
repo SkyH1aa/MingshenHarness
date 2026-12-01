@@ -221,10 +221,22 @@
 }
 
 .local-review__file-main small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--muted);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.local-review__file-main small svg {
+  color: var(--warning, #b54708);
+}
+
+.local-review__file-warnings p span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .local-review__status {

@@ -205,6 +205,22 @@ describe("Background question and conflict notifications", () => {
     expect(f.resolved).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["zh-CN", "需要核实中断状态", "查看恢复核实"],
+    ["en", "Recovery verification needs your decision", "View recovery"],
+  ])("labels a recovery notification in %s without answering it", (locale, headline, action) => {
+    const f = fixture();
+    f.settings.set("desktop.locale", locale);
+    const pending = f.request("recovery", "b", { kind: "recovery" });
+    const options = mock.notifications[0]?.options;
+    expect(options?.body).toContain(headline);
+    expect(options?.actions).toEqual([{ type: "button", text: action }]);
+    f.activation();
+    expect(f.open).toHaveBeenCalledExactlyOnceWith("b");
+    expect(f.broker.list()).toEqual([pending.item]);
+    expect(f.resolved).not.toHaveBeenCalled();
+  });
+
   it("keeps concurrent parent, child and other-session requests independently routed", () => {
     const f = fixture();
     f.request("parent");

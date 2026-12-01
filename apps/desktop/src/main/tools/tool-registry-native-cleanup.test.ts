@@ -8,6 +8,7 @@ import {
   NativeSandboxCleanupUnconfirmedError,
   type NativeSandboxService,
 } from "../workspace/native-sandbox-service";
+import type { HostCommandService } from "./host-command-service";
 import type { PersistentCommandService } from "./persistent-command-service";
 import { type ToolExecutionContext, ToolRegistry } from "./tool-registry";
 
@@ -53,6 +54,58 @@ function commandService(
 }
 
 describe("ToolRegistry native cleanup integration", () => {
+  it("combines read-only backend states with active taking priority over uncertain", () => {
+    const persistentState = vi.fn((): "clear" | "active" | "uncertain" => "clear");
+    const nativeState = vi.fn((): "clear" | "active" | "uncertain" => "clear");
+    const hostState = vi.fn((): "clear" | "active" | "uncertain" => "clear");
+    const confirm = vi.fn();
+    const registry = new ToolRegistry(
+      {
+        runCleanupState: nativeState,
+        confirmRunStopped: confirm,
+      } as unknown as NativeSandboxService,
+      commandService({ runCleanupState: persistentState, confirmRunStopped: confirm }),
+      { runCleanupState: hostState, confirmRunStopped: confirm } as unknown as HostCommandService,
+    );
+
+    expect(registry.runCleanupState("run")).toBe("clear");
+    nativeState.mockReturnValue("uncertain");
+    expect(registry.runCleanupState("run")).toBe("uncertain");
+    hostState.mockReturnValue("active");
+    expect(registry.runCleanupState("run")).toBe("active");
+    for (const query of [persistentState, nativeState, hostState]) {
+      expect(query).toHaveBeenCalledTimes(3);
+      expect(query).toHaveBeenCalledWith("run");
+    }
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when a cleanup state backend is missing, invalid or throws", () => {
+    const host = { runCleanupState: vi.fn(() => "clear") } as unknown as HostCommandService;
+    const persistent = commandService({ runCleanupState: vi.fn(() => "clear" as const) });
+    const missing = new ToolRegistry({} as NativeSandboxService, persistent, host);
+    expect(() => missing.runCleanupState("run")).toThrow("TOOL_CLEANUP_STATE_UNAVAILABLE");
+
+    const invalid = new ToolRegistry(
+      { runCleanupState: () => "unknown" } as unknown as NativeSandboxService,
+      persistent,
+      host,
+    );
+    expect(() => invalid.runCleanupState("run")).toThrow("TOOL_CLEANUP_STATE_UNAVAILABLE");
+
+    const error = new Error("backend unavailable");
+    const failed = new ToolRegistry(
+      {
+        runCleanupState: () => {
+          throw error;
+        },
+      } as unknown as NativeSandboxService,
+      persistent,
+      host,
+    );
+    expect(() => failed.runCleanupState("run")).toThrow(error);
+  });
+
   it("passes session/run/tool scope and preserves typed native cleanup failures", async () => {
     const context = await contextFixture();
     const cleanupError = new NativeSandboxCleanupUnconfirmedError(

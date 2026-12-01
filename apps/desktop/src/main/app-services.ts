@@ -31,11 +31,15 @@ import { ApprovalBroker } from "./permissions/approval-broker";
 import { PermissionStore } from "./permissions/permission-store";
 import { QuestionBroker } from "./permissions/question-broker";
 import { ManagedPolicyError, ManagedPolicyService } from "./policy/managed-policy-service";
+import { LocalModelImportService } from "./providers/local-model-import-service";
+import { collectLocalModelSources } from "./providers/local-model-sources";
 import { ProviderService } from "./providers/provider-service";
 import { resolveExternalResourcePath } from "./resource-paths";
 import { RuntimeService } from "./runtime/runtime-service";
 import { ScheduledTaskService } from "./schedules/scheduled-task-service";
 import { HeadlessServerService } from "./server/headless-server-service";
+import { collectLocalHistory } from "./sessions/history-import-collector";
+import { HistoryImportService } from "./sessions/history-import-service";
 import { ProjectNavigationService } from "./sessions/project-navigation-service";
 import { SessionRetentionService } from "./sessions/session-retention-service";
 import { SessionService } from "./sessions/session-service";
@@ -66,6 +70,8 @@ export interface AppServices {
   officeDelivery: OfficeDeliveryService;
   emitEvent(event: ChatStreamEvent): void;
   providerService: ProviderService;
+  localModelImportService: LocalModelImportService;
+  historyImportService: HistoryImportService;
   draftAssistService: DraftAssistService;
   agentProfileService: AgentProfileService;
   sessionBuiltinCapabilityService: SessionBuiltinCapabilityService;
@@ -321,8 +327,7 @@ export function createTaskClaimsHandler(input: TaskClaimsHandlerInput): Develope
             code: "PLAN_CLAIM_INVALID",
           });
         }
-        return developerResult(
-          200,
+        return Promise.resolve(
           input.chatService.recoverPlanClaim({
             sessionId,
             claimId,
@@ -330,7 +335,7 @@ export function createTaskClaimsHandler(input: TaskClaimsHandlerInput): Develope
             summary,
             ...(inspectionCallIds?.length ? { inspectionCallIds } : {}),
           }),
-        );
+        ).then((result) => developerResult(200, result), claimError);
       }
       return developerResult(400, {
         error: "action must be claim, heartbeat, settle or recover.",
@@ -422,6 +427,18 @@ export function createAppServices(input: {
   const secretStore = new SecretStore(database);
   const providerService = new ProviderService(repository, secretStore);
   providerService.setManagedPolicy(managedPolicy);
+  const localModelImportService = new LocalModelImportService(repository, providerService, {
+    collector: (scanInput) => collectLocalModelSources(scanInput, { managedPolicy }),
+    managedPolicy,
+  });
+  const historyImportService = new HistoryImportService(repository, {
+    collector: (input, signal, onProgress) =>
+      collectLocalHistory(input, signal, undefined, {
+        staged: true,
+        ...(onProgress ? { onProgress } : {}),
+      }),
+    managedPolicy,
+  });
   const draftAssistService = new DraftAssistService(repository, providerService);
   draftAssistService.setManagedPolicy(managedPolicy);
   const agentProfileService = new AgentProfileService(repository);
@@ -485,7 +502,11 @@ export function createAppServices(input: {
     lspDiagnosticsService,
     projectConfigService,
   );
-  const snapshotService = new SnapshotService(join(input.userDataDirectory, "snapshots"));
+  const snapshotService = new SnapshotService(join(input.userDataDirectory, "snapshots"), {
+    settings: repository,
+    isWorkspaceBusy: (workspacePath) => chatService?.isWorkspaceBusy(workspacePath) ?? true,
+    onMaintenanceError: (error) => recordRuntimeError("workspace.snapshot-retention", error),
+  });
   const terminalService = new TerminalService({
     sessions: repository,
     worktreePath: (sessionId) => worktreeService.get(sessionId),
@@ -565,6 +586,7 @@ export function createAppServices(input: {
       queuedPromptService?.runStarted(sessionId, runId),
   });
   chatService = chatServiceInstance;
+  snapshotService.startMaintenance();
   const queuedPromptServiceInstance = new QueuedPromptService(repository, {
     isSessionBusy: (sessionId) => chatServiceInstance.isSessionBusy(sessionId),
     send: (input) => chatServiceInstance.sendQueuedPrompt(input),
@@ -786,6 +808,8 @@ export function createAppServices(input: {
     officeDelivery,
     emitEvent: emit,
     providerService,
+    localModelImportService,
+    historyImportService,
     draftAssistService,
     agentProfileService,
     sessionBuiltinCapabilityService,
@@ -824,12 +848,15 @@ export function createAppServices(input: {
     dispose: async () => {
       await runAppServicesShutdown({
         steps: [
+          { name: "local-model-import", run: () => localModelImportService.dispose() },
+          { name: "history-import", run: () => historyImportService.dispose() },
           { name: "terminals", run: () => terminalService.dispose() },
           { name: "draft-assist", run: () => draftAssistService.dispose() },
           { name: "image-studio", run: () => imageStudioService.dispose() },
           { name: "project-navigation", run: () => projectNavigationService.dispose() },
           { name: "queued-prompts", run: () => queuedPromptServiceInstance.dispose() },
           { name: "session-retention", run: () => sessionRetentionService.dispose() },
+          { name: "snapshot-retention", run: () => snapshotService.dispose() },
           { name: "schedules", run: () => scheduledTaskService.dispose() },
           { name: "server", run: () => headlessServerService?.stop() },
           { name: "chat", run: () => chatServiceInstance.shutdown() },

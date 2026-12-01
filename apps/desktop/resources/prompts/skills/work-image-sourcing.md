@@ -10,8 +10,8 @@ subject.
 
 The source `image-search` plugin is not a compatible Mingshen capability: it calls a
 ZCode HTTP MCP endpoint with ZCode JWT authentication and contains no independent
-`SKILL.md`. This native workflow uses only `web_search`, `web_fetch`, the Mingshen
-browser, approved workspace reads/downloads, and the user's supplied assets.
+`SKILL.md`. This native workflow uses `web_search`, `web_fetch`, `web_download`, the
+Mingshen browser, approved workspace reads, and the user's supplied assets.
 
 Before a consequential search, load
 [sourcing and rights](work-image-sourcing/references/sourcing-and-rights.md). Keep the
@@ -68,9 +68,11 @@ For finalists:
 
 ## Saving assets
 
-Use an approved download or command tool only when the user needs the image saved for a
-deliverable. Keep it inside the active workspace with a stable ASCII name and companion
-provenance note. Never put credentials or cookies in a URL or command.
+Use `web_download` when the user needs a public image saved for a deliverable. Supply a
+new workspace-relative path; the tool rejects existing targets and downloads over
+25 MiB. It does not authenticate or execute the downloaded file. Confirm the returned
+type and SHA-256, inspect the actual image, and keep a companion provenance note.
+Never put credentials or cookies in a URL or command.
 
 A browser screenshot is evidence of what the page looked like. It is not the original
 image and does not inherit the source license in a way that permits reuse. Do not crop a

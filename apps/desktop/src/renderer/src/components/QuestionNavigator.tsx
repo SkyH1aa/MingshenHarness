@@ -2,46 +2,30 @@ import { MessageSquare } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionMessage } from "../../../shared/domain";
+import type { SessionQuestionMarker } from "../../../shared/session-catalog";
 import { tr } from "../i18n/index";
+import { questionMarkerAtReadingPosition } from "./question-navigation";
 
 export function QuestionNavigator({
-  messages,
+  markers,
+  totalQuestions,
+  visibleMessages,
   scrollRef,
   onJump,
 }: {
-  messages: SessionMessage[];
+  markers: SessionQuestionMarker[];
+  totalQuestions: number;
+  visibleMessages: readonly SessionMessage[];
   scrollRef: RefObject<HTMLElement | null>;
-  onJump: (messageId: string) => void;
+  onJump: (marker: SessionQuestionMarker) => void;
 }) {
-  const questions = useMemo(
-    () =>
-      messages
-        .filter((message) => message.role === "user")
-        .map((message) => {
-          const text = message.parts
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n")
-            .trim();
-          const attachments = message.parts
-            .filter((part) => part.type === "attachment")
-            .map((part) => part.attachment.name);
-          const lines = text.split(/\r?\n/).filter((line) => line.trim());
-          const firstLine = lines[0]?.trim() ?? "";
-          return {
-            id: message.id,
-            title: (firstLine || attachments.join(", ")).slice(0, 120),
-            excerpt: `${firstLine.slice(120)}\n${lines.slice(1).join("\n")}`.trim().slice(0, 360),
-            attachments,
-          };
-        }),
-    [messages],
-  );
+  const questions = useMemo(() => markers.slice(0, 20), [markers]);
   const railRef = useRef<HTMLOListElement>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Replacing a page can preserve both scroll position and content dimensions.
   useEffect(() => {
     const scroll = scrollRef.current;
     const content = scroll?.firstElementChild;
@@ -51,17 +35,15 @@ export function QuestionNavigator({
       frame = null;
       const rect = scroll.getBoundingClientRect();
       const readingLine = rect.top + Math.min(100, rect.height * 0.25);
-      const nodes = [...scroll.querySelectorAll<HTMLElement>(".message--user[data-message-id]")];
-      let current = nodes[0]?.dataset.messageId ?? null;
-      if (scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 8) {
-        current = nodes.at(-1)?.dataset.messageId ?? current;
-      } else {
-        for (const node of nodes) {
-          if (node.getBoundingClientRect().top > readingLine) break;
-          current = node.dataset.messageId ?? current;
-        }
-      }
-      setActiveId(current);
+      const nodes = scroll.querySelectorAll<HTMLElement>(".message--user[data-message-id]");
+      setActiveId(
+        questionMarkerAtReadingPosition(
+          questions,
+          nodes,
+          readingLine,
+          scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 8,
+        )?.id ?? null,
+      );
     };
     const schedule = () => {
       if (frame === null) frame = requestAnimationFrame(update);
@@ -76,7 +58,7 @@ export function QuestionNavigator({
       scroll.removeEventListener("scroll", schedule);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [questions, scrollRef]);
+  }, [questions, scrollRef, visibleMessages]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -133,7 +115,7 @@ export function QuestionNavigator({
                 type="button"
                 className="question-nav__marker"
                 aria-label={tr("跳转到问题 {0}：{1}", [
-                  itemIndex + 1,
+                  `${item.ordinal} / ${totalQuestions}`,
                   item.title || tr("附件消息"),
                 ])}
                 aria-controls={`message-${item.id}`}
@@ -152,7 +134,7 @@ export function QuestionNavigator({
                 onClick={() => {
                   setPreview(null);
                   setDismissedId(item.id);
-                  onJump(item.id);
+                  onJump(item);
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") {
@@ -185,7 +167,6 @@ export function QuestionNavigator({
                         rail.scrollTop + rail.clientHeight
                       )
                         rail.scrollTop = target.offsetTop + target.offsetHeight - rail.clientHeight;
-                      showPreview(target);
                     }
                   }
                 }}
@@ -208,14 +189,10 @@ export function QuestionNavigator({
               }}
             >
               <div className="question-nav__preview-heading">
-                <span>{tr("问题 {0} / {1}", [index + 1, questions.length])}</span>
+                <span>{tr("问题 {0} / {1}", [question.ordinal, totalQuestions])}</span>
                 <MessageSquare size={14} aria-hidden="true" />
               </div>
               <strong>{question.title || tr("附件消息")}</strong>
-              {question.excerpt ? <p>{question.excerpt}</p> : null}
-              {question.attachments.length ? (
-                <small>{question.attachments.join(", ")}</small>
-              ) : null}
             </div>,
             document.body,
           )

@@ -78,6 +78,14 @@ import type {
   ProjectToneView,
 } from "./draft-assist";
 import type {
+  HistoryImportInput,
+  HistoryImportProgress,
+  HistoryImportResult,
+  HistoryImportSource,
+  HistoryScanInput,
+  HistoryScanResult,
+} from "./history-import";
+import type {
   ImageStudioAssetData,
   ImageStudioAssetRemovalResult,
   ImageStudioCanvasSummary,
@@ -92,6 +100,13 @@ import type {
   ImageStudioServiceResult,
   ImageStudioWorkspace,
 } from "./image-studio";
+import type {
+  LocalModelImportInput,
+  LocalModelImportResult,
+  LocalModelScanInput,
+  LocalModelScanResult,
+  LocalModelSource,
+} from "./local-models";
 import type {
   LocalPluginDirectoryInspection,
   LocalPluginInstallResult,
@@ -231,6 +246,14 @@ export const IPC_CHANNELS = {
   modelCatalogProviderMove: "model:catalog-provider-move",
   modelCatalogStarSet: "model:catalog-star-set",
   providerCreate: "provider:create",
+  localModelsScan: "provider:local-models-scan",
+  localModelsImport: "provider:local-models-import",
+  localModelsChooseFile: "provider:local-models-choose-file",
+  historyImportScan: "session:history-scan",
+  historyImportApply: "session:history-import",
+  historyImportChoosePath: "session:history-choose-path",
+  historyImportProgress: "session:history-progress",
+  historyImportCancel: "session:history-cancel",
   providerUpdate: "provider:update",
   providerPromptCachingSet: "provider:prompt-caching-set",
   providerRemove: "provider:remove",
@@ -275,6 +298,9 @@ export const IPC_CHANNELS = {
   sessionUpdate: "session:update",
   sessionRemove: "session:remove",
   sessionMessages: "session:messages",
+  sessionMessagePage: "session:message-page",
+  sessionMessageText: "session:message-text",
+  projectDisplayNameSet: "project:display-name-set",
   sessionOpened: "session:opened",
   sessionRunState: "session:run-state",
   projectContexts: "project:contexts",
@@ -300,6 +326,7 @@ export const IPC_CHANNELS = {
   projectToneSet: "draft-assist:project-tone-set",
   chatRewrite: "chat:rewrite",
   chatStop: "chat:stop",
+  chatStopRequest: "chat:stop-request",
   queuedPromptList: "chat:queue-list",
   queuedPromptAdd: "chat:queue-add",
   queuedPromptUpdate: "chat:queue-update",
@@ -381,6 +408,11 @@ export const IPC_CHANNELS = {
   projectTrustSet: "workspace:trust-set",
   diagnosticsRun: "workspace:diagnostics-run",
   snapshotsList: "workspace:snapshots-list",
+  snapshotWorkspacesList: "workspace:snapshot-workspaces-list",
+  workspaceSnapshotsList: "workspace:workspace-snapshots-list",
+  snapshotDelete: "workspace:snapshot-delete",
+  snapshotRetentionGet: "workspace:snapshot-retention-get",
+  snapshotRetentionSet: "workspace:snapshot-retention-set",
   snapshotRestore: "workspace:snapshot-restore",
   trajectoriesList: "trajectories:list",
   trajectoryExport: "trajectories:export",
@@ -595,6 +627,9 @@ export interface MingshenDesktopApi {
   getProjectContexts(sessionIds: string[]): Promise<SessionProjectContexts>;
   searchWorkspaceFiles(input: WorkspaceFileSearchInput): Promise<WorkspaceFileSearchResult>;
   listSessionGroups(): Promise<import("./session-catalog").SessionWorkspaceGroup[]>;
+  setProjectDisplayName(
+    input: import("./session-catalog").SessionProjectNameInput,
+  ): Promise<import("./session-catalog").SessionWorkspaceGroup[]>;
   listChatGroups(): Promise<import("./domain").ChatGroupView[]>;
   createChatGroup(name: string): Promise<import("./domain").ChatGroupView>;
   renameChatGroup(id: string, name: string): Promise<import("./domain").ChatGroupView>;
@@ -615,6 +650,17 @@ export interface MingshenDesktopApi {
   removeProviderKey(providerId: string, keyId: string): Promise<ProviderView>;
   setActiveProviderKey(providerId: string, keyId: string): Promise<ProviderView>;
   fetchProviderModels(providerId: string): Promise<ModelDiscoveryResult>;
+  scanLocalModels(input: LocalModelScanInput): Promise<LocalModelScanResult>;
+  importLocalModels(input: LocalModelImportInput): Promise<LocalModelImportResult>;
+  chooseLocalModelFile(source: LocalModelSource): Promise<string | null>;
+  scanLocalHistory(input: HistoryScanInput): Promise<HistoryScanResult>;
+  importLocalHistory(input: HistoryImportInput): Promise<HistoryImportResult>;
+  cancelLocalHistory(operationId: string): Promise<{ cancelled: boolean }>;
+  onHistoryImportProgress(listener: (progress: HistoryImportProgress) => void): () => void;
+  chooseLocalHistoryPath(
+    source: HistoryImportSource,
+    kind?: "directory" | "file",
+  ): Promise<string | null>;
   testProvider(providerId: string, modelConfigId: string): Promise<ConnectionTestResult>;
   createModel(input: ModelCreateInput): Promise<ProviderView>;
   updateModel(input: ModelUpdateInput): Promise<ProviderView>;
@@ -658,6 +704,12 @@ export interface MingshenDesktopApi {
   updateSession(input: SessionUpdateInput, expected?: SessionBatchTarget[]): Promise<SessionView>;
   removeSession(sessionId: string, expected?: SessionBatchTarget[]): Promise<void>;
   getSessionMessages(sessionId: string): Promise<SessionMessage[]>;
+  getSessionMessagePage(
+    input: import("./session-catalog").SessionMessagePageInput,
+  ): Promise<import("./session-catalog").SessionMessagePage>;
+  getSessionMessageText(
+    input: import("./session-catalog").SessionMessageTextInput,
+  ): Promise<import("./session-catalog").SessionMessageTextPage>;
   markSessionOpened(sessionId: string | null): Promise<void>;
   getSessionRunState(sessionId: string): Promise<SessionRunState | null>;
   getSessionRetention(): Promise<SessionRetentionSettings>;
@@ -685,7 +737,9 @@ export interface MingshenDesktopApi {
     listener: (change: { sessionId: string; revision: string | null }) => void,
   ): () => void;
   rewriteAndSendChat(input: ChatRewriteInput): Promise<{ runId: string }>;
-  stopChat(sessionId: string, runId?: string): Promise<void>;
+  stopChat(sessionId: string): Promise<void>;
+  stopChat(sessionId: string, runId: string): Promise<boolean>;
+  stopChatRequest(sessionId: string, idempotencyKey: string): Promise<boolean>;
   listQueuedPrompts(sessionId: string): Promise<QueuedPromptView[]>;
   addQueuedPrompt(input: QueuedPromptAddInput): Promise<QueuedPromptView>;
   updateQueuedPrompt(input: QueuedPromptUpdateInput): Promise<QueuedPromptView>;
@@ -776,6 +830,13 @@ export interface MingshenDesktopApi {
   setProjectTrust(workspacePath: string, trusted: boolean): Promise<void>;
   runDiagnostics(workspacePath: string, changedPaths: string[]): Promise<DiagnosticsReport>;
   listSnapshots(sessionId: string): Promise<SnapshotView[]>;
+  listSnapshotWorkspaces(): Promise<import("./domain").SnapshotWorkspace[]>;
+  listWorkspaceSnapshots(workspacePath: string): Promise<SnapshotView[]>;
+  deleteSnapshot(snapshotId: string, workspacePath: string): Promise<void>;
+  getSnapshotRetention(): Promise<import("./domain").SnapshotRetention>;
+  setSnapshotRetention(
+    input: import("./domain").SnapshotRetention,
+  ): Promise<import("./domain").SnapshotRetention>;
   restoreSnapshot(snapshotId: string, workspacePath: string): Promise<SnapshotRestoreResult>;
   listTrajectories(sessionId: string, runId?: string): Promise<TrajectoryView[]>;
   exportTrajectory(

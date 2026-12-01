@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SessionMessage } from "../../shared/domain";
 import type { Repository } from "../storage/repository";
+import { scanToolHistory } from "./tool-history";
 
 export const hostContextKey = (sessionId: string) => `context.host.${sessionId}`;
 type Section = "plan" | "memory" | "coding" | "permissions" | "diagnostics";
@@ -58,29 +59,85 @@ export function forkHostContext(value: unknown, mapped: Map<string, { id: string
 
 /** Host updates join the chronological history instead of rewriting its system prefix. */
 export class HostContextService {
+  private readonly boundaries = new Map<
+    string,
+    {
+      lastSeq: number;
+      lastId: string | null;
+      rewriteRevision: number;
+      dataVersion: number;
+      pending: Set<string>;
+    }
+  >();
+
   constructor(private readonly repository: Repository) {}
 
-  append(sessionId: string, updates: Partial<Record<Section, string>>): void {
-    const history = this.repository.getMessages(sessionId);
-    const ids = new Set(history.map((item) => item.id));
-    const entries = facts(this.repository.getSetting(hostContextKey(sessionId))).filter(
-      (fact) => fact.anchorId === null || ids.has(fact.anchorId),
+  private anchoredFacts(sessionId: string): { entries: HostFact[]; seqs: Map<string, number> } {
+    const stored = facts(this.repository.getSetting(hostContextKey(sessionId)));
+    const seqs = this.repository.getMessageAnchorSeqs(
+      sessionId,
+      stored.flatMap((fact) => (fact.anchorId === null ? [] : [fact.anchorId])),
     );
+    return {
+      entries: stored.filter((fact) => fact.anchorId === null || seqs.has(fact.anchorId)),
+      seqs,
+    };
+  }
+
+  async append(
+    sessionId: string,
+    updates: Partial<Record<Section, string>>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const before = this.repository.trackSessionMessageRevision(sessionId);
+    const lastBeforeScan = this.repository.getLastMessageIdentity(sessionId);
     // Never insert host text between an assistant tool call and its tool results.
-    const pending = new Set<string>();
-    for (const item of history)
-      for (const part of item.parts) {
+    const previous = this.boundaries.get(sessionId);
+    const reuse =
+      previous &&
+      previous.rewriteRevision === before.rewriteRevision &&
+      previous.dataVersion === before.dataVersion &&
+      (previous.lastSeq === 0 ||
+        (previous.lastId !== null &&
+          this.repository.hasMessageAtSeq(sessionId, previous.lastSeq, previous.lastId)));
+    const pending = new Set(reuse ? previous.pending : []);
+    await scanToolHistory(
+      this.repository,
+      sessionId,
+      (part) => {
         if (part.type === "tool_call") pending.add(part.callId);
         if (part.type === "tool_result") pending.delete(part.callId);
-      }
+      },
+      signal,
+      reuse ? previous.lastSeq : 0,
+    );
+    signal?.throwIfAborted();
+    const last = this.repository.getLastMessageIdentity(sessionId);
+    const after = this.repository.trackSessionMessageRevision(sessionId);
+    if (
+      before.revision !== after.revision ||
+      before.rewriteRevision !== after.rewriteRevision ||
+      before.dataVersion !== after.dataVersion ||
+      last?.id !== lastBeforeScan?.id ||
+      last?.seq !== lastBeforeScan?.seq
+    )
+      throw new Error("Conversation changed while checking the tool boundary. Please retry.");
+    this.boundaries.set(sessionId, {
+      lastSeq: last?.seq ?? 0,
+      lastId: last?.id ?? null,
+      rewriteRevision: after.rewriteRevision,
+      dataVersion: after.dataVersion,
+      pending,
+    });
     if (pending.size) throw new Error("Host context requires a completed tool boundary.");
+    const { entries } = this.anchoredFacts(sessionId);
     let changed = false;
     for (const [section, text] of Object.entries(updates) as Array<[Section, string]>) {
       const previous = entries.findLast((entry) => entry.section === section);
       if (previous?.text === text || (!previous && !text)) continue;
       entries.push({
         id: randomUUID(),
-        anchorId: history.at(-1)?.id ?? null,
+        anchorId: last?.id ?? null,
         section,
         text,
         createdAt: new Date().toISOString(),
@@ -91,10 +148,7 @@ export class HostContextService {
   }
 
   merge(sessionId: string, history: SessionMessage[], throughSeq = 0): SessionMessage[] {
-    const seqs = new Map(history.map((item) => [item.id, item.seq]));
-    const entries = facts(this.repository.getSetting(hostContextKey(sessionId))).filter(
-      (fact) => fact.anchorId === null || seqs.has(fact.anchorId),
-    );
+    const { entries, seqs } = this.anchoredFacts(sessionId);
     const anchorSeq = (fact: HostFact) => (fact.anchorId ? (seqs.get(fact.anchorId) ?? 0) : 0);
     const before = entries.filter((fact) => anchorSeq(fact) <= throughSeq);
     const latest = new Map(before.map((fact) => [fact.section, fact.id]));
@@ -118,11 +172,7 @@ export class HostContextService {
   }
 
   prune(sessionId: string, throughSeq: number): void {
-    const history = this.repository.getMessages(sessionId);
-    const seqs = new Map(history.map((item) => [item.id, item.seq]));
-    const entries = facts(this.repository.getSetting(hostContextKey(sessionId))).filter(
-      (fact) => fact.anchorId === null || seqs.has(fact.anchorId),
-    );
+    const { entries, seqs } = this.anchoredFacts(sessionId);
     const before = entries.filter(
       (fact) => (fact.anchorId ? (seqs.get(fact.anchorId) ?? 0) : 0) <= throughSeq,
     );

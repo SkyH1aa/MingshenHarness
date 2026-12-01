@@ -315,6 +315,7 @@ export interface FileChange {
   changeType: "created" | "modified" | "deleted";
   additions: number;
   deletions: number;
+  countsIncomplete?: boolean;
   diff?: FileDiff | undefined;
 }
 
@@ -449,6 +450,16 @@ export interface SnapshotView {
   workspacePath: string;
   fileCount: number;
   createdAt: string;
+  kind?: "full" | "partial";
+}
+
+export interface SnapshotWorkspace {
+  workspacePath: string;
+  snapshotCount: number;
+}
+
+export interface SnapshotRetention {
+  retentionDays: number | null;
 }
 
 export interface SnapshotRestoreResult {
@@ -691,6 +702,7 @@ export interface ChatRewriteInput {
   messageId: string;
   text: string;
   attachments?: ChatAttachmentInput[];
+  idempotencyKey?: string;
 }
 
 export type ChatStreamEvent =
@@ -851,7 +863,7 @@ export interface QuestionRequest {
   id: string;
   sessionId: string;
   runId: string;
-  kind?: "agent" | "file_conflict";
+  kind?: "agent" | "file_conflict" | "recovery";
   header: string;
   question: string;
   options: QuestionOption[];

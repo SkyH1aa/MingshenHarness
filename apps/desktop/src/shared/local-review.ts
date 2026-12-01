@@ -14,6 +14,7 @@ export interface LocalReviewFile {
   changeType: "created" | "modified" | "deleted";
   additions: number;
   deletions: number;
+  countsAvailable?: boolean;
   diff: FileDiff | null;
   version: string;
 }

@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import type { SnapshotRestoreResult, SnapshotView } from "../../shared/domain";
+import type {
+  SnapshotRestoreResult,
+  SnapshotRetention,
+  SnapshotView,
+  SnapshotWorkspace,
+} from "../../shared/domain";
 import {
   applyGuardedOperations,
   inspectGuardedPaths,
   listGuardedWorkspaceFiles,
 } from "./guarded-workspace-io";
 import { safeFilePath } from "./safe-file-path";
+import { workspacePathsOverlap } from "./workspace-path-overlap";
 
 const IGNORED_DIRECTORIES = new Set([
   ".git",
@@ -25,6 +31,16 @@ export const PARTIAL_CHECKPOINT_MAX_BYTES = 128 * 1024 * 1024;
 export const PARTIAL_CHECKPOINT_MAX_BYTES_PER_RUN = 128 * 1024 * 1024;
 export const MAX_PARTIAL_CHECKPOINTS_PER_RUN = 128;
 const MAX_FILES = 100_000;
+const SNAPSHOT_RETENTION_KEY = "workspace.snapshotRetention";
+const SNAPSHOT_MAINTENANCE_INTERVAL = 60 * 60 * 1000;
+const SNAPSHOT_MANIFEST_MAX_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+interface SnapshotServiceOptions {
+  settings?: { getSetting(key: string): unknown; setSetting(key: string, value: unknown): void };
+  isWorkspaceBusy?: (workspacePath: string) => boolean;
+  onMaintenanceError?: (error: unknown) => void;
+}
 
 interface SnapshotManifestBase {
   id: string;
@@ -57,6 +73,11 @@ interface CheckpointPath {
 function pathKey(path: string): string {
   const normalized = path.replaceAll("\\", "/");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function workspaceKey(path: string): string {
+  if (typeof path !== "string" || !isAbsolute(path)) throw new Error("工作目录必须是绝对路径。");
+  return pathKey(resolve(path));
 }
 
 function assertNoOverlappingPaths(paths: CheckpointPath[], label: string): void {
@@ -140,26 +161,34 @@ async function validateManifestPaths(
 
 async function collectFiles(
   root: string,
+  signal?: AbortSignal,
   current = root,
   result: string[] = [],
   budget = { bytes: 0 },
 ): Promise<string[]> {
+  signal?.throwIfAborted();
   if (process.platform === "win32" && current === root && result.length === 0) {
-    const listed = await listGuardedWorkspaceFiles(root, {
-      ignoredDirectories: [...IGNORED_DIRECTORIES],
-      maxFiles: MAX_FILES,
-      maxTotalBytes: SNAPSHOT_MAX_BYTES,
-    });
+    const listed = await listGuardedWorkspaceFiles(
+      root,
+      {
+        ignoredDirectories: [...IGNORED_DIRECTORIES],
+        maxFiles: MAX_FILES,
+        maxTotalBytes: SNAPSHOT_MAX_BYTES,
+      },
+      signal ? { signal } : {},
+    );
+    signal?.throwIfAborted();
     return listed.files.map((file) => file.path);
   }
   const entries = await readdir(current, { withFileTypes: true });
   for (const entry of entries) {
+    signal?.throwIfAborted();
     if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) {
       continue;
     }
     const fullPath = join(current, entry.name);
     if (entry.isDirectory()) {
-      await collectFiles(root, fullPath, result, budget);
+      await collectFiles(root, signal, fullPath, result, budget);
       continue;
     }
     if (!entry.isFile()) {
@@ -180,7 +209,38 @@ async function collectFiles(
 
 async function readManifest(path: string): Promise<SnapshotManifest | null> {
   try {
-    return JSON.parse(await readFile(path, "utf8")) as SnapshotManifest;
+    const root = dirname(path);
+    const directory = await lstat(root);
+    if (!directory.isDirectory() || directory.isSymbolicLink()) return null;
+    try {
+      await lstat(join(root, "incomplete.json"));
+      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > SNAPSHOT_MANIFEST_MAX_BYTES)
+      return null;
+    const manifest = JSON.parse(await readFile(path, "utf8")) as SnapshotManifest;
+    if (
+      !manifest ||
+      typeof manifest !== "object" ||
+      typeof manifest.id !== "string" ||
+      !SNAPSHOT_ID_PATTERN.test(manifest.id) ||
+      manifest.id.toLowerCase() !== basename(root).toLowerCase() ||
+      typeof manifest.workspacePath !== "string" ||
+      !isAbsolute(manifest.workspacePath) ||
+      typeof manifest.sessionId !== "string" ||
+      typeof manifest.runId !== "string" ||
+      typeof manifest.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(manifest.createdAt)) ||
+      !Array.isArray(manifest.files) ||
+      !Number.isSafeInteger(manifest.fileCount) ||
+      manifest.fileCount < 0 ||
+      (manifest.kind !== undefined && manifest.kind !== "full" && manifest.kind !== "partial")
+    )
+      return null;
+    return manifest;
   } catch {
     return null;
   }
@@ -188,8 +248,117 @@ async function readManifest(path: string): Promise<SnapshotManifest | null> {
 
 export class SnapshotService {
   private partialCreateTail: Promise<void> = Promise.resolve();
+  private readonly lockedSnapshots = new Set<string>();
+  private readonly restoringWorkspaces = new Set<string>();
+  private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
+  private maintenanceTask: Promise<void> | null = null;
+  private maintenanceRequested = false;
+  private disposed = false;
 
-  constructor(private readonly snapshotRoot: string) {}
+  constructor(
+    private readonly snapshotRoot: string,
+    private readonly options: SnapshotServiceOptions = {},
+  ) {}
+
+  getRetention(): SnapshotRetention {
+    const stored = this.options.settings?.getSetting(SNAPSHOT_RETENTION_KEY);
+    const days =
+      stored && typeof stored === "object" && !Array.isArray(stored)
+        ? (stored as { retentionDays?: unknown }).retentionDays
+        : null;
+    return {
+      retentionDays:
+        typeof days === "number" && Number.isSafeInteger(days) && days >= 1 && days <= 3650
+          ? days
+          : null,
+    };
+  }
+
+  setRetention(input: unknown): SnapshotRetention {
+    if (!input || typeof input !== "object" || Array.isArray(input) || !("retentionDays" in input))
+      throw new Error("快照保留时间无效。");
+    const days = (input as { retentionDays: unknown }).retentionDays;
+    if (
+      days !== null &&
+      !(typeof days === "number" && Number.isSafeInteger(days) && days >= 1 && days <= 3650)
+    )
+      throw new Error("快照保留时间必须为永久或 1 至 3650 天的整数。");
+    if (!this.options.settings) throw new Error("快照保留设置不可用。");
+    const retention: SnapshotRetention = { retentionDays: days as number | null };
+    this.options.settings.setSetting(SNAPSHOT_RETENTION_KEY, retention);
+    if (this.maintenanceTimer) this.requestMaintenance();
+    return retention;
+  }
+
+  startMaintenance(): void {
+    if (this.maintenanceTimer || this.disposed) return;
+    this.maintenanceTimer = setInterval(
+      () => this.requestMaintenance(),
+      SNAPSHOT_MAINTENANCE_INTERVAL,
+    );
+    this.maintenanceTimer.unref();
+    this.requestMaintenance();
+  }
+
+  private requestMaintenance(): void {
+    if (this.disposed) return;
+    if (this.maintenanceTask) {
+      this.maintenanceRequested = true;
+      return;
+    }
+    this.maintenanceTask = this.cleanupExpired()
+      .then(() => undefined)
+      .catch((error: unknown) => this.options.onMaintenanceError?.(error))
+      .finally(() => {
+        this.maintenanceTask = null;
+        if (this.maintenanceRequested && !this.disposed) {
+          this.maintenanceRequested = false;
+          this.requestMaintenance();
+        }
+      });
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    if (this.maintenanceTimer) clearInterval(this.maintenanceTimer);
+    this.maintenanceTimer = null;
+    await this.maintenanceTask;
+  }
+
+  async cleanupExpired(now = Date.now()): Promise<number> {
+    if (this.getRetention().retentionDays === null) return 0;
+    const manifests = await this.readAllManifests(() => this.disposed);
+    let removed = 0;
+    const failures: unknown[] = [];
+    for (const manifest of manifests) {
+      if (this.disposed) break;
+      const days = this.getRetention().retentionDays;
+      if (days === null) break;
+      if (Date.parse(manifest.createdAt) > now - days * 24 * 60 * 60 * 1000) continue;
+      try {
+        if (await this.removeSnapshot(manifest.id, manifest.workspacePath, now)) removed += 1;
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.startsWith("SNAPSHOT_IN_USE:"))
+          failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, "部分过期快照未能清理。");
+    return removed;
+  }
+
+  isWorkspaceRestoring(workspacePath: string): boolean {
+    for (const restoring of this.restoringWorkspaces) {
+      if (workspacePathsOverlap(workspacePath, restoring)) return true;
+    }
+    return false;
+  }
+
+  private assertWorkspaceIdle(workspacePath: string): void {
+    if (this.isWorkspaceRestoring(workspacePath) || this.options.isWorkspaceBusy?.(workspacePath))
+      throw new Error(
+        "SNAPSHOT_IN_USE: 工作目录正在运行任务、恢复快照，或存在待核实的写入保护；请完成任务或核实后重试。",
+      );
+  }
 
   async removeForSession(sessionId: string): Promise<void> {
     for (const snapshot of await this.list(sessionId)) await this.remove(snapshot.id);
@@ -199,41 +368,73 @@ export class SnapshotService {
     sessionId: string;
     runId: string;
     workspacePath: string;
+    signal?: AbortSignal;
   }): Promise<SnapshotView> {
+    input.signal?.throwIfAborted();
     const id = randomUUID();
     const root = join(this.snapshotRoot, id);
     const filesRoot = join(root, "files");
+    const incompletePath = join(root, "incomplete.json");
     const workspacePath = resolve(input.workspacePath);
     assertSnapshotStorageOutsideWorkspace(workspacePath, resolve(this.snapshotRoot));
-    const files = await collectFiles(workspacePath);
-    await mkdir(filesRoot, { recursive: true });
+    const files = await collectFiles(workspacePath, input.signal);
+    input.signal?.throwIfAborted();
 
     let totalBytes = 0;
+    let copyMayStillBeRunning = false;
+    this.lockedSnapshots.add(id);
     try {
+      await mkdir(filesRoot, { recursive: true });
+      input.signal?.throwIfAborted();
       if (process.platform === "win32") {
-        const copied = await applyGuardedOperations({
-          root: filesRoot,
-          sourceRoot: workspacePath,
-          operations: files.map((file) => ({
-            kind: "copy" as const,
-            sourcePath: file,
-            targetPath: file,
-            createParents: true,
-          })),
-        });
+        // A failed guarded request may still be stopping. Leave a non-restorable
+        // record and copies intact until its process is known to have stopped.
+        await writeFile(
+          incompletePath,
+          JSON.stringify({
+            id,
+            sessionId: input.sessionId,
+            runId: input.runId,
+            workspacePath,
+            createdAt: new Date().toISOString(),
+            state: "copying",
+          }),
+          "utf8",
+        );
+        input.signal?.throwIfAborted();
+        copyMayStillBeRunning = true;
+        const copied = await applyGuardedOperations(
+          {
+            root: filesRoot,
+            sourceRoot: workspacePath,
+            operations: files.map((file) => ({
+              kind: "copy" as const,
+              sourcePath: file,
+              targetPath: file,
+              createParents: true,
+            })),
+          },
+          input.signal ? { signal: input.signal } : {},
+        );
+        copyMayStillBeRunning = false;
+        input.signal?.throwIfAborted();
         totalBytes = copied.bytes;
         if (totalBytes > SNAPSHOT_MAX_BYTES) throw new Error("快照期间文件增长超过 1 GiB。");
       } else {
         for (const file of files) {
+          input.signal?.throwIfAborted();
           const source = await safeFilePath(workspacePath, file);
           const target = join(filesRoot, file);
           await mkdir(dirname(target), { recursive: true });
+          input.signal?.throwIfAborted();
           await copyFile(source, target);
+          input.signal?.throwIfAborted();
           totalBytes += (await stat(source)).size;
           if (totalBytes > SNAPSHOT_MAX_BYTES) throw new Error("快照期间文件增长超过 1 GiB。");
         }
       }
 
+      input.signal?.throwIfAborted();
       const manifest: SnapshotManifest = {
         id,
         sessionId: input.sessionId,
@@ -245,10 +446,24 @@ export class SnapshotService {
         createdAt: new Date().toISOString(),
       };
       await writeFile(join(root, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+      input.signal?.throwIfAborted();
+      if (process.platform === "win32") await rm(incompletePath, { force: true });
+      input.signal?.throwIfAborted();
       return this.toView(manifest);
     } catch (error) {
+      if (copyMayStillBeRunning) {
+        const message = error instanceof Error ? error.message : String(error);
+        const incomplete = new Error(
+          `SNAPSHOT_COPY_INCOMPLETE: 快照复制未确认结束，已保留记录和副本：${incompletePath}。${message}`,
+          { cause: error },
+        );
+        if (error instanceof Error) incomplete.name = error.name;
+        throw incomplete;
+      }
       await rm(root, { recursive: true, force: true });
       throw error;
+    } finally {
+      this.lockedSnapshots.delete(id);
     }
   }
 
@@ -355,10 +570,27 @@ export class SnapshotService {
     const id = randomUUID();
     const root = join(this.snapshotRoot, id);
     const filesRoot = join(root, "files");
+    const incompletePath = join(root, "incomplete.json");
+    let copyMayStillBeRunning = false;
+    this.lockedSnapshots.add(id);
     try {
       await mkdir(filesRoot, { recursive: true });
       let copiedBytes = 0;
       if (process.platform === "win32") {
+        await writeFile(
+          incompletePath,
+          JSON.stringify({
+            id,
+            sessionId: input.sessionId,
+            runId: input.runId,
+            workspacePath,
+            createdAt: new Date().toISOString(),
+            state: "copying",
+            kind: "partial",
+          }),
+          "utf8",
+        );
+        copyMayStillBeRunning = true;
         const copied = await applyGuardedOperations({
           root: filesRoot,
           sourceRoot: workspacePath,
@@ -369,6 +601,7 @@ export class SnapshotService {
             createParents: true,
           })),
         });
+        copyMayStillBeRunning = false;
         for (const copy of copied.copies) {
           if (copy.bytes > PARTIAL_CHECKPOINT_MAX_FILE_BYTES) {
             throw new Error("检查点创建期间单个文件增长超过 25 MiB。");
@@ -438,10 +671,19 @@ export class SnapshotService {
         createdAt: new Date().toISOString(),
       };
       await writeFile(join(root, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+      if (process.platform === "win32") await rm(incompletePath, { force: true });
       return this.toView(manifest);
     } catch (error) {
+      if (copyMayStillBeRunning) {
+        throw new Error(
+          `SNAPSHOT_COPY_INCOMPLETE: 检查点复制未确认结束，已保留记录和副本：${incompletePath}。`,
+          { cause: error },
+        );
+      }
       await rm(root, { recursive: true, force: true });
       throw error;
+    } finally {
+      this.lockedSnapshots.delete(id);
     }
   }
 
@@ -452,7 +694,48 @@ export class SnapshotService {
       .map((manifest) => this.toView(manifest));
   }
 
+  async listWorkspaces(): Promise<SnapshotWorkspace[]> {
+    const groups = new Map<string, SnapshotWorkspace>();
+    for (const manifest of await this.readAllManifests()) {
+      const key = workspaceKey(manifest.workspacePath);
+      const existing = groups.get(key);
+      if (existing) existing.snapshotCount += 1;
+      else groups.set(key, { workspacePath: resolve(manifest.workspacePath), snapshotCount: 1 });
+    }
+    return [...groups.values()].sort((left, right) =>
+      left.workspacePath.localeCompare(right.workspacePath),
+    );
+  }
+
+  async listWorkspace(workspacePath: string): Promise<SnapshotView[]> {
+    const key = workspaceKey(workspacePath);
+    return (await this.readAllManifests())
+      .filter((manifest) => workspaceKey(manifest.workspacePath) === key)
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .map((manifest) => this.toView(manifest));
+  }
+
   async restore(snapshotId: string, workspacePath: string): Promise<SnapshotRestoreResult> {
+    if (!SNAPSHOT_ID_PATTERN.test(snapshotId)) throw new Error("快照 ID 无效。");
+    const id = snapshotId.toLowerCase();
+    const key = workspaceKey(workspacePath);
+    this.assertWorkspaceIdle(workspacePath);
+    if (this.lockedSnapshots.has(id))
+      throw new Error("SNAPSHOT_IN_USE: 快照正在使用中，请等待完成后重试。");
+    this.lockedSnapshots.add(id);
+    this.restoringWorkspaces.add(key);
+    try {
+      return await this.restoreLocked(snapshotId, workspacePath);
+    } finally {
+      this.restoringWorkspaces.delete(key);
+      this.lockedSnapshots.delete(id);
+    }
+  }
+
+  private async restoreLocked(
+    snapshotId: string,
+    workspacePath: string,
+  ): Promise<SnapshotRestoreResult> {
     const root = resolve(this.snapshotRoot, snapshotId);
     const relativeRoot = relative(resolve(this.snapshotRoot), root);
     if (!relativeRoot || relativeRoot.startsWith("..") || isAbsolute(relativeRoot)) {
@@ -462,7 +745,7 @@ export class SnapshotService {
     if (!manifest) {
       throw new Error("快照不存在或已损坏。");
     }
-    if (resolve(manifest.workspacePath).toLowerCase() !== resolve(workspacePath).toLowerCase()) {
+    if (workspaceKey(manifest.workspacePath) !== workspaceKey(workspacePath)) {
       throw new Error("快照与当前工作目录不匹配。");
     }
     if (manifest.kind !== undefined && manifest.kind !== "full" && manifest.kind !== "partial") {
@@ -671,25 +954,69 @@ export class SnapshotService {
     }
   }
 
-  private async readAllManifests(): Promise<SnapshotManifest[]> {
+  private async readAllManifests(shouldStop?: () => boolean): Promise<SnapshotManifest[]> {
     await mkdir(this.snapshotRoot, { recursive: true });
     const entries = await readdir(this.snapshotRoot, { withFileTypes: true });
-    const manifests = await Promise.all(
-      entries
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => readManifest(join(this.snapshotRoot, entry.name, "manifest.json"))),
+    const directories = entries.filter(
+      (entry) => entry.isDirectory() && SNAPSHOT_ID_PATTERN.test(entry.name),
     );
-    return manifests.filter((manifest): manifest is SnapshotManifest => Boolean(manifest));
+    const manifests: SnapshotManifest[] = [];
+    for (let index = 0; index < directories.length; index += 4) {
+      if (shouldStop?.()) break;
+      const batch = await Promise.all(
+        directories
+          .slice(index, index + 4)
+          .map((entry) => readManifest(join(this.snapshotRoot, entry.name, "manifest.json"))),
+      );
+      for (const manifest of batch) {
+        if (!manifest) continue;
+        // Enumeration needs metadata only; the full path lists are loaded by restore.
+        manifest.files = [];
+        if (manifest.kind === "partial") manifest.missingPaths = [];
+        manifests.push(manifest);
+      }
+    }
+    return manifests;
   }
 
-  async remove(snapshotId: string): Promise<void> {
-    if (!/^[a-f0-9-]{36}$/i.test(snapshotId)) throw new Error("快照 ID 无效。");
+  async remove(snapshotId: string, workspacePath?: string): Promise<void> {
+    await this.removeSnapshot(snapshotId, workspacePath);
+  }
+
+  private async removeSnapshot(
+    snapshotId: string,
+    expectedWorkspace?: string,
+    expireAt?: number,
+  ): Promise<boolean> {
+    if (!SNAPSHOT_ID_PATTERN.test(snapshotId)) throw new Error("快照 ID 无效。");
+    const id = snapshotId.toLowerCase();
+    if (this.lockedSnapshots.has(id))
+      throw new Error("SNAPSHOT_IN_USE: 快照正在使用中，请等待完成后重试。");
+    this.lockedSnapshots.add(id);
     const target = resolve(this.snapshotRoot, snapshotId);
     const root = resolve(this.snapshotRoot);
-    if (!basename(target) || relative(root, target).startsWith("..")) {
-      return;
+    try {
+      if (!basename(target) || relative(root, target).startsWith("..")) {
+        throw new Error("快照路径无效。");
+      }
+      const manifest = await readManifest(join(target, "manifest.json"));
+      if (!manifest) throw new Error("快照不存在、损坏或复制尚未确认结束。");
+      if (
+        expectedWorkspace !== undefined &&
+        workspaceKey(manifest.workspacePath) !== workspaceKey(expectedWorkspace)
+      )
+        throw new Error("快照与所选工作目录不匹配。");
+      this.assertWorkspaceIdle(manifest.workspacePath);
+      if (expireAt !== undefined) {
+        const days = this.getRetention().retentionDays;
+        if (days === null || Date.parse(manifest.createdAt) > expireAt - days * 24 * 60 * 60 * 1000)
+          return false;
+      }
+      await rm(target, { recursive: true, force: true });
+      return true;
+    } finally {
+      this.lockedSnapshots.delete(id);
     }
-    await rm(target, { recursive: true, force: true });
   }
 
   private toView(manifest: SnapshotManifest): SnapshotView {
@@ -700,6 +1027,7 @@ export class SnapshotService {
       workspacePath: manifest.workspacePath,
       fileCount: manifest.fileCount,
       createdAt: manifest.createdAt,
+      kind: manifest.kind === "partial" ? "partial" : "full",
     };
   }
 }

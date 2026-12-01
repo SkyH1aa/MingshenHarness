@@ -41,6 +41,24 @@ function contextFixture(controller = new AbortController()): ToolExecutionContex
 }
 
 describe("ToolRegistry host command cleanup", () => {
+  it("propagates a natural failed command as settled without converting it to success", async () => {
+    const child = fakeChild();
+    const hostCommands = new HostCommandService({
+      spawn: vi.fn(() => {
+        queueMicrotask(() => child.emit("close", 9));
+        return child;
+      }),
+    });
+    const registry = new ToolRegistry(undefined, undefined, hostCommands);
+    const result = await registry.execute(
+      "run_command",
+      { command: "Write-Output fixture" },
+      contextFixture(),
+    );
+    expect(result).toMatchObject({ isError: true, commandExecutionSettled: true });
+    expect(result.output).toContain("exit_code: 9");
+  });
+
   it("returns a bounded cleanup failure and retains it until recovery confirmation", async () => {
     const child = fakeChild();
     const stdout = new PassThrough();

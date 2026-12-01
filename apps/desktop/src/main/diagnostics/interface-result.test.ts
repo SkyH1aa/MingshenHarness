@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC_CHANNELS } from "../../shared/ipc";
+import { LOCAL_MODEL_SOURCES } from "../../shared/local-models";
 import { inspectInterfaceResult, recordInterfaceResult } from "./interface-result";
 import { recordRuntimeError, recordRuntimeWarning } from "./runtime-log";
 
@@ -49,6 +50,42 @@ describe("structured interface diagnostics", () => {
     );
   });
 
+  it.each([IPC_CHANNELS.localModelsScan, IPC_CHANNELS.historyImportScan])(
+    "records source scan failures and warnings for %s without importing historical text into logs",
+    (operation) => {
+      expect(
+        recordInterfaceResult("ipc", operation, {
+          sources: [{ status: "error", message: "fixture private path" }],
+          candidates: [{ title: "fixture private title", excerpt: "fixture private body" }],
+        }),
+      ).toBe(true);
+      expect(recordRuntimeError).toHaveBeenCalledWith("ipc.result", expect.any(String), {
+        operation,
+        code: "LOCAL_IMPORT_SOURCE_FAILED",
+      });
+      expect(
+        recordInterfaceResult("ipc", operation, {
+          sources: [{ status: "found", warnings: ["fixture private path"] }],
+          candidates: [{ warnings: ["fixture private body"] }],
+        }),
+      ).toBe(true);
+      expect(recordRuntimeWarning).toHaveBeenCalledWith(
+        "ipc.result",
+        "Interface operation returned 2 warning(s).",
+        {
+          operation,
+          code: "LOCAL_IMPORT_WARNINGS",
+        },
+      );
+      expect(
+        JSON.stringify([
+          ...vi.mocked(recordRuntimeError).mock.calls,
+          ...vi.mocked(recordRuntimeWarning).mock.calls,
+        ]),
+      ).not.toContain("fixture private");
+    },
+  );
+
   it("counts user-facing rejections and warnings without including warning text", () => {
     expect(
       recordInterfaceResult("ipc", IPC_CHANNELS.desktopShortcutsSet, {
@@ -76,6 +113,18 @@ describe("structured interface diagnostics", () => {
     expect(JSON.stringify(vi.mocked(recordRuntimeWarning).mock.calls)).not.toContain(
       "fixture private",
     );
+  });
+
+  it("includes failures in sources added after the original eight model sources", () => {
+    const sources = LOCAL_MODEL_SOURCES.map((source) => ({
+      source,
+      status: source === "qoder" ? "error" : "found",
+      warnings: [],
+    }));
+    expect(inspectInterfaceResult("ipc", IPC_CHANNELS.localModelsScan, { sources })).toEqual({
+      code: "LOCAL_IMPORT_SOURCE_FAILED",
+      severity: "error",
+    });
   });
 
   it("reports actual office check failures on the two write operations but not historical reads", () => {

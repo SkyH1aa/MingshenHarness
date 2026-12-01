@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { SessionView } from "../../../shared/domain";
 import {
+  appendWorkspaceCatalogGroups,
   branchNavigationGroups,
+  indexWorkspaceGroups,
   SessionNavigationIndex,
   visibleSessionRows,
 } from "./session-navigation";
@@ -20,6 +22,69 @@ const session = (id: string, time: number, parent: string | null = null) =>
   }) as SessionView;
 
 describe("conversation hierarchy and incremental search", () => {
+  it("appends distinct catalog workspaces in order without replacing loaded sessions or children", () => {
+    const sessions = [
+      session("root", 4),
+      { ...session("child", 3, "root"), workspacePath: "D:\\Child" },
+      { ...session("chat", 2), workspacePath: null, agentMode: "chat" as const },
+    ];
+    const loaded = new SessionNavigationIndex().groups(sessions, "");
+    const summary = (path: string | null, latest = "2026-01-01T00:00:00.000Z") => ({
+      path,
+      latest,
+      total: 1,
+      children: 0,
+    });
+    const result = appendWorkspaceCatalogGroups(loaded, [
+      summary("c:/PROJECT/"),
+      summary(""),
+      summary("D:\\Second"),
+      summary("d:/SECOND/", "2026-02-01T00:00:00.000Z"),
+      summary("E:\\Third"),
+      summary(null),
+    ]);
+    expect(result.map((group) => group.key)).toEqual([
+      "c:/project",
+      "__none__",
+      "d:/second",
+      "e:/third",
+    ]);
+    expect(result[0]).toBe(loaded[0]);
+    expect(result[0]?.children.get("root")?.map((item) => item.id)).toEqual(["child"]);
+    expect(result[1]?.roots.map((item) => item.id)).toEqual(["chat"]);
+    expect(result[2]).toMatchObject({
+      path: "D:\\Second",
+      workspaceKey: "d:/second",
+      roots: [],
+      sessions: [],
+      updatedAt: Date.parse("2026-01-01T00:00:00.000Z"),
+    });
+    expect(
+      branchNavigationGroups(result, {}).find((group) => group.workspaceKey === "d:/second"),
+    ).toMatchObject({ key: "d:/second::branch:empty", roots: [], branch: null });
+    expect(loaded).toHaveLength(2);
+  });
+
+  it("indexes workspace and catalog entries with the same first-match precedence as the sidebar", () => {
+    const loaded = new SessionNavigationIndex().groups([session("root", 4)], "");
+    const first = loaded[0];
+    if (!first) throw new Error("missing workspace group");
+    const duplicate = { ...first, key: "duplicate", roots: [] };
+    const firstSummary = { path: "C:\\Project", latest: "2026-01-01", total: 2, children: 1 };
+    const laterSummary = { path: "c:/PROJECT/", latest: "2026-02-01", total: 99, children: 4 };
+    const noPath = { path: null, latest: "2026-01-01", total: 3, children: 0 };
+    const emptyPath = { path: "", latest: "2026-02-01", total: 7, children: 0 };
+    const index = indexWorkspaceGroups(
+      [first, duplicate],
+      [firstSummary, laterSummary, noPath, emptyPath],
+    );
+    expect(index.workspaces.get("c:/project")).toBe(first);
+    expect(index.summaries.get("c:/project")).toBe(firstSummary);
+    expect(index.summaries.get("__none__")).toBe(noPath);
+    expect([...index.summaries.keys()]).toEqual(["c:/project", "__none__"]);
+    expect(index.summaries.get("missing")).toBeUndefined();
+  });
+
   it("counts only roots toward the recent three, hides children until expanded, and keeps matched children with parent context", () => {
     const sessions = [
       session("old", 1),

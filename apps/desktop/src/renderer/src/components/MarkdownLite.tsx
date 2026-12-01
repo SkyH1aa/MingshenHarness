@@ -58,6 +58,7 @@ const localFilePath: TokenizerAndRendererExtension = {
 };
 
 const markdown = new Marked({ gfm: true, breaks: true });
+const noCodeTargets: { element: HTMLElement; text: string }[] = [];
 markdown.use({
   extensions: [blockMath, inlineMath, localFilePath],
   renderer: {
@@ -102,7 +103,7 @@ export function MarkdownLite({
   allowLocalFiles = true,
 }: MarkdownLiteProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [codeTargets, setCodeTargets] = useState<{ element: HTMLElement; text: string }[]>([]);
+  const [codeTargets, setCodeTargets] = useState(noCodeTargets);
   const html = useMemo(() => {
     const generated = markdown.parse(text, { async: false });
     const clean = DOMPurify.sanitize(generated, {
@@ -143,8 +144,11 @@ export function MarkdownLite({
     return template.innerHTML;
   }, [text, documentNavigation]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Rebind portals after sanitized HTML replaces the code-block DOM.
   useLayoutEffect(() => {
+    if (!html.includes("markdown-code-copy-slot")) {
+      setCodeTargets(noCodeTargets);
+      return;
+    }
     setCodeTargets(
       Array.from(
         containerRef.current?.querySelectorAll<HTMLElement>(".markdown-code-copy-slot") ?? [],

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { HISTORY_IMPORT_BYTE_BUDGET, HISTORY_IMPORT_MAX_SESSIONS } from "../shared/history-import";
 import { IPC_CHANNELS, type MingshenDesktopApi } from "../shared/ipc";
 
 const electron = vi.hoisted(() => ({
@@ -17,12 +18,218 @@ vi.mock("electron", () => ({
     invoke: electron.invoke,
     on: (channel: string, listener: (...args: unknown[]) => void) =>
       electron.listeners.set(channel, listener),
+    removeListener: (channel: string, listener: (...args: unknown[]) => void) => {
+      if (electron.listeners.get(channel) === listener) electron.listeners.delete(channel);
+    },
     send: electron.send,
     sendSync: electron.sendSync,
   },
 }));
 
 import "./index";
+
+describe("chat stop preload", () => {
+  it("preserves the targeted run result and the legacy session stop", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
+    await expect(api.stopChat("session", "run")).resolves.toBe(false);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.chatStop, "session", "run");
+    await expect(api.stopChat("session")).resolves.toBeUndefined();
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.chatStop, "session", undefined);
+  });
+});
+
+describe("snapshot management preload", () => {
+  it("forwards workspace selection, deletion and retention through dedicated channels", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const workspace = "C:\\Synthetic\\Project";
+    const id = "01234567-89ab-cdef-0123-456789abcdef";
+    const retention = { retentionDays: 30 };
+    electron.invoke.mockReset().mockResolvedValue(undefined);
+    await api.listSnapshotWorkspaces();
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotWorkspacesList);
+    await api.listWorkspaceSnapshots(workspace);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.workspaceSnapshotsList,
+      workspace,
+    );
+    await api.deleteSnapshot(id, workspace);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotDelete, id, workspace);
+    await api.getSnapshotRetention();
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotRetentionGet);
+    await api.setSnapshotRetention(retention);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotRetentionSet, retention);
+  });
+});
+
+describe("bounded session history and project labels preload", () => {
+  it("forwards page, raw text and display-name inputs without exposing storage", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const page = { sessionId: "fixture", beforeSeq: 501, includeQuestions: true };
+    electron.invoke.mockReset().mockResolvedValue({ messages: [] });
+    await api.getSessionMessagePage(page);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.sessionMessagePage, page);
+    const text = { sessionId: "fixture", messageId: "message", offset: 65536 };
+    await api.getSessionMessageText(text);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.sessionMessageText, text);
+    const name = { workspacePath: "C:\\Synthetic\\Project", displayName: "Release review" };
+    await api.setProjectDisplayName(name);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.projectDisplayNameSet, name);
+  });
+});
+
+describe("local model import preload", () => {
+  it("forwards only the requested scan configuration", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const input = { sources: ["codex", "magpie"] as const };
+    const response = {
+      scanId: "opaque-scan",
+      expiresAt: "2099-01-01",
+      candidates: [],
+      sources: [],
+    };
+    electron.invoke.mockReset().mockResolvedValue(response);
+    await expect(api.scanLocalModels({ sources: [...input.sources] })).resolves.toEqual(response);
+    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.localModelsScan, input);
+  });
+
+  it("imports by opaque candidate identifiers and selected model ids", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const input = {
+      scanId: "opaque-scan",
+      selections: [{ candidateId: "opaque-provider", modelIds: ["model-a"] }],
+    };
+    electron.invoke.mockReset().mockResolvedValue({ createdProviders: 1, createdModels: 1 });
+    await api.importLocalModels(input);
+    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.localModelsImport, input);
+  });
+
+  it("lets the main process choose a source configuration file", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValue(null);
+    await expect(api.chooseLocalModelFile("ccswitch")).resolves.toBeNull();
+    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(
+      IPC_CHANNELS.localModelsChooseFile,
+      "ccswitch",
+    );
+  });
+});
+
+describe("history import preload", () => {
+  it("forwards a scan and imports only opaque identifiers", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const input = { sources: ["codex", "claude_code"] as const };
+    electron.invoke.mockReset().mockResolvedValue({ scanId: "scan-history", candidates: [] });
+    await api.scanLocalHistory({ sources: [...input.sources] });
+    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.historyImportScan, input);
+    electron.invoke.mockReset().mockResolvedValue({ imported: 1 });
+    const selected = { scanId: "scan-history", candidateIds: ["opaque-history"] };
+    await api.importLocalHistory(selected);
+    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(
+      IPC_CHANNELS.historyImportApply,
+      selected,
+    );
+  });
+
+  it("forwards an operation identifier with scanning, importing and cancellation", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const operationId = "a1b2c3d4-1234-4abc-8def-123456789abc";
+    electron.invoke.mockReset().mockResolvedValue({ cancelled: true });
+    const scan = { sources: ["codex"] as const, operationId };
+    await api.scanLocalHistory({ ...scan, sources: [...scan.sources] });
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.historyImportScan, scan);
+    const selected = { scanId: "scan-history", candidateIds: ["candidate"], operationId };
+    await api.importLocalHistory(selected);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.historyImportApply, selected);
+    await expect(api.cancelLocalHistory(operationId)).resolves.toEqual({ cancelled: true });
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.historyImportCancel, operationId);
+  });
+
+  it("forwards only validated, bounded progress and removes its listener", () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const listener = vi.fn();
+    const unsubscribe = api.onHistoryImportProgress(listener);
+    const receive = electron.listeners.get(IPC_CHANNELS.historyImportProgress);
+    expect(receive).toBeDefined();
+    const progress = {
+      operationId: "a1b2c3d4-1234-4abc-8def-123456789abc",
+      phase: "scan",
+      stage: "parse",
+      source: "codex",
+      bytesProcessed: 500,
+      byteBudget: HISTORY_IMPORT_BYTE_BUDGET,
+      copiedBytes: 200,
+      sessions: 4,
+      messages: 20,
+      completed: 0,
+      total: null,
+    };
+    receive?.({}, { ...progress, unexpected: "not forwarded" });
+    expect(listener).toHaveBeenCalledExactlyOnceWith(progress);
+    listener.mockClear();
+    for (const invalid of [
+      null,
+      [],
+      { ...progress, operationId: "not-a-uuid" },
+      { ...progress, phase: "other" },
+      { ...progress, stage: "other" },
+      { ...progress, stage: "write" },
+      { ...progress, phase: "import", stage: "parse" },
+      { ...progress, source: "other" },
+      { ...progress, source: undefined },
+      { ...progress, byteBudget: 100 },
+      { ...progress, bytesProcessed: -1 },
+      { ...progress, bytesProcessed: Number.NaN },
+      { ...progress, bytesProcessed: HISTORY_IMPORT_BYTE_BUDGET + 1 },
+      { ...progress, copiedBytes: Number.POSITIVE_INFINITY },
+      { ...progress, copiedBytes: 1.5 },
+      { ...progress, sessions: HISTORY_IMPORT_MAX_SESSIONS + 1 },
+      { ...progress, messages: 5_000_001 },
+      { ...progress, recordsProcessed: -1 },
+      { ...progress, recordsProcessed: 1.5 },
+      { ...progress, recordsProcessed: Number.MAX_SAFE_INTEGER + 1 },
+      { ...progress, recordsProcessed: Number.NaN },
+      { ...progress, completed: 2, total: 1 },
+      { ...progress, total: undefined },
+    ])
+      receive?.({}, invalid);
+    expect(listener).not.toHaveBeenCalled();
+    const boundary = {
+      ...progress,
+      phase: "import",
+      stage: "write",
+      source: null,
+      bytesProcessed: HISTORY_IMPORT_BYTE_BUDGET,
+      copiedBytes: HISTORY_IMPORT_BYTE_BUDGET,
+      sessions: HISTORY_IMPORT_MAX_SESSIONS,
+      messages: 5_000_000,
+      recordsProcessed: Number.MAX_SAFE_INTEGER,
+      completed: HISTORY_IMPORT_MAX_SESSIONS,
+      total: HISTORY_IMPORT_MAX_SESSIONS,
+    };
+    receive?.({}, boundary);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(boundary);
+    unsubscribe();
+    expect(electron.listeners.has(IPC_CHANNELS.historyImportProgress)).toBe(false);
+  });
+
+  it("keeps file and directory selection explicit", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValue(null);
+    await expect(api.chooseLocalHistoryPath("zcode")).resolves.toBeNull();
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.historyImportChoosePath,
+      "zcode",
+      "directory",
+    );
+    await api.chooseLocalHistoryPath("claude_code", "file");
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.historyImportChoosePath,
+      "claude_code",
+      "file",
+    );
+  });
+});
 
 describe("companion navigation preload", () => {
   it("forwards preflight synchronously and accepts only an explicit true", () => {

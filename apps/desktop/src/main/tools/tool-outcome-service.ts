@@ -144,6 +144,8 @@ export const BUILTIN_TOOL_ENVELOPE_SCHEMA: Record<string, unknown> = {
     isError: { type: "boolean" },
     fullOutput: { type: "string" },
     cleanupUnconfirmed: { type: "boolean" },
+    commandExecutionSettled: { type: "boolean" },
+    fileMutationSettled: { enum: ["precondition_rejected", "partial_patch"] },
     officeVerification: officeVerificationSchema,
     fileChange: fileChangeSchema,
     fileChanges: {
@@ -174,6 +176,10 @@ export interface ToolOutcomeSource {
   output: string;
   isError: boolean;
   cleanupUnconfirmed?: boolean;
+  commandExecutionSettled?: boolean;
+  fileMutationSettled?: "precondition_rejected" | "partial_patch";
+  fileChange?: unknown;
+  fileChanges?: unknown;
   fullOutput?: string;
   commandSession?: unknown;
 }
@@ -653,8 +659,56 @@ function boundedValidationError(error: string | undefined): string | undefined {
   return error?.slice(0, 4_000);
 }
 
-function fallbackStatus(result: ToolOutcomeSource): ToolOutcomeStatus {
+function isSettledBuiltinCommand(
+  result: ToolOutcomeSource,
+  options: ToolOutcomeValidationOptions,
+): boolean {
+  return (
+    options.source === "builtin" &&
+    ["run_command", "exec_command", "write_stdin"].includes(options.toolName) &&
+    result.commandExecutionSettled === true &&
+    result.cleanupUnconfirmed !== true &&
+    !(isPlainRecord(result.commandSession) && result.commandSession.running === true)
+  );
+}
+
+function isSettledPartialBuiltinPatch(
+  result: ToolOutcomeSource,
+  options: ToolOutcomeValidationOptions,
+): boolean {
+  return (
+    options.source === "builtin" &&
+    options.toolName === "apply_patch" &&
+    result.isError === true &&
+    result.cleanupUnconfirmed !== true &&
+    result.fileMutationSettled === "partial_patch" &&
+    Array.isArray(result.fileChanges) &&
+    result.fileChanges.length > 0
+  );
+}
+
+function isRejectedBuiltinFilePrecondition(
+  result: ToolOutcomeSource,
+  options: ToolOutcomeValidationOptions,
+): boolean {
+  return (
+    options.source === "builtin" &&
+    ["apply_patch", "replace_in_file", "write_file", "delete_file"].includes(options.toolName) &&
+    result.isError === true &&
+    result.cleanupUnconfirmed !== true &&
+    result.fileMutationSettled === "precondition_rejected" &&
+    result.fileChange === undefined &&
+    (result.fileChanges === undefined ||
+      (Array.isArray(result.fileChanges) && result.fileChanges.length === 0))
+  );
+}
+
+function fallbackStatus(
+  result: ToolOutcomeSource,
+  options: ToolOutcomeValidationOptions,
+): ToolOutcomeStatus {
   if (result.cleanupUnconfirmed) return "unverified";
+  if (isSettledBuiltinCommand(result, options)) return result.isError ? "failed" : "success";
   if (result.isError && /\b(?:denied|cancelled|aborted)\b/i.test(result.output))
     return /cancel|abort/i.test(result.output) ? "cancelled" : "denied";
   return result.isError ? "failed" : "success";
@@ -663,10 +717,15 @@ function fallbackStatus(result: ToolOutcomeSource): ToolOutcomeStatus {
 function fallbackEffect(
   result: ToolOutcomeSource,
   options: ToolOutcomeValidationOptions,
+  validation: ToolOutputValidation,
 ): ToolEffectState {
-  if (options.effect) return options.effect;
   if (result.cleanupUnconfirmed) return "uncertain";
+  if (options.effect) return options.effect;
   if (!options.mayHaveSideEffect) return "none";
+  if (validation.status === "validated" && isRejectedBuiltinFilePrecondition(result, options))
+    return "none";
+  if (isSettledBuiltinCommand(result, options)) return "confirmed";
+  if (isSettledPartialBuiltinPatch(result, options)) return "confirmed";
   return result.isError ? "uncertain" : "confirmed";
 }
 
@@ -826,8 +885,8 @@ export class ToolOutcomeService {
           : "unverified"
         : options.signal?.aborted && options.status === undefined
           ? "cancelled"
-          : (options.status ?? (commandRunning ? "partial" : fallbackStatus(result)));
-    const reportedEffect = fallbackEffect(normalized, options);
+          : (options.status ?? (commandRunning ? "partial" : fallbackStatus(result, options)));
+    const reportedEffect = fallbackEffect(normalized, options, validation);
     const effect =
       (invalid || validationUnavailable || status === "cancelled") &&
       reportedEffect !== "none" &&
@@ -835,6 +894,10 @@ export class ToolOutcomeService {
         ? "uncertain"
         : reportedEffect;
     if (effect === "uncertain") codes.push("SIDE_EFFECT_UNCERTAIN");
+    if (validation.status === "validated" && isRejectedBuiltinFilePrecondition(result, options))
+      codes.push("FILE_PRECONDITION_REJECTED");
+    if (validation.status === "validated" && isSettledPartialBuiltinPatch(result, options))
+      codes.push("PARTIAL_PATCH_COMPLETED");
     evidence.push({
       kind: "side-effect",
       summary:

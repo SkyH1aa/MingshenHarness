@@ -303,14 +303,18 @@ describe("NativeSandboxService process lifecycle", () => {
       throw new Error("Access denied");
     });
     const { service } = serviceWith(child, { terminate });
+    expect(service.runCleanupState("run")).toBe("clear");
     const pending = service.run("C:\\workspace", "test", new AbortController().signal, {
       timeoutMs: 5,
       scope,
     });
+    expect(service.runCleanupState("run")).toBe("active");
     const assertion = expect(pending).rejects.toBeInstanceOf(NativeSandboxCleanupUnconfirmedError);
     await vi.advanceTimersByTimeAsync(5);
     await assertion;
     expect(service.hasUnconfirmedCleanup("run")).toBe(true);
+    expect(service.runCleanupState("run")).toBe("uncertain");
+    expect(service.runCleanupState("run")).toBe("uncertain");
 
     await expect(service.cancelRun("run")).rejects.toBeInstanceOf(
       NativeSandboxCleanupUnconfirmedError,
@@ -324,6 +328,7 @@ describe("NativeSandboxService process lifecycle", () => {
     expect(terminate).toHaveBeenCalledOnce();
     expect(service.confirmRunStopped("run")).toBe(1);
     expect(service.hasUnconfirmedCleanup("run")).toBe(false);
+    expect(service.runCleanupState("run")).toBe("clear");
   });
 
   it.each(["read", "read_binary", "list", "exists", "hash"] as const)(
@@ -346,11 +351,13 @@ describe("NativeSandboxService process lifecycle", () => {
       );
       await flushMicrotasks();
       expect(spawnChild).toHaveBeenCalledTimes(2);
+      expect(service.runCleanupState("run")).toBe("active");
       inspection.stdout.write('{"ok":true,"value":"inspected"}\n');
       inspection.emit("close", 0);
 
       await expect(pending).resolves.toBe("inspected");
       expect(service.hasUnconfirmedCleanup("run")).toBe(true);
+      expect(service.runCleanupState("run")).toBe("uncertain");
       expect(service.confirmRunStopped("run")).toBe(1);
     },
   );

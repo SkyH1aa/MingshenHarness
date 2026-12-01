@@ -102,20 +102,29 @@ export class QuestionNotifications {
       if (!session) continue;
       const english = this.repository.getSetting("desktop.locale") === "en";
       const conflict = request.kind === "file_conflict";
+      const recovery = request.kind === "recovery";
       const headline = conflict
         ? english
           ? "File conflict needs your decision"
           : "需要处理修改冲突"
-        : english
-          ? "Agent is waiting for your answer"
-          : "Agent 等待你的回答";
+        : recovery
+          ? english
+            ? "Recovery verification needs your decision"
+            : "需要核实中断状态"
+          : english
+            ? "Agent is waiting for your answer"
+            : "Agent 等待你的回答";
       const action = conflict
         ? english
           ? "Resolve conflict"
           : "处理冲突"
-        : english
-          ? "View question"
-          : "查看问题";
+        : recovery
+          ? english
+            ? "View recovery"
+            : "查看恢复核实"
+          : english
+            ? "View question"
+            : "查看问题";
       const scope = english ? "Open the conversation to respond." : "请在会话中查看并处理。";
       const preview = settings.showPreview !== false;
       const text = (value: string, limit: number) =>

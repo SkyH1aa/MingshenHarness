@@ -14,6 +14,7 @@ import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import type { ToolExecutionContext, ToolExecutionResult } from "../tools/tool-registry";
 import { ChatService } from "./chat-service";
+import { DelegatedTaskRegistry } from "./delegated-task-service";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -678,7 +679,14 @@ describe("ChatService cache-prefix integration", () => {
       const internal = f.chat as unknown as {
         managedChildren: Set<string>;
         verificationRequests: Map<string, string[]>;
-        delegatedTasks: Map<string, Map<string, { promise: Promise<object>; delivered: boolean }>>;
+        delegatedTasks: Map<
+          string,
+          DelegatedTaskRegistry<{
+            output: string;
+            isError: boolean;
+            verification: { childId: string; commands: string[] };
+          }>
+        >;
         executeToolCall(input: object): Promise<ToolExecutionResult>;
         waitSubagents(runId: string): Promise<ToolExecutionResult>;
         drainParentVerification(
@@ -705,25 +713,24 @@ describe("ChatService cache-prefix integration", () => {
         }),
       ).toMatchObject({ isError: false, output: expect.stringContaining("NOT executed") });
       expect(f.registry.execute).not.toHaveBeenCalled();
-      internal.delegatedTasks.set(
-        "parent-run",
-        new Map([
-          [
-            "task",
-            {
-              delivered: false,
-              promise: Promise.resolve({
-                output: "Child edits complete; verification pending.",
-                isError: false,
-                verification: {
-                  childId: child.id,
-                  commands: internal.verificationRequests.get(child.id),
-                },
-              }),
-            },
-          ],
-        ]),
-      );
+      const commands = internal.verificationRequests.get(child.id);
+      expect(commands).toEqual(["npm test"]);
+      const tasks = new DelegatedTaskRegistry<{
+        output: string;
+        isError: boolean;
+        verification: { childId: string; commands: string[] };
+      }>();
+      tasks.add({
+        id: "task",
+        label: "Child",
+        startedAt: "2026-11-30T00:00:00.000Z",
+        promise: Promise.resolve({
+          output: "Child edits complete; verification pending.",
+          isError: false,
+          verification: { childId: child.id, commands: commands ?? [] },
+        }),
+      });
+      internal.delegatedTasks.set("parent-run", tasks);
       const result = await internal.waitSubagents("parent-run");
       expect(result.isError).toBe(false);
       expect(f.registry.execute).not.toHaveBeenCalled();
@@ -737,7 +744,7 @@ describe("ChatService cache-prefix integration", () => {
           expect.objectContaining({ session: expect.objectContaining({ id: f.session.id }) }),
         );
       expect(result.output).toContain("Parent verification");
-      expect((await internal.waitSubagents("parent-run")).output).toContain("没有待汇总");
+      expect((await internal.waitSubagents("parent-run")).output).toContain("没有新完成");
     },
   );
 

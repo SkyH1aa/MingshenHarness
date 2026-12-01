@@ -40,6 +40,10 @@ extraResources:
     filter:
       - "*.cjs"
       - "*.ps1"
+  - from: resources/history-import
+    to: history-import
+    filter:
+      - "*.cjs"
   - from: resources/native
     to: native
     filter:
@@ -56,6 +60,12 @@ extraResources:
     to: sdk
     filter:
       - "**/*"
+  - from: ../../integrations/magpie-agent-mingshen-harness
+    to: magpie-agent-mingshen-harness
+    filter:
+      - package.json
+      - agent.js
+      - README.md
   - from: build/icon.png
     to: icon.png
   - from: build/icon.ico

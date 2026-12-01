@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import type { SessionMessagePage } from "../../../shared/session-catalog";
+import { appendHistoryEvent, HISTORY_WINDOW_LIMIT, mergeHistoryPage } from "./history-page-merge";
+
+function page(first: number, last: number, text = "x"): SessionMessagePage {
+  return {
+    messages: Array.from({ length: last - first + 1 }, (_, index) => {
+      const seq = first + index;
+      return {
+        id: String(seq),
+        sessionId: "s",
+        seq,
+        role: "user" as const,
+        parts: [{ type: "text" as const, text }],
+        createdAt: "",
+      };
+    }),
+    firstSeq: first,
+    lastSeq: last,
+    hasEarlier: true,
+    hasLater: true,
+    total: 1000,
+    truncatedMessageIds: [],
+  };
+}
+
+describe("history page merge", () => {
+  it("shows the first event in an empty session and tracks its total", () => {
+    const empty = {
+      ...page(1, 1),
+      messages: [],
+      firstSeq: null,
+      lastSeq: null,
+      total: 0,
+      hasEarlier: false,
+      hasLater: false,
+    };
+    const event = page(1, 1).messages[0];
+    if (!event) throw new Error("missing event");
+    const next = appendHistoryEvent(empty, event);
+    expect(next.messages).toEqual([event]);
+    expect(next.total).toBe(1);
+    expect(next.hasLater).toBe(false);
+  });
+  it("retains an oversized event as a bounded expandable message", () => {
+    const event = page(2, 2, "中".repeat(750000)).messages[0];
+    if (!event) throw new Error("missing event");
+    const next = appendHistoryEvent(page(1, 1), event);
+    expect(next.truncatedMessageIds).toEqual(["2"]);
+    expect(JSON.stringify(next.messages[1]).length).toBeLessThan(1000);
+  });
+  it("merges in order, deduplicates, preserves question metadata and traverses back", () => {
+    const current = {
+      ...page(100, 200),
+      questions: [{ id: "100", seq: 100, ordinal: 1, title: "Question" }],
+      totalQuestions: 1,
+    };
+    const earlier = mergeHistoryPage(current, page(1, 100), { beforeSeq: 100 });
+    expect(earlier.messages.map((message) => message.seq)).toEqual(
+      Array.from({ length: 200 }, (_, i) => i + 1),
+    );
+    expect(earlier.questions).toEqual(current.questions);
+    expect(earlier.totalQuestions).toBe(1);
+    expect(mergeHistoryPage(earlier, page(201, 220), { afterSeq: 200 }).lastSeq).toBe(220);
+  });
+  it("bounds the window and exposes the discarded side", () => {
+    const merged = mergeHistoryPage(page(101, 700), page(1, 100), { beforeSeq: 101 });
+    expect(merged.messages).toHaveLength(HISTORY_WINDOW_LIMIT);
+    expect(merged.firstSeq).toBe(1);
+    expect(merged.hasLater).toBe(true);
+    const back = mergeHistoryPage(merged, page(601, 700), { afterSeq: 600 });
+    expect(back.firstSeq).toBe(101);
+    expect(back.hasEarlier).toBe(true);
+  });
+  it("also limits the retained content for large messages", () => {
+    const merged = mergeHistoryPage(
+      page(5, 8, "x".repeat(1024 * 1024)),
+      page(1, 4, "x".repeat(1024 * 1024)),
+      { beforeSeq: 5 },
+    );
+    expect(merged.messages.length).toBeLessThan(8);
+    expect(merged.hasLater).toBe(true);
+  });
+  it("keeps an edge anchor and can traverse back across large pages without oscillating", () => {
+    // A page is limited to 2 MiB by the repository, so the edge message and a
+    // newly fetched page both fit within the renderer's larger window budget.
+    const text = "x".repeat(1900 * 1024);
+    const current = page(5, 8, text);
+    const older = mergeHistoryPage(current, page(4, 4, text), { beforeSeq: 5 });
+    expect(older.messages.some((message) => message.seq === 5)).toBe(true);
+    expect(older.firstSeq).toBe(4);
+    expect(older.hasLater).toBe(true);
+    const newer = mergeHistoryPage(older, page(8, 8, text), { afterSeq: 7 });
+    expect(newer.messages.some((message) => message.seq === 7)).toBe(true);
+    expect(newer.lastSeq).toBe(8);
+    expect(newer.hasEarlier).toBe(true);
+  });
+  it("stops at an empty page and replaces on a jump", () => {
+    const current = page(10, 20);
+    expect(
+      mergeHistoryPage(current, { ...page(1, 1), messages: [] }, { beforeSeq: 10 }).hasEarlier,
+    ).toBe(false);
+    expect(mergeHistoryPage(current, page(30, 40), {})).toEqual(page(30, 40));
+  });
+});

@@ -111,7 +111,11 @@ function createMentionDispatchChat(options: Record<string, unknown> = {}) {
   const repository = {
     getSession: (sessionId: string) =>
       sessionId === parent.id ? parent : sessionId === child.id ? child : null,
-    getMessages: () => [],
+    trackSessionMessageRevision: () => ({ revision: 0, rewriteRevision: 0, dataVersion: 0 }),
+    getLastMessageIdentity: () => null,
+    verifiedPlainTextPrefix: () => 0,
+    toolHistoryBatchAsync: async () => ({ events: [], lastSeq: 0, exhausted: true }),
+    getSetting: () => null,
     listAgentProfiles: () => [parentProfile, worker],
     getAgentProfile: () => parentProfile,
     getModel: () => ({
@@ -212,7 +216,7 @@ describe("queued prompt run lifecycle", () => {
     ).not.toThrow();
   });
 
-  it("notifies Stop before aborting the parent and child runs", () => {
+  it("notifies Stop before aborting the parent and its current child, without stopping historical runs", () => {
     const events: string[] = [];
     const chat = new ChatService({
       repository: {
@@ -225,15 +229,19 @@ describe("queued prompt run lifecycle", () => {
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
     const internal = lifecycle(chat);
     const parent = new AbortController();
-    const child = new AbortController();
+    const currentChild = AbortSignal.any([parent.signal, new AbortController().signal]);
+    const historicalChild = new AbortController();
     parent.signal.addEventListener("abort", () => events.push("abort:parent"));
-    child.signal.addEventListener("abort", () => events.push("abort:child"));
+    currentChild.addEventListener("abort", () => events.push("abort:current-child"));
+    historicalChild.signal.addEventListener("abort", () => events.push("abort:historical-child"));
     internal.activeRuns.set("parent", parent);
-    internal.activeRuns.set("child", child);
+    internal.activeRuns.set("child", historicalChild);
 
     chat.stop("parent");
 
-    expect(events).toEqual(["notify:parent", "abort:parent", "notify:child", "abort:child"]);
+    expect(events).toEqual(["notify:parent", "abort:parent", "abort:current-child"]);
+    expect(currentChild.aborted).toBe(true);
+    expect(historicalChild.signal.aborted).toBe(false);
   });
 
   it("contains Stop callback failures", () => {
@@ -545,7 +553,7 @@ describe("queued prompt run lifecycle", () => {
         inputModalities: ["text"],
         outputModalities: ["text"],
       }),
-      getMessages: () => [{ id: "one" }, { id: "two" }],
+      hasAtLeastMessages: () => true,
       getAgentProfile: () => null,
       updateSession: (_sessionId: string, patch: Record<string, unknown>) => ({
         ...session,
@@ -605,7 +613,7 @@ describe("queued prompt run lifecycle", () => {
           inputModalities: ["text"],
           outputModalities: ["text"],
         }),
-        getMessages: () => [{ id: "one" }, { id: "two" }],
+        hasAtLeastMessages: () => true,
         getAgentProfile: () => null,
         updateSession: (_sessionId: string, patch: Record<string, unknown>) => ({
           ...session,

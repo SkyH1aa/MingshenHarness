@@ -143,6 +143,23 @@ describe("Quick chat ten minute sliding session", () => {
     expect((await quick.state()).pinned).toBe(false);
   });
 
+  it("keeps window-state snapshots independent from the conversation body", async () => {
+    const quick = controller();
+    const active = await quick.activate();
+    if (!active.session) throw new Error("Expected a quick chat session");
+    repository.appendMessage({
+      sessionId: active.session.id,
+      role: "user",
+      parts: [{ type: "text", text: "Synthetic preserved message" }],
+    });
+    const legacyRead = vi.spyOn(sessionService, "getMessages");
+    const state = await quick.state();
+    expect(state.session?.id).toBe(active.session.id);
+    expect(state.messages).toEqual([]);
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(repository.messagePage({ sessionId: active.session.id }).messages).toHaveLength(1);
+  });
+
   it("shares concurrent activation while queuing force-new instead of swallowing it", async () => {
     let resolveContext: (value: null) => void = () => undefined;
     let calls = 0;
@@ -257,23 +274,79 @@ describe("Quick chat ten minute sliding session", () => {
         providerId,
         modelId,
       },
+      chatNetworkEnabled: false,
     });
+    const invalidProvider = repository.insertProvider({
+      name: "Invalid fixture",
+      baseUrl: "https://invalid.example/v1",
+      protocol: "openai_responses",
+      authMode: "bearer",
+      customHeaderName: null,
+    }).id;
+    const invalidModel = addModel(invalidProvider, "invalid-model", "Invalid model");
+    const invalidChat = sessionService.create({
+      providerId: invalidProvider,
+      modelId: invalidModel,
+      agentMode: "chat",
+      workspacePath: null,
+      reasoningLevel: null,
+      permissionMode: "request_approval",
+    });
+    const anotherInvalidChat = sessionService.create({
+      providerId: invalidProvider,
+      modelId: invalidModel,
+      agentMode: "chat",
+      workspacePath: null,
+      reasoningLevel: null,
+      permissionMode: "request_approval",
+    });
+    const previousModel = repository.getModel(invalidModel);
+    if (!previousModel) throw new Error("Missing fixture model");
+    repository.updateModel(invalidModel, { ...previousModel, outputModalities: ["image"] });
+    const archivedChat = sessionService.create({
+      providerId: secondProvider,
+      modelId: secondModel,
+      agentMode: "chat",
+      workspacePath: null,
+      reasoningLevel: null,
+      permissionMode: "request_approval",
+    });
+    sessionService.update({ sessionId: archivedChat.id, archived: true });
     database
       .prepare("update sessions set updated_at = ? where id = ?")
       .run("2027-02-01T00:00:00.000Z", code.id);
     database
       .prepare("update sessions set updated_at = ? where id = ?")
       .run("2027-01-01T00:00:00.000Z", chat.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2027-03-01T00:00:00.000Z", invalidChat.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2027-03-02T00:00:00.000Z", anotherInvalidChat.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2027-04-01T00:00:00.000Z", archivedChat.id);
 
+    const listSessions = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
+    const getProvider = vi.spyOn(repository, "getProvider");
     const fromChat = await controller().activate();
     expect(fromChat.session).toMatchObject({
       providerId,
       modelId,
       reasoningLevel: "high",
       compactionModel: { mode: "custom", providerId, modelId },
+      chatNetworkEnabled: false,
       workspacePath: null,
       permissionMode: "request_approval",
     });
+    expect(listSessions).not.toHaveBeenCalled();
+    expect(getSession).toHaveBeenCalledWith(chat.id);
+    expect(getSession).not.toHaveBeenCalledWith(invalidChat.id);
+    expect(getSession).not.toHaveBeenCalledWith(anotherInvalidChat.id);
+    expect(getSession).not.toHaveBeenCalledWith(archivedChat.id);
+    expect(getProvider.mock.calls.filter(([id]) => id === invalidProvider)).toHaveLength(0);
 
     sessionService.update({ sessionId: chat.id, archived: true });
     if (fromChat.session) sessionService.update({ sessionId: fromChat.session.id, archived: true });
@@ -289,6 +362,102 @@ describe("Quick chat ten minute sliding session", () => {
       executionMode: "host",
       patchOnly: false,
     });
+  });
+
+  it("can inherit a recent Code subagent's model without inheriting its privileges", async () => {
+    const childModel = addModel(providerId, "child-model", "Child model");
+    const parent = sessionService.create({
+      providerId,
+      modelId,
+      agentMode: "code",
+      workspacePath: "C:\\project",
+      reasoningLevel: null,
+      permissionMode: "full_access",
+    });
+    const child = repository.insertSession({
+      ...parent,
+      title: "Code child",
+      parentSessionId: parent.id,
+      modelId: childModel,
+      reasoningLevel: "high",
+      systemPrompt: "Child-only prompt",
+    });
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2027-01-01T00:00:00.000Z", parent.id);
+    database
+      .prepare("update sessions set updated_at = ? where id = ?")
+      .run("2027-02-01T00:00:00.000Z", child.id);
+
+    const listSessions = vi.spyOn(repository, "listSessions");
+    const getSession = vi.spyOn(repository, "getSession");
+    const result = await controller().activate();
+    expect(result.session).toMatchObject({
+      agentMode: "chat",
+      providerId,
+      modelId: childModel,
+      reasoningLevel: null,
+      systemPrompt: "",
+      workspacePath: null,
+      permissionMode: "request_approval",
+    });
+    expect(listSessions).not.toHaveBeenCalled();
+    expect(getSession).toHaveBeenCalledWith(child.id);
+    expect(getSession).not.toHaveBeenCalledWith(parent.id);
+  });
+
+  it("closes the session cursor before looking up the selected session", async () => {
+    const existing = sessionService.create({
+      providerId,
+      modelId,
+      agentMode: "chat",
+      workspacePath: null,
+      reasoningLevel: null,
+      permissionMode: "request_approval",
+    });
+    const iterate = repository.iterateSessionInheritanceCandidates.bind(repository);
+    const getSession = repository.getSession.bind(repository);
+    const getProvider = repository.getProvider.bind(repository);
+    const listProviders = repository.listProviders.bind(repository);
+    let cursorOpen = false;
+    let candidateCount = 0;
+    vi.spyOn(repository, "iterateSessionInheritanceCandidates").mockImplementation(
+      function* (input) {
+        const iterator = iterate(input)[Symbol.iterator]();
+        try {
+          while (true) {
+            const next = iterator.next();
+            if (next.done) break;
+            cursorOpen = true;
+            candidateCount += 1;
+            yield next.value;
+            cursorOpen = false;
+          }
+        } finally {
+          iterator.return?.();
+          cursorOpen = false;
+        }
+      },
+    );
+    vi.spyOn(repository, "getSession").mockImplementation((id) => {
+      expect(cursorOpen).toBe(false);
+      return getSession(id);
+    });
+    vi.spyOn(repository, "getProvider").mockImplementation((id) => {
+      expect(cursorOpen).toBe(false);
+      return getProvider(id);
+    });
+    vi.spyOn(repository, "listProviders").mockImplementation(() => {
+      expect(cursorOpen).toBe(false);
+      return listProviders();
+    });
+
+    const quick = controller();
+    const activated = await quick.activate();
+    expect(activated.session).toMatchObject({ providerId, modelId, agentMode: "chat" });
+    expect(activated.session?.id).not.toBe(existing.id);
+    expect(candidateCount).toBe(1);
+    expect(cursorOpen).toBe(false);
   });
 
   it("restores the persisted lease before expiry but never revives an expired one", async () => {
@@ -345,6 +514,12 @@ describe("Quick chat ten minute sliding session", () => {
     );
     expect(quick.permitsIpc(IPC_CHANNELS.sessionMessages, [active.id])).toBe(true);
     expect(quick.permitsIpc(IPC_CHANNELS.sessionMessages, ["other"])).toBe(false);
+    for (const channel of [IPC_CHANNELS.sessionMessagePage, IPC_CHANNELS.sessionMessageText]) {
+      expect(quick.permitsIpc(channel, [{ sessionId: active.id }])).toBe(true);
+      expect(quick.permitsIpc(channel, [{ sessionId: "other" }])).toBe(false);
+      expect(quick.permitsIpc(channel, [{ sessionId: active.id }, "extra"])).toBe(false);
+      expect(quick.permitsIpc(channel, [null])).toBe(false);
+    }
     expect(quick.permitsIpc(IPC_CHANNELS.runSteeringGet, [active.id])).toBe(true);
     expect(quick.permitsIpc(IPC_CHANNELS.runSteeringGet, ["other"])).toBe(false);
     expect(
@@ -368,6 +543,15 @@ describe("Quick chat ten minute sliding session", () => {
     expect(quick.permitsIpc(IPC_CHANNELS.chatStop, [active.id, ""])).toBe(false);
     expect(quick.permitsIpc(IPC_CHANNELS.chatStop, [active.id, 1])).toBe(false);
     expect(quick.permitsIpc(IPC_CHANNELS.chatStop, [active.id, "run-current", "extra"])).toBe(
+      false,
+    );
+    expect(quick.permitsIpc(IPC_CHANNELS.chatStopRequest, [active.id, "request-key"])).toBe(true);
+    expect(quick.permitsIpc(IPC_CHANNELS.chatStopRequest, ["other", "request-key"])).toBe(false);
+    expect(quick.permitsIpc(IPC_CHANNELS.chatStopRequest, [active.id, " "])).toBe(false);
+    expect(quick.permitsIpc(IPC_CHANNELS.chatStopRequest, [active.id, "x".repeat(241)])).toBe(
+      false,
+    );
+    expect(quick.permitsIpc(IPC_CHANNELS.chatStopRequest, [active.id, "request-key", 1])).toBe(
       false,
     );
     expect(

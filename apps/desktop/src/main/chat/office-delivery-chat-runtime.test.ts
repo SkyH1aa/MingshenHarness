@@ -1,5 +1,14 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { ChatStreamEvent, ModelConfig, ProviderView, SessionView } from "../../shared/domain";
+import type {
+  ChatStreamEvent,
+  FileChange,
+  ModelConfig,
+  ProviderView,
+  SessionView,
+} from "../../shared/domain";
 import type { OfficeDeliveryReceipt, OfficeDeliverySettings } from "../../shared/office-delivery";
 import type { RuntimeRunStatus, RuntimeRunView } from "../../shared/runtime";
 import { ManagedPolicyError } from "../policy/managed-policy-service";
@@ -545,7 +554,7 @@ describe("Office delivery ChatService runtime", () => {
         session: SessionView;
         runId: string;
         signal: AbortSignal;
-        paths: string[];
+        changes: FileChange[];
       }) => Promise<void>;
     };
     const verify = vi
@@ -565,7 +574,12 @@ describe("Office delivery ChatService runtime", () => {
       session,
       runId: "run-final",
       signal: new AbortController().signal,
-      paths: ["a.docx", "b.xlsx", "c.pptx", "d.pdf", "notes.txt", "a.docx"],
+      changes: ["a.docx", "b.xlsx", "c.pptx", "d.pdf", "notes.txt", "a.docx"].map((path) => ({
+        path,
+        changeType: "modified",
+        additions: 0,
+        deletions: 0,
+      })),
     });
 
     expect(verify.mock.calls.map(([input]) => input.path)).toEqual([
@@ -574,5 +588,104 @@ describe("Office delivery ChatService runtime", () => {
       "c.pptx",
       "d.pdf",
     ]);
+  });
+
+  it("skips only a confirmed deletion that remains absent, while checking recreated or unconfirmed files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-office-delete-"));
+    try {
+      const session = {
+        id: "session-1",
+        agentMode: "work",
+        workspacePath: root,
+        parentSessionId: null,
+        executionMode: "host",
+        permissionMode: "full_access",
+      } as SessionView;
+      const chat = new ChatService({
+        repository: { getSession: () => session },
+        officeDelivery: {},
+        emit: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ChatService>[0]);
+      const internal = chat as unknown as {
+        fileVersions: Map<string, Map<string, string>>;
+        authorizeCapabilities: (...args: unknown[]) => Promise<void>;
+        verifyOfficeDeliveryArtifact: (input: { path: string }) => Promise<OfficeDeliveryReceipt>;
+        assertOfficeDeliveryFinalStatus: (value: OfficeDeliveryReceipt) => void;
+        finalizeOfficeDeliveryArtifacts: (input: {
+          session: SessionView;
+          runId: string;
+          signal: AbortSignal;
+          changes: FileChange[];
+        }) => Promise<void>;
+      };
+      const verify = vi
+        .spyOn(internal, "verifyOfficeDeliveryArtifact")
+        .mockResolvedValue(receipt("4".repeat(64)));
+      vi.spyOn(internal, "assertOfficeDeliveryFinalStatus").mockImplementation(() => undefined);
+      internal.fileVersions.set(
+        "run",
+        new Map([
+          [resolve(root, "deleted.docx").toLowerCase(), "missing"],
+          [resolve(root, "recreated.xlsx").toLowerCase(), "missing"],
+        ]),
+      );
+      await writeFile(join(root, "recreated.xlsx"), "recreated");
+      const change = (path: string, changeType: FileChange["changeType"]): FileChange => ({
+        path,
+        changeType,
+        additions: 0,
+        deletions: 0,
+      });
+      const signal = new AbortController().signal;
+      await internal.finalizeOfficeDeliveryArtifacts({
+        session,
+        runId: "run",
+        signal,
+        changes: [
+          change("deleted.docx", "deleted"),
+          change("recreated.xlsx", "deleted"),
+          change("normal.pdf", "created"),
+          change("unconfirmed.pptx", "deleted"),
+        ],
+      });
+      expect(verify.mock.calls.map(([input]) => input.path)).toEqual([
+        "recreated.xlsx",
+        "normal.pdf",
+        "unconfirmed.pptx",
+      ]);
+
+      const accessFailure = Object.assign(new Error("access denied"), { code: "EACCES" });
+      verify.mockRejectedValueOnce(accessFailure);
+      await expect(
+        internal.finalizeOfficeDeliveryArtifacts({
+          session,
+          runId: "run",
+          signal,
+          changes: [change("normal.pdf", "created")],
+        }),
+      ).rejects.toBe(accessFailure);
+      const missingFailure = Object.assign(new Error("missing expected file"), { code: "ENOENT" });
+      verify.mockRejectedValueOnce(missingFailure);
+      await expect(
+        internal.finalizeOfficeDeliveryArtifacts({
+          session,
+          runId: "run",
+          signal,
+          changes: [change("unconfirmed.pptx", "deleted")],
+        }),
+      ).rejects.toBe(missingFailure);
+      const policyFailure = new Error("POLICY_BLOCKED: file.read");
+      vi.spyOn(internal, "authorizeCapabilities").mockRejectedValueOnce(policyFailure);
+      await expect(
+        internal.finalizeOfficeDeliveryArtifacts({
+          session,
+          runId: "run",
+          signal,
+          changes: [change("deleted.docx", "deleted")],
+        }),
+      ).rejects.toBe(policyFailure);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

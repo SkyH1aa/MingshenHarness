@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localizeError } from "../../shared/localized-errors";
 import type { SessionBatchTarget } from "../../shared/session-catalog";
@@ -5,6 +8,7 @@ import { ChatService } from "../chat/chat-service";
 import { PermissionStore } from "../permissions/permission-store";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
+import { SnapshotService } from "../workspace/snapshot-service";
 import { createSessionBatchGuard } from "./session-batch-guard";
 
 vi.mock("electron", () => ({
@@ -42,12 +46,18 @@ describe("Confirmed batch conversation families", () => {
       patchOnly: false,
       ...(parentSessionId ? { parentSessionId } : {}),
     });
-  const makeChat = (removeForSession = vi.fn(async (_id: string) => undefined)) => {
+  const makeChat = (options?: {
+    snapshotService?: Pick<SnapshotService, "removeForSession">;
+    beforeSessionRemoved?: (sessionId: string) => Promise<void>;
+  }) => {
     chat = new ChatService({
       repository,
       approvalBroker: { cancelSession: vi.fn() },
       questionBroker: { cancelSession: vi.fn() },
-      snapshotService: { removeForSession },
+      snapshotService: options?.snapshotService ?? {
+        removeForSession: vi.fn(async (_id: string) => undefined),
+      },
+      beforeSessionRemoved: options?.beforeSessionRemoved,
       permissions: new PermissionStore(),
       emit: vi.fn(),
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
@@ -151,11 +161,55 @@ describe("Confirmed batch conversation families", () => {
     expect(repository.listSessions().map((session) => session.id)).toEqual([other.id]);
   });
 
+  it("retains real workspace snapshots after removing their confirmed conversation family", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "mingshen-batch-snapshots-"));
+    const workspace = join(fixtureRoot, "workspace");
+    const storage = join(fixtureRoot, "snapshots");
+    await mkdir(workspace);
+    await mkdir(storage);
+    await writeFile(join(workspace, "keep.txt"), "fixture snapshot data");
+    const snapshots = new SnapshotService(storage);
+    const removeForSession = vi.spyOn(snapshots, "removeForSession");
+    const root = create(undefined, workspace);
+    const child = create(root.id, workspace);
+    const retained: string[] = [];
+    try {
+      for (const session of [root, child]) {
+        const created = await snapshots.create({
+          sessionId: session.id,
+          runId: `run-${session.id}`,
+          workspacePath: workspace,
+        });
+        retained.push(created.id);
+      }
+      const guard = createSessionBatchGuard(repository, root.id, [root, child]);
+      await makeChat({ snapshotService: snapshots }).removeSession(root.id, guard);
+      expect(repository.getSession(root.id)).toBeNull();
+      expect(repository.getSession(child.id)).toBeNull();
+      expect(removeForSession).not.toHaveBeenCalled();
+      const preserved = await snapshots.listWorkspace(workspace);
+      expect(preserved.map((snapshot) => snapshot.id).sort()).toEqual([...retained].sort());
+      for (const id of retained)
+        await expect(readFile(join(storage, id, "files", "keep.txt"), "utf8")).resolves.toBe(
+          "fixture snapshot data",
+        );
+    } finally {
+      for (const id of retained) await snapshots.remove(id, workspace);
+      await unlink(join(workspace, "keep.txt"));
+      await rmdir(workspace);
+      await rmdir(storage);
+      await rmdir(fixtureRoot);
+    }
+  });
+
   it("catches a new child introduced while the real stop-and-wait yields", async () => {
     const root = create();
     const guard = createSessionBatchGuard(repository, root.id, [root]);
     const snapshots = vi.fn(async (_id: string) => undefined);
-    const deleting = makeChat(snapshots).removeSession(root.id, guard);
+    const deleting = makeChat({ snapshotService: { removeForSession: snapshots } }).removeSession(
+      root.id,
+      guard,
+    );
     const handled = expect(deleting).rejects.toThrow("会话目录发生变化");
     const child = create(root.id);
     await handled;
@@ -165,30 +219,34 @@ describe("Confirmed batch conversation families", () => {
   });
 
   it.each(["new-child", "move-child", "archive-child"])(
-    "blocks %s changes during real asynchronous snapshot cleanup",
+    "blocks %s changes during asynchronous session cleanup",
     async (change) => {
       const root = create();
       const child = change === "new-child" ? undefined : create(root.id);
       const other = create();
       const guard = createSessionBatchGuard(repository, root.id, [root, ...(child ? [child] : [])]);
-      let entered!: () => void;
       let release!: () => void;
-      const started = new Promise<void>((resolve) => {
-        entered = resolve;
-      });
       const waiting = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const service = makeChat(
-        vi.fn(async (_id: string) => {
-          entered();
+      const removeForSession = vi.fn(async (_id: string) => undefined);
+      const beforeSessionRemoved = vi.fn(async (sessionId: string) => {
+        if (sessionId === (child?.id ?? root.id)) {
           await waiting;
-        }),
-      );
+        }
+      });
+      const service = makeChat({
+        snapshotService: { removeForSession },
+        beforeSessionRemoved,
+      });
       const deleting = service.removeSession(root.id, guard);
       const handled = expect(deleting).rejects.toThrow("会话目录发生变化");
       try {
-        await started;
+        await vi.waitFor(() =>
+          expect(beforeSessionRemoved).toHaveBeenCalledWith(child?.id ?? root.id),
+        );
+        expect(repository.getSession(root.id)).not.toBeNull();
+        if (child) expect(repository.getSession(child.id)).not.toBeNull();
         const changed = child ?? create(root.id);
         if (change === "move-child")
           database
@@ -200,8 +258,14 @@ describe("Confirmed batch conversation families", () => {
         expect(repository.getSession(root.id)).not.toBeNull();
         expect(repository.getSession(changed.id)).not.toBeNull();
         expect(repository.getSession(other.id)).not.toBeNull();
+        expect(repository.getSession(changed.id)).toMatchObject({
+          parentSessionId: change === "move-child" ? other.id : root.id,
+          archived: change === "archive-child",
+        });
+        expect(removeForSession).not.toHaveBeenCalled();
       } finally {
         release();
+        await handled;
       }
     },
   );

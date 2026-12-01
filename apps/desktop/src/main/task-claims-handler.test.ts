@@ -122,6 +122,33 @@ describe("task claims HTTP handler", () => {
     }
   });
 
+  it("maps asynchronous recovery failures to the task-claim error contract", async () => {
+    const recoverPlanClaim = vi.fn(async () => {
+      throw new PlanClaimError("claim_recovery_invalid", "Recovery evidence changed.");
+    });
+    const handler = createTaskClaimsHandler({
+      planClaims: {} as PlanClaimService,
+      chatService: { recoverPlanClaim } as unknown as ChatService,
+      runtimeService: {} as RuntimeService,
+      repository: {} as Repository,
+    });
+    const result = await handler(
+      { method: "POST" } as import("node:http").IncomingMessage,
+      new URL("http://127.0.0.1/v1/tasks/claims"),
+      {
+        action: "recover",
+        sessionId: "session",
+        claimId: "claim",
+        expectedVersion: 1,
+        summary: "Checked state.",
+      },
+    );
+    expect(result).toMatchObject({
+      httpStatus: 409,
+      json: { code: "PLAN_CLAIM_CLAIM_RECOVERY_INVALID", error: "Recovery evidence changed." },
+    });
+  });
+
   it("routes guarded settlement and recovery through ChatService", async () => {
     const database = openDatabase(":memory:");
     const repository = new Repository(database);

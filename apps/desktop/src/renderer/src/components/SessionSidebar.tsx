@@ -12,6 +12,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
@@ -27,7 +28,9 @@ import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { formatDuration, formatRelativeTime } from "../lib/format";
 import {
+  appendWorkspaceCatalogGroups,
   branchNavigationGroups,
+  indexWorkspaceGroups,
   SessionNavigationIndex,
   visibleSessionRows,
   workspaceKey,
@@ -83,6 +86,11 @@ export function SessionSidebar({
   const en = useLocale() === "en";
   const [menu, setMenu] = useState<{ session: SessionView; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<SessionView | null>(null);
+  const [renamingProject, setRenamingProject] = useState<{
+    path: string;
+    label: string;
+  } | null>(null);
+  const [projectNames, setProjectNames] = useState<Record<string, string | null>>({});
   const renameRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const renameDialogRef = useRef<HTMLFormElement>(null);
@@ -91,6 +99,9 @@ export function SessionSidebar({
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [pages, setPages] = useState<Record<string, { cursor: string | null; total: number }>>({});
+  const pagesRef = useRef(pages);
+  const pageRequestsRef = useRef(new Set<string>());
+  const [loadingPages, setLoadingPages] = useState<Set<string>>(new Set());
   const [searchRows, setSearchRows] = useState<SessionView[] | null>(null);
   const [searchCursor, setSearchCursor] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"project" | "branch">(() => {
@@ -135,9 +146,12 @@ export function SessionSidebar({
     }
   };
   const loadPage = async (path: string | null, append = true) => {
+    const key = workspaceKey(path);
+    if (pageRequestsRef.current.has(key)) return;
+    pageRequestsRef.current.add(key);
+    setLoadingPages((current) => new Set([...current, key]));
     try {
-      const key = workspaceKey(path);
-      const previous = pages[key];
+      const previous = pagesRef.current[key];
       let page: import("../../../shared/session-catalog").SessionPage;
       try {
         page = await window.mingshen.listSessionPage({
@@ -150,12 +164,21 @@ export function SessionSidebar({
         page = await window.mingshen.listSessionPage({ workspacePath: path, limit: 100 });
       }
       onLoadSessions?.(page.sessions);
-      setPages((current) => ({
-        ...current,
+      const next = {
+        ...pagesRef.current,
         [key]: { cursor: page.nextCursor, total: page.total },
-      }));
+      };
+      pagesRef.current = next;
+      setPages(next);
     } catch (error) {
       setActionError(String(error));
+    } finally {
+      pageRequestsRef.current.delete(key);
+      setLoadingPages((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   };
   useEffect(() => {
@@ -185,11 +208,11 @@ export function SessionSidebar({
     };
   }, [search, onLoadSessions, withAncestors]);
   useEffect(() => {
-    if (renaming) {
+    if (renaming || renamingProject) {
       renameRef.current?.focus();
       renameRef.current?.select();
     }
-  }, [renaming]);
+  }, [renaming, renamingProject]);
   useEffect(() => {
     if (!sessions.some((session) => ["running", "waiting_approval"].includes(session.status)))
       return;
@@ -197,7 +220,7 @@ export function SessionSidebar({
     return () => clearInterval(timer);
   }, [sessions]);
   useEffect(() => {
-    if (!menu && !renaming) return;
+    if (!menu && !renaming && !renamingProject) return;
     const previousFocus = document.activeElement;
     if (menu) menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     const close = (event: KeyboardEvent) => {
@@ -205,7 +228,10 @@ export function SessionSidebar({
         event.preventDefault();
         event.stopPropagation();
         setMenu(null);
-        if (!busy) setRenaming(null);
+        if (!busy) {
+          setRenaming(null);
+          setRenamingProject(null);
+        }
       }
       if (menu && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         event.preventDefault();
@@ -225,7 +251,7 @@ export function SessionSidebar({
         event.preventDefault();
         setMenu(null);
       }
-      if (event.key === "Tab" && renaming) {
+      if (event.key === "Tab" && (renaming || renamingProject)) {
         const items = [
           ...(renameDialogRef.current?.querySelectorAll<HTMLElement>(
             "button:not(:disabled),input:not(:disabled)",
@@ -247,7 +273,7 @@ export function SessionSidebar({
       window.removeEventListener("keydown", close);
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
     };
-  }, [menu, renaming, busy]);
+  }, [menu, renaming, renamingProject, busy]);
   const act = async (operation: () => Promise<unknown>) => {
     setMenu(null);
     setBusy(true);
@@ -279,31 +305,28 @@ export function SessionSidebar({
   };
   const navigation = useRef(new SessionNavigationIndex());
   const workspaceGroups = useMemo(() => {
-    const result = [...navigation.current.groups(searchRows ?? sessions, search)];
-    if (!search.trim())
-      for (const summary of catalogGroups)
-        if (!result.some((item) => item.key === workspaceKey(summary.path)))
-          result.push({
-            key: workspaceKey(summary.path),
-            workspaceKey: workspaceKey(summary.path),
-            path: summary.path,
-            label: summary.path?.split(/[\\/]/).at(-1) ?? "",
-            branch: null,
-            branchRecorded: false,
-            worktree: false,
-            roots: [],
-            children: new Map(),
-            sessions: [],
-            updatedAt: Date.parse(summary.latest),
-          });
-    return result;
-  }, [sessions, search, searchRows, catalogGroups]);
+    const indexed = navigation.current.groups(searchRows ?? sessions, search);
+    const result = search.trim() ? indexed : appendWorkspaceCatalogGroups(indexed, catalogGroups);
+    const names = new Map(
+      catalogGroups.map((group) => [workspaceKey(group.path), group.displayName]),
+    );
+    return result.map((group) => {
+      const saved = Object.hasOwn(projectNames, group.workspaceKey)
+        ? projectNames[group.workspaceKey]
+        : names.get(group.workspaceKey);
+      return saved ? { ...group, label: saved } : group;
+    });
+  }, [sessions, search, searchRows, catalogGroups, projectNames]);
   const groups = useMemo(
     () =>
       viewMode === "branch"
         ? branchNavigationGroups(workspaceGroups, projectContexts)
         : workspaceGroups,
     [projectContexts, viewMode, workspaceGroups],
+  );
+  const workspaceIndex = useMemo(
+    () => indexWorkspaceGroups(workspaceGroups, catalogGroups),
+    [workspaceGroups, catalogGroups],
   );
   const [expandedParents, setExpandedParents] = useState<Set<string>>(new Set());
   const [rowLimits, setRowLimits] = useState<Record<string, number>>({});
@@ -534,6 +557,13 @@ export function SessionSidebar({
           );
           const rowLimit = rowLimits[`${group.key}:${search}`] ?? 100;
           const renderedSessions = visibleSessions.slice(0, rowLimit);
+          const workspace = workspaceIndex.workspaces.get(group.workspaceKey);
+          const summary = workspaceIndex.summaries.get(group.workspaceKey);
+          const page = pages[group.workspaceKey];
+          const loadedRoots = workspace?.roots.length ?? 0;
+          const workspaceTotal = summary?.total ?? page?.total ?? loadedRoots;
+          const hasMoreWorkspaceSessions = Boolean(page?.cursor) || workspaceTotal > loadedRoots;
+          const groupTotal = viewMode === "branch" ? group.roots.length : workspaceTotal;
           const GroupFolderIcon =
             viewMode === "branch" ? GitBranch : expanded ? FolderOpen : Folder;
           const branchLabel = group.branch
@@ -551,7 +581,7 @@ export function SessionSidebar({
               : (group.path ?? group.label);
           return (
             <section
-              className="session-group"
+              className={`session-group${group.key === selectedWorkspaceKey ? " session-group--active" : ""}`}
               key={group.key}
               data-testid="session-group"
               data-session-group-key={group.key}
@@ -568,7 +598,7 @@ export function SessionSidebar({
                   title={groupTitle}
                   onClick={() => {
                     toggleGroup(group.key);
-                    if (!group.roots.length) void loadPage(group.path, false);
+                    if (!group.roots.length) void loadPage(group.path);
                   }}
                 >
                   {expanded ? (
@@ -591,12 +621,16 @@ export function SessionSidebar({
                   ) : (
                     <span>{group.label || tr("未选择文件夹")}</span>
                   )}
-                  <code>
-                    {viewMode === "branch"
-                      ? group.roots.length
-                      : (catalogGroups.find(
-                          (item) => workspaceKey(item.path) === group.workspaceKey,
-                        )?.total ?? group.roots.length)}
+                  <code
+                    title={
+                      viewMode === "branch"
+                        ? en
+                          ? "Loaded conversations in this branch"
+                          : "此分支已加载的会话数"
+                        : undefined
+                    }
+                  >
+                    {groupTotal}
                   </code>
                   {group.sessions.some((item) => unreadIds.has(item.id)) ? (
                     <span
@@ -607,6 +641,25 @@ export function SessionSidebar({
                     />
                   ) : null}
                 </button>
+                {group.path ? (
+                  <button
+                    className="session-group__add session-group__rename"
+                    type="button"
+                    data-testid="project-rename"
+                    aria-label={en ? `Rename project ${group.label}` : `重命名项目 ${group.label}`}
+                    title={en ? "Rename project" : "重命名项目"}
+                    disabled={busy}
+                    onClick={() => {
+                      setMenu(null);
+                      setRenaming(null);
+                      setRenamingProject({ path: group.path as string, label: group.label });
+                      setTitle(group.label);
+                      setActionError("");
+                    }}
+                  >
+                    <Pencil aria-hidden="true" size={13} />
+                  </button>
+                ) : null}
                 <button
                   className="session-group__add"
                   type="button"
@@ -709,7 +762,7 @@ export function SessionSidebar({
                                       ? tr("已完成 · 未读")
                                       : formatRelativeTime(session.updatedAt)}
                                 </span>
-                                {seconds !== null ? (
+                                {running && seconds !== null ? (
                                   <span className="session-row__elapsed">
                                     {tr("已运行 {0}", [formatDuration(seconds)])}
                                   </span>
@@ -778,15 +831,6 @@ export function SessionSidebar({
                       );
                     })}
                   />
-                  {pages[group.key]?.cursor ? (
-                    <button
-                      className="session-group__show-all"
-                      type="button"
-                      onClick={() => void loadPage(group.path)}
-                    >
-                      {tr("加载更多会话")}
-                    </button>
-                  ) : null}
                   {visibleSessions.length > rowLimit ? (
                     <button
                       type="button"
@@ -801,14 +845,18 @@ export function SessionSidebar({
                       {tr("显示更多（还有 {0} 个）", [visibleSessions.length - rowLimit])}
                     </button>
                   ) : null}
-                  {(catalogGroups.find((item) => workspaceKey(item.path) === group.key)?.total ??
-                    group.roots.length) > 3 && !search.trim() ? (
+                  {groupTotal > 3 && !search.trim() ? (
                     <button
                       className="session-group__show-all"
                       type="button"
                       aria-expanded={showAll}
                       onClick={() => {
-                        if (!showAll && !pages[group.key]) void loadPage(group.path, false);
+                        if (
+                          !showAll &&
+                          !pagesRef.current[group.workspaceKey] &&
+                          hasMoreWorkspaceSessions
+                        )
+                          void loadPage(group.path, false);
                         setShowAllGroups((current) => {
                           const next = new Set(current);
                           if (next.has(group.key)) next.delete(group.key);
@@ -824,13 +872,27 @@ export function SessionSidebar({
                       />
                       {showAll
                         ? tr("收起，仅显示最近 3 个")
-                        : tr("展开全部（还有 {0} 个）", [
-                            Math.max(
-                              0,
-                              (catalogGroups.find((item) => workspaceKey(item.path) === group.key)
-                                ?.total ?? group.roots.length) - 3,
-                            ),
-                          ])}
+                        : viewMode === "branch"
+                          ? en
+                            ? `Show loaded conversations (${groupTotal - 3} more)`
+                            : `展开已加载会话（还有 ${groupTotal - 3} 个）`
+                          : tr("展开全部（还有 {0} 个）", [Math.max(0, groupTotal - 3)])}
+                    </button>
+                  ) : null}
+                  {!search.trim() && hasMoreWorkspaceSessions && (showAll || groupTotal <= 3) ? (
+                    <button
+                      className="session-group__show-all"
+                      type="button"
+                      disabled={loadingPages.has(group.workspaceKey)}
+                      onClick={() => void loadPage(group.path)}
+                    >
+                      {loadingPages.has(group.workspaceKey)
+                        ? en
+                          ? "Loading..."
+                          : "加载中..."
+                        : en
+                          ? "Load more conversations in this folder"
+                          : "加载此工作文件夹的更多会话"}
                     </button>
                   ) : null}
                 </div>
@@ -1014,6 +1076,117 @@ export function SessionSidebar({
                     onClick={() => setRenaming(null)}
                   >
                     {tr("取消")}
+                  </button>
+                  <button
+                    className="btn btn--primary"
+                    type="submit"
+                    disabled={busy || !title.trim()}
+                  >
+                    {tr("保存")}
+                  </button>
+                </footer>
+              </form>
+            </div>,
+            document.body,
+          )
+        : null}
+      {renamingProject
+        ? createPortal(
+            <div className="mingshen-dialog-backdrop">
+              <button
+                className="mingshen-dialog-backdrop__dismiss"
+                type="button"
+                aria-label={tr("关闭对话框")}
+                disabled={busy}
+                onClick={() => setRenamingProject(null)}
+              />
+              <form
+                ref={renameDialogRef}
+                className="mingshen-dialog session-rename-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="rename-project-title"
+                data-testid="project-rename-dialog"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (busy) return;
+                  void act(async () => {
+                    const updated = await window.mingshen.setProjectDisplayName({
+                      workspacePath: renamingProject.path,
+                      displayName: title.trim(),
+                    });
+                    setProjectNames(
+                      Object.fromEntries(
+                        updated.map((group) => [
+                          workspaceKey(group.path),
+                          group.displayName ?? null,
+                        ]),
+                      ),
+                    );
+                  }).then((saved) => {
+                    if (saved) setRenamingProject(null);
+                  });
+                }}
+              >
+                <header className="session-rename-dialog__heading">
+                  <h2 id="rename-project-title">{en ? "Rename project" : "重命名项目"}</h2>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={tr("关闭对话框")}
+                    disabled={busy}
+                    onClick={() => setRenamingProject(null)}
+                  >
+                    <X aria-hidden="true" size={16} />
+                  </button>
+                </header>
+                <label className="field">
+                  <span>{en ? "Project display name" : "项目显示名称"}</span>
+                  <input
+                    ref={renameRef}
+                    data-testid="project-display-name"
+                    value={title}
+                    maxLength={120}
+                    required
+                    onChange={(event) => setTitle(event.target.value)}
+                  />
+                </label>
+                <p className="project-rename-path">
+                  {en ? "Working directory" : "工作目录"}
+                  <code>{renamingProject.path}</code>
+                </p>
+                {actionError ? (
+                  <p className="form-error" role="alert">
+                    {actionError}
+                  </p>
+                ) : null}
+                <footer className="mingshen-dialog__actions">
+                  <button
+                    className="btn btn--secondary"
+                    type="button"
+                    data-testid="project-name-reset"
+                    disabled={busy}
+                    onClick={() => {
+                      void act(async () => {
+                        const updated = await window.mingshen.setProjectDisplayName({
+                          workspacePath: renamingProject.path,
+                          displayName: null,
+                        });
+                        setProjectNames(
+                          Object.fromEntries(
+                            updated.map((group) => [
+                              workspaceKey(group.path),
+                              group.displayName ?? null,
+                            ]),
+                          ),
+                        );
+                      }).then((saved) => {
+                        if (saved) setRenamingProject(null);
+                      });
+                    }}
+                  >
+                    <RotateCcw aria-hidden="true" size={14} />
+                    {en ? "Use directory name" : "使用文件夹名"}
                   </button>
                   <button
                     className="btn btn--primary"

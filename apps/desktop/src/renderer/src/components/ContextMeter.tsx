@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ContextUsageView, ModelConfig, ProviderView } from "../../../shared/domain";
 import { tr } from "../i18n/index";
+import { contextMeterValue } from "../lib/context-meter";
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useTokenSaver } from "../lib/use-token-saver";
 import { TokenSaverStats } from "./TokenSaverStats";
@@ -41,8 +42,8 @@ export function ContextMeter({
   });
   const valid =
     context && model && context.modelId === model.id && context.providerId === provider?.id;
-  const used = valid ? context.usedTokens : null;
-  const percent = used === null || !model ? null : Math.floor((used / model.contextWindow) * 100);
+  const { used, percent, source } = contextMeterValue(context, model, provider);
+  const estimated = source === "local" || source === "request";
   const formatK = (count: number) =>
     `${(count / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}K`;
   useEffect(() => {
@@ -89,6 +90,7 @@ export function ContextMeter({
         onClick={() => setOpen(!open)}
       >
         CTX {percent === null ? "—" : percent === 0 && used ? "<1%" : `${percent}%`}
+        {source ? ` · ${tr(estimated ? "估算" : "供应商校准")}` : ""}
       </button>
       {open
         ? createPortal(
@@ -139,17 +141,19 @@ export function ContextMeter({
               />
               <dl>
                 <div>
-                  <dt>{tr("已使用")}</dt>
+                  <dt>{tr(estimated ? "估算占用" : "已使用")}</dt>
                   <dd>{percent === null ? tr("尚未测量") : `${percent}%`}</dd>
                 </div>
                 <div>
                   <dt>{tr("计数来源")}</dt>
                   <dd>
-                    {valid && context.source === "provider"
+                    {source === "provider"
                       ? tr("供应商用量校准")
-                      : valid && context.estimateScope === "local"
+                      : source === "local"
                         ? tr("本地上下文估算")
-                        : tr("请求估算")}
+                        : source === "request"
+                          ? tr("请求估算")
+                          : tr("尚未测量")}
                   </dd>
                 </div>
                 {valid && context.restored ? (
@@ -175,7 +179,17 @@ export function ContextMeter({
                   </div>
                 ) : null}
               </dl>
-              {valid && context.estimateScope === "local" ? (
+              {percent !== null && percent > 100 ? (
+                <p role="status">
+                  {tr(
+                    estimated
+                      ? "估算已超过模型窗口；这不是供应商实测用量，实际请求会重新计算。"
+                      : "供应商校准用量已超过配置的模型窗口，请检查模型窗口设置。",
+                  )}
+                </p>
+              ) : null}
+              {valid && context.notice ? <p>{tr(context.notice)}</p> : null}
+              {valid && context.estimateScope === "local" && !context.notice ? (
                 <p>
                   {tr(
                     "基于已保存历史和内置提示估算，尚未加载的项目指令与扩展内容可能有差异；下次请求时重新校准。",

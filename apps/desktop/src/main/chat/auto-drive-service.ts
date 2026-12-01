@@ -5,12 +5,13 @@ import {
   containsUnsupportedControlCharacters,
   parseAutoDriveResult,
 } from "../../shared/autodrive";
-import type { ModelConfig, ProviderView, SessionMessage, SessionView } from "../../shared/domain";
+import type { ModelConfig, ProviderView, SessionView } from "../../shared/domain";
 import { isTextModel } from "../../shared/model-capabilities";
 import type { TokenUsageTotals } from "../../shared/token-saver";
 import type { SessionPlan } from "../../shared/workbench";
 import { type BeforeModelRequestHook, streamModelTurn } from "../providers/model-stream";
 import { redactSecrets } from "../security/redact";
+import type { AutoDriveHistory } from "../storage/repository";
 import type { RequestUsage } from "../token-saver/usage";
 import { listGuardedWorkspaceFiles, readGuardedFile } from "../workspace/guarded-workspace-io";
 import type { SessionWorkbenchService } from "./session-workbench-service";
@@ -53,7 +54,8 @@ const PROJECT_TEXT_EXTENSIONS =
 
 interface AutoDriveRepository {
   getSession(sessionId: string): SessionView | null;
-  getMessages(sessionId: string): SessionMessage[];
+  getAutoDriveHistory(sessionId: string): AutoDriveHistory;
+  hasAtLeastMessages(sessionId: string, count: number): boolean;
   getModel(modelId: string): ModelConfig | null;
   getProvider(providerId: string): ProviderView | null;
   getSetting(key: string): unknown;
@@ -104,26 +106,29 @@ function boundedText(value: string, maximum: number): string {
   return redactSecrets(value.replaceAll("\0", "").trim().slice(0, maximum));
 }
 
-function messageText(message: SessionMessage): string {
-  return message.parts
-    .filter((part): part is Extract<(typeof message.parts)[number], { type: "text" }> => {
-      return part.type === "text";
-    })
-    .map((part) => part.text)
-    .join("\n\n")
-    .trim();
-}
-
-function historyContext(messages: SessionMessage[]): string {
+function historyContext(history: AutoDriveHistory): string {
   const output: string[] = [];
   let remaining = AUTODRIVE_HISTORY_CHARS;
-  for (const message of messages.slice(-30).reverse()) {
-    if (message.role === "tool" || remaining <= 0) continue;
-    const text = boundedText(messageText(message), Math.min(3_000, remaining));
+  let omittedEarlier = history.hasEarlier;
+  for (const message of [...history.messages].reverse()) {
+    const role = message.role === "user" ? "USER" : "ASSISTANT";
+    if (message.text === null) {
+      output.unshift(`${role}:\n[Message omitted: too large or unreadable.]`);
+      continue;
+    }
+    if (remaining <= 0) {
+      omittedEarlier = true;
+      continue;
+    }
+    const maximum = Math.min(3_000, remaining);
+    const source = message.text.replaceAll("\0", "").trim();
+    const text = boundedText(source, maximum);
     if (!text) continue;
-    output.unshift(`${message.role === "user" ? "USER" : "ASSISTANT"}:\n${text}`);
+    const suffix = source.length > maximum ? "\n[Message excerpt truncated.]" : "";
+    output.unshift(`${role}:\n${text}${suffix}`);
     remaining -= text.length;
   }
+  if (omittedEarlier) output.unshift("[Earlier conversation content omitted from this preview.]");
   return output.join("\n\n");
 }
 
@@ -162,7 +167,7 @@ async function defaultProjectContext(
   const workspacePath = resolve(session.workspacePath);
   if (!canReadPath(session, "")) {
     return {
-      history: historyContext(repository.getMessages(session.id)),
+      history: historyContext(repository.getAutoDriveHistory(session.id)),
       plan,
       fileTree: [],
       snippets: [],
@@ -214,7 +219,7 @@ async function defaultProjectContext(
     }
   }
   return {
-    history: historyContext(repository.getMessages(session.id)),
+    history: historyContext(repository.getAutoDriveHistory(session.id)),
     plan,
     fileTree: permittedFiles
       .filter((file) => canReadPath(session, file.path))
@@ -405,8 +410,7 @@ export class AutoDriveService {
     if (!provider || !model?.enabled || model.providerId !== provider.id || !isTextModel(model))
       throw new Error("The session provider or model is unavailable for AutoDrive.");
     const plan = this.workbench.state(session.id).plan;
-    const history = this.repository.getMessages(session.id);
-    if (!plan.steps.length && !history.length)
+    if (!plan.steps.length && !this.repository.hasAtLeastMessages(session.id, 1))
       throw new Error("AutoDrive needs an existing plan or project history.");
     const workspacePath = await this.resolveWorkspacePath(session, requestSignal);
     requestSignal.throwIfAborted();

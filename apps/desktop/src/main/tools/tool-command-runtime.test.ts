@@ -10,15 +10,21 @@ import { DockerService } from "../workspace/docker-service";
 import type { NativeSandboxService } from "../workspace/native-sandbox-service";
 import { type ToolExecutionContext, ToolRegistry } from "./tool-registry";
 
-const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
+const { spawn, execFile } = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn() }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   spawn,
+  execFile,
 }));
 
 const roots: string[] = [];
 beforeEach(() => {
   spawn.mockReset();
+  execFile.mockReset();
+  execFile.mockImplementation((_file, _args, _options, callback) => {
+    queueMicrotask(() => callback(null, "", ""));
+    return new EventEmitter();
+  });
   spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),
@@ -66,6 +72,94 @@ async function fixture(
 }
 
 describe("subagent command memory boundaries", () => {
+  it("settles a failed Docker command only after the container is removed", async () => {
+    const { context } = await fixture("docker", [], false);
+    spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 123,
+        exitCode: null,
+      });
+      queueMicrotask(() => child.emit("close", 7));
+      return child;
+    });
+    let finishCleanup: (() => void) | undefined;
+    execFile.mockImplementation((_file, _args, _options, callback) => {
+      finishCleanup = () => callback(null, "", "");
+      return new EventEmitter();
+    });
+    const pending = new ToolRegistry().execute(
+      "run_command",
+      { command: "Write-Output fixture" },
+      context,
+    );
+    await vi.waitFor(() => expect(finishCleanup).toBeDefined());
+    finishCleanup?.();
+    await expect(pending).resolves.toMatchObject({
+      isError: true,
+      commandExecutionSettled: true,
+    });
+  });
+
+  it("retains an unconfirmed Docker cleanup as a structured failure", async () => {
+    const { context } = await fixture("docker", [], false);
+    execFile.mockImplementation((_file, _args, _options, callback) => {
+      queueMicrotask(() => callback(new Error("daemon unavailable"), "", "connection lost"));
+      return new EventEmitter();
+    });
+    const result = await new ToolRegistry().execute(
+      "run_command",
+      { command: "Write-Output fixture" },
+      context,
+    );
+    expect(result).toMatchObject({ isError: true, cleanupUnconfirmed: true });
+    expect(result.commandExecutionSettled).toBeUndefined();
+  });
+
+  it("does not report Docker CLI error 125 as a settled command", async () => {
+    const { context } = await fixture("docker", [], false);
+    spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 123,
+        exitCode: null,
+      });
+      queueMicrotask(() => child.emit("close", 125));
+      return child;
+    });
+    const result = await new ToolRegistry().execute(
+      "run_command",
+      { command: "Write-Output fixture" },
+      context,
+    );
+    expect(result.isError).toBe(true);
+    expect(result.commandExecutionSettled).toBeUndefined();
+  });
+
+  it("keeps a timeout that occurs while Docker cleanup is pending", async () => {
+    const { context } = await fixture("docker", [], false);
+    let finishCleanup: (() => void) | undefined;
+    execFile.mockImplementation((_file, args: string[], _options, callback) => {
+      if (args[0] === "rm") finishCleanup = () => callback(null, "", "");
+      else queueMicrotask(() => callback(null, "", ""));
+      return new EventEmitter();
+    });
+    const pending = new ToolRegistry().execute(
+      "run_command",
+      { command: "Write-Output fixture", timeout_ms: 1000 },
+      context,
+    );
+    await vi.waitFor(() => expect(finishCleanup).toBeDefined());
+    await new Promise((resolveWait) => setTimeout(resolveWait, 1100));
+    finishCleanup?.();
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain("命令超时");
+    expect(result.commandExecutionSettled).toBeUndefined();
+  });
+
   it.each([
     { names: [".harness-memory"] },
     { names: [".harness-tencent-memory"] },
@@ -183,6 +277,7 @@ describe("subagent command memory boundaries", () => {
       const fileOperation = vi
         .fn<NativeSandboxService["fileOperation"]>()
         .mockRejectedValueOnce(new Error("FILE_NOT_FOUND"))
+        .mockRejectedValueOnce(new Error("FILE_NOT_FOUND"))
         .mockResolvedValue(undefined);
       if (executionMode === "docker")
         vi.spyOn(DockerService.prototype, "fileOperation").mockImplementation(
@@ -201,7 +296,12 @@ describe("subagent command memory boundaries", () => {
       });
       const expectedFileOperationArgs = [
         root,
-        { operation: "write", path: "ordinary.txt", content: "managed-write" },
+        {
+          operation: "write_binary",
+          path: "ordinary.txt",
+          content: Buffer.from("managed-write").toString("base64"),
+          expectedHash: "missing",
+        },
         context.signal,
         ...(executionMode === "host"
           ? [

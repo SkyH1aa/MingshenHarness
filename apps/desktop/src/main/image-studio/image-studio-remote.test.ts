@@ -179,6 +179,78 @@ function canvas(id: string, name: string): ImageStudioCanvas {
 }
 
 describe("Image Studio remote generation results", () => {
+  it.each(["auto", "16:9", "1K", "1536x1024"] as const)(
+    "checks URL result dimensions against compatible size %s and preserves original prompts",
+    async (compatibleSize) => {
+      const { service, model } = await fixture();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            data: [{ url: "https://cdn.example.test/compatible.jpg" }],
+          }),
+        ),
+      );
+      const generated = await service.generate(
+        generationInput(model, "generate-compatible-remote", {
+          generation: {
+            ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS,
+            parameterMode: "compatible",
+            compatibleSize,
+            transparentBackground: true,
+          },
+        }),
+      );
+      const id = generated.remoteImages?.[0]?.id;
+      if (!id) throw new Error("Missing compatible remote result");
+      const jpeg = await sharp({
+        create: {
+          width: 16,
+          height: 16,
+          channels: 3,
+          background: { r: 30, g: 80, b: 100 },
+        },
+      })
+        .jpeg()
+        .toBuffer();
+      remoteImage.mockResolvedValueOnce(
+        downloadedImage({
+          base64: jpeg.toString("base64"),
+          mimeType: "image/jpeg",
+          byteLength: jpeg.byteLength,
+          width: 16,
+          height: 16,
+          extension: ".jpg",
+        }),
+      );
+      await service.previewRemoteImage({ id, requestId: "preview-compatible-remote" });
+      const saved = await service.saveRemoteImage({ id, requestId: "save-compatible-remote" });
+      expect(saved.generatedAssets).toMatchObject([
+        {
+          prompt: "Original positive prompt",
+          negativePrompt: "Original negative prompt",
+          promptOrigin: "mingshen_generated",
+          mimeType: "image/jpeg",
+        },
+      ]);
+      expect(saved.remoteWarnings ?? []).toEqual([]);
+      expect(saved.warnings).toEqual(
+        compatibleSize === "1536x1024"
+          ? [
+              {
+                code: "size_mismatch",
+                imageIndex: 1,
+                requestedWidth: 1536,
+                requestedHeight: 1024,
+                actualWidth: 16,
+                actualHeight: 16,
+              },
+            ]
+          : [],
+      );
+    },
+  );
+
   it("caps generation at three and serializes three successful commits with their original prompts", async () => {
     const { root, service, model } = await fixture();
     const pending: Array<{
@@ -633,6 +705,79 @@ describe("Image Studio remote generation results", () => {
     expect(opener).not.toHaveBeenCalled();
   });
 
+  it.each(["operational", "network.request"] as const)(
+    "rechecks %s after a remote preview waits in the download queue",
+    async (deniedPolicy) => {
+      const { service, model } = await fixture();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            data: [
+              { url: "https://cdn.example.test/first-queued-preview.png" },
+              { url: "https://cdn.example.test/second-queued-preview.png" },
+            ],
+          }),
+        ),
+      );
+      const generated = await service.generate(
+        generationInput(model, "generate-queued-policy-001", {
+          generation: { ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS, imageCount: 2 },
+        }),
+      );
+      const firstId = generated.remoteImages?.[0]?.id;
+      const secondId = generated.remoteImages?.[1]?.id;
+      if (!firstId || !secondId) throw new Error("Missing queued preview fixtures");
+
+      let policyDenied = false;
+      const assertOperational = vi.fn(() => {
+        if (policyDenied && deniedPolicy === "operational")
+          throw new Error("POLICY_DENIED:operational");
+      });
+      const assertCapability = vi.fn((capability: string) => {
+        if (policyDenied && deniedPolicy === capability)
+          throw new Error(`POLICY_DENIED:${capability}`);
+      });
+      service.setManagedPolicy({
+        assertOperational,
+        assertCapability,
+      } as unknown as ManagedPolicyService);
+
+      const firstDownload = deferred<ImageGenerationPayload>();
+      remoteImage.mockReturnValueOnce(firstDownload.promise);
+      const first = service.previewRemoteImage({
+        id: firstId,
+        requestId: "preview-queued-first-001",
+      });
+      void first.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(remoteImage).toHaveBeenCalledTimes(1));
+        const second = service.previewRemoteImage({
+          id: secondId,
+          requestId: "preview-queued-second-001",
+        });
+        void second.catch(() => undefined);
+        await vi.waitFor(() => expect(assertCapability).toHaveBeenCalledTimes(3));
+        expect(remoteImage).toHaveBeenCalledTimes(1);
+
+        policyDenied = true;
+        firstDownload.resolve(downloadedImage());
+        await expect(first).resolves.toMatchObject({ id: firstId });
+        await expect(second).rejects.toThrow(`POLICY_DENIED:${deniedPolicy}`);
+        expect(remoteImage).toHaveBeenCalledTimes(1);
+
+        policyDenied = false;
+        remoteImage.mockResolvedValueOnce(downloadedImage());
+        await expect(
+          service.previewRemoteImage({ id: secondId, requestId: "preview-queued-retry-001" }),
+        ).resolves.toMatchObject({ id: secondId, mimeType: "image/png" });
+        expect(remoteImage).toHaveBeenCalledTimes(2);
+      } finally {
+        firstDownload.resolve(downloadedImage());
+      }
+    },
+  );
+
   it.each(["network.request", "browser.use"] as const)(
     "does not open externally when %s is denied",
     async (deniedCapability) => {
@@ -811,7 +956,7 @@ describe("Image Studio remote generation results", () => {
     expect(remoteImage).not.toHaveBeenCalled();
   });
 
-  it("skips only non-PNG/WebP Base64 results for transparent requests and keeps URL output", async () => {
+  it("keeps valid JPEG and URL results with a transparency warning instead of discarding images", async () => {
     const { service, model } = await fixture();
     const jpeg = await sharp({
       create: {
@@ -828,7 +973,7 @@ describe("Image Studio remote generation results", () => {
       vi.fn(async () =>
         Response.json({
           data: [
-            { b64_json: jpeg.toString("base64"), revised_prompt: "JPEG should be skipped" },
+            { b64_json: jpeg.toString("base64"), revised_prompt: "Keep this JPEG" },
             {
               url: "https://cdn.example.test/transparent.png",
               revised_prompt: "Remote transparent result",
@@ -848,11 +993,54 @@ describe("Image Studio remote generation results", () => {
       }),
     );
 
-    expect(generated.generatedAssets).toEqual([]);
-    expect(generated.workspace.assets).toEqual([]);
+    expect(generated.generatedAssets).toMatchObject([
+      { mimeType: "image/jpeg", revisedPrompt: "Keep this JPEG" },
+    ]);
+    expect(generated.workspace.assets).toHaveLength(1);
     expect(generated.remoteImages).toHaveLength(1);
-    expect(generated.remoteWarnings?.join("\n")).toMatch(/透明背景.*PNG.*WebP/);
+    expect(generated.remoteWarnings?.join("\n")).toMatch(/透明背景.*保存.*PNG.*WebP/);
     expect(remoteImage).not.toHaveBeenCalled();
+  });
+
+  it("saves a confirmed remote JPEG with a transparency warning and retains both prompts", async () => {
+    const { service, model } = await fixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ data: [{ url: "https://cdn.example.test/opaque.jpg" }] })),
+    );
+    const generated = await service.generate(
+      generationInput(model, "generate-opaque-url-001", {
+        generation: { ...DEFAULT_IMAGE_STUDIO_GENERATION_SETTINGS, transparentBackground: true },
+      }),
+    );
+    const id = generated.remoteImages?.[0]?.id;
+    if (!id) throw new Error("Missing remote image candidate");
+    const jpeg = await sharp({
+      create: { width: 16, height: 16, channels: 3, background: { r: 220, g: 70, b: 40 } },
+    })
+      .jpeg()
+      .toBuffer();
+    remoteImage.mockResolvedValueOnce(
+      downloadedImage({
+        base64: jpeg.toString("base64"),
+        byteLength: jpeg.byteLength,
+        width: 16,
+        height: 16,
+        mimeType: "image/jpeg",
+        extension: ".jpg",
+      }),
+    );
+    await service.previewRemoteImage({ id, requestId: "preview-opaque-url-001" });
+    const saved = await service.saveRemoteImage({ id, requestId: "save-opaque-url-001" });
+    expect(saved.generatedAssets).toMatchObject([
+      {
+        mimeType: "image/jpeg",
+        prompt: "Original positive prompt",
+        negativePrompt: "Original negative prompt",
+      },
+    ]);
+    expect(saved.remoteWarnings?.join("\n")).toMatch(/透明背景.*保存/);
+    expect(remoteImage).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a previewable URL when Base64 import fails because the asset library is full", async () => {

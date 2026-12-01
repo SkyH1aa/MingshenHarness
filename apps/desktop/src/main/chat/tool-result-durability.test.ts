@@ -212,7 +212,7 @@ describe("tool result durability", () => {
     await f.internal.runPluginHooks("Stop", f.session, "run", f.input.signal);
     expect(f.internal.executionSafety.inspect("run")?.resolved).toBe(false);
     expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toMatchObject({
-      uncertain: ["hook:Stop"],
+      uncertain: [expect.stringMatching(/^hook:Stop:/)],
     });
   });
 });

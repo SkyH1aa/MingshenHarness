@@ -42,6 +42,7 @@ import {
   type ImageStudioServiceResult,
   type ImageStudioWorkspace,
   imageStudioApiParameters,
+  imageStudioRequestedDimensions,
   normalizeImageStudioAssetPromptMetadata,
   normalizeImageStudioGenerationSettings,
   selectImageStudioReferenceIds,
@@ -53,6 +54,7 @@ import {
   isTextModel,
   isVisionTextModel,
 } from "../../shared/model-capabilities";
+import { recordRuntimeError } from "../diagnostics/runtime-log";
 import type { ManagedPolicyService } from "../policy/managed-policy-service";
 import {
   decodeStrictBase64Image,
@@ -61,6 +63,7 @@ import {
   parseImageGenerationCandidatesDetailed,
   parseImageGenerationResponse,
 } from "../providers/image-generation";
+import { buildImageGenerationRequest } from "../providers/image-generation-request";
 import {
   assertPublicRemoteImageHost,
   fetchRemoteImage,
@@ -269,6 +272,34 @@ function fetchErrorMessage(
   const redacted = apiKey ? body.replaceAll(apiKey, "[REDACTED]") : body;
   const safe = stripControlCharacters(redacted).slice(0, 2_000);
   return `HTTP ${status} ${statusText}${safe ? `\n${safe}` : ""}`.trim();
+}
+
+function imageGenerationHttpHint(status: number, body: string, imagesProtocol: boolean): string {
+  let parameter: unknown;
+  try {
+    const payload = asRecord(JSON.parse(body));
+    parameter = asRecord(payload?.error)?.param;
+  } catch {
+    // A gateway may reject the request with an HTML or plain-text response.
+  }
+  if (status === 400 || status === 422) {
+    if (imagesProtocol && /\bUnsupported image request\b/i.test(body))
+      return "供应商网关可能限制了生图参数白名单。可启用白名单兼容模式，核对尺寸及 1–4 张数量后手动重试；本次未自动换接口或重发。";
+    if (parameter === "size" || /\b(?:invalid|unsupported)\b[^\r\n]{0,80}\bsize\b/i.test(body))
+      return "所选模型可能不支持此尺寸。请选择自动分辨率或基础请求模式，再手动重试。";
+    if (parameter === "response_format" || /\bresponse_format\b/i.test(body))
+      return "所选模型可能不支持此返回格式。请改为供应商默认返回格式，再手动重试。";
+    if (["quality", "background", "output_format", "n"].includes(String(parameter)))
+      return "所选模型不支持部分生成参数。请调整对应参数或选择基础请求模式，再手动重试。";
+  }
+  if (status === 400 || status === 422)
+    return "供应商未接受本次生图请求，请核对该模型支持的参数及接口。可调整参数或使用基础请求模式后手动重试；本次未自动换接口或重发。";
+  if (status === 404 || status === 405)
+    return "请核对该模型支持的生成接口；仅支持对话生图的模型需要选择 Chat Completions 或 Responses。";
+  if (status === 401 || status === 403 || status === 451)
+    return "供应商拒绝了请求，请检查模型权限、账号状态或内容限制。";
+  if (status >= 500) return "供应商或网关未能完成请求；本次未自动重发，请核实上游任务后再重试。";
+  return "请检查供应商返回的错误后调整配置；本次未自动切换接口或重发。";
 }
 
 async function boundedResponseText(
@@ -1677,13 +1708,6 @@ export class ImageStudioService {
     const { provider, model } = this.resolveModel(modelReference);
     if (!isImageOutputModel(model))
       throw new Error("所选模型不是仅图片生成模型，请到设置中启用“图片生成模型”。");
-    if (
-      !["openai_images", "openai_chat_completions", "openai_responses"].includes(provider.protocol)
-    )
-      throw new Error(
-        "内置生图使用 OpenAI Images 兼容协议。请选择 OpenAI Images 供应商，Base URL 以 /v1 结尾。",
-      );
-
     this.managedPolicy?.assertOperational("图片生成");
     this.managedPolicy?.assertProvider(provider.id, model.id, { approved: true });
     this.managedPolicy?.assertCapability("provider.request", { approved: true });
@@ -1693,12 +1717,6 @@ export class ImageStudioService {
       approved: true,
       modelConfigId: model.id,
     });
-    const url = `${provider.baseUrl}/images/${referenceIds.length ? "edits" : "generations"}`;
-    const body = {
-      model: model.modelId,
-      prompt,
-      ...imageStudioApiParameters(generation),
-    };
     let generationCommitted = false;
     return this.withRequest(
       input.requestId,
@@ -1711,11 +1729,9 @@ export class ImageStudioService {
           customHeaderName: provider.customHeaderName,
           apiKey,
         });
-        let requestBody: string | FormData = JSON.stringify(body);
+        const referenceImages: Array<{ bytes: Uint8Array; mimeType: string }> = [];
         if (referenceIds.length) {
-          const form = new FormData();
-          for (const [key, value] of Object.entries(body)) form.set(key, String(value));
-          for (const [index, id] of referenceIds.entries()) {
+          for (const id of referenceIds) {
             const data = await this.queueAssetBytes(id, signal);
             let bytes: Uint8Array<ArrayBufferLike> = data.bytes;
             let mimeType = data.mimeType;
@@ -1736,139 +1752,183 @@ export class ImageStudioService {
             }
             signal.throwIfAborted();
             this.assertOpen();
-            const extension = mimeType === "image/jpeg" ? "jpg" : "png";
-            form.append(
-              referenceIds.length === 1 ? "image" : "image[]",
-              new Blob(
-                [new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength)],
-                { type: mimeType },
-              ),
-              `reference-${index + 1}.${extension}`,
-            );
+            referenceImages.push({ bytes, mimeType });
           }
-          // Fetch supplies the multipart boundary; the JSON content type would discard the images.
-          delete headers["content-type"];
-          requestBody = form;
         }
+        const request = buildImageGenerationRequest({
+          providerProtocol: provider.protocol,
+          modelId: model.modelId,
+          prompt,
+          generation,
+          referenceImages,
+        });
+        const imageParameters = imageStudioApiParameters(generation);
+        const url = `${provider.baseUrl}${request.path}`;
+        const requestBody =
+          request.body instanceof FormData ? request.body : JSON.stringify(request.body);
+        if (request.body instanceof FormData) delete headers["content-type"];
         signal.throwIfAborted();
         this.assertOpen();
-        const response = await fetch(url, {
-          method: "POST",
-          redirect: "error",
-          headers,
-          body: requestBody,
-          signal,
-        });
-        const raw = await boundedResponseText(response, MAX_IMAGE_RESPONSE_BYTES);
-        if (!response.ok)
-          throw new Error(fetchErrorMessage(response.status, response.statusText, raw, apiKey));
-        let payload: unknown;
+        this.managedPolicy?.assertOperational("图片生成");
+        this.managedPolicy?.assertProvider(provider.id, model.id, { approved: true });
+        this.managedPolicy?.assertCapability("provider.request", { approved: true });
+        this.managedPolicy?.assertCapability("image.generate", { approved: true });
+        this.managedPolicy?.assertCapability("network.request", { approved: true });
+        let parsed: Awaited<ReturnType<typeof parseImageGenerationCandidatesDetailed>>;
+        let responseStatus: number | null = null;
         try {
-          payload = JSON.parse(raw) as unknown;
-        } catch {
-          throw new Error("图片供应商返回的不是有效 JSON。");
-        }
-        const parsed = await parseImageGenerationCandidatesDetailed(payload);
-        const candidates = parsed.candidates;
-        signal.throwIfAborted();
-        this.assertOpen();
-        if (parsed.resultCount > generation.imageCount)
-          throw new Error("供应商返回的图片数量超过本次请求数量，已拒绝保存异常结果。");
-        const generatedCandidates = candidates.filter(
-          (candidate): candidate is ImageGenerationPayload => "base64" in candidate,
-        );
-        const remoteCandidates = candidates.filter(
-          (candidate): candidate is ImageGenerationRemotePayload => "url" in candidate,
-        );
-        const remoteWarnings = parsed.warnings.map((warning) => warning.message);
-        const generated = generatedCandidates.filter((image, index) => {
-          if (
-            generation.transparentBackground &&
-            image.mimeType !== "image/png" &&
-            image.mimeType !== "image/webp"
-          ) {
-            remoteWarnings.push(
-              `透明背景请求只接受 PNG 或 WebP，第 ${index + 1} 个 Base64 图片已跳过。`,
+          const response = await fetch(url, {
+            method: "POST",
+            redirect: "error",
+            headers,
+            body: requestBody,
+            signal,
+          });
+          responseStatus = response.status;
+          const raw = await boundedResponseText(response, MAX_IMAGE_RESPONSE_BYTES);
+          if (!response.ok)
+            throw new Error(
+              `${fetchErrorMessage(response.status, response.statusText, raw, apiKey)}\n${imageGenerationHttpHint(response.status, raw, request.protocol === "openai_images")}`,
             );
-            return false;
-          }
-          return true;
-        });
-        const warnings = generated.flatMap((image, index) =>
-          generation.resolution !== "auto" &&
-          (image.width !== generation.width || image.height !== generation.height)
-            ? [
-                {
-                  code: "size_mismatch" as const,
-                  imageIndex: index + 1,
-                  requestedWidth: generation.width,
-                  requestedHeight: generation.height,
-                  actualWidth: image.width,
-                  actualHeight: image.height,
-                },
-              ]
-            : [],
-        );
-        signal.throwIfAborted();
-        this.assertOpen();
-        let workspace = this.getWorkspace();
-        let generatedAssets: ImageStudioAsset[] = [];
-        let importedBase64Bytes = 0;
-        let importFailure: unknown = null;
-        if (generated.length) {
+          let payload: unknown;
           try {
-            workspace = await this.trackCanvasOperation(async () => {
-              await this.ensureCanvasLibrary();
-              return this.importGeneratedAssets({
-                generated,
-                workspacePrompt,
-                workspaceNegativePrompt,
-                model: modelReference,
-                targetDocumentId,
-                preserveWorkspacePrompts: true,
-                signal,
-              });
-            });
-            generatedAssets = workspace.assets.slice(-generated.length);
-            importedBase64Bytes = generated.reduce((total, image) => total + image.byteLength, 0);
-          } catch (error) {
-            signal.throwIfAborted();
-            this.assertOpen();
-            if (
-              error instanceof CanvasRecoveryError ||
-              (error instanceof Error && error.cause instanceof CanvasRecoveryError)
-            )
-              throw error;
-            importFailure = error;
-            workspace = this.getWorkspace();
+            payload = JSON.parse(raw) as unknown;
+          } catch {
+            throw new Error(
+              "图片供应商返回的不是有效 JSON。请确认生成接口，并检查网关是否返回了网页或事件流。",
+            );
           }
-        }
-        const remoteImages = this.registerRemoteImages({
-          candidates: remoteCandidates,
-          group: {
-            prompt: workspacePrompt,
-            negativePrompt: workspaceNegativePrompt,
-            model: modelReference,
-            generation,
-            base64Bytes: importedBase64Bytes,
-            remoteBytes: 0,
-          },
-          warnings: remoteWarnings,
-        });
-        if (importFailure && remoteImages.length === 0) throw importFailure;
-        if (importFailure)
-          remoteWarnings.push(
-            `Base64 图片保存到本地素材库失败，已保留可预览的 URL 结果：${this.errorMessage(importFailure)}`,
+          parsed = await parseImageGenerationCandidatesDetailed(payload);
+          const candidates = parsed.candidates;
+          signal.throwIfAborted();
+          this.assertOpen();
+          if (request.protocol === "openai_images" && parsed.resultCount > generation.imageCount)
+            throw new Error("供应商返回的图片数量超过本次请求数量，已拒绝保存异常结果。");
+          const generatedCandidates = candidates.filter(
+            (candidate): candidate is ImageGenerationPayload => "base64" in candidate,
           );
-        const result = {
-          generatedAssets,
-          workspace,
-          warnings,
-          ...(remoteImages.length ? { remoteImages } : {}),
-          ...(remoteWarnings.length ? { remoteWarnings } : {}),
-        };
-        generationCommitted = true;
-        return result;
+          const remoteCandidates = candidates.filter(
+            (candidate): candidate is ImageGenerationRemotePayload => "url" in candidate,
+          );
+          const remoteWarnings = parsed.warnings.map((warning) => warning.message);
+          if (request.protocol !== "openai_images" && parsed.resultCount > generation.imageCount)
+            remoteWarnings.push(
+              `供应商返回 ${parsed.resultCount} 张图片，超过提示中请求的 ${generation.imageCount} 张；已保留安全预算内的有效结果。`,
+            );
+          for (const [index, image] of generatedCandidates.entries()) {
+            if (
+              generation.parameterMode === "standard" &&
+              generation.transparentBackground &&
+              image.mimeType !== "image/png" &&
+              image.mimeType !== "image/webp"
+            ) {
+              remoteWarnings.push(
+                `第 ${index + 1} 张图片的透明背景效果未验证，已按供应商实际返回格式保存；如需透明背景，请选择支持 PNG 或 WebP 的模型。`,
+              );
+            }
+          }
+          const generated = generatedCandidates;
+          const warnings = generated.flatMap((image, index) => {
+            const warning = this.generationSizeWarning(generation, image);
+            return warning
+              ? [{ code: "size_mismatch" as const, imageIndex: index + 1, ...warning }]
+              : [];
+          });
+          signal.throwIfAborted();
+          this.assertOpen();
+          let workspace = this.getWorkspace();
+          let generatedAssets: ImageStudioAsset[] = [];
+          let importedBase64Bytes = 0;
+          let importFailure: unknown = null;
+          if (generated.length) {
+            try {
+              workspace = await this.trackCanvasOperation(async () => {
+                await this.ensureCanvasLibrary();
+                return this.importGeneratedAssets({
+                  generated,
+                  workspacePrompt,
+                  workspaceNegativePrompt,
+                  model: modelReference,
+                  targetDocumentId,
+                  preserveWorkspacePrompts: true,
+                  signal,
+                });
+              });
+              generatedAssets = workspace.assets.slice(-generated.length);
+              importedBase64Bytes = generated.reduce((total, image) => total + image.byteLength, 0);
+            } catch (error) {
+              signal.throwIfAborted();
+              this.assertOpen();
+              if (
+                error instanceof CanvasRecoveryError ||
+                (error instanceof Error && error.cause instanceof CanvasRecoveryError)
+              )
+                throw error;
+              importFailure = error;
+              workspace = this.getWorkspace();
+            }
+          }
+          const remoteImages = this.registerRemoteImages({
+            candidates: remoteCandidates,
+            group: {
+              prompt: workspacePrompt,
+              negativePrompt: workspaceNegativePrompt,
+              model: modelReference,
+              generation,
+              base64Bytes: importedBase64Bytes,
+              remoteBytes: 0,
+            },
+            warnings: remoteWarnings,
+          });
+          if (importFailure && remoteImages.length === 0) throw importFailure;
+          if (importFailure)
+            remoteWarnings.push(
+              `Base64 图片保存到本地素材库失败，已保留可预览的 URL 结果：${this.errorMessage(importFailure)}`,
+            );
+          if (generatedAssets.length === 0 && remoteImages.length === 0)
+            throw new Error(
+              `供应商响应中没有可保存或可预览的有效图片。${remoteWarnings.slice(0, 3).join(" ")}`,
+            );
+          const result = {
+            generatedAssets,
+            workspace,
+            warnings,
+            ...(remoteImages.length ? { remoteImages } : {}),
+            ...(remoteWarnings.length ? { remoteWarnings } : {}),
+          };
+          generationCommitted = true;
+          return result;
+        } catch (cause) {
+          if (signal.aborted) throw cause;
+          const failure = new Error(
+            `${cause instanceof Error ? cause.message : "图片生成失败。"}\n当前生成接口：${request.path}。`,
+            { cause },
+          );
+          recordRuntimeError(
+            "image.generate",
+            failure,
+            {
+              operation: "image-studio:generate",
+              providerId: provider.id,
+              modelId: model.id,
+              status: responseStatus,
+              protocol: request.protocol,
+              requestPath: request.path,
+              parameterMode: generation.parameterMode ?? "standard",
+              imageSize:
+                imageParameters.size &&
+                (request.protocol === "openai_images" || imageParameters.size !== "auto")
+                  ? imageParameters.size
+                  : "provider_default",
+              responseFormat:
+                request.protocol === "openai_images"
+                  ? (imageParameters.response_format ?? "default")
+                  : "default",
+            },
+            [apiKey],
+          );
+          throw failure;
+        }
       },
       { isCommittedResult: () => generationCommitted },
     );
@@ -1963,6 +2023,8 @@ export class ImageStudioService {
         const preview = this.withRequest(input.requestId, REMOTE_IMAGE_TIMEOUT_MS, (signal) => {
           const download = this.remotePreviewQueue.then(async () => {
             signal.throwIfAborted();
+            this.managedPolicy?.assertOperational("远程图片预览");
+            this.managedPolicy?.assertCapability("network.request", { approved: true });
             if (this.pendingRemoteImages.get(pending.id) !== pending)
               throw new Error("图片预览已失效，请重新生成。");
             const result = await fetchRemoteImage(pending.sourceUrl, signal);
@@ -2026,12 +2088,11 @@ export class ImageStudioService {
     const generated = pending.preview;
     if (!generated) throw new Error("请先成功预览图片，再保存到素材库。");
     if (pending.saving) throw new Error("此图片正在保存，请勿重复提交。");
-    if (
+    const transparencyMismatch =
+      pending.group.generation.parameterMode === "standard" &&
       pending.group.generation.transparentBackground &&
       generated.mimeType !== "image/png" &&
-      generated.mimeType !== "image/webp"
-    )
-      throw new Error("透明背景请求必须返回 PNG 或 WebP，此图片未保存。");
+      generated.mimeType !== "image/webp";
     const previous = this.getWorkspace();
     if (previous.assets.length >= IMAGE_STUDIO_MAX_ASSETS)
       throw new Error(`图片素材库最多保存 ${IMAGE_STUDIO_MAX_ASSETS} 张图片，请先删除部分素材。`);
@@ -2065,6 +2126,9 @@ export class ImageStudioService {
       generatedAssets: workspace.assets.slice(-1),
       workspace,
       warnings: warning ? [{ code: "size_mismatch", imageIndex: 1, ...warning }] : [],
+      ...(transparencyMismatch
+        ? { remoteWarnings: ["图片的透明背景效果未验证，已按供应商实际返回格式保存。"] }
+        : {}),
     };
   }
 
@@ -2072,11 +2136,11 @@ export class ImageStudioService {
     generation: ImageStudioGenerateInput["generation"],
     image: Pick<ImageGenerationPayload, "width" | "height">,
   ): Omit<ImageStudioGenerateResult["warnings"][number], "code" | "imageIndex"> | null {
-    return generation.resolution !== "auto" &&
-      (image.width !== generation.width || image.height !== generation.height)
+    const requested = imageStudioRequestedDimensions(generation);
+    return requested && (image.width !== requested.width || image.height !== requested.height)
       ? {
-          requestedWidth: generation.width,
-          requestedHeight: generation.height,
+          requestedWidth: requested.width,
+          requestedHeight: requested.height,
           actualWidth: image.width,
           actualHeight: image.height,
         }

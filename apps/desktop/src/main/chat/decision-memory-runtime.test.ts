@@ -663,6 +663,107 @@ describe("decision reuse runtime", () => {
 });
 
 describe("memory runtime", () => {
+  it("extracts memory from the bounded latest dialogue without loading earlier history", async () => {
+    const f = await fixture("tencentdb");
+    await f.chat.setProjectMemoryEnabled(f.session.id, true);
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "user",
+      parts: [{ type: "text", text: "Earlier request that must not enter memory analysis." }],
+    });
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "Earlier answer." }],
+    });
+    const latestUser = f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "user",
+      parts: [{ type: "text", text: "Latest request <think>private reasoning</think> continues." }],
+    });
+    const assistants = Array.from({ length: 23 }, (_, index) => {
+      const message = f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [{ type: "text", text: `Assistant response ${index}` }],
+      });
+      if (index === 10)
+        f.repository.appendMessage({
+          sessionId: f.session.id,
+          role: "tool",
+          parts: [{ type: "tool_result", callId: "tool-1", isError: false, output: "data" }],
+        });
+      return message;
+    });
+    const fullHistory = vi.spyOn(f.repository, "getMessages").mockImplementation(() => {
+      throw new Error("Memory extraction must not load the entire history.");
+    });
+    const extract = vi.spyOn(f.chat.tencentMemory, "extract").mockResolvedValue(0);
+    const internal = f.chat as unknown as {
+      analyzeTencentMemory(
+        root: string,
+        session: typeof f.session,
+        provider: typeof f.provider,
+        model: typeof f.model,
+        runId: string,
+        signal: AbortSignal,
+      ): Promise<number | null>;
+    };
+
+    await expect(
+      internal.analyzeTencentMemory(
+        f.root,
+        f.session,
+        f.provider,
+        f.model,
+        "memory-fixture",
+        f.controller.signal,
+      ),
+    ).resolves.toBe(0);
+    expect(fullHistory).not.toHaveBeenCalled();
+    const input = extract.mock.calls[0]?.[1];
+    const expectedIds = [latestUser.id, ...assistants.slice(-19).map((message) => message.id)];
+    expect(input?.newMessageIds).toEqual(expectedIds);
+    expect(input?.messages.map((message) => message.id)).toEqual(expectedIds);
+    expect(input?.messages[0]?.content).toBe("Latest request  continues.");
+    expect(input?.messages.map((message) => message.role)).toEqual([
+      "user",
+      ...Array(19).fill("assistant"),
+    ]);
+  });
+
+  it("does not extract memory when the conversation has no user message", async () => {
+    const f = await fixture("tencentdb");
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "An orphaned assistant response." }],
+    });
+    const extract = vi.spyOn(f.chat.tencentMemory, "extract").mockResolvedValue(0);
+    const internal = f.chat as unknown as {
+      analyzeTencentMemory(
+        root: string,
+        session: typeof f.session,
+        provider: typeof f.provider,
+        model: typeof f.model,
+        runId: string,
+        signal: AbortSignal,
+      ): Promise<number | null>;
+    };
+
+    await expect(
+      internal.analyzeTencentMemory(
+        f.root,
+        f.session,
+        f.provider,
+        f.model,
+        "memory-fixture",
+        f.controller.signal,
+      ),
+    ).resolves.toBe(0);
+    expect(extract).not.toHaveBeenCalled();
+  });
+
   it("uses the current chat model for Tencent semantic extraction and deduplication, preserving preferences and duplicate bytes", async () => {
     const f = await fixture("tencentdb");
     await f.chat.setProjectMemoryEnabled(f.session.id, true);

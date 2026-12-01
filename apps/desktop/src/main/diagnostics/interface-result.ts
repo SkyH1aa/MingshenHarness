@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from "../../shared/ipc";
+import { LOCAL_MODEL_SOURCES } from "../../shared/local-models";
 import { recordRuntimeError, recordRuntimeWarning } from "./runtime-log";
 
 type InterfaceSurface = "ipc" | "local-api";
@@ -49,6 +50,28 @@ export function inspectInterfaceResult(
 ): InterfaceIssue | null {
   const result = recordValue(value);
   if (!result) return null;
+
+  if (
+    surface === "ipc" &&
+    (operation === IPC_CHANNELS.localModelsScan || operation === IPC_CHANNELS.historyImportScan) &&
+    Array.isArray(result.sources)
+  ) {
+    const sources = result.sources.slice(0, LOCAL_MODEL_SOURCES.length).map(recordValue);
+    if (sources.some((source) => source?.status === "error"))
+      return { code: "LOCAL_IMPORT_SOURCE_FAILED", severity: "error" };
+    const candidates = Array.isArray(result.candidates) ? result.candidates.slice(0, 5000) : [];
+    const warningCount = [...sources, ...candidates.map(recordValue)].reduce(
+      (sum, entry) =>
+        sum + (Array.isArray(entry?.warnings) ? Math.min(entry.warnings.length, 1000) : 0),
+      0,
+    );
+    if (warningCount)
+      return {
+        code: "LOCAL_IMPORT_WARNINGS",
+        severity: "warn",
+        warningCount: Math.min(warningCount, 1000),
+      };
+  }
 
   if (surface === "ipc" && TEST_OPERATIONS.has(operation) && result.ok === false) {
     const status =

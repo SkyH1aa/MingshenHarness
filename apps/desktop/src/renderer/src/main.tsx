@@ -19,6 +19,7 @@ import "./image-studio.css";
 import "./studio-navigation.css";
 import "./desktop-experience-settings.css";
 import "./simple-workbench.css";
+import "./inspector-views.css";
 
 const root = document.getElementById("root");
 const quickChatSurface =

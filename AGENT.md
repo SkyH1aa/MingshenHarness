@@ -1,8 +1,10 @@
 # Mingshen Harness 开发交接与维护记录
 
-最后核对日期：2026-11-27（Asia/Shanghai）。适用工作区版本：1.3.7。
+最后核对日期：2026-12-01（Asia/Shanghai）。适用工作区版本：1.3.8。
 
-**最新交付入口：第98节。** 2026-11-27 诊断修复最终完整回归为231文件（228通过、3环境跳过）、3175项通过、15项跳过、0失败；真实Electron专项20组通过。已完成258个桌面invoke通道、旧HTTP API与`/v1`及后台失败诊断，日志上限提升到15 MiB。用户授权的最新1.3.7 NSIS和ZIP已正式打包并独立核验，官方入口退出0。新ZIP为374,330,516字节，SHA-256=`6c0af48b0f21f7081a3a3ec47e508851091e0e59bc4b04fe437f4ad680bd71d2`。发布SQL已生成，下载直链留空并带执行前阻断。第91、92、97节均为同版本旧包，不可用于当前发版；安装、升级、卸载、SQL执行及线上发布未执行。
+README 的 Magpie 安装、连接、模型导入及使用说明见第107节。当前随包资源复核见第114节。
+
+**最新工作入口：第114节，长会话自由滚动与任务计划窄栏。** 第112、113节保留 CTX、协作、快照和主页工作流的历史验收。旧 EXE/ZIP、SQL 元数据和测试统计不得用作新构建结果。仍为 1.3.8、schema 11、协议 `2026-11-04.3`。
 
 本文供其他智能体、开发者和新对话接续工作，记录开发经过、已确认约束、实际代码位置、验证边界和打包方法。它不是功能全部完成、无漏洞或安装包已验收的证明。任何接续工作先核对当前源码、用户最新指令和 `git status`，不要直接照搬早期计划。
 
@@ -11,12 +13,12 @@
 1. 阅读本文和 [README.md](README.md)，涉及安全时阅读 [SECURITY.md](SECURITY.md)。
 2. 执行 `git status --short`，了解已有修改；本交接时工作区有大量未提交修改和未跟踪文件，包含有效实现，不是可直接清理的废料。
 3. 按任务阅读对应模块及相邻测试。优先小范围修复，沿用现有 Electron、React、TypeScript 和 pnpm 结构。
-4. 先阅读 [1.3.7 验证记录](docs/VALIDATION_1.3.7.md)；历史行为参考 [1.3.6 验证记录](docs/VALIDATION_1.3.6.md)、[1.3.5 验证记录](docs/VALIDATION_1.3.5.md)、[1.3.4 验证记录](docs/VALIDATION_1.3.4.md)、[1.3.3 验证记录](docs/VALIDATION_1.3.3.md)、[1.3.2 验证记录](docs/VALIDATION_1.3.2.md)、[1.3.1 验证记录](docs/VALIDATION_1.3.1.md)、[1.3.0 验证记录](docs/VALIDATION_1.3.0.md)、[1.2.9 验证记录](docs/VALIDATION_1.2.9.md)、[1.2.8 工作区验证](docs/VALIDATION_1.2.8.md)、[1.2.7 计划生命周期与附件验证](docs/VALIDATION_1.2.7.md)、[1.2.6 任务工作台与执行验证](docs/VALIDATION_1.2.6.md)、[1.2.5 菜单、首次引导、日志与上下文验证](docs/VALIDATION_1.2.5.md)、[1.2.4 验证](docs/VALIDATION_1.2.4.md)、[1.2.3 验证记录](docs/VALIDATION_1.2.3.md)、[1.2.2 验证记录](docs/VALIDATION_1.2.2.md) 和 [1.2.1 全量记录](docs/FULL_VALIDATION_1.2.1.md)，区分历史结果、模拟验证、真实集成和未验证项目。
+4. 先阅读 [1.3.8验证记录](docs/VALIDATION_1.3.8.md)及[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md)。历史行为参考[1.3.7验证记录](docs/VALIDATION_1.3.7.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)、[1.3.5验证记录](docs/VALIDATION_1.3.5.md)、[1.3.4验证记录](docs/VALIDATION_1.3.4.md)、[1.3.3验证记录](docs/VALIDATION_1.3.3.md)、[1.3.2验证记录](docs/VALIDATION_1.3.2.md)、[1.3.1验证记录](docs/VALIDATION_1.3.1.md)、[1.3.0验证记录](docs/VALIDATION_1.3.0.md)、[1.2.9验证记录](docs/VALIDATION_1.2.9.md)、[1.2.8验证](docs/VALIDATION_1.2.8.md)、[1.2.7验证](docs/VALIDATION_1.2.7.md)、[1.2.6验证](docs/VALIDATION_1.2.6.md)、[1.2.5验证](docs/VALIDATION_1.2.5.md)、[1.2.4验证](docs/VALIDATION_1.2.4.md)、[1.2.3验证](docs/VALIDATION_1.2.3.md)、[1.2.2验证](docs/VALIDATION_1.2.2.md)和[1.2.1全量记录](docs/FULL_VALIDATION_1.2.1.md)，区分历史结果、模拟验证、真实集成和未验证项目。
 5. 完成后记录改了什么、执行了什么、结果及剩余边界；变更协议、打包、数据结构或安全边界时同步本文和对应文档。
 
-**当前交付说明：** 1.3.7 最新源码检查、打包产物和发布SQL均以第98节为准。下方早期开发周期中“未生成SQL”“不生成正式包”等表述只描述各自当时阶段，不是本轮待办或授权限制；历史测试数和旧SHA不能替代第98节。
+**当前交付说明：** 最新源码、正式产物与范围见第114节及[1.3.8验证记录](docs/VALIDATION_1.3.8.md)。保留第107至113节历史交接。同版本安装器不会自动替换已有 1.3.8；未经用户授权不安装、发布或执行 SQL。
 
-当前工作区版本为 **1.3.7**。独立`openai_images`协议、schema11运行治理迁移、全局已读与URL图片确认已保留；第93节后续修复了断流重试预算及工具卡片显示。2026-11-26全量结果为207文件（204通过、3环境跳过）、**2890项通过、15项跳过、0失败**，该结果早于本轮运行治理扩展。第95节记录后续窄修复：runtime/headless **2文件30/30**、Runtime `/v1` smoke **9/9**、ACP bridge smoke **10/10**、计划认领 **3文件40/40**，Quick Chat native **31/31**；fresh typecheck、Lint均退出0，post-native `pnpm build` 3.765秒退出0（main186、renderer2373、preload3）。最终完整串行Vitest session **81543**退出0：**225文件为222通过、3环境跳过；3095项通过、15项跳过、0失败，433.69秒**，JSON为`.impeccable/review/v137-governance-final-accepted-vitest.json`，SHA-256=`cae4ba081de86dddbb8426cdb4ec45c4eaf76cac76afda2c4e87d54d151f8510`；该轮LibreOffice真实隔离渲染**8739.1022ms**，源文件未变。最终治理UI native为`.impeccable/review/v137-runtime-governance-ui-1795773415680/result.json`，SHA-256=`5f0524d7f73807daa255dd2f901826d05e4988dcee0fa5c07ec21bade422eba1`；结果**3 passed/1 QuickChat separate skip、8截图、8组布局、0 runtime errors**，全部`overflowX=false`，新增真实可见区域与`elementFromPoint`遮挡检查，PDF和XLSX公式区480px已人工确认可见，旧遮挡轮只作历史。官方`package-win.cmd --check` session **33082**也退出0，核对**13,877项资源、生产依赖闭包和版本1.3.7**。第92节仍是现存最新NSIS/ZIP，但不包含上述后续源码，不能代表当前源码。安装、升级、卸载未验收，依赖审计仍有3项moderate。未发布、未提交、未执行云SQL或创建1.3.7发布SQL。1.3.6的画布库、参考图、后台生图、素材提示词及批量管理保留，导入/拖放与ZIP导出仍各有独立500 MiB预算；历史1.3.6最终包元数据见第90节。第96节登记随后新增的并发生图、600秒generation与URL默认浏览器打开入口，故上述session 81543、原生构建和session 33082只作为新增功能前基线，不能代表当前工作树。
+当前工作区版本为 **1.3.8**。本地模型来源已扩至十二类，历史导入覆盖八类，保留只读 SQLite、Magpie 连接插件及诊断，支持划词引用与独立 Chat 侧聊、分支会话分页和 Code/Work 受控网页下载。生图默认 Images，旧值 `provider` 同样恢复 Images，可显式选择 Chat Completions 或 Responses。原子图标、双主题、用户数据、运行治理、三并发生图和 15 MiB 日志保留。真实安装、升级、卸载及真实付费模型请求不属于本轮验收。
 
 1.3.0 包含内置 DOCX/PPTX/PDF、按 profile 配置子模型、原生 Responses 状态、图片工具、管道命令、分页读取/受控并发、父会话验证转交与 Token Saver 质量默认值；随后补充模型首次预填、K/M 数值输入、供应商连接编辑和 TencentDB 记忆库。最新工作区记忆设置及模型语义提取见第30节，取代历史离线规则摘录；官方提示词逐字对齐与真实请求核验见第31节。第二套“光轨”界面保留默认“简约”，按已确认预览重构为独立工作台，独立结构见第26节，最新材质打磨及主界面模型/供应商标签见第27节；第24节为首次接入历史。选择自动保存、重载或重启生效，共用全部业务功能。运行信息展开/收起、完整诊断与命令详情见第25节，并在独立结构中回归。各轮实际结果和未验证边界见 [1.3.0 验证记录](docs/VALIDATION_1.3.0.md)。主会话窗口15%的压缩输出预算及触顶恢复、TencentDB 本地记忆核心及项目二选一、工具参数流与 UTF-16 读写修复、缓存前缀优化与诊断、供应商缓存配置、同模型压缩复用、提问/修改冲突通知、Token Saver、执行链、项目记忆、自动重试及剪贴板图片附件见 [1.2.9 验证记录](docs/VALIDATION_1.2.9.md)；下方历史版本结果不能替代本轮验证。
 
@@ -49,7 +51,7 @@
 - 不擅自重建项目、迁移框架、移动模块、创建替代仓库或改变包管理器。
 - 不执行 `git reset --hard`、`git checkout --`、`git clean -fd` 等丢弃现有工作的命令；不把已有未跟踪源码当临时文件删除。
 - 未经明确请求不提交、推送、发布 GitHub Release、不执行云端 SQL、不生成或安装正式安装包。`--dir` 解包验证与正式 NSIS 安装包是两个不同操作。
-- 用户最新指定版本为 **1.3.7**，并授权完成本地正式打包及编写下载链接留空的发布SQL；最新交付见第98节。1.3.6及第91、92、97节的1.3.7包元数据均保留历史，不得拿旧SHA/大小用于当前重建版。尚未执行SQL、安装或验收升级/卸载，也未上传或发布；后续仍须获得明确要求才执行SQL、安装或发布。
+- 用户最新指定版本为 **1.3.8**，授权大历史性能修复、项目显示名、最多20项问题导航、文档与Release简介更新、本地正式重打包及生成使用本轮真实产物元数据的发布SQL。下载直链尚待填写，不执行SQL。旧版本产物及SQL保留历史，不得拿旧SHA/大小用于当前版本。尚未安装、验收升级/卸载、上传或发布；执行这些操作仍须用户明确要求。
 - 保留用户已确定的水青色原子图标。不要替换成旧红色 M 或 Electron 默认图标。
 - 不将真实 API Key、OAuth Secret、Token、Cookie、个人数据库、日志、截图或会话内容加入代码、文档和测试夹具。历史对话中的测试 Key 不得再次使用。
 - 不通过关闭防护、加白名单、改系统 ACL、删除 DLL、修改官方二进制或跳过哈希校验来“修复”打包与隔离。
@@ -63,7 +65,7 @@
 | 产品名 / Agent 名 | Mingshen Harness / Mingshen |
 | 发布者 / 维护主体 | Ming / 新哲文院算法社 |
 | 平台 | Windows 10/11 x64 桌面 GUI；原生 MXC 需要兼容的较新 Windows 11，旧系统选择 Docker |
-| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.7 |
+| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.8 |
 | 协议修订号 | `apps/desktop/src/shared/release.ts` 中的 `2026-11-04.3`，与应用版本分别管理；新增备用审批/压缩供应商的数据发送说明，旧版用户重新同意 |
 | 分发 | 当前用户 x64 NSIS、首版不签名；1.2.6起确认后后台下载/校验ZIP并在会话结束后启动安装器，旧网页链接手动打开 |
 | 语言与外观 | 默认简体中文，支持 English；默认“简约”保留白色日间/近黑石墨夜间，第二风格“光轨”为冰白矿青/深墨青；风格重载或重启生效，日夜即时切换，原子图标保留 |
@@ -83,7 +85,7 @@
 - 工具活动与最新轮次的修改记录应保留；同一轮避免重复 Agent 标识和重复修改汇总。
 - 附件入口在输入框加号菜单，支持拖入；剪贴板图片可在输入框 Ctrl+V 或右键粘贴，单文件上限 25 MiB；不支持的内容不得假装已经解析。
 - 权限只有完全访问和请求批准；完全访问仍保留致命命令硬保护，请求批准不能失败后静默回退宿主执行。
-- 子 Agent 不再递归生成子 Agent；默认并发 3、可配置 1 至 8；Plan 为只读配置。
+- 子 Agent 不再递归生成子 Agent；默认并发 3、可配置 0 至 8，0 禁用子 Agent 且保留历史；活动、排队及收尾任务须先结算才能禁用。Plan 为只读配置。
 - 本地导入 Skills/插件，不做隐式同步；技能目录或子目录必须有 `SKILL.md`，插件兼容 `.codex-plugin/plugin.json`。
 - OpenAI 官方技能仓库与 Composio 社区仓库分开显示，每页最多 20 个；MCP 市场外链保留。
 - Chrome/Edge 入口是应用内 Chromium 页面与独立 profile，不是操控用户已安装的系统浏览器；GitHub 是 API/MCP 集成，不是 GitHub 网页书签。
@@ -250,23 +252,25 @@ Set-Location -LiteralPath 'C:\Users\ASUS\Desktop\MingshenHarness'
 | `.\package-win.cmd` | 同上并创建 NSIS 安装包；复制最终发布文件回项目 |
 | `pnpm package:win` | pnpm 已可用时的正式安装包等效入口，同样使用仓库打包包装脚本 |
 
-版本 1.3.7 的预期输出（1.3.6 及更早历史版本发布材料保留）：
+版本 1.3.8 的预期输出（旧版本发布材料保留；本轮实际构建与核验记录见第106节）：
 
 ```text
-apps\desktop\release-artifacts\MingshenHarness-1.3.7-x64.exe
-apps\desktop\release-artifacts\MingshenHarness-1.3.7-x64.zip
-apps\desktop\release-artifacts\MingshenHarness-1.3.7-x64.zip.sha256
-apps\desktop\release-artifacts\MingshenHarness-1.3.7-x64.zip.json
+apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.exe
+apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.exe.blockmap
+apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip
+apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip.sha256
+apps\desktop\release-artifacts\MingshenHarness-1.3.8-x64.zip.json
+apps\desktop\release-artifacts\MingshenHarness-Magpie-Agent-1.3.8.zip
 ```
 
 实际构建目录由脚本创建：
 
 ```text
-%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.7-<random>\
+%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.8-<random>\
   electron\                  临时原版运行时，结束后受限清理
   temp\                      构建子进程的 TEMP/TMP
   output\win-unpacked\      完整应用目录
-  output\MingshenHarness-1.3.7-x64.exe
+  output\MingshenHarness-1.3.8-x64.exe
 ```
 
 `--dir` 是可选的解包验证，不是生成安装包前必须单独执行的步骤。它会打印可运行 EXE 的绝对路径；正式打包会打印项目输出及 `Cached installer:`。如果安装包构建成功、只是复制回项目输出目录失败，使用控制台提示的缓存文件。ZIP、SHA256 及 JSON 各自复制失败时会显示 `Update artifact retained in build cache:`，需分别核对实际路径，不能仅凭退出0断定所有文件已复制回项目。构建失败时打印 `Build files retained for diagnostics:`；该目录不一定有成功安装包，先看构建退出码及目标文件，不要再次全盘清理重装。
@@ -2367,3 +2371,763 @@ Windows打包把内置`resources/prompts/**`放入`app.asar`，将需逐个安�
 已生成`supabase/publish-release-1.3.7.sql`，采用本节新ZIP的实际SHA/大小。`v_download_url`留空，空白或不合法HTTPS会在UPSERT前RAISE并回滚；按用户填入公开ZIP直链后可由项目所有者手动运行。遵循migrations0001+0003约束，notes少于1000字符；`ON CONFLICT(version)`更新并重新激活已有1.3.7行。相同版本重建不会自动更新已安装1.3.7的客户端，须手动运行新安装器。完整Release标题/简介见`docs/RELEASE_1.3.7.md`。
 
 本轮同步README、双语手册/更新日志/隐私说明、开发者API、Release和验证页，冻结后仅更新不随包分发的本交接、发布SQL、Supabase发布指南和本地验证元数据。没有运行安装器、SQL或线上发布，没有提交/推送。真实安装/升级/卸载、付费供应商及视觉模型、真实Office COM和完整三环境矩阵仍未验收；既有非CAS画布崩溃窗口与外部浏览器后续导航边界保留。
+
+## 99. 2026-11-28 / 1.3.8 本地模型发现、Magpie插件与正式交付
+
+用户要求升级1.3.8，扫描Zcode、Trae、WorkBuddy、Codex、Claude Code，以及CodexPlusPlus、CCSwitch、Magpie的模型配置，可选择性一键导入，并提供安装到Magpie的连接插件。已完成本轮实现、文档、原生专项和本地正式打包；没有修改第三方安装、真实用户配置、个人数据库或读取真实账号密钥。数据库schema保持11，协议修订保持`2026-11-04.3`，原子图标及原有功能保留。
+
+入口为首次供应商配置页，或“设置 → 供应商与模型 → 导入本地模型”。用户点击扫描后才读取选中来源，支持原生文件选择、来源状态、搜索、模型勾选、供应商重命名和缺失Key补填。候选在主进程内存最多保留10分钟，预览不返回检测到的密钥；整批导入失败回滚。同名、规范化连接/协议/鉴权方式和活动Key全部相同时才复用供应商，不同Key保留独立账号，已有设置不覆盖。限制200个供应商及5,000个模型，并对文件、路径和SQLite查询施加边界；扫描/导入前后重检管理策略，新增3个IPC入口均经过现有诊断包装。
+
+主实现为`src/main/providers/local-model-import-service.ts`、`local-model-sources.ts`、`local-model-path.ts`、`local-model-trae.ts`、`local-model-ccswitch-reader.ts`、`local-model-magpie.ts`及`shared/local-models.ts`；界面为`LocalModelImport.tsx/.css`。新增`jsonc-parser@3.3.1`（MIT）和`smol-toml@1.9.1`（BSD-3-Clause），许可、锁文件和打包依赖闭包已同步。公开来源、支持格式及限制见[本地模型说明](docs/LOCAL_MODEL_IMPORT.md)。研究对象为`BigPizzaV3/CodexPlusPlus`（固定提交`46bb2af13b4e47c9b7cebff28fdbc25dcef4b822`）、`farion1231/cc-switch`、`yetone/magpie`（本轮HEAD `0d310af00f2934b4331609251340e7336a1f9d0c`）。
+
+导入边界：不迁移第三方订阅/OAuth/Cookie。WorkBuddy密钥可能加密，本版不迁移，需用户提供。Trae仅提取指定本地缓存的白名单模型字段，可能包含内置模型，默认不选中；用户必须自己选择并补齐有权使用的API连接。Trae/CCSwitch使用有界、不可变只读SQLite worker，活跃WAL/journal、链接或变更会拒绝，源文件不复制、不写入。CodexPlusPlus仅支持可映射的显式`pureApi`，直接连接上游；路由、自定义头、sub2api/noAuth不迁移。Anthropic支持根地址、普通前缀、`/v1`和`/v1/messages`规范化；带`#`或其他自定义完整`/messages`端点跳过，避免改变请求目标。不能把发现模型等同可调用、已授权或所有版本均支持。
+
+Magpie插件位于`integrations/magpie-agent-mingshen-harness/`，使用实际Magpie Agent接口（`dir: "~"`、dotted config），不是Harness本地插件。安装器同时包含`resources/magpie-agent-mingshen-harness/{package.json,agent.js,README.md}`三文件；另有独立ZIP。`magpie plugin add "<目录>"`安装，`magpie agents`检查，`magpie mingshen-harness provider magpie`连接，`magpie mingshen-harness default`断开恢复。连接写入`~/.mingshen-harness/magpie.json`，仅支持数字127/8或`[::1]`的HTTP回环`/v1`；有Key时通过5秒/2MiB受限`/models`获取列表，否则使用匹配清单。未知工具能力默认关闭，须按真实模型能力手动启用。实际Magpie0.1.4971在隔离profile中的安装/可见/连接/断开已通过，终端证据没有另存成功JSON；该次真实模型数为0，不宣称真实上游调用通过。
+
+最终类型检查通过；Lint退出0、593文件；生产构建退出0，main196/renderer2378/preload3，墙钟约5.28秒。8文件定向为**101通过/2环境跳过/0失败，5.40秒**，JSON `.impeccable/review/v138-local-model-final-focused.json`，SHA-256=`08ba4846f7618322663604a002c11bc1be654bd11703d17f5f977559129c636e`。插件Node测试2/2、根Node session98992 **163/163、0跳过、97.694秒**。生产审计仍退出1：**3 moderate、0 high/critical，383依赖**，公告涉及既有ExcelJS和BrowserDo/MCP链，未通过忽略公告伪装通过。21份文档、118个相对链接无缺失；外链和页内锚点未逐项验证。
+
+最终完整Vitest由已安装`D:\NodeJs\node.exe` v24.19.0直接运行，保持单worker、文件串行及原断言/超时：session **76214**退出1，**238文件中234通过、1失败、3整文件跳过；3,266通过、1失败、17跳过，536.15秒**。报告`.impeccable/review/v138-final-native-node-vitest-20261128.json`，SHA-256=`069e47eb65d54721b86940b065222bd54615def2e19043266db1e66d2c7f8f02`。唯一失败为既有`tool-cache-index.test.ts`的Unicode PowerShell用例：两次真实PowerShell启动超过5秒，清理出现EBUSY；相关产品代码/测试本轮未变且不引用本地模型模块。按原条件直接Node和pnpm复测均24通过/1相同超时，不调高超时、不跳过，不宣称全绿。早期pnpm完整轮次的8个junction失败与直接Node最终轮次分开记录，未据此判断OS底层原因。本轮真实LibreOffice隔离渲染9,283毫秒且源文件未变；跳过不算现场通过。
+
+真实Electron专项session **14/14组通过、9截图、9组几何、3次本机模拟网关请求、0异常/夹具错误**，隔离DB integrity/foreign-key通过，临时目录及进程清理。覆盖八类格式、真实文件选择、凭据保护、选择/重复导入、Trae补连接、实际Magpie模型SSE调用，以及四类来源的真实祖先junction和活跃WAL拒绝、源文件前后清单/SHA不变。模拟网关不是付费上游，和前段实际Magpie生命周期分别计证据。结果`.impeccable/review/v138-local-model-1795842893039/result.json`，SHA-256=`c3cae82b3a6158d3684fba67f25f43e96a33a4a0fbebba5cd7ec6bd59fd939f2`；脚本`scripts/v138-local-model-import-smoke.mjs` SHA-256=`2305f89a19c165dc87bc8fcdb42c2bfc5618a0be5c9d07e8673cfa37407d43c6`。两风格/两语言/日夜和1440、1040、680宽度无文档横向溢出；根任务只人工查看4张代表截图，其余不声称逐张检查。
+
+随包源码及文档冻结证据`.impeccable/review/v138-source-freeze.json`共**14,911文件**，SHA-256=`6ee4cd89bf2f83a22fb3e2a98e70dbc0a22acdc01d303695b1d17b41cd5aacc5`；打包及收尾后未变。官方`package-win.cmd --check` session **1241**退出0，核对**13,881资源、生产依赖闭包和1.3.8版本**。正式CMD session2748/52908在`d3dcompiler_47.dll`暂存处经6次有限重试、流及原生回退仍EPERM，均退出1，缓存分别为`windows-1.3.8-IMHp4s`、`windows-1.3.8-FbLNCT`，没有成功安装包。只读签名检查为有效微软文件；同生产复制函数的独立Node诊断可成功并校验EXE/DLL哈希，不据此宣称已确认安全软件或系统根因。
+
+上述两次CMD已完成当前冻结源码的Electron、原子图标/8帧动画、原生运行时、生产重建及资源预检，随后以已安装Node续跑仓库编排：`& 'D:\NodeJs\node.exe' scripts/package-windows.cjs`，session **52120退出0**。该命令重新校验Electron，保留受限暂存、逐文件SHA、官方node-pty预构建及原生依赖准备、带复制兼容层的builder、afterPack、NSIS、ZIP和输出复制；它不重做前述构建步骤，因此不能记录为官方CMD一次完整通过，更不能作为绕过前置检查的通用建议。未直接调用builder、编辑node_modules、修改官方运行时/ACL或关闭防护。成功缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-xJIWRi`。
+
+以下五项已复制至`apps/desktop/release-artifacts/`，与本次缓存`output/`逐项大小及SHA一致；独立插件ZIP另核对：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,536,470 | `11a41d4c3536d6953009eb5133c2956f5daeedcf27d5dd7738178ec76c5a46bc` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 388,886 | `6b57047e70f08e2a52ee8c23d900a7646b77d9b845d9ac9b0cf835942e280b98` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,493,117 | `014bbf1a5120cb7e71e4272562c692d97dd087f28af8acc316f9f1a621a5bc41` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `992c7d4c76d91db560887d3fdac784c25a3e9043f03e945765988f49b411914f` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `4764adc334d793c2e8b3c1952000882f10a2bfeaa615caa8a0a91fafe74b9263` |
+| `MingshenHarness-Magpie-Agent-1.3.8.zip` | 2,515 | `a3941def52105e497416970752bcd285039045eb2b64abfc8ed29820eef5dd00` |
+
+最终安装器FileVersion/ProductVersion均1.3.8、Authenticode为NotSigned，符合既有未配置证书的分发；未运行安装器。ZIP唯一根条目为同名EXE，其解压流SHA与独立EXE一致，旁置JSON的`package_format/package_size/package_sha256`及SHA文本匹配。ASAR共**29,978项**，package版本1.3.8，根AGENT/AGENTS不在包；全部**113个编译文件**清单/SHA与当前out一致，main SHA-256=`b2863fc352cea26a0231862abdd2a4f2de81021fc8c121b63ade46f59fbbfd1e`。配置指定的**62份根文档、7份SDK、2份Office worker、141份LSP、4份native和3份Magpie插件文件**清单及SHA逐项相同，两个新增解析器版本已在ASAR核对。根docs下预览子目录不在既有`*.md`映射内，不计入62份。安装器图标及8帧动画的输入/配置已核对，不冒充实际安装动画验收。
+
+最终产物证据`.impeccable/review/v138-artifacts.json`，SHA-256=`a8776d93b89c205bb4810d7df7a1ced5c485ae497f023c2565b410bc0d119a23`。临时核验脚本初版的元数据字段、Windows ASAR路径和文档glob按实际API/配置纠正后通过；产品及发布物没有因此修改。另有独立只读代理复核安装器版本/签名、全部发布文件与缓存哈希、独立插件ZIP三项与源码/安装资源三方内容一致。
+
+已同步README、双语手册/更新日志/隐私说明、协议版本头、第三方许可、开发者API、插件/治理/办公交付说明，并新增[本地模型导入](docs/LOCAL_MODEL_IMPORT.md)、[Release简介](docs/RELEASE_1.3.8.md)和[验证记录](docs/VALIDATION_1.3.8.md)。打包后仅更新不随包分发的根AGENT/AGENTS及忽略的证据。未执行安装/升级/卸载、真实账号付费请求、Magpie GUI现场操作、完整Office环境矩阵、SQL、提交/推送或线上发布；没有生成1.3.8发布SQL。既有3项moderate、非CAS画布崩溃窗口和外部浏览器导航边界保留。
+
+## 100. 2026-11-28 / 1.3.8 续接功能、生图协议修复与重建交付
+
+**历史回归警告：** 本节包将缺字段及旧默认`provider`跟随供应商发送，破坏此前始终使用Images的兼容行为。用户在本节交付后反馈所有生图失败且回退旧包全部成功。请以第101节为当前修复入口，本节产物与验证不能作为新包交付证据。
+
+本节取代第99节的同版本旧包。用户最新要求以更正后的`MingshenHarness-1.3.8-logs-2026-11-28T12-01-57-740Z.json`排查生图失败、同步文档并重新生成1.3.8安装器及ZIP；此前误发的1.3.7日志不作为本轮故障依据。版本保持1.3.8，数据库schema11和协议修订`2026-11-04.3`保持不变。保留工作树已有修改、未跟踪实现、用户配置与历史，没有安装、提交、推送、SQL或线上发布。
+
+### 本地导入、阅读与工具续接
+
+模型发现来源已扩至Zcode、Trae、WorkBuddy、Codex、Claude Code、CommandCode、DeepSeek Harness、OpenCode、Qoder、CodexPlusPlus、CCSwitch、Magpie十二类。历史导入支持前述八个Agent的受支持本地格式；不迁移订阅或登录凭据，不执行导入的历史工具内容。Windows等价工作路径归组，同一目录的不同来源会话仍保留独立身份、模型、归档与历史。分支/worktree会话采用受限分页，不以当前页代替完整结果。具体格式、只读边界及预算见[本地模型导入](docs/LOCAL_MODEL_IMPORT.md)和[历史导入](docs/LOCAL_HISTORY_IMPORT.md)。
+
+主聊天已保存消息正文支持划词后添加Markdown引用，或打开独立持久ChatAgent侧聊；不会自动发送。侧聊按Chat权限执行，可单独选择模型与联网状态，关闭侧栏不取消运行。连续思考及工具历史以默认收起的工作流组展示，真实正文与结果保留。Code/Work新增`web_download`，受公网逐跳检查、网络与写入权限、当前工作区新文件、25MiB/90秒/取消及SHA预算约束，不覆盖或执行已有文件；Chat、Plan、只读及实际SubAgent等限制以执行入口为准。
+
+### 正确日志与生图修复
+
+正确日志为5,664,205字节，SHA-256=`63f63deb3943ad4267e6d90d31e65d078362343fa86d61af1bf7f62d4549d535`，共13,597条跨时段记录。11月28日有94条，其中9条报告没有图片；匹配HTTP记录为400×9、403×3、451×3、503×1、524×1。记录数不是独立故障数，旧日志已省略HTTP自由正文，不能逐条证明所有失败均由协议或参数导致。没有把用户日志、图片、真实提示词或凭据加入源码与测试夹具。
+
+源码确认旧生图实现无论供应商选择何种OpenAI兼容协议，均硬编码Images接口，且解析器主要读取`data`，会漏掉Chat/Responses中的有效图片。现由`image-generation-request.ts`统一构造请求，`image-generation.ts`解析有界结果，工作台和连接测试共用协议逻辑：
+
+- 工作台`apiProtocol`可选跟随供应商、Images、Chat Completions、Responses；旧设置缺字段时同样跟随供应商。此前用Chat/Responses配置连接Images-only网关的用户需显式选择Images，不隐式恢复旧硬编码接口，也不改变普通聊天供应商协议。
+- Images无参考图发送JSON到`/images/generations`，有参考图向`/images/edits`发送multipart；单张用`image`、多张用`image[]`，不超过前三张。Chat发送`messages`及参考图data URL，标准模式使用`modalities`，不发送Chat的`n`或OpenRouter私有`image_config`。Responses使用`input_image`及`image_generation`工具；顶层仍为用户所选模型ID，须支持该工具，不能将Images-only模型当作通用Responses编排模型，不自动借用另一语言模型。
+- 自动尺寸、自动质量和默认返回格式分别省略对应可选字段。基础请求保留已保存的设置但省略可选尺寸、质量、背景、输出和返回格式；Images保留`n`，Chat/Responses多张数写为提示要求。失败、超时或纯文字结果不自动换模型/协议/减参数重发，避免重复计费。
+- 解析Images结构、Chat明确图片字段与Markdown图片、Responses生图工具结果，保留单张25MiB、合计100MiB及最多10个结果的安全预算。图片重复表示有界去重，普通文本链接和代码不当作图片。有效图片与原正/负提示词继续保存；远程URL仍须受控预览并确认，队列真正下载前再次检查管理策略。
+- 尺寸不符仍按实际格式/尺寸保存并警告；标准模式请求透明而返回非PNG/WebP时，保留图片并说明透明效果未验证，不错误声称GIF不支持透明。PNG/WebP本身也不证明像素透明。Chat/Responses返回超过提示张数但未超安全预算的有效结果会保存并警告；Images超过`n`仍拒绝。
+- 保留最多三并发、每次600秒生图。图片连接测试亦为600秒，文本连接测试仍60秒，计时器可清理；连接测试按供应商协议，不读取工作台单独覆盖。安全诊断增加实际协议、端点、参数模式、尺寸和返回格式的允许元数据，保留15MiB日志预算，不记录凭据或图片正文。
+
+### 最终源码检查
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 完整Vitest | session94586退出0；261文件中258通过、3整文件环境跳过；3,561项通过、16跳过、0失败，445.60秒 |
+| 完整报告 | `.impeccable/review/v138-image-protocol-full-vitest-20261128.json`；SHA-256=`fa143e73c4f2e5c3501aaa37c4f38b55e280d27f5950ed3b68a6b3a1fc412c6c` |
+| 根Node与Magpie | session7410退出0；20文件165/165、0跳过/失败，75.7646819秒；TAP SHA-256=`a81672cb1c1ae2e39d23cf2b9067737b8333244836131a836f02dc252822d32e` |
+| 最终类型与Lint | Node/Web两套TypeScript退出0；Biome630文件、无修复、退出0；差异空白检查通过 |
+| 最终生产构建 | 退出0，main203/renderer2389/三份preload；包含最终透明警告文案 |
+| 正式资源预检 | 官方CMD `--check` session58068退出0，13,891资源、生产依赖闭包及1.3.8版本通过 |
+| 生产审计 | 退出1；3 moderate、0 high/critical、383生产依赖，既有ExcelJS uuid及BrowserDo/MCP Hono链，未改依赖或忽略公告 |
+| 文档 | 68份Markdown、388个本地链接无缺失；外链及页内锚点未逐一验收 |
+
+完整Vitest直接使用已安装`D:\NodeJs\node.exe`24.19.0、单worker、文件串行及`MINGSHEN_TEST_JUNCTIONS=1`，保留原断言和超时。真实LibreOffice隔离渲染8954ms，源文件未变；既有PowerShell Unicode相关文件本轮25/25通过。16环境跳过不计作通过，不宣称完整Office/原生隔离/Docker/付费供应商矩阵已验收。生图六文件213/213定向报告SHA-256=`0f6172ff77f0fdfe1a7eaa1c1e633f6dc748b96057f8d7271a0367f5ee3353ff`，早于最终纯警告措辞调整；最终完整回归中的生图service72、remote28及provider41项在文案调整后全部通过。
+
+源码Electron生图专项session13164退出0，9组、8截图/8几何、12次本机请求，0CDP异常/夹具错误，隔离进程及目录清理。结果`.impeccable/review/v138-image-protocol-1795870341186/result.json`，SHA-256=`c1823dae227ae9a1807387685b0de4b41bc15ed224a1fbf61862ddee802daa74`；当次脚本SHA-256=`641f647724d63c456f45a7d374672471b4c673c58dce723083cc87607ef3fdb9`。根任务及专项执行者人工查看简约中文1040和光轨英文680两张代表图，新增控件可读无重叠，不宣称逐张审查。上传由CDP设置file input后触发真实事件，不是Windows原生选择器验收；几何仅矩形、纵向顺序及页宽，不是命中测试或DPI认证。400无自动重试的观察窗口为500ms；合成回环供应商不证明真实上游兼容，生图请求均本机但不宣称更新服务等整进程绝无外网。
+
+### 正式重建与发布文件
+
+包前源码/文档冻结清单`.impeccable/review/v138-image-protocol-source-freeze.json`为15,006文件，原SHA-256=`b218a86bac0de90c6d65fa39b2c91af756b652fa1263051b75d11a3d2395ee73`；原清单已等字节保存在`v138-image-protocol-pre-pack-source-freeze.json`。清单补根tsconfig/.npmrc、第三方Tencent源码及ignored native输入，并在验证时重新枚举检测新文件，不仅检查旧记录。包后三个不随包验证脚本的时序修订及新清单见下段，不能再把原SHA当作当前清单SHA。根AGENT/AGENTS不随包分发，不属于该冻结集合。
+
+正式`package-win.cmd` session65295完成Electron/原子图标/8帧动画/原生运行时/生产重建/资源预检后，在`d3dcompiler_47.dll`暂存处六次有限重试及流/原生复制回退仍EPERM，退出1；失败缓存`windows-1.3.8-czwH4J`保留。没有改ACL、关闭防护、编辑依赖或官方运行时，也没有据此判定底层根因。按仓库流程以已安装Node运行`& 'D:\NodeJs\node.exe' scripts/package-windows.cjs`，session24225退出0；该命令保留运行时验证、逐文件哈希、官方node-pty预构建、原生依赖、builder复制兼容、afterPack、NSIS、ZIP及复制输出。它沿用已完成的前置步骤，不能称官方CMD一次完整通过。
+
+成功缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-P7J3QC`。下列新文件已生成至`apps/desktop/release-artifacts/`，不使用第99节的同名旧包；安装器FileVersion/ProductVersion均1.3.8、Authenticode为NotSigned，符合既有未配置证书的分发设置。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,668,805 | `a9794be80aed1b46a6d4f787a41736b924b80ba4470b5332b57944a47caa4bbd` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,940 | `54da080f4b03782f828333b77ec93e275afcc8c797a5721b386e306ac954b582` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,625,884 | `65cf21e424a4f4f624bae08e5a975864f8054b8eaca825e7a39ccc2a26c71b03` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `731c5ea9673d2b2bf412ca8df689004269e0e7af3a6b4bbe7cd487c9729a9405` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `cf6e18da5ae427e404cce30301aba7d4fbd50622b6c3c5094d041331ebc305af` |
+| `MingshenHarness-Magpie-Agent-1.3.8.zip` | 2,512 | `783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c` |
+
+### 包后运行与冻结复核
+
+真实运行本次成功缓存中的`win-unpacked/MingshenHarness.exe`，核实`app.isPackaged=true`、指定EXE、隔离userData及实际ASAR后，三项串行专项全部退出0并清理：
+
+| 打包专项 | 实际结果与范围 | 结果证据与SHA-256 |
+| --- | --- | --- |
+| 生图协议 | session38315，9/9组、8截图/8几何、12次本机模拟请求，0异常/夹具错误；验证三种协议、参考图、原正负提示词、错误处理及UI控件 | `.impeccable/review/v138-image-protocol-1795872468891/result.json`；`326f17003d34e51a22ca26c97ff9a700917d5048ee3e3f1613e635fac83a6557` |
+| 包内模型与依赖 | session77922，4/4组、0模型网关请求；12来源真实IPC扫描、实际ASAR YAML、DeepSeek YAML及历史worker导入、源文件不变和SQLite完整性；此精简模式未重跑模型选择导入UI及模拟模型调用 | `.impeccable/review/v138-local-model-1795872705806/result.json`；`0943334758e466fa6adfb41d1f96d2c456f3af8fa72df005fe80d6b46ee236b2` |
+| 历史导入 | session94381，8/8组、13截图/13测量、5次本机续聊请求，0异常/夹具错误；八来源、选择导入、路径归组、受支持历史续聊、源文件不变和SQLite完整性 | `.impeccable/review/v138-history-import-1795872951011/result.json`；`d0a9e38264c2de5f97a29d27bc46e9989f32eb1c0e53c834fddd18dc24ff33e6` |
+
+根任务另人工查看包后生图的简约中文1040和光轨英文680两张代表截图，新增协议、地址、参数和返回格式控件可读，没有新增文字重叠；没有逐张人工审阅全部截图。运行中读取到Electron45.2.1、browser进程；安装器自身未执行。隔离临时目录和所属Electron进程均已退出并清理，不接触实际用户数据库或付费模型。
+
+首次包后生图session67222在功能步骤前失败：调试器连接时Electron仍处于Node snapshot/bootstrap，`process.resourcesPath`尚不存在，过早的`createRequire(...)("electron")`报模块不可用；诊断session17079确认同一启动时点。两轮均退出1并清理，不能当作包内Electron依赖缺失或产品接口故障。失败证据为`.impeccable/review/v138-image-protocol-1795871873792/failure.json`，SHA-256=`f70f53017a21138b208772c313e3b52c173bafedda1b59e66f1ed524f3784795`；诊断证据`.impeccable/review/v138-image-protocol-1795872143862/failure.json`的SHA-256=`9553652652e4f274051cad83c2d66847d9272b9ce2b339402c211cb37a9d82e4`。仅将三个开发验证脚本的身份校验移到renderer连接后，网络guard仍尽早安装；生图另记录Electron版本/进程类型，原身份与功能断言、超时未放宽，随后得到上表完整结果。
+
+包后当前冻结清单经重新枚举及两次哈希生成，session72852退出0，仍为15,006项，SHA-256=`2d0d578ed136fa0b9113ed65afab81452d097f7ca091294158bb5270d1ec744b`。另运行`.impeccable/review/v138-source-freeze-revision.cjs`严格比较包前备份与新清单，确认文件集合完全相同，差异精确限于下表三个不随包的脚本，其他15,003项大小/SHA全部相同：
+
+| 允许的开发脚本修订 | 当前SHA-256 |
+| --- | --- |
+| `scripts/v138-image-protocol-smoke.mjs` | `bc79d4020474a1193e24ba77e4d8939c7297f0c407291c22bfbc480df69b1070` |
+| `scripts/v138-local-model-import-smoke.mjs` | `90305b25c3cfa019081f9ad9cb82374c0ef02161ca85d4ca8dfbc23d6ca525b6` |
+| `scripts/v138-history-import-smoke.mjs` | `a50606e5b8e536c201a2c0c00e3ad98331c7d3012f0bad3cd012aef6f4c76ca8` |
+
+差异收据`.impeccable/review/v138-image-protocol-freeze-revision.json`的SHA-256=`de275dde23821ff52e0ebef40de32b43bd20fff90ca34862a3aa42c5ee539b9d`，比较脚本SHA-256=`040bce769abadc31f653c541bf4f8c1d0b0379bf9c6b5f1e24e1eef191c9eb47`。哈希比较证明变更范围，具体校验时序及保留断言来自代码审阅与执行报告，不能把哈希相同/不同当作语义证明。所有产品输入及随包文档未因夹具修订变化，没有因此重打产品包。
+
+### 最终产物核验与交付边界
+
+最终审计session27920退出0，收据`.impeccable/review/v138-image-protocol-artifacts.json`的SHA-256=`ff78303eb957cf899c7453d419328a2c0927058d901b38d819584322b64d2298`。最终审计脚本`.impeccable/review/v138-artifact-audit.cjs`为20,803字节，SHA-256=`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`；脚本与修订后冻结清单在审计前后均未变。根任务另直接重算EXE、ZIP、最终收据及当前冻结清单的大小/SHA，与本节和收据逐项相同。
+
+发布目录五项正式文件与成功缓存`output/`的大小及SHA一致；ZIP唯一本体为同名安装器EXE，流解压SHA与独立EXE一致；旁置JSON与严格SHA文本的版本、文件名、格式、大小及SHA均匹配。独立Magpie ZIP的三项内容与源码一致。blockmap仅验证构建缓存与发布目录字节相同，未独立验证其算法语义。
+
+ASAR共29,978项，package版本1.3.8，113个编译文件和13,842个提示词文件的集合/SHA均与当前构建及源码一致，583个ASAR解包成员全部存在。ASAR为250,463,015字节，SHA-256=`3e486ec17f061f0ee02f50803b0f81e21a24b245a0f89ddceeed716fc9bd0fd6`；主进程`out/main/index.js` SHA-256=`775c9962656f138c918115bd7cad3aeced42d67136a51e9d13cafd3d3843ac61`。63份根Markdown文档、7份SDK、2份Office worker、9份历史解析worker、141份LSP、4份native、18份TencentDB和3份Magpie资源的集合/SHA全部相同；图标、第三方许可、实际存在的sharp notice和JSONC/TOML/YAML运行时版本也已核对。根AGENT/AGENTS不在包中。
+
+使用已安装`C:\Program Files\7-Zip\7z.exe`只读核对实际NSIS应用载荷；工具SHA-256=`e2ca3ec168ae9c0b4115cd4fe220145ea9b2dc4b6fc79d765e91f415b34d00de`，同目录`7z.dll` SHA-256=`882063948d675ee41b5ae68db3e84879350ec81cf88d15b9babf2fa08e332863`。外层20项全部检查路径、链接、重复及数量；唯一选中载荷`$PLUGINSDIR/app-64.7z`为373,945,884字节，满足Copy、Packed Size=Size、Solid=-及总预算，仅读取/提取该有界载荷。内层1,109项继续严格检查路径与展开大小，全部836个`resources`文件（含ASAR、583个解包文件及extraResources）的集合、大小和SHA与`win-unpacked`逐项相同，最终`installerPayload.status=verified`。19个其他非资源安装组件没有解包，没有运行安装器或验收安装动画；本次不宣称安装器中每个非资源组件均做了内容验证。
+
+首轮审计session16548退出0，但旧检查器要求所有外层安装组件都提供Size，7-Zip对19个Deflate安装组件返回空Size，故NSIS状态仅为unverified，不能把那一轮记作载荷通过。原收据保留于`.impeccable/review/v138-image-protocol-artifacts-unverified-nsis.json`，SHA-256=`9df1434e6639cd4efaf989d10c41ec56169dd9d8346e70506dc9ba3dce426701`。随后仅修订忽略的审计脚本以选择提取明确有界的应用载荷及如有的外层resources，保留全条目路径、链接、重复、数量及内层预算，增加选中项存储方式和提取集合/大小检查；产品和发布物未改。最终轮次完成全部资源比对，审计临时目录与所属进程已清理。
+
+安装器FileVersion/ProductVersion独立复核均为1.3.8，Authenticode为NotSigned，符合现有未配置签名证书的分发设置。随包文档在正式打包前冻结，包后证据放在本节和忽略的收据中，避免安装包SHA自引用。未运行安装器、安装/升级/卸载、真实付费供应商或完整Office/隔离环境矩阵；没有提交、推送、执行SQL或发布。现有3项moderate依赖公告和文档所列边界保留。同版本1.3.8重建不会触发既有1.3.8客户端的版本更新，需要用户手动运行本轮新安装器。
+
+## 101. 2026-11-28 / 1.3.8 生图默认路由回归紧急修复
+
+用户最新日志为`MingshenHarness-1.3.8-logs-2026-11-28T14-40-13-531Z.json`，5,759,936字节，SHA-256=`b9e35c1b9fb1a6890ce1a9d3219e1b569b5967db9d804524b3677bea9b48003f`；用户补充退回旧版后全部生图成功。上一轮确实引入兼容回归：旧版即使供应商声明Chat/Responses也始终向Images端点请求，而新默认和旧配置缺字段被改为跟随供应商。`loadWorkspace`还会立即提交归一后的设置，使自动补入的`provider`已经落盘，因此只修改缺字段默认不能修复已使用上一包的用户。最新日志39条`image.generate`错误中，36条Responses、2条Chat、1条Images，均在HTTP非2xx处失败；不能把本轮失败归因于图片解析，也不能据脱敏日志认定唯一Images400必定是尺寸错误。
+
+已实施：shared导出统一`resolveImageStudioApiProtocol(selection, providerProtocol?)`，新工作区、缺字段及弃用`provider`值全部归一为Images；显式Images、Chat、Responses原样保留，不改变普通聊天供应商配置。UI移除跟随供应商项，仍显示实际请求地址。标准Images恢复旧`n`、`size`（包括`auto`）、`quality`（包括`auto`）及透明字段，默认返回格式省略；显式基础请求仍只保留必要字段。Responses仅在明确选择后使用，工具自动尺寸/质量仍省略。图片模型连接测试恢复旧`/images/generations`和`model/prompt/n:1/size:1024x1024`，600秒预算保留，不读取工作台接口覆盖。无自动换接口、模型、参数或重复收费请求。
+
+新增回归使用真实旧对象，以及Chat/Responses供应商只接受Images的网关，覆盖保存后重开、原正负提示词和multipart参考图；既有显式协议测试断言真实请求端点和body，避免宽容解析器掩盖错误路由。最终源码检查：完整Vitest3,574通过、16跳过、0失败（258通过文件/3整文件跳过，392.71秒）；生图定向6文件225/225；根Node/Magpie20文件165/165（53.40秒）；两套TypeScript、Biome630文件和生产构建main203/renderer2389/preload3通过。完整报告`.impeccable/review/v138-image-hotfix-full-vitest-20261128.json`，SHA-256=`4aa54e2509b1b81a9bc80545f8337d13840cef2683dc37efddb29fe36778aae6`；根Node报告`.impeccable/review/v138-image-hotfix-root-node.tap`，SHA-256=`5f072212d30b315a4df7e9a825d892dcd87d28bf72df2c35e6c12fd3ffd0680f`。生产审计仍退出1、3 moderate、0 high/critical；依赖未改。源码及包后Electron专项、资源预检、重打包和最终载荷核验结果见下文，不把旧安装器或旧SHA当作本轮结果。
+
+源码Electron专项session25279最终自然退出0：10/10组、16次严格本机网关请求、8截图/8几何、0 CDP异常与夹具错误；四种缺字段/已保存`provider`与Chat/Responses供应商组合均先让应用正常退出，再改隔离SQLite原始配置并重启。结果`.impeccable/review/v138-image-protocol-1795879028572/result.json`，SHA-256=`b88473306b7ca324c114e8ad702fb748e3c5f675aaa5146f41f27c3ff185162a`；脚本SHA-256=`6f00f558dc79dda450a2bd47dcf5b2f11eaac0c814b4464abcd9c7446ee09ccb`，fixture SHA-256=`a59458696c31ea02c1854dc44333870e3187e92723aafb745f61126c170143c5`。首次失败为multipart换行断言及Inspector连接妨碍夹具退出，修复仅涉及验证脚本，保留失败证据，未改产品或放宽时限。专项最终隔离Electron与临时目录已清理；没有用强制退出代替正常退出。根任务人工查看简约中文1040和光轨英文680代表图，相关控件可读无新增重叠，不声称逐张人工审阅或全部DPI认证。合成旧库不是实际安装升级，本机模拟供应商不证明真实付费网关兼容。官方`.\package-win.cmd --check` session46635退出0：13,891项资源、生产依赖闭包及1.3.8版本通过；后续正式打包与包后核验见下文。
+
+### 正式重建与包后专项
+
+随包文档在本轮资源预检后定稿，静态核对68份Markdown、390个本地链接无缺失，外部链接及页内锚点未逐项验证。冻结证据`.impeccable/review/v138-image-hotfix-source-freeze.json`共15,006项、3,682,704字节，SHA-256=`c7609ca5a14944a8820efe2fbfb23ed953908ef754113025e40682d75256c3b1`；审计脚本`.impeccable/review/v138-artifact-audit.cjs`的固定SHA-256为`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`，证据前缀使用`v138-image-hotfix`，不覆盖第100节旧收据。根AGENT/AGENTS不随包且不属于冻结集合，包后记录继续追加本节，不回写随包文档造成哈希自引用。
+
+官方`.\package-win.cmd` session52668完成Electron/原子图标/8帧动画/原生运行时、生产重建及13,891资源预检后，在`d3dcompiler_47.dll`暂存处经六次有限尝试、流式与Windows原生复制回退仍EPERM，退出1，诊断缓存`windows-1.3.8-2iluFh`保留。随后按既有仓库流程使用已安装的`D:\NodeJs\node.exe scripts/package-windows.cjs`续跑，session28078退出0；该命令保留运行时与逐文件SHA验证、node-pty官方预编译和其他原生依赖准备、builder复制兼容、afterPack、NSIS、ZIP及复制输出。前置构建和预检已经完成，不能把本轮记作官方CMD一次完整通过。未改ACL、关闭防护、删除DLL、修改官方运行时或跳过哈希检查，也未据此判断系统底层根因。
+
+本轮成功缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-WenR2J`，发布目录`apps/desktop/release-artifacts/`已生成下列新文件；下表由根任务独立重算，不沿用第100节同名旧包：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,672,382 | `9cc0a9db04712c07e15b49048f5d04e7e05efffb7c346f08ea4270e90d78fd77` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,681 | `eabcdc2dafe5f57f75699c00de905f55112b8e7c2a3b95d422a2c2a254fc9ca7` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,629,098 | `e58e6b2a6694fd579c75bb4911014c1c35d6d3c827a8d76d3da5b1f5798f6f5a` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `43e30d1d19eae40280248a923ffa3f572695efc2d4cd33dc75077aba899a57f9` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `b5d9883bbaf49cfa460fe6b22e5068378335589dec6e5758e89d9033b9b1c5a5` |
+
+安装器的FileVersion/ProductVersion均为1.3.8，Authenticode为NotSigned，符合现有未配置签名证书的分发设置。根任务独立核对旁置JSON中的版本、ZIP大小与SHA和上述实测值相同；缓存、ZIP、NSIS与冻结集合的最终核验见本节末段，不仅凭构建退出0代替载荷核对。
+
+包后生图专项session87911最终自然退出0：实际运行本轮缓存的`output/win-unpacked/MingshenHarness.exe`，核实`app.isPackaged=true`、实际EXE路径、ASAR存在、Electron45.2.1/browser及隔离profile。相同冻结脚本10/10组、16请求、8截图/8几何、四组旧库正常退出后写库再重启全部通过，0异常与夹具错误。结果`.impeccable/review/v138-image-protocol-1795880058430/result.json`，SHA-256=`b55b47ee4ae02448b369ded9d60666e12e1411f7a5d04689cb692c5865041519`；脚本和fixture的SHA与源码专项相同。根任务另读取结果并重算报告/脚本SHA，人工查看包后简约中文1040和光轨英文680两张代表图，新增协议控件可读无新增重叠；不声称逐张人工审阅。专属Electron与Node进程和临时profile已清理，未调用真实付费供应商或执行安装器。
+
+### 最终载荷核验与交付边界
+
+独立产物审计session80929自然退出0，`.impeccable/review/v138-image-hotfix-artifacts.json`为最终收据，SHA-256=`e4ac2c37dd6defc34c0dafe63945f5e8babcd0fc5a63246ba38943930ff7ecd2`。根任务另读取完整收据，并独立重算收据、冻结清单及审计脚本SHA，均与上述固定值相同。审计前后重新枚举15,006个冻结输入，集合、大小和SHA全部未变；包后未改产品或随包文档。发布目录五项正式文件与本轮成功缓存逐项一致；ZIP仅含同名EXE，解压流SHA与独立安装器一致，SHA文本和JSON的版本、文件名、格式、大小与SHA均匹配。blockmap只独立证实与构建缓存字节相同，未复核其算法语义。独立Magpie ZIP仍为2,512字节，SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，三项内容与源码一致。
+
+ASAR为250,463,570字节，SHA-256=`2f6ea9184dffa775409442d71f016039eec50c056064d30d10fa51293289f611`，29,978条、113个编译文件和13,842份提示词的集合与SHA全部匹配，583个解包成员全部存在；main SHA-256=`604d115d0c23b4c0dcd49dcfef7cd07b4b0eb383b3ba5456916868fcf13981ec`。额外资源63份文档、7份SDK、2份文档worker、9份历史worker、141份LSP、4份native、18份TencentDB与3份Magpie的集合/SHA均相同；图标、第三方许可及运行时解析依赖也已核对。
+
+使用既有已核对SHA的`C:\Program Files\7-Zip\7z.exe`只读核对NSIS载荷，外层20项、内层1,109项保留路径、链接、重复、数量与展开预算检查，全部836个应用资源与`win-unpacked`的集合、大小及SHA一致，最终`installerPayload.status=verified`。19个外层非资源安装组件未解包，不声称安装器所有组件均已内容验收；未执行安装器或验收安装动画。审计7z进程和临时目录已退出/清理，native独占释放。
+
+本轮保留1.3.8、schema11及协议修订`2026-11-04.3`，未修改实际用户数据库、供应商、会话、工作目录或原子图标。README、双语手册/更新日志、Release与Validation已同步，根交接在包后补齐真实证据。同版本不会触发既有1.3.8客户端的自动版本更新，需手动运行本轮新安装器。没有安装/升级/卸载、真实付费请求、SQL、提交、推送、上传或线上发布；16个环境跳过不计作通过，既有3项moderate依赖公告及Office/原生隔离/Docker等未覆盖矩阵保持如实记录。
+
+## 102. 2026-11-29 / 1.3.8 生图白名单及本地导入兼容修复
+
+本轮按用户三张现场截图修复：CodexPlusPlus/Qoder模型来源误判为不支持、多来源历史扫描被单文件或大型来源拖垮，以及Images网关严格参数白名单返回`Unsupported image request`。供应商截图说明Images端点本身可用，不据此改变第101节恢复的默认路由。版本保持1.3.8、schema11和协议修订`2026-11-04.3`；保留全部已有工作树修改和用户数据。附件仅作为故障证据，不将个人配置、数据库、会话或真实凭据加入源码和夹具。
+
+### 实现与兼容边界
+
+- 生图新增可手动选择的`compatible`白名单模式，仅适用Images。请求字段仅`model/prompt/n/size`和参考图，不发送质量、透明背景、返回格式或扩展字段；旧标准/基础模式及默认Images行为保留。尺寸限定`auto`、`1024x1024`、`1536x1024`、`1:1`、`16:9`、`1K`、`2K`、`4K`，每次1至4张。用户切入时若原张数超过4会明确提示调整；后端非法张数或尺寸在出网前拒绝。没有参考图走`/images/generations`，有参考图走multipart`/images/edits`，最多3图且保留顺序和字节。
+- 失败记录仅在同供应商/模型的Images标准或基础请求遇到指定400/422错误时提供手动启用入口，不自动切换接口、删参重发或替换模型。错误提示区分白名单拒绝、参数错误及端点不存在；尺寸警告依据实际发送的明确像素，auto/比例/K值不虚报像素不符。兼容模式不因未发送的透明设置误报。正负提示词继续分别保存在素材元数据中，负面内容只以文字拼入prompt，无`negative_prompt`字段。诊断记录实际模式和传输尺寸/格式，不复制提示词或密钥。
+- CodexPlusPlus仅将无凭据、查询或片段的HTTP(S)纯origin按其上游pureApi规则补`/v1`；无法可靠映射的显式模型列表保留为待补连候选，不复制源密钥。Qoder支持明确声明的OpenAI/Anthropic/Responses模型列表；缺少可可靠映射的连接信息时需用户补地址、协议和密钥，不猜测认证方式。明确空列表、未知格式和候选校验失败分别显示。
+- 历史worker将既有256MiB读取、20,000目录项、500会话、30,000消息及64MiB输出总预算按尚待处理来源分配，未用额度供后续来源使用。多来源单项额度可能低于总预算，可单独选择来源或缩小目录。Qoder单个会话/元数据失败不丢弃前后有效会话；Codex/Claude/Qoder超过500候选时保留有界部分。部分结果为`found`加警告，不代表完整历史；Codex扫描不完整时逐会话提示未读文件可能有较新版本，发现的重复ID仍整组跳过。
+- safe-io仅在调用者显式提供跳过回调时返回可安全枚举的部分结果；默认仍严格拒绝。32MiB文本、128MiB数据库、链接/硬链接、稳定身份、活动WAL/journal和只读边界保留。DeepSeek枚举不完整时不导入可能过期的版本；OpenCode超大库或活动日志仍拒绝，并提示关闭来源软件或手动选择官方export JSON，不自动退回旧JSON。现场仍在写入或超出容量的数据库不能据此宣称已修复为可直接导入。
+
+### 本轮源码验证
+
+所有Vitest、原生/Office、Electron、构建和打包串行；未调用真实付费模型。界面按既有布局和Impeccable窄范围harden流程完成，未重新设计主题；组件detect退出0、无finding，不以此替代真实截图。
+
+| 检查 | 实际结果与证据 |
+| --- | --- |
+| 生图及模型定向 | session7053退出0；10文件、312通过、1条件跳过、0失败，11.35秒。`.impeccable/review/v138-whitelist-model-focused.json`。 |
+| 历史定向 | 即时退出0；9文件111/111，6.78秒。`.impeccable/review/v138-whitelist-history-focused.json`。 |
+| 完整Vitest | session68898退出0；261文件中258含通过断言、3整文件环境跳过；3,622通过、16跳过、0失败，471.28秒。`.impeccable/review/v138-whitelist-import-full-vitest-20261129.json`，SHA-256=`5c5af0ab254389b001ba6d875d4001b2d699cddb6f7c185dca0f691db7dbde1d`。 |
+| 根Node/Magpie | session96114退出0；20文件165/165，70.523秒。`.impeccable/review/v138-whitelist-import-root-node.tap`，SHA-256=`dc61f3909910f4058e91f1d8ca7fb078d4e35c7a2d6a923ce72995a66b141dd5`。 |
+| 类型/Lint/构建 | 两套TypeScript退出0；Biome修正四份新增测试纯格式后630文件退出0；`pnpm build`即时退出0，墙钟3.858秒，main203/renderer2389模块及3份preload输出。 |
+| 生图源码Electron | session63229自然退出0，13/13组、23次本机模拟请求、16截图/16几何、0异常/夹具错误；严格字段、手动400恢复、参考图、三协议及四组合成旧配置重开均通过。`.impeccable/review/v138-image-protocol-1795884391427/result.json`，SHA-256=`30d108cbd9a1d59534e33130e6f600a4ae170092cb0045689735ca310bba9a84`。 |
+| 模型源码Electron | session31774自然退出0，17/17组、3次本机网关请求、14截图/14几何、0异常/夹具错误；含CPP纯origin/Qoder手动补连真实IPC及界面导入、源文件不变和SQLite完整性。`.impeccable/review/v138-local-model-1795884683527/result.json`，SHA-256=`f103aa5aeb6290c239ff4ea10fc1bc888aaf6199f33598d63dfbc079896aa28a`。 |
+
+完整回归中的LibreOffice隔离渲染7,211毫秒、源文件未变，Unicode PowerShell用例3,770毫秒通过。16个跳过不计作现场通过，包括文档隔离、原生持久命令及Docker整文件环境；不替代Microsoft Office COM或完整系统矩阵。根任务已人工查看源码兼容模式简约中文1040、光轨英文680及模型补连1440三张代表截图，可读且无新增重叠；未逐张人工检查、未认证全部DPI或无障碍。其余源码专项、正式包及最终核验在下面追加；第101节旧SHA和安装器不能代表本轮。
+
+历史源码Electron完整重跑session46364自然退出0：8/8组、5次本机模拟续聊、13截图/13几何、0异常及夹具错误，实际Electron退出且隔离SQLite完整性及外键检查通过。报告`.impeccable/review/v138-history-import-1795885663266/result.json`，SHA-256=`54a5f16ee50188912baa6ea907adecf42152ddf9f1812c82440bd0aa20ffb399`；脚本SHA-256=`59ff2c47e8c8973accd9ecba53c6e28e11ce47eacd3814a91d85f22e6932866f`。根任务人工查看本轮1440宽简约中文代表图，未见新增控件重叠。清理收据`cleanup.json`如实记录`retained/EBUSY`，只保留被常驻软件占用的独属临时目录，没有强删或关闭其他程序。
+
+此前session13664虽8组断言、Electron及SQLite检查均通过，但Node在递归清理时被常驻软件向隔离home写入的文件阻塞，约13分钟后由根任务校验PID/完整命令及无子进程后仅停止该owned Node，实际退出1，不能记作整轮通过；旧报告`.impeccable/review/v138-history-import-1795884879141/result.json`保留，SHA-256=`fc343736027aaf7ef6ab745716b185342169dbede42957ceb3e1f60dd265a429`。随后仅修改history验证脚本的清理为零递归重试、可预期占用时留目录和独立清理收据，产品、功能断言及原超时不变，完整重跑得到上述最终结果。
+
+生产依赖审计`pnpm audit --prod --json`实际退出1，3 moderate、0 high/critical，330普通及53可选共383生产依赖；没有更改依赖或忽略公告，不能记作通过。报告`.impeccable/review/v138-whitelist-import-audit.json`，SHA-256=`aeeb491d9a787af1443a5df7cc5eaca142dd609ff1b581e7bd783ff0b8bbdbcc`。官方`package-win.cmd --check` session38837退出0，核对13,891项资源、生产依赖闭包及1.3.8版本；预检不等于正式包、安装或升级验收。
+
+### 正式重建与包后专项
+
+随包文档在正式重建前定稿冻结，68份Markdown的393个本地链接无缺失，外部链接及页内锚点未逐项验证；根`git diff --check`退出0。源冻结session73809退出0，`.impeccable/review/v138-whitelist-import-compat-source-freeze.json`共15,006项、3,682,707字节，SHA-256=`dd81167d9761f177cbd1dc40467f37dfd9e9f2af23e1b94d2e095a1769bd7cf7`。审计脚本仍为20,803字节、SHA-256=`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。根AGENT/AGENTS不随包且不属于冻结集合，包后证据仅写本节及忽略的收据，不回写随包文档形成SHA自引用。
+
+官方`.\package-win.cmd` session12314本轮直接退出0，完成Electron45.2.1、原子ICO及8帧安装动画、原生运行时、生产重建、13,891资源预检、官方node-pty预编译校验、其他原生依赖准备、afterPack、NSIS及更新ZIP。成功缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-D4GmjT`；本轮未出现需续跑的DLL复制EPERM，没有改ACL、防护、依赖、官方运行时或哈希校验。既有缺失sharp平台包README提示不当作失败或虚构该文件；实际存在的许可及资源由最终审计核对。
+
+实际发布目录`apps/desktop/release-artifacts/`文件如下，根任务已独立重算大小与SHA，不沿用第101节值：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,681,586 | `6ba7ebc8f210507cadfddbfe16158084eef9954bf5acdc69626af42eaf046739` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,673 | `0a7dec06e6ec1f2305c3cd124a598d5cc514b421d6ee0b6256e467d375b80146` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,638,788 | `e83fe518cb5b78a818b3d29e1ac6c868dbc712173ada8ae42807f2fa9c60f2e4` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `9ac4446a28a59ad56f1e82b2a4ea59054044c1d8359ebfe21af91c43a9dbad2b` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `10cbb9e70d67026f74114b4e93225789b1778f808d5328b60edef68d361c81a1` |
+
+安装器FileVersion和ProductVersion均为1.3.8，Authenticode为NotSigned，符合未配置签名证书的分发设置。旁置JSON的版本、文件名、ZIP大小及SHA与实测值相同。同版本重建需手动运行新安装器，不会触发既有1.3.8客户端的版本更新。
+
+三项包后专项串行运行实际缓存中的`output/win-unpacked/MingshenHarness.exe`，核实真实`app.isPackaged`、指定EXE、隔离userData及ASAR；模型专项还验证ASAR内YAML依赖及包外历史worker，不是实验EXE代替正式包。
+
+| 专项 | 实际结果与证据 |
+| --- | --- |
+| 生图 | session91859自然退出0，13/13组、23次本机请求、16截图/16几何、4组旧配置重开、0异常及夹具错误；`.impeccable/review/v138-image-protocol-1795886432197/result.json`，SHA-256=`5c4a4abeeae188f8b0958c1e49e9fc6c23cbdba0fc5fe20ecb48ee9d31ac8c36`。 |
+| 本地模型 | session5267自然退出0，6/6组、0上游请求、1截图/1几何、0异常及夹具错误，隔离SQLite完整性通过；`.impeccable/review/v138-local-model-1795886498099/result.json`，SHA-256=`fbedb80804127846da230082e31c050dc4d0f0ee8ec51b173a830a4d6370cacb`。 |
+| 历史导入 | session24263自然退出0，9/9组、5次本机续聊、13截图/13几何、0异常及夹具错误，实际包身份、源文件不变及隔离SQLite完整性通过；`.impeccable/review/v138-history-import-1795886549576/result.json`，SHA-256=`10aa7fdfe618e6c57a3559def67eb7a9506288d238586ce021e6eddd37f3f615`。 |
+
+根任务人工查看本轮包后生图简约中文1040、光轨英文680、模型补连1440及历史1440四张代表图，未见新增控件重叠；不声称逐张人工检查或全部DPI/无障碍认证。生图脚本SHA-256=`3a4e509010304ea031cdf1f6530b4db9c89554f3929a10f7e587ce130fe1e464`、fixture=`1575e12221a1af77e82b15aa23b3b787388f23a9bd8f421553c43c7301d86633`；模型脚本=`4e0dcc06cd2944dad6a3f3c049f3b545895899ea19d16bbbcf7604f18df32c75`，history脚本与源码最终轮相同，未在打包后修改冻结输入。
+
+包后生图首轮session44779在13组、23请求完成后同样卡在常驻软件占用的临时文件清理；确认owned Node完整命令、父PID及无子进程后仅停止该runner，实际退出1，不计作完整通过。首轮报告`.impeccable/review/v138-image-protocol-1795886192127/result.json`保留，SHA-256=`37c3d0c34ed2e90ad61f10b35e726ded4d86d4e72109ddeaaae533299552fa47`。为保留源码冻结，随后使用忽略目录中的`.impeccable/review/v138-smoke-cleanup-preload.cjs`，SHA-256=`021df02131c17103015289882130ab6f4e0d3444d8d15cad04425d713c19a9ce`，仅为两个指定runner的临时根目录最终删除设零重试、遇可预期占用写`retained`收据；未传入产品进程，未改变功能断言、超时或冻结源码。重跑生图及模型得到上表结果，独立清理收据`v138-whitelist-packaged-image-cleanup.json`、`v138-whitelist-packaged-model-cleanup.json`均为`retained/EBUSY`。history使用冻结脚本自带的有界清理，报告目录`cleanup.json`同为`retained/EBUSY`。没有关闭常驻软件、强删占用文件或把这些目录宣称为已清理。
+
+### 最终载荷核验与边界
+
+产物审计session2882自然退出0，`.impeccable/review/v138-whitelist-import-compat-artifacts.json`为4,243字节，SHA-256=`35a5f87e0c2739843d94d4b8120ea2deec29d951b1cbba22ae0aa42fc8304103`。审计前后15,006项冻结输入的集合、大小及SHA均相同；忽略的清理启动器不在产品与冻结集合。发布目录五项正式文件与缓存逐项一致，ZIP仅含同名EXE且解压流SHA与独立安装器一致；严格SHA文本和JSON均匹配。blockmap仅证实与缓存字节相同，未独立核验算法语义。独立Magpie ZIP仍为2,512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，三项内容与源码相同。
+
+ASAR为250,475,826字节，SHA-256=`5b48600a6f52cc76c6de74022aa5b69de7daea5c4101a17d9503c43a1e24468f`；29,978条中113个编译文件、13,842份提示词的集合/SHA匹配，583个解包成员全部存在。主进程SHA-256=`ed9548262432ca5a9ded5eef966ca257d56c07a9e7dc424bd42884fae7b69395`。额外资源63份文档、7份SDK、2份文档worker、9份历史worker、141份LSP、4份native、18份TencentDB及3份Magpie的集合和SHA逐项相同；图标、第三方许可和JSONC/TOML/YAML运行时也已核对。
+
+使用已安装且SHA已固定的7-Zip只读核对NSIS应用载荷，保留外层20项、内层1,109项的路径、链接、重复、数量与展开预算检查；836个应用资源的集合、大小及SHA与`win-unpacked`全部一致，最终`installerPayload.status=verified`。19个外层非资源安装组件没有解包，不宣称安装器每个组件均已内容验收。审计7z及专项所属进程退出，审计临时目录清理；未运行安装器或验收安装动画。
+
+本轮保留1.3.8、schema11、协议修订`2026-11-04.3`及原子图标，未修改实际用户配置、数据库、会话或工作目录；文档与Release草案已同步。没有安装/升级/卸载、真实付费供应商请求、SQL、提交、推送、上传或线上发布；16个环境跳过、3项moderate依赖公告及全部未覆盖的Office/原生隔离/Docker矩阵仍如实保留。活动日志、超限数据库和无法可靠映射的第三方连接继续按界面提示人工处理，不承诺支持所有上游版本。
+
+## 103. 2026-11-29 / 1.3.8 历史导入继续修复
+
+用户最新截图仍显示Zcode、Codex和OpenCode错误且0条。本轮继续查阅固定官方存储源码及社区WorkBuddy资料，并只读诊断本机来源；参考链接及第三方格式边界见[本地历史导入说明](docs/LOCAL_HISTORY_IMPORT.md)。保留全部已有修改和未跟踪源码；版本、schema、协议修订和原子图标不变，未修改本轮以外的生图产品逻辑。
+
+### 原因、实现与边界
+
+- Zcode和OpenCode实际主库已超过旧128MiB读取门槛；新增受限临时快照，将稳定的主库/WAL复制到本轮私有目录，只查询副本，不连接、checkpoint或写入原库/SHM。复制前后及关联索引间复核来源身份和变化；非空rollback journal、变化或无法稳定复制仍拒绝，不退回可能过时的索引。
+- 联合扫描曾把已清理的副本继续计入4GiB累计占用，两来源主库/WAL合计超过该额度，导致OpenCode单扫成功、联合仍0。现以4GiB本轮未清理副本预留空间和8GiB逻辑累计复制尝试额度分别计量；确认删除才归还占用，失败复制及WAL重试仍消耗按文件大小预留的累计额度，每来源最多64次尝试。WAL重试直接unlink，仅忽略ENOENT，删除失败不提前返还。嵌套finally确保数据库close异常仍尝试清理。
+- WorkBuddy、Codex和Claude Code使用有界完整行读取，源JSONL最多4GiB，单行默认4MiB、每文件100,000行、每来源500,000行；普通全文仍32MiB。Codex/Claude单文件本次最多读前32MiB；压缩输入、展开输出及行数也计入相应额度。候选近期修改优先；Codex同名未压缩/压缩文件优先plain，其他同ID只合并可确认内容与归档一致的副本，冲突拒绝。回退与分支状态不完整时明确警告，不承诺完整恢复。
+- OpenCode兼容部分旧SQLite的created_at/revert_message_id、旧storage JSON及官方export；新版表存在时不导入旧表，不把权威DB失败自动降级为可能陈旧的JSON。长会话达消息/输出预算时保留可识别前段并标记需核对。WorkBuddy/Zcode索引验证和删除状态保护保留，schema查询受列数与SQL大小限制。
+- 单轮总读取256MiB、20,000目录项、500会话、30,000消息、64MiB输出；读取额度动态使用并尽量给每个后续来源预留16MiB，会话/消息/输出仍分配。数据库行JSON计入读取额度，不能作为实际SQLite物理I/O计数。快照占用不是整机磁盘、查询临时文件或崩溃残留的硬限。
+- 需核对候选默认不选，全选也不自动勾选，用户可逐条确认；确认框显示手选数量。来源卡增加单独重扫，沿用所选路径、保留筛选，新结果替换旧预览而非续扫。空筛选可清除。错误码提示区分路径/链接/容量、源变化、回滚日志、磁盘和格式问题，双语警告同步。
+- 宿主仍使用60秒扫描终止预算和V8老生代256MiB；native SQLite/系统I/O可能延迟terminate，不能称为严格硬截止或整进程内存上限。慢盘复制大库可能超时，需单扫/缩小范围。结束/取消后终止worker再有界清理；失败记录固定警告，可能保留本机临时副本，不承诺OS级隔离。
+
+真实八源联合只读诊断正常结束，全部found，临时目录removed；没有导入、输出正文/标题/私人路径或将真实来源制作测试夹具。仅计数与固定类别的证据为`.impeccable/review/v138-history-recovery-local-scan-budget-fixed.json`。它仍含预算及部分读取警告，不能解释为完整读取或所有版本兼容；单源OpenCode此前可发现更多会话，也不是联合扫描完整性的证明。
+
+### 验证与交付记录
+
+本轮根Node/Magpie165/165通过、0跳过/失败，64.6038115秒，证据`.impeccable/review/v138-history-recovery-root-node.tap`。最新19文件定向session72358退出0，281通过、1条件跳过，19.11秒；`.impeccable/review/v138-history-recovery-final-focused-2.json`。两套TypeScript退出0；Biome630文件退出0。WAL重试清理补丁后完整串行Vitest session11662退出0，261文件中258通过、3整文件环境跳过，3,675通过、18跳过、0失败，516.91秒；报告`.impeccable/review/v138-history-recovery-full-vitest.json`，SHA-256=`59555ba8978c0b907169681756892fb2b25a87a69e82acb31a4888fb93577bc8`。其中LibreOffice隔离渲染11,448.5371毫秒、UnicodePowerShell1,826.2503毫秒通过；18跳过不计通过，含链接条件、Office COM、联网/MCP、文档隔离、native/Docker现场等。生产构建退出0（main203、renderer2389及3份preload）；官方CMD --check session36051退出0，13,891项资源、生产依赖闭包及1.3.8核对通过。
+
+源码Electron专项最终session61296退出0，13/13组、5次本机模拟续聊、14截图/14几何、0异常/夹具错误；报告`.impeccable/review/v138-history-import-1795920636789/result.json`，SHA-256=`c0588b9f89fd15ab22cd4aed402f01692a59295f01c3f71355abcd3e274d93ce`；脚本SHA-256=`31bc8088014b1dd82640ed7e221e8136628e6687fedd5a9895c8fd226810b431`。覆盖八源大文件、稳定WAL与源hash不变、>128MiB Zcode库、压缩兄弟、单来源重扫保留筛选、实际导入/重复/副本、同目录归组和续聊；历史工具不运行，Electron退出后隔离SQLite integrity和foreign-key通过。选择器临时返回合成路径，验证UI/IPC而非人工操作Windows原生对话框。根任务人工查看1440结果及单扫两张代表图，未见新增重叠，不是逐张或全DPI认证。
+
+源码专项首轮session69343在前6组通过后因脚本期望WorkBuddy而既有UI名为Workbuddy失败；只修正脚本名称断言并完整重跑，产品、功能断言和超时不变。失败报告`.impeccable/review/v138-history-import-1795920538217/failure.json`保留。两轮清理均记录retained/EBUSY，仅留下被常驻软件占用的owned临时目录，未强删、未关闭其他程序；不得写作全部临时文件已移除。正式包和包后核验完成后在本节继续追加。
+
+期间定向19文件首次有一条新增合成测试因纯a长串被既有编码过滤器过滤而失败，改用普通合成句子后OpenCode23/23及上述19文件通过；未放宽产品过滤。早期类型/格式修正仅涉及测试声明和映射格式，保留失败证据。根目录及docs下72份Markdown的368个本地文件链接无缺失，仅检查文件存在性，不含锚点、外部网页及全部上游Skill资源。生产依赖未变，第102节既有3项moderate公告未消除；不据此记审计通过。
+
+### 冻结与正式重建
+
+随包文档最终定稿后根/docs链接检查为72份Markdown、369个本地文件链接无缺失，外部网页、锚点和全部Skill引用不在此统计范围；`git -c core.autocrlf=false diff --check`退出0。源码冻结session92506退出0：`.impeccable/review/v138-history-recovery-source-freeze.json`为3,682,707字节、15,006项，SHA-256=`461085ab9229abf14608137b127a0883d6b79a5e5d9605d28a31ed908f5f9ea2`。审计脚本仍为SHA-256=`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。AGENT/AGENTS不随包，也不属于冻结集合；后续包后证据只写本节及忽略目录，避免修改随包文档形成SHA自引用。
+
+官方`package-win.cmd` session10175完成Electron45.2.1、原子ICO及8帧动画、原生运行时、生产重建和13,891资源预检后，暂存`d3dcompiler_47.dll`六次有限尝试及流/原生回退仍EPERM，退出1；失败缓存`windows-1.3.8-a0fsdy`保留。随后按既有流程使用已安装`D:\NodeJs\node.exe scripts/package-windows.cjs`续跑session31904，重新创建受限缓存`windows-1.3.8-xGyJiE`，保留逐文件SHA、node-pty官方预编译及其余原生依赖准备、builder复制兼容、afterPack和NSIS/ZIP链路，最终退出0，生成并复制发布目录文件。没有修改ACL、关闭防护、编辑依赖或官方二进制，也未跳过哈希。不能把续跑成功记作官方CMD一次完整通过。
+
+### 本轮产物、包后运行与载荷核验
+
+根任务独立重算`apps/desktop/release-artifacts/`的本轮实际文件，未沿用第102节同名旧包：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,702,924 | `90ec43769f64e39040851b847b1a051315aa410d7b8708c9fbdd57f46ef5b5e0` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,782 | `e2f2cff4e9f66114c3ec85dc3e33ddbbf02a83646db76769aec016d58e1af313` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,659,764 | `c1938d50d137f26632a1d357ba95fcabe35ff34cfb34c8edfb88d5bc85c160ee` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `30a4099e9e74f60b63f130392af12b3b325ccd8e0beda1a4fa4ada86ce564a07` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `c72aa037f16b773e63c4c9df168f6ca3deac56c4d0fcb6d5f7a5801551c84e27` |
+
+安装器FileVersion和ProductVersion均为1.3.8，Authenticode为NotSigned，符合现有未配置证书的分发设置；没有执行安装器。同版本不会触发既有1.3.8客户端的版本更新，需要手动运行本轮新安装器。
+
+正式包历史Electron session56802自然退出0，13/13组、5次本机模拟续聊、14截图/14几何、0异常/夹具错误；报告`.impeccable/review/v138-history-import-1795921746694/result.json`，SHA-256=`ffa25632bc6417bf3898091f9e6b459af377242dc2d6a56cf0590dff8c47e45a`。实际运行指定成功缓存的`output/win-unpacked/MingshenHarness.exe`，核对isPackaged、EXE路径、ASAR及包外历史worker，使用隔离profile；活动WAL与源hash不变、八来源导入、单独重扫、归组及续聊通过，SQLite integrity和foreign-key通过。>128MiB数据库仅在源码完整轮验证，正式包仍验证稳定WAL；夹具不证明所有上游版本。根任务查看包后单来源重扫1440和光轨英文680两张代表图，未见新增重叠；不声称逐张或全DPI认证。`cleanup.json`记录retained/EBUSY，owned Electron退出，未强删占用文件或关闭其他常驻程序。
+
+最终产物审计session87252退出0，`.impeccable/review/v138-history-recovery-artifacts.json`为4,236字节，SHA-256=`820935143e0b5abb5bfb91f0480b8ae253609912fca053ace9e0bba5a0585177`；根任务另读取完整收据并独立重算收据、冻结清单、审计脚本与包后报告SHA，全部相符。审计前后15,006项冻结输入集合/大小/SHA未变，包后未回写随包文档或源码。五项正式文件与构建缓存逐项相同；ZIP仅含同名EXE，解压流SHA与独立安装器一致，SHA文本及JSON的文件名/版本/大小/哈希全部匹配。blockmap只验证与缓存字节一致，不声称独立验证其算法。Magpie独立ZIP保持2,512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，3项内容与源码一致。
+
+ASAR为250,490,600字节，SHA-256=`099009a4c438c8282f6043ae96cadcf9ca62c627e61556cbf3cd2b10de7b6fbb`，29,978条；113个编译文件、13,842份提示词的集合与SHA匹配，583个解包成员存在且集合相同。main SHA-256=`cdcbc5b69ae56f76dc9d5a268e8cf0aa2cb06e853b1c65010703bab423144494`。额外资源63份文档、7份SDK、2份文档worker、9份历史worker、141份LSP、4份native、18份TencentDB及3份Magpie集合/SHA一致；图标、实际存在的第三方许可及JSONC/TOML/YAML解析依赖已核对，没有伪造缺失的app-local sharp README。
+
+只读7-Zip审计保留外层20项/内层1,109项的路径、链接、重复、数量与8GiB展开预算检查；全部836项应用资源与win-unpacked的集合、大小和SHA匹配，installerPayload.status=verified。19个外层非资源安装组件没有解包，不宣称每项安装组件均内容验收；7z审计进程退出、审计临时目录清理。
+
+版本1.3.8、schema11、协议修订`2026-11-04.3`和原子图标保留。没有修改真实用户来源或应用数据库、配置、会话和工作目录，未运行安装/升级/卸载、真实付费模型、SQL、提交、推送、上传或线上发布。18项跳过、3项既有moderate依赖公告和未覆盖系统矩阵保持如实记录；大历史仍可能部分读取，来源变化、损坏、超限和未知格式继续按提示处理，不承诺完整迁移全部上游历史。
+
+## 104. 2026-11-29 / 1.3.8 历史导入10GiB扩容与进度
+
+用户截图显示Zcode旧预算只保留1条、Codex候选与前段读取受限，要求更完整导入、预算10GiB、显示进度，并授权本地正式重打包。保留版本1.3.8、schema11、协议修订`2026-11-04.3`及水青原子图标，保留全部已有修改和未跟踪源码；本轮未改生图逻辑或真实用户数据库。
+
+### 实现与迁移边界
+
+- `shared/history-import.ts`统一10GiB（10,737,418,240字节）、100,000会话、5,000,000消息与带UUID的扫描/导入进度。worker将正文存入新的`resources/history-import/staging.cjs`本地SQLite，main只接收有界摘要，导入按会话流式读取并核对消息序号、数量、字节及SHA，原子提交当前会话。
+- 八来源按顺序共享剩余读取和最终正文预算，不再均分旧候选/消息/输出额度。JSONL按有界完整行读取，移除Codex/Claude旧32MiB文件前段门槛；追加Zstd逐帧读取含skippable及跨帧UTF-8，压缩输入/解压输出计预算。普通小JSON及部分官方export仍32MiB，JSONL单行和可见消息各8MiB；并非所有格式无损迁移。
+- 同ID不同内容保留为需核对独立候选，可能是撤回旧稿；默认不勾选，用户逐条核对或明确勾选后批量纳入全选，确认框显示数量。可确认内容相同才合并，plain压缩兄弟优先plain。附件二进制、隐藏推理、凭据、原工具/运行/审批状态及未知分支不迁移，不执行历史工具。
+- 快照未清理占用和累计复制分别10GiB，原始scratch、消息buffer与最终正文也各有逻辑预算。SQLite索引/journal和并存副本可能使实际临时占用超过10GiB，不宣称物理I/O或磁盘峰值硬限。暂存预览60分钟，导入结束续期60分钟；强制退出可能留孤儿tmp，本版无重启自动回收。
+- 扫描15分钟无真实推进watchdog，无固定总扫描时限；字节/中间记录操作及阶段推进刷新。native I/O可能延迟中断，超时目前仍显示普通扫描失败。扫描阶段未知总量显示不定进度及读取/复制/计数，导入显示已处理/总数及已保存数。进度和取消经独立operationId，仅返回发起窗口，新增IPC纳入统一诊断。
+- 导入在会话边界可取消，已提交保留，失败/未完成选择可重试；单个超长会话同步事务可能暂时卡界面，不能中途实时取消。一般单项校验错误回滚继续，存储/资源故障停止剩余导入，策略与默认模型每次复核。扫描暂存故障可能只报通用格式/读取错误，但受影响来源记失败并回滚，不伪报成功；其他成功来源可保留。
+
+### 本轮验证与证据
+
+最终适配器定向196/196、服务/UI54/54，均0跳过/失败；报告`v138-history-10gib-adapters-final.json`和`v138-history-10gib-service-ui-final.json`位于`.impeccable/review/`。Node/Web TypeScript退出0，完整Biome631文件退出0，静态UI detector两次[]仅计静态检查。初轮Zstd追加帧两项失败已修产品并新增回归；Codex旧断言按完整回退语义修正，服务可选属性断言修正，最终定向完整重跑，不拼接失败轮作为通过。
+
+完整串行Vitest session88394退出0：262文件中259含通过断言、3整文件环境跳过，3,726通过、16跳过、0失败，510.20秒。报告`.impeccable/review/v138-history-10gib-full-vitest.json`，SHA-256=`95d0e0c2b5bcc1d194e1b0034f51084743ad844864c83d9d3aa99af8ff2e8e0a`。真实LibreOffice隔离渲染9,056.0514ms、源未变；UnicodePowerShell2,018.496ms。16跳过含链接条件、OfficeCOM、联网/MCP、文档隔离、native/Docker，不计现场通过。根Node/Magpie20文件session29026退出0，165/165、0跳过/失败，73.2212145秒；TAP SHA-256=`fadc4d5b28316cfd2ac42debf73d6c7c46369c62c8f935e5ef17227a3d80e662`。依赖未变，旧3moderate公告未消除。
+
+八来源本机只读扫描session12875退出0，约386秒，发现1,739会话/536,441消息，逻辑read7,498,368,517B、copy4,578,202,968B、中间记录操作2,985,314。WorkBuddy14、Zcode365、Codex1,136、Claude1、CommandCode1、DeepSeek145、OpenCode59、Qoder18；全部found仍有review/warnings，不代表所有历史无损或现行。报告`.impeccable/review/v138-history-10gib-local-scan-561fd014-1550-4dda-ba4a-b95ca0c5d709.json`，SHA-256=`869d8d32ab8b10561ebd0799cf431d4f9689802c0f3975745697d08ca5e1845a`。只扫描计数，无真实导入、泄露正文/标题/私人路径或改来源，tmp removed。
+
+生产构建退出0，main203/renderer2389/3preload，墙钟6.38秒。源码Electron session8488自然退出0，16/16组、5次回环续聊、16截图/14几何、0异常/夹具错误，isolated SQLite integrity/foreign-key通过。报告`.impeccable/review/v138-history-import-1795934003508/result.json`，SHA-256=`e01fcf1d8dc7c3a61c2844ee85891a65205726c6b13e636e32bc7582569696a6`；最终smoke脚本SHA-256=`7dc08b62d83554ae719b2cd5ef6ac1891b229828c453fd46936e97849390c647`。覆盖501会话全保留、单Codex文件>32MiB的180消息逐条哈希、100会话/200消息>32MiB正文逐条校验、扫描/导入真实进度、取消/部分提交/重试、review批选、WAL源hash不变和归组续聊；不等于真实10GiB整批写入或所有上游兼容。选择器临时返回合成路径，不是人工Windows原生选择器验收。人工查看部分导入1440、结果1440和光轨英文680面板三代表图，未见新增重叠。清理收据retained/EBUSY，未强删占用或停其他程序。
+
+官方CMD --check session66115退出0，13,892项资源、生产依赖闭包及1.3.8通过，新增staging worker已纳入清单。包前随包文档已更新README、LOCAL_HISTORY_IMPORT、双语手册/日志、RELEASE与VALIDATION；后续冻结、正式包与包后证据在本节继续追加，不改随包文档写入包SHA。
+
+### 冻结、正式新包与包后验收
+
+包前根/docs71份Markdown的372个本地文件链接无缺失，`git -c core.autocrlf=false diff --check`退出0；网页、锚点及全部Skill资料不在链接统计。冻结session12440退出0，`.impeccable/review/v138-history-10gib-source-freeze.json`共15,008项、3,683,082字节，SHA-256=`a1a423f9a5404137fd800740df22ccf91ecc1141ccece00bcceb3686a96b06b5`。根AGENT/AGENTS不随包且不属于冻结集合；包后仅改本AGENT及忽略的证据。
+
+官方`package-win.cmd` session88118本轮自然退出0，完成Electron45.2.1、原子ICO/8帧动画、原生运行时、生产构建、13,892资源预检、node-pty官方预构建及其余原生依赖准备、builder复制兼容、afterPack、NSIS和更新ZIP。d3dcompiler_47.dll及vulkan-1.dll暂存曾遇EPERM，现有校验流复制回退成功；没有续跑独立builder/Node、改ACL、关防护、编辑依赖或官方二进制。成功缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-VPH9re`。缺失app-local sharp README为既有可选资源提示，实际存在的许可和资源另核对。
+
+本轮发布目录五项与缓存output大小及SHA相同，另有独立只读代理复核；不沿用第103节同名旧包：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,724,109 | `bc13d84801167916e0edd583512f85610d62a84ea757fba186ce5e4c32eb60b6` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,622 | `cf77f8c8c8e92ed13c4ed84f27125c44ca78f55be5d60fe719efa040292ac71f` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,679,957 | `4c6bbf548e05686bf721eb4eb9897aef2e2d49c9506d1c3a0e2e8db6cf55d5ed` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `51d684b34d1f4cd3255b9dee5c5406e6dd6b07710786f269a9d78cc5697e4fa8` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `537d13132e01b9b2044f505e2e4a8db130db7a4fb70d9d2a0d9fc5da19f1a67e` |
+
+EXE FileVersion/ProductVersion均1.3.8，Authenticode=NotSigned，符合现有未配置签名证书设置。ZIP仅含同名EXE，解压流SHA与独立安装器相同，严格SHA文本和JSON的文件名/版本/大小/SHA全部一致。blockmap仅核对缓存与发布目录相同，不独立验证其算法。Magpie独立ZIP保持2,512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，3项内容与源码一致。
+
+包后历史Electron session60467自然退出0，实际运行上述缓存`output/win-unpacked/MingshenHarness.exe`，验证isPackaged/EXE/ASAR/隔离userData和包外worker；16/16组、5次本机续聊、16截图/14几何、0异常/夹具错误，SQLite integrity/foreign-key通过。包含>32MiB单Codex文件的180消息逐条哈希、100会话200消息>32MiB正文全保留、进度/取消/重试、501候选、WAL源hash、八源及分组续聊。>128MiB Zcode库只在源码轮验证，包后仍验证稳定WAL。报告`.impeccable/review/v138-history-import-1795934705863/result.json`，SHA-256=`d1b0b475c98cf17f4e2ef8b243786ec7206095f1267a6a2943e95ffad0d6cc7a`。脚本与包前冻结相同。根任务人工查看部分导入1440及光轨英文680结果两张代表图，无新增重叠；不声称逐张或全部DPI/无障碍验收。cleanup收据retained/EBUSY，owned Electron已退出，没有强删占用或停止其他软件。
+
+最终产物审计session15853自然退出0，`.impeccable/review/v138-history-10gib-artifacts.json`为4,234字节，SHA-256=`4dc44a0c0939034fbdf323aab1b0e722481784e27c2c73733d8e4e8d777ee191`。审计前后15,008项冻结输入集合/大小/SHA相同；审计脚本SHA-256仍为`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。ASAR为250,532,085字节、SHA-256=`f3b8bae379034b1c90853f9ce0a3840239d9db1d2cd4ca1148b7518e4f015192`，29,978条，113编译文件、13,842提示词和583解包成员清单/SHA匹配；main SHA-256=`cc0800ff1d62f50b7df3c02654271934c8b64be465d97ce03f356ddf806051b9`。额外资源63文档、7SDK、2文档worker、10历史worker、141LSP、4native、18TencentDB、3Magpie均与源码清单/内容一致，图标/许可及JSONC/TOML/YAML运行时已核对。
+
+使用已安装7-Zip有界只读审核NSIS载荷，外层20项、内层1,110项，路径/链接/重复/数量/8GiB展开预算检查保留；837项应用资源与win-unpacked集合/大小/SHA匹配，installerPayload.status=verified。19项外层非资源安装组件未逐项解包，未运行安装器或验收安装动画；7z进程退出且审计临时目录清理。
+
+本轮没有安装/升级/卸载、真实付费模型请求、SQL、提交、推送、上传或线上发布，未修改真实来源、用户DB/配置/会话及工作目录。16环境跳过、3项既有moderate依赖公告、全部未覆盖Office/native/Docker矩阵和本文导入边界仍保留。重新打包保持1.3.8，既有1.3.8客户端不会按同版本触发更新，需要手动运行新安装器。
+
+## 105. 2026-11-29 / 1.3.8 大历史性能与项目显示名
+
+用户报告导入数GiB的Zcode等历史后应用几乎无法使用、交互延迟超过30秒，要求优先修复打开超长会话和整个历史库的卡顿；问题导航最多20个位置，超过后按提问顺序均匀抽样并定位真实提问。此前项目软件内命名、README/Release/SQL和重打包请求仍有效。保持1.3.8、schema11、协议修订`2026-11-04.3`及原子图标，保留全部已有修改与真实用户数据。
+
+已确认旧显示入口`getMessages()`同步获取并解析整段正文，再通过完整IPC传入React；上下文恢复、快捷窗口状态、通知和局部审阅另有重复读取。当前正接入默认60条、最多100条及2MiB内容JSON的显示页，超过单条预算只读分段原始`parts_json`；原消息不修改。大型历史的界面用量按最多前1000和尾64条元数据粗估，显式标为local estimate，实际模型请求与压缩保留完整语义。项目显示名存于app_settings，按侧栏规范路径共用，绝不重命名磁盘目录或迁移会话。
+
+阶段性定向Vitest分别172/172与38/38退出0；之后最终分页相关定向309/309、0跳过/失败，报告`.impeccable/review/v138-history-performance-final-focused.json`。Node/Web类型检查、完整Biome640文件、diff空白检查和生产构建均退出0（main204/renderer2393及3份preload）。这些结果早于后续运行时读取修复，不能代替最终完整回归。根Node/Magpie20文件165/165、0跳过/失败，73.719秒，session55923退出0；报告`.impeccable/review/v138-history-performance-root-node.tap`。
+
+源码性能smoke session45455退出0，11/11组，隔离SQLite中12项目、1801会话、105694条消息和3221257697字节合成消息JSON，主长会话20000条，3次Electron自然退出0。报告`.impeccable/review/v138-history-performance-1795942524581/result.json`；冷启动到项目2608ms，打开长会话722ms，前/后翻页123/110ms，三处抽样问题跳转117/119/130ms，输入回显9至17ms。这是合成库浏览测量，不是用户十几GiB现场或真实Zcode完整导入。单页60/最多100条、2MiB内容预算、超长原文51段重组相同、20个全局抽样位置、项目显示名重启/重置、数据库integrity/foreign-key均通过；主任务看过两张代表截图，无新增重叠，不是逐张全DPI认证。首轮session69521因测试持有main inspector导致无法自然退出失败；只调整脚本调试连接关闭顺序后完整重跑，未放宽退出或性能断言，失败报告保留。清理收据retained，owned Electron已退出，未强删其他程序占用文件。
+
+只读复核又确认发送前的中断工具修复、HostContext及每轮上下文准备/结算仍存在全量正文读取，当前继续修复有界运行读取、检查点后的有效尾部和首轮渐进摘要。不能把上面的浏览结果宣称为超长会话继续提问已经验收。分页仍有当前会话的COUNT/用户问题元数据扫描，单条原文length/substr也有扫描成本；10GiB是导入总预算，来源单条8MiB及附件/格式过滤仍保留，不宣称任意内容全部无损。新包、完整回归与SQL尚未完成，后续在本节追加实际结果。
+
+后续运行读取已接入分批工具元数据扫描和会话内存版本跟踪；旧历史或重启后的首次继续仍需核对工具记录，会让出事件循环，后续按追加增量核对。HostContext与中断恢复只检测当前会话的消息改动及外连接变动，避免无关设置和其他会话写入误拒绝；任务认领恢复还保护计划、资源和屏障，仍会对全库变化保守要求重试。渐进压缩读取每页256条/8MiB、保留完整工具边界、原始消息和已提交检查点，每次prepare最多128次实际摘要请求（包含传输重试）。AutoDrive仅提供最近30条范围、2MiB消息JSON内的文字摘录，并标注较早、超限、损坏或截断。历史编辑确认无可恢复工具输出键时跳过尾部正文扫描；有输出时仍逐条解析以清理，SQLite大范围删除仍可能耗时。
+
+另修复托盘最近5条、快捷聊天及项目/Chat分组加号的全量会话展开；侧栏按规范路径使用Set和Map，保留顺序及首次命中。问题导航在同高度、同滚动位置替页后主动重新测量高亮。最新阶段类型、完整Biome645文件与diff检查退出0；此前首轮静态检查曾因新测试缺reasoningLevel及格式失败，修正后重跑。首轮运行时定向session18041退出1：20文件387项中384通过、3失败、0跳过，报告`.impeccable/review/v138-history-performance-runtime-focused.json`；包含小历史压缩后用量快照恢复失败、提交异常回归未到达预期压缩路径、以及子会话测试夹具模式不合法。当前正在修复并准备完整重跑，不把失败轮记作通过或提前生成正式包。
+
+### 运行时修复与最终源码专项
+
+上述三项已修正并完整重跑20文件，session2511退出0：388/388项、0跳过/失败，报告`.impeccable/review/v138-history-performance-runtime-focused-2.json`，SHA-256=`4f9832e657b258c22a82fa1db117434c6aff92360ef52ab48022d849df4ba1f3`。小历史prepare结束后补写有效用量快照，覆盖摘要、尾部、最新用户及HostContext；提交失败测试明确触发手动压缩，不把未进入提交路径记成异常处理通过。另新增65个256条窗口、逐窗503后成功的真实请求预算回归，严格验证128次fetch、64个逐序检查点、原消息SHA不变，以及新run仅新增1次请求/检查点完成续接；单文件14/14、0跳过/失败，报告`.impeccable/review/v138-history-performance-budget-focused.json`，SHA-256=`cda27f2a67f50c9e7bbf8dc1364691825c2c534319cf7dd2ff55878169e89558`。新增测试后Node/Web类型、Biome645文件与diff空白检查均退出0；生产构建main205、renderer2393模块和3份preload退出0。
+
+问题导航源码Electron session8846自然退出0，14/14组、0异常；报告`.impeccable/review/question-nav-1795946050313/result.json`。包含20个全局抽样、真实消息开头定位及同高度/同滚动位置替页后的当前位置更新。脚本SHA-256=`0a653655a38985e73945d1801f411b6abedfd9a110c8141112225aef349716ef`。根任务查看低高度20标记代表截图，未见新增重叠；不声称所有DPI或逐张人工检查。cleanup记录retained/EBUSY，owned Electron退出，没有强删其他程序占用文件。
+
+运行时源码Electron session28842自然退出0，4/4组，隔离5000条普通历史、10818956字节消息JSON；先正常退出再写入合成库、重启后通过真实发送IPC继续，未使用进程内导入前缀信任。报告`.impeccable/review/v138-history-runtime-1795946088213/result.json`，SHA-256=`425a681ea42fcc05aacf0c7b78f41eb84fc3232929f8ff6288d5d04717a88fcf`，脚本SHA-256=`25e429faa2205946c4f5dda0bc1fcb6fc3498401e3cea473cc190d78e388ccb2`。首次9106ms、98次本机模拟摘要及1次正式请求，21次有界页读取；下一轮916ms、0摘要及1次正式请求，2次有界页读取。两轮精确整段历史SQL均0次（探针自身校验1次），20个安全检查点递增、输入标记及引用ID保留、原消息哈希不变，2次Electron自然exit0及SQLite integrity/foreign-key通过。首轮摘要期间37个心跳样本，最大main111ms、目录IPC175ms、输入203ms；下一轮最大3/30/308ms。只使用本机网关和约10MiB单会话，不证明真实模型摘要质量、付费供应商或所有硬件表现。根任务查看第二轮代表图；cleanup retained/EBUSY。
+
+最终源码大库浏览session6346退出0，11/11组：12项目、10001会话、315251消息，合成消息JSON10737438616字节（10GiB），DB11099058176字节，其中主长会话20000条。报告`.impeccable/review/v138-history-performance-1795946146377/result.json`，SHA-256=`9b3d2ab3998ec6c463b713a6edb9a0623f697855a6a91f6769992fb1f7dd768b`；脚本SHA-256=`43fd9c728eac9ab052032d904efce83960b9c09424e5674270140fb6fa8a1594`。冷启动3768ms、打开680ms、前/后页124/125ms、三处问题跳转108/116/113ms、输入回显9至14ms、重启2829ms；每页最多100、2MiB预算、超大原文51段重组、20标记、项目名保存/重启/重置、3次自然exit0及数据库integrity/foreign-key均通过。根任务查看长会话和项目显示名两张代表图，未见新增重叠。该数据是普通合成SQLite消息内容，不是用户Zcode现场或10GiB实际扫描导入；不承诺其他数据/硬件固定时延。本轮新包、载荷核对与SQL仍待完成。
+
+首轮完整Vitest session25975退出1：271文件、3800通过、11失败、16跳过，报告`.impeccable/review/v138-history-performance-full-vitest.json`，约425.54秒。缺少有界接口的测试mock、等价路径同时间戳代表写法和将摘要误作工具调用的750轮夹具已修正；六文件定向session19202退出0，102/102、0跳过/失败，报告`.impeccable/review/v138-history-performance-final-repairs.json`。750个不同callId均真实进入executeToolCall，摘要单独计数且确实发生，不放宽轮次、超时或断言。只读复核另发现fork先全量读历史和旧页发送后新回复不可见的边缘路径；fork现只读取目标前缀，先核对最多5000条/32MiB原始JSON预算，再复制或在任何写入前拒绝，不改原会话、不创建截断分支。桌面无早期消息选择器，超限文案明确无法创建，不要求用户做不可操作的选择。主/快捷窗口主动发送及导航竞态仍在收尾，最终完整回归另行记录。普通导出、分享和部分旧API snapshot仍可全量读取；这类显式大操作未纳入普通浏览和继续执行的性能时延结论。
+
+### 最终回归、主动发送与包前冻结
+
+主窗口与QuickChat共享ChatView的主动发送现仅在发送被接纳、同会话/同导航代次时切回最新页；发送失败不跳。用户发送期间翻页、问题跳转、滚动、切会话或卸载会使迟到回执及自动页加载失效。SelectionSideChat也保留导航选择，分页失败仅对同会话/同导航/同请求反馈，未把自动队列当成本窗口主动发送。新增history-send-intent回归5项；最终Node/Web类型、完整Biome647文件及diff检查退出0，最后的侧聊错误反馈亦单独重跑web类型/Biome。ACP独立启动备用版本从旧1.3.7更新为1.3.8，10/10组回环smoke通过，协议不改。
+
+最终完整串行Vitest session47108自然退出0：272文件中269含通过断言、3整文件环境跳过，3819通过、16跳过、0失败，452.46秒。报告`.impeccable/review/v138-history-performance-full-vitest-final.json`，SHA-256=`34abc114c5bacbee1e50b0a0f5b3623260e83b92de2be399a464af0147b0657e`。不把Vitest JSON中的嵌套suite数当文件数；先前失败轮保留。最终生产构建main205/renderer2394和3preload退出0；本轮SDK仅备用版本元数据变更，另跑ACP专项，不将之前根Node165项测试与本轮相加冒充完整测试。
+
+新版真实输入框源码续聊session44490退出0，4/4组、2次自然exit0，报告`.impeccable/review/v138-history-runtime-1795948406208/result.json`，SHA-256=`f241355bd7548a5d262cd35b9e1e15b1c409433ab662a065db6193bfd8b8d8e9`；脚本SHA-256=`c42d0bb1aa3e8fb8071bcaaf20ec7efbe29a8857431e00b19200916ddfc1f8c6`。第一轮旧页真实输入和点击发送后返回最新用户/回复；第二轮真实发送handler在接纳后延迟回执，同时阻塞本机模拟回复，主动点首个历史问题后分别释放回执/回复，仍保留旧页。5000条原文SHA和20递增检查点不变，第一次98摘要/1主请求、第二次0摘要/1主请求，两轮全量历史SQL均0（有界页21/3）。首次9096ms、次轮1833ms，后者含人工gate不作真实模型性能比较；首轮49心跳、38摘要期样本，主/目录IPC/输入最大99/185/206ms，次轮18/365/408ms。根任务看两张代表图，无新增重叠；cleanup retained/EBUSY。该测试不等于真实供应商/摘要质量/任意硬件。
+
+最终问题导航源码session61093自然exit0，14/14、0异常，报告`.impeccable/review/question-nav-1795948477359/result.json`，SHA-256=`b3e73157a995d01e2be4115b8ac7ec13bc9ee85ed32081afb11de3b84df36448`。根任务查看低高度20标记图，无新增重叠；retained/EBUSY。源码导入回归session71335自然exit0，16/16、5次本机续聊、16截图/14几何及SQLite integrity/FK通过，报告`.impeccable/review/v138-history-import-1795948618347/result.json`，SHA-256=`79eba15024eccdf229abdab5da7f419f10cf52b72b2680eb54ce2d2555f7e141`；脚本仍为`7dc08b62d83554ae719b2cd5ef6ac1891b229828c453fd46936e97849390c647`。根看部分导入与光轨英文680面板两张代表图，无新增重叠；选择器为夹具返回路径而非人工系统选择器验收，cleanup retained/EBUSY，owned Electron退出。此前10GiB浏览的“冷启动”仅指新应用进程，未清空OS缓存。
+
+官方CMD资源预检session4835自然exit0，13,892项资源及生产依赖闭包、版本通过。随包README、导入说明、双语手册/日志、Release与Validation于正式打包前冻结；根/docs71份Markdown的380个本地文件链接已核对存在，后续若文档再变需重核。包后只写本AGENT和忽略的证据，SQL单独按新ZIP实际元数据生成且不执行。正式新包、包后smoke和实际SHA/大小尚未完成，不能使用第104节旧缓存和同名产物。
+
+冻结前最后重核71份Markdown/380本地链接仍无缺失、diff空白检查退出0，七份用户文档代理确认无写入在途。冻结session39444退出0：`.impeccable/review/v138-history-performance-source-freeze.json`共15,026项、3,686,544字节，SHA-256=`66ebae2fd4c09edff0d7a7f25458a90f31a2d8b56208d614bed850c878490330`。正式官方`package-win.cmd` session46814自然退出0，新缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-EAKlxI`；完成生产构建、资源预检、原生依赖准备、afterPack、NSIS与更新ZIP，没有运行安装器。既有可选sharp README缺失提示不影响该轮完成，未配置签名证书；未改依赖、ACL、防护或官方二进制。
+
+### 本轮新产物、包后验收与发布SQL
+
+发布目录与新缓存output的五个文件大小和SHA全部一致，另有独立只读代理复核；EXE FileVersion/ProductVersion均为1.3.8、Authenticode为NotSigned。以下数据只对应第105节新包，不沿用第104节旧元数据：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,766,129 | `67f5b281a5268deb15ee12b503afb2323f35008c6a7e7981efe817d6f2984bea` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,592 | `c95e4f2e118e2d7b98af61c1b70c86dc5703281b53360aed0c5b98a9f138a468` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,723,416 | `ba7e468dada0966d9886d5f43610e0974dd1a44f3bcf48088e52fdab1435b1d5` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `f820ad70982f2506487c9da2a53d1a7186a0fdd864f955030caf7fa55dabfe9b` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `602d7c0406fc6a6b816fbfcce8f381ef9f1afdb47339f8274e30c52575427ac8` |
+
+包后浏览session45650自然退出0，11/11组，实际执行新缓存的`output/win-unpacked/MingshenHarness.exe`并核对isPackaged/路径/隔离profile/ASAR。报告`.impeccable/review/v138-history-performance-1795949335322/result.json`，SHA-256=`1f5c8b3633d4735f62dd7efcd58c194f5ac1e5571cea4f97217bfbe19b36b0de`。12项目、1801会话、105694条普通合成消息，消息JSON共3221257697字节，数据库3328462848字节，主长会话20000条；新进程到项目3240ms、打开724ms、前后翻页102/99ms、问题跳转104/118/109ms、输入回显10至12ms、重启3044ms。默认60/最多100消息、2MiB预算、超大原文51段相同、20标记、项目名称保存/重启/重置及SQLite integrity/FK通过，3次owned Electron自然exit0。根任务查看长会话和项目名称两张代表图，无新增重叠；未清空OS缓存，不是实际Zcode整批导入或其他硬件时延承诺，临时目录按测试收据保留。
+
+包后续聊的首轮session77446及诊断轮session99353在首个PID身份断言前后未进入业务验收，均0项通过。报告分别为`.impeccable/review/v138-history-runtime-1795949614343/result.json`和`v138-history-runtime-1795949771477/result.json`，SHA-256分别`f3669eee98e0c4a8a2721f0ffae70ec0b004e88d879a2446f4bff1dbc5691559`和`b33aaf06da716f66cb31bc5d994bd3198a3cd5551429631d91e8b2111669b47d`。仅记录原断言参数的诊断preload确认首次`process.pid`求值没有数字value；未证明连错进程或产品重启，也未确定底层初始化原因。失败轮只终止各自启动的测试进程，保留失败及EBUSY清理证据，不计为自然退出通过。
+
+为保留冻结输入，复跑使用忽略目录的`.impeccable/review/runtime-inspector-ready-loader.mjs`，SHA-256=`f2e97fdc97e1bfaef88606eb7f563839dc65cd99662480cf5767e7aa990cf5c3`。它只将测试启动的`Runtime.enable`移到PID断言前，使用原`untilMain`的30秒有界等待整数PID，然后仍严格断言等于spawn PID；数字不匹配立即失败，EXE/profile/renderer身份和自然退出检查均保留。原冻结运行脚本SHA仍为`c42d0bb1aa3e8fb8071bcaaf20ec7efbe29a8857431e00b19200916ddfc1f8c6`，实际执行文本SHA为`c1136061ef27818558725346bca7c4a3230bc4a1683725f33e5026359ff50148`。复现命令为`node --import ./.impeccable/review/runtime-inspector-ready-loader.mjs scripts/v138-history-runtime-smoke.mjs`，另设置`MSH_SMOKE_PACKAGED_EXE`为上述新缓存EXE；没有修改产品、冻结脚本、业务断言或业务超时。
+
+该包后续聊session86864退出0、4/4组，报告`.impeccable/review/v138-history-runtime-1795949869092/result.json`，SHA-256=`d0e51ebf676cb1334a753ecae553328dae0fea9217759e93d0b2e6e407a4285d`。5000条/10818956字节合成消息正常停止后写入隔离DB再重启，两轮均经真实输入框和点击发送；旧页发送回最新、延迟回执/模拟回复期间主动导航保留、20检查点和原文SHA均通过。首次11200ms、98次本机摘要与1次主请求，次轮1627ms、0摘要与1主请求；后者含人为gate等待，不是模型性能对比。两轮整段历史SQL均0、有界页21/3；主/目录IPC/输入最大首轮76/323/342ms、次轮1/282/309ms，首次摘要期38样本。两次owned Electron自然exit0，SQLite integrity/FK通过；根查看两张代表图，无新增重叠。清理retained/EBUSY，不强删占用。所有模型请求均为本机夹具，不证明真实摘要质量或费用表现。
+
+包后导入session9276自然退出0，16/16组，5次本机续聊、16截图/14组几何、0异常与夹具错误，报告`.impeccable/review/v138-history-import-1795949914013/result.json`，SHA-256=`9e59f237c7d718de23e6ebec2fdb18be0c5c94379250db5157ba013a0f18cca2`。覆盖八来源、501候选、单Codex>32MiB的180消息逐条哈希、100会话>32MiB正文保存、进度/取消/重试、稳定WAL源hash及同目录归组续聊，SQLite integrity/FK通过。>128MiB Zcode库只在源码轮验证，本包仍验证活动WAL。根看部分导入1440与光轨英文680面板两张代表图，无新增重叠；选择器为测试返回隔离路径，不是人工原生选择器验收。cleanup retained/EBUSY，owned Electron已退出。
+
+最终产物审计session92994自然退出0，`.impeccable/review/v138-history-performance-artifacts.json`为4240字节、SHA-256=`8c48ed93b678177ff83de1edb105b9c1e129b5855e470fcc90d85c4494f0dd2d`。审计前后15026项冻结输入集合/大小/SHA全部一致；审计脚本SHA仍为`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。ZIP只含同名EXE、流SHA与独立安装器一致，严格SHA文本/JSON的版本/文件名/字节数/SHA一致；blockmap仅比较文件相同，不独立验证算法。ASAR为250642598字节、SHA-256=`a4aa99e4cc5140c7bd65ec4d57587b0878834be869c60789a35d7f174648ee98`，29978条、113编译文件、13842提示词及583解包成员清单/SHA匹配，main SHA-256=`66ef2107977161fbe09e9417e27ee990c8bb8a02534bd3196ca489ae2366d070`。额外63文档/7SDK/2文档worker/10历史worker/141LSP/4native/18TencentDB/3Magpie资源和原子图标、许可均匹配源码；独立MagpieZIP保持2512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`。已安装7-Zip只读核对NSIS外层20项、内层1110项和全部837项应用资源，路径/链接/重复/数量/8GiB展开预算检查保留、installerPayload.status=verified；19项非资源组件未逐项解包，没有运行安装器，审计临时目录已清理。
+
+新增[1.3.8发布SQL](supabase/publish-release-1.3.8.sql)，SHA-256=`a83c6fc519dc681cd5c85d74215415e1881f54c1fd55c466a337e98721ca39b5`。静态及独立代理核对0001/0003迁移字段、UPSERT、558字符更新说明和1000字符上限通过；填写本轮ZIP实际374723416字节与`ba7e468dada0966d9886d5f43610e0974dd1a44f3bcf48088e52fdab1435b1d5`，下载直链初始留空，空值会中止事务，需用户填写公开HTTPS ZIP直链后自行执行。README、双语手册/日志、导入文档及Release简介在包前同步并冻结；包后仅改本AGENT、忽略证据与不随包的SQL。Release标题为“**Mingshen Harness 1.3.8：长历史优化与项目命名**”。
+
+本轮没有操作真实用户数据库/来源/配置/工作目录，没有实际安装、升级、卸载、付费模型、执行SQL、提交、推送、上传或发布。16环境跳过、既有3项moderate依赖公告和未覆盖的Office/native/Docker矩阵继续保留；单会话导入、当前会话元数据扫描、大范围删除、导出/分享及部分旧API仍可能耗时，摘要有细节遗漏和模型费用边界。已安装1.3.8不会按同版本自动升级，需要手动运行本次新安装器；具体代码能力及未完成边界仍以本节与包前验证记录为准。
+
+## 106. 1.3.8导入超长会话停止与最近窗口摘要修复及重新打包
+
+用户在第105节包后再次反馈超长导入会话停止延迟至少40秒、拖慢其他会话及CTX1424%。不能把旧5000条普通历史/10MiB续聊测试当作本次真实导入重启路径已验收；本轮已解除上一轮冻结，授权修复及重新本地打包同版本1.3.8。原始历史、用户数据和已有修改保留，不操作真实用户库，不付费请求，不安装/上传/发布或执行SQL。
+
+静态确认发送前中断工具修复和HostContext会检查工具历史，而导入纯文本前缀仅存在进程内，重启后需重新检查。旧实现每批同步SQLite JSON解析可处理16MiB、首条64MiB，阻塞停止IPC及其他会话；上下文准备又从头渐进摘要，可能产生大量请求。CTX1424%可以来自全历史JSON元数据粗估，并非供应商实测，但真实准备仍须有界。
+
+root已新增Repository倒序、有界`compactionRecentHistoryPage`，使用seq游标和正文读取前字节限制，保持原消息；工具检查新增最多2并发、每批90秒安全预算的worker，运行任务无总时限。可重建`message_tool_history_cache_v1`仅存小型已验证工具元数据，新导入纯文本在原事务保存空工具清单；数据库消息插入/更新/删除触发器使缓存失效。消息修订复核与缓存回写使用不跨await的短写锁，争用立即失败，避免主线程等待锁；本连接纯派生缓存写入从恢复CAS的total_changes中扣除，实际消息/任务/资源写入及外连接data_version仍使其失效。两条各3000工具事件以完整行前缀推进，不因合计超批而永久失败。schema11不升级，派生表可重建且不替代原消息证据。
+
+阶段检查：storage首轮4文件24/24通过；lifecycle首轮5文件119通过/4失败，暴露派生写自失效及更早的一致性错误文案断言，未计通过。修正后第二轮9文件161/161、0跳过/失败，报告`.impeccable/review/v138-import-stop-runtime-focused-2.json`。最终摘要4文件102/102、停止/UI/IPC5文件61/61通过，分别为`.impeccable/review/v138-import-stop-context-final.json`及`v138-import-stop-ui-ipc-final.json`。preload重载签名的可选runId参数修正后Node/Web类型检查退出0，最终Biome655文件和生产构建main206/renderer2396及3preload退出0；不把早期失败检查记作通过。
+
+### 源码完整专项与待完成检查
+
+源码Electron完整专项session8023自然退出0，8/8组，报告`.impeccable/review/v138-history-runtime-1795955026241/result.json`，SHA-256=`ae754b127bf801af6baa685ba42a5af633711a1e9624b77547595ebcb462e0e4`；脚本SHA-256=`0dd2afa135203c346e7077c89780c1a16d731caec34214f6ee639782afddab2a`。普通5000条/10818956字节历史的旧页真实输入返回最新、主动导航保留、检查点复用和原文SHA不变均通过；第一次10430ms、98摘要/1主请求，次轮1441ms、0摘要/1主请求，全量历史SQL均0，有界页21/3。普通历史保留渐进摘要，不能把98次请求套用到本轮导入近期摘要。
+
+新增真实Codex JSONL扫描和导入，235条、源285400227字节、消息JSON285373125字节（超过256MiB），其中34条近8MiB的只读工具输出，逐条内容SHA及来源provenance一致。正常退出后只删除隔离库派生缓存再重启，测试worker已上线但尚未返回时真实停止，62ms终态、目录IPC5ms，0模型请求且无新检查点。阻塞摘要供应商返回期间，另一会话通过真实输入683ms完成收发，目录IPC3ms；摘要停止74ms，pending请求关闭且无新检查点。最终重新继续5017ms、恰好1次摘要及1次主请求，两者估算输入均不超过64000窗口的85%（54400），早期标记未发、近期保留，检查点明确记录遗漏且原消息和来源SHA不变。4次owned Electron自然exit0、SQLite integrity/FK通过。根查看导入最终续聊和普通历史导航两张代表图，无新增重叠；cleanup retained/EBUSY，没有强删常驻程序占用。所有模型及来源均为隔离合成夹具，不评估摘要质量、真实供应商token计算或所有硬件时延。
+
+源码专项首轮session64875在普通历史翻页处未完成，脚本补充重启后真实选中目标与脱敏分页诊断；第二轮session26025已通过真实导入和worker停止，后续因取消准备正确保留未发送草稿，而脚本误等空框失败。root在`submitFromComposer`增加明确的expectedDraft核验，再经真实Ctrl+A替换合成草稿；未改产品或放宽业务断言/超时，最终完整重跑8/8。两轮失败报告保留。完整Vitest首轮session43766退出1：3858通过、1失败、16环境跳过；唯一失败在预转换期间读到临时英文遗漏提示。源码已恢复中文且所有代理确认无写入在途后，session79358重新完整回归退出0：277文件中274含通过断言、3整文件环境跳过，3859通过、16跳过、0失败，529.49秒。报告`.impeccable/review/v138-import-stop-full-vitest-final.json`，SHA-256=`af9895f69bb9ee1fb669e29f80f15494f0d1096fcf6e367aba05240cf64ddbc4`。真实LibreOffice隔离渲染12744ms通过且源文件不变，不能代替Office COM/native/Docker等跳过环境；失败轮不记全绿。
+
+README、导入说明、双语手册/日志、Release已补充近期摘要、原文/遗漏、精确停止和CTX来源；root另澄清双语手册Token Saver旧章节仅描述普通压缩。71份Markdown/384个本地文件链接存在、diff空白检查退出0。Validation新增本轮包前章节。根Node/Magpie session32479退出0：20文件、165/165通过、0跳过/失败、79460.057ms，报告`.impeccable/review/v138-import-stop-root-node.tap`，SHA-256=`214903dc8b614cd8d8989e61290f96631fa6ebba417d3511d3c74390f46f2b40`。ACP桥接实际10/10组、退出0，证据`.impeccable/review/v138-import-stop-acp-smoke.txt`，SHA-256=`8f46b1282fab3ebfb214b95c88a0b8889f523229411e032fd55b8b8101929ff7`；该命令即时完成，没有统一exec session ID。官方资源预检session73645退出0：13893资源、生产依赖闭包及1.3.8版本通过。正式新包、包后专项、冻结与SQL结果见下文；不使用第105节旧SHA/大小。
+
+### 本轮输入冻结与正式重建
+
+冻结session3378退出0，`.impeccable/review/v138-import-stop-source-freeze.json`共15035项、3688252字节，SHA-256=`68c68321b43222a8e571fbf54dd7d6b24950428eab7248ca6a5d9ea92dc9ae8c`。审计脚本SHA-256仍为`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`，证据prefix=`v138-import-stop`。冻结后只写不随包的根交接、忽略证据和发布SQL，不改随包输入。官方`package-win.cmd` session38947完整退出0，重新完成Electron45.2.1、原子图标/8帧安装动画、原生运行时、生产构建、13893资源预检、node-pty官方预构建与其他原生依赖准备、afterPack资源校验、NSIS、ZIP和输出复制；本次缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-YaYgnI`。本轮未遇需要续跑的DLL复制失败；既有可选sharp app-local README缺失提示保留，没有虚构文件。没有修改ACL、防护、依赖或官方二进制，未运行安装器。
+
+### 本轮新产物与包后专项
+
+以下五份文件在发布目录`apps/desktop/release-artifacts/`与新缓存output逐项大小/SHA相同，root审计及独立代理重新计算一致；EXE FileVersion/ProductVersion均1.3.8，Authenticode为NotSigned，符合既有无签名证书约定：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,783,651 | `b8055b311b86044e3791a6647624247c637fe05ff71366a1f5296f350978e9b1` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,892 | `e78246ec01c63d3b245cad21dc16812a09fbd7eeca3ad8718c8b16e40429e19c` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,740,754 | `07d0d96feefe8bd5dfa82938a2ab15bf43a106022e15d8fd735b187d5b9d857a` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `f6de39230a8d1cf26e999ff0757d74ba37fecc94879a6252dabdf9d951e2b4ec` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `7044af0d17babc54e9e0292c34efd1a6d945b93f588d62ac88e737e3d5610206` |
+
+包后Electron专项session87585退出0、8/8组，严格核对新缓存`output/win-unpacked/MingshenHarness.exe`、isPackaged、ASAR/profile及spawn PID一致；没有运行源码替代新包。报告`.impeccable/review/v138-history-runtime-1795956466747/result.json`，SHA-256=`b45744865aa1920346b485cef9460087402f7e0fd248b0e1311327e1043e6c9d`，脚本与冻结SHA相同。5000条普通历史首次9419ms/98摘要及1主请求、次轮1826ms/0摘要及1主请求，有界页21/3、全量历史SQL均0、检查点复用与原文SHA通过。真实Codex扫描导入235条/285400227字节来源，34条近8MiB工具输出、存储消息285373125字节，逐条SHA/provenance和来源不变通过；正常退出、删隔离库派生缓存再重启后，worker上线且尚未返回时真实停止77ms、并发目录IPC4ms、无模型请求和新检查点。摘要gate期间另一会话真实输入收发578ms、目录IPC2ms、停止摘要90ms；请求关闭、无新检查点。最终继续2553ms、恰好1摘要及1主请求，估算输入均不超过54400，较早标记未发、近期保留、遗漏状态与本地原文通过。4次owned Electron自然exit0、SQLite integrity/FK通过；根查看导入最终和普通历史导航两张代表图，无新增重叠，不是逐张/全部DPI验收。cleanup retained/EBUSY，不强删其他进程占用，测试和审计进程均已结束。本机回环夹具时延不是实际付费模型、用户Zcode现场或其他硬件保证。
+
+最终产物审计session23084自然退出0，报告`.impeccable/review/v138-import-stop-artifacts.json`4232字节，SHA-256=`637de1879a538a898c47f8c42fe1100737c2dda848b4813d49d110425990295e`。审计前后15035项冻结输入集合/字节/SHA不变；ZIP唯一条目为同名EXE，流式SHA与外置安装器相同，JSON/严格SHA文本的文件名、版本、大小和哈希一致。blockmap仅核对发布与缓存相同，不独立验证其算法。ASAR250693855字节、SHA-256=`c8fc32ff4a07c68981120686f98eef45cabd79730fc41061f00165d9b32cb239`，29978条、113编译文件、13842提示词和583解包成员逐项匹配；main SHA-256=`c9c14cf8d2ef212779e73915f4526264898462e20b78313923d76d57e2b9d407`。63文档、7SDK、2文档worker、11历史worker（含新增tool-history-reader）、141LSP、4native、18TencentDB、3Magpie资源及原子图标/许可一致。独立MagpieZIP保持2512字节和SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`。已安装7-Zip只读核对NSIS外层20/内层1111条和全部838项应用资源，installerPayload.status=verified；路径/链接/重复/数量及8GiB展开预算检查保留，非资源组件没有全部独立解包，未运行安装器，审计临时目录已清理。
+
+### 发布材料与剩余边界
+
+[发布SQL](supabase/publish-release-1.3.8.sql)已按本轮实际ZIP的374740754字节与`07d0d96feefe8bd5dfa82938a2ab15bf43a106022e15d8fd735b187d5b9d857a`更新，文件SHA-256=`87b6aa945e38856d1ede5fb31c2cba0da3c61b8eb7dfa51abad2d6037478be1f`。root及独立代理核对迁移字段、UPSERT、版本/格式/大小/SHA、744字符更新说明（不超过1000）；下载URL仍为空，空值在INSERT前抛错中止事务，用户填公开HTTPS ZIP直链后自行执行，当前未执行。填链接后的静态校验不证明链接可达。Release简介、README、双语手册/更新日志、导入与验证说明均在包前同步冻结，包后仅补本根交接、ignored证据及SQL。
+
+本轮没有操作真实用户数据库、配置、来源或工作目录，没有付费模型、安装、升级、卸载、执行SQL、提交、推送、上传或发布。16项环境跳过、既有3项moderate依赖公告、Office/native/Docker矩阵和未覆盖的第三方版本仍保留。近期预算基于本地估算，必要最新消息、完整工具组或旧摘要过大仍会明确失败；更早历史本地保留但不自动提供给模型，摘要可能遗漏细节并产生费用。停止不会撤回既有外部副作用，不会自动重放不确定工具；大单会话同步导入事务、大范围删除/编辑、导出/分享、问题导航元数据扫描及部分旧API仍可能耗时。schema11及协议`2026-11-04.3`不变；已装1.3.8不会按同版本自动更新，需要退出旧应用（含托盘）并手动运行本次新安装器。
+
+## 107. 2026-11-29 / README 补充 Magpie 插件接入指南
+
+用户在第106节交付后要求 README 明确说明 Magpie 插件如何安装、导入和使用。本轮仅修改根 README 与本交接，保持版本1.3.8，不改运行代码、插件实现、随包独立插件说明或现有安装包。
+
+README 顶部新增“Magpie 接入”导航，“快速开始”新增“使用 Magpie 模型”章节。说明插件安装到 Magpie 而非 Harness 本地插件市场；列出安装版资源目录、源码目录和独立插件ZIP的解压选择方式，Magpie 前置配置、Plugins/Agents 页面及CLI安装/连接命令，Harness 扫描/预览/导入入口与会话模型选择。另说明工具能力需按实际情况核对、网关需保持运行、模型更新和断开不会自动覆盖或删除已导入设置，及手动回环网关、扫描Key、清单隐私与排错边界。独立ZIP未承诺已上传，GUI和真实账号调用未补造验证。
+
+已只读核对插件manifest/agent.js、导入器、界面文案、打包配置及已有本地模型说明，独立代理复核一致。Node插件测试2/2通过、0跳过/失败；README 80个本地文件/目录链接存在，新增导航及说明锚点通过，diff空白检查通过。本轮没有重新运行全量测试、真实Magpie或付费模型，不操作用户配置/数据，不安装/重打包/上传/发布或执行SQL。第106节安装包、ZIP、发布SQL及SHA/大小保持原结果；后续若重建产物需按实际新文件重新计算，不能把包后文档补充当作新包验收。
+
+## 108. 2026-11-30 / 普通任务误触恢复保护及确认面板缺失修复
+
+用户截图确认普通任务跑到中途收到恢复保护，模型拿不到宿主成功检查编号，反复提交错误编号或要求用户寻找根本尚未创建的面板。根因包含命令自然非零结束被当作副作用未知、任意文件/工具正文中的错误标记被当作清理状态、同一屏障重复上报清空检查证据，以及恢复工具强制要求模型未获得的内部调用编号。版本保持1.3.8、schema11和协议修订不变；不操作用户真实profile、数据库、配置或工作目录，保留所有已有修改与历史。
+
+工具及命令链新增可信结构化自然结算标记，限内置run_command/exec_command/write_stdin使用；非零自然退出仍是失败但执行已确认，取消、超时、信号退出、Docker CLI125和真实清理失败保持保守。清理不确定由typed状态沿host、persistent、Docker、code_index传播，不扫描正文猜状态。自定义工具发现新增CustomToolDiscoveryUncertainError，只有实际执行元数据代码后无法确认才触发；前置文件、预处理和策略错误不因文字碰巧含标记而触发。外部工具不能用同名字段伪造可信结算。
+
+ExecutionSafetyService仅在实际有未决副作用时载入旧fingerprints；普通失败/中断但已结算的新运行可重跑npm test等验证。真正恢复仍去重已确认的成功和失败调用，不能把旧验证当作当前改动通过。重复同一不确定事件保留检查证据，新事件、A→B→A屏障变化及读检查中途发生的新不确定状态使证据失效。成功只读检查在正文末尾返回RECOVERY_INSPECTION_EVIDENCE，resolve_interrupted可省略或留空evidence_call_ids，由宿主收集当前有效检查；伪造、失败、跨运行及过期证据不接受。无待恢复操作是无弹窗的空操作，空旧记录不阻塞，损坏或未知真实记录不静默清除。
+
+证据有效后才创建kind=recovery的真实“恢复核实”面板，长摘要限制1–4000字符且面板预览不超2000；普通ask_user不能冒充授权。waiting_user事件丢失可从权威问题快照恢复并提供刷新。恢复核实期间不执行有写能力的动作Hook，Interrupt通知保留。确认前后CAS复核当前/同工作区旧会话检查点、恢复记录、屏障及活动写入者；拒绝、取消、状态变化不解锁。只清理本次确实确认的uncertain调用，不清空无关executing和pending条目，no-op不清后台命令；同工作区匹配且不活跃的旧会话同步结算，新运行不被覆盖。宿主已确认结果不因ToolOutcome校验器失效而被局部旧checkpoint回写；结果校验失败仍不记成功。write_stdin可信清理异常即使缺commandSession，也按本run的session_id关联原exec调用，避免确认后残留。
+
+最终代码的Node/Web类型检查、Biome658文件和生产构建退出0，main206/renderer2396模块及3份preload，main约2905.73kB。定向最终10文件143/143报告`.impeccable/review/v138-recovery-focused-final.json`早于最后三项边缘回归，不能替代最终完整回归；随后独立复核owner9/9、evidence12/12通过。首轮完整回归是修改期间快照：3904通过、7失败、18跳过，退出1；四项为预转换旧源码与新增回归不同步，一项旧hook夹具缺getSetting（已补），两项受保护IO测试失败并保留。不写作通过。IO隔离复测中原两项通过，但其他junction夹具仍在创建链接前约31.36秒后EPERM，并未进入受保护业务；原因未证实，未放宽断言、改权限/防护或跳过。最终稳定源码完整结果下续。
+
+最终构建隔离Electron专项5/5、退出0，两次owned Electron均自然退出；报告`.impeccable/review/v138-recovery-runtime-1796003443197/result.json`，SHA-256=`c73e5d88ec9711ef2ff9c8bd0c8f86cd7ac5d340347d0e2f0c02f4b0b3e3e8bc`，脚本SHA-256=`bd4e762f7cbc57b2cac118ba17d3650eda86da14ec1590fa29d72389a274db76`。覆盖真实读取→被阻写入→省略证据ID→确认后写入、拒绝、长摘要、故意丢问题事件后的waiting_user刷新、文件错误标记与真实PowerShell exit7后继续写入；0渲染异常、0夹具错误、0外网访问。根任务查看确认、长摘要、刷新三张代表图，正常显示且可操作；不是全DPI或移动端验收。使用本机合成2M窗口模型，不证明64k真实模型或付费供应商；早期64k合成摘要未缩短的失败轮保留，不能拿它断言真实模型缺陷。临时夹具按收据保留，未操作真实用户数据。
+
+所有产品/测试冻结，IO诊断及Electron结束后，最终完整串行Vitest session10810退出0：280文件中277含通过断言、3整文件环境跳过，3914通过、18跳过、0失败，507.81秒。报告`.impeccable/review/v138-recovery-full-vitest-final.json`，SHA-256=`428d45eb0765b965bc017e022115171cd91b223b4ff7a3edb2e5b09c77342a5d`。受保护IO本轮15项完整通过，不将首轮失败或额外隔离EPERM当作不存在；18跳过包含链接创建权限、真实外部服务、Office COM、native/Docker等，不计通过。最终compiled main SHA-256=`6bcbe69a7f4caa1d9c0e962a12f1711e4fc453283df73f96486dd54bd36fb2cb`，不是正式包SHA。后续只改说明文档与提示中对NOT replayed不能当新验证的边界文字，未改运行代码。
+
+根Node/Magpie20文件session64148退出0，165/165通过、0跳过/失败，32892.9456ms；可选sharp app-local README提示保留，未创建虚构文件。ACP独立本机桥接10/10组、退出0，覆盖版本、事件续接、断线终态、策略阻止及精确run取消，命令即时返回无session。官方`package-win.cmd --check` session21060退出0：13893资源、生产依赖闭包和版本1.3.8通过，没有运行正式打包或安装器。各命令终态均已等待，不遗留本轮测试进程。
+
+README、工具提示、双语使用手册与更新日志、运行治理和Release简介已同步，Magpie接入指南保留；71份Markdown和388本地链接存在，diff空白通过。当前最后的普通模型final若仍留真实未决副作用会继续报错；异常或损坏记录也会保守阻止，连续失败等其他保护仍可能停止。没有禁用保护或自动授权，不承诺所有模型一定选择恢复工具。真正恢复去重限账本2000项内同名同规范化参数的副作用调用，只读可重做；自动验证阶段尚可能将旧去重调用显示阶段完成，提示/文档明确NOT replayed不算本次执行，不能宣称已自动验证新代码。确认不能证明任意远程操作恰好执行一次或撤销既有副作用。本轮未重建正式安装包，发布目录EXE/ZIP、SHA/大小及SQL仍是第106节历史，不含此修复；不得复用旧产物宣称已交付新包。没有安装、付费模型、提交、推送、上传、发布或执行SQL。
+
+## 109. 2026-11-30 / 恢复修复后的正式安装器与更新ZIP
+
+用户在第108节源码修复及检查完成后明确要求打包新的安装包和ZIP。本轮保持1.3.8、schema11及协议`2026-11-04.3`，不继续改变产品行为，保留现有未提交源码及用户数据。包前仅补充Validation的授权重建阶段说明，以及恢复Electron脚本的严格打包态入口；脚本使用`MSH_SMOKE_PACKAGED_EXE`，要求绝对路径、MingshenHarness.exe及同目录ASAR文件，两次启动均核对真实EXE、PID、isPackaged、隔离profile、resources/appPath/ASAR主入口及渲染器归属。原5项业务断言、超时与自然退出要求不变，脚本`node --check`通过，最终SHA-256=`0dc82075d1d8648cff1c7b1489b7e73ed7b84b7709e4a94fbd47021220ee38b6`。
+
+### 冻结与正式构建
+
+所有写入代理确认冻结后，资源冻结session40655退出0：`.impeccable/review/v138-recovery-package-source-freeze.json`共15039项、3689017字节，SHA-256=`8c8418804eafb3da3953482cfa688cee9bfb1cf2b8f4564fa931c34ab6284839`。输入包括源码、资源、随包文档、SDK、Magpie、构建脚本、ignored native与TencentDB；根交接、SQL及ignored证据不随包且不在冻结输入中。冻结后没有修改包内输入。
+
+正式根入口`.\package-win.cmd` session50561完整退出0，新缓存为`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-VFqULy`。重新完成官方Electron45.2.1、原子图标及8帧安装动画、native运行时、生产构建main206/renderer2396与3份preload、13893项资源预检、官方node-pty预构建及其他native准备、包内资源检查、NSIS、更新ZIP和发布目录复制。未遇需要重试修复的DLL复制错误；可选sharp app-local README缺失及未配置签名证书的提示保留，不虚构说明文件，不改ACL、防护、官方二进制或依赖。没有运行安装器。
+
+### 本轮实际产物
+
+以下5份文件在`apps/desktop/release-artifacts/`与新缓存`output/`逐项大小/SHA一致，root资源审计及独立代理重新计算一致；EXE FileVersion/ProductVersion均为1.3.8，Authenticode为NotSigned，沿用既有无签名证书约定：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,791,114 | `f2734b290529696081d4f5a8f187c027182c18c12b18da28800fb3489b664bdc` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,545 | `4fea49ebe3bd8f49ada71f094830c9957276cfeabe5d868da928e5ea89617299` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,747,267 | `8cb1ac04ba60ef149eba5d5a9359668c916461315ba5781ff9164a6bb33eede7` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `28ae7bbd4019cfe9b6cc3af2db21aa17e6f4160ac51171235a15ccd0b0960c53` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `91c498dd6bdb10020b5bc6f4e82e3e768993fb3337f36bf21aee9153852387fb` |
+
+### 包后审计与恢复专项
+
+完整产物审计session26897退出0，收据`.impeccable/review/v138-recovery-package-artifacts.json`4237字节，SHA-256=`9341eae8ca9834077e81f6c091c4ebb34a89a895930f6b9caf3045e267a59d84`。审计脚本SHA-256仍为`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`；审计前后15039项冻结集合、大小及SHA不变。ZIP唯一条目为同名EXE，流式大小/SHA等于独立安装器；JSON、严格SHA文本、版本/格式/名称/大小/hash一致，独立代理另以.NET流核对一致。blockmap仅核对缓存与发布目录文件一致，不声称独立验证其算法。
+
+ASAR250711328字节，SHA-256=`3d5e5cf70bac29c8feb072002fb8df3959148456ac6341995d16c92171dab2f6`，29978条、113编译文件、13842提示词和583解包成员逐项核对；main SHA-256=`6bcbe69a7f4caa1d9c0e962a12f1711e4fc453283df73f96486dd54bd36fb2cb`，与第108节已测源码构建相同。63文档、7SDK、2文档worker、11历史worker、141LSP、4native、18TencentDB和3Magpie资源，以及原子图标/许可均与来源一致。独立Magpie ZIP不是本轮新生成，其2512字节和SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`仍与3个当前源文件相符。
+
+已安装完整7-Zip只读审查NSIS外层20/内层1111条，在路径、链接、重复与8GiB展开预算限制下提取，核对全部838项应用resources与win-unpacked一致，`installerPayload.status=verified`；非资源组件没有全部独立核对，未执行安装器，审计临时目录已清理。
+
+真正打包程序恢复Electron专项session69935退出0、5/5，两次owned程序均通过打包态归属检查并自然退出0；所测win-unpacked EXE SHA-256=`ea5485f283b4521107a05b43a46023f6102ad23aab111c42c7e3f2bfcf5a10b9`，不是安装器SHA。结果`.impeccable/review/v138-recovery-runtime-1796004980151/result.json`，SHA-256=`e4b452abe1dc93e5a1ab8b8369d66137ef0afd29727dfce4a44dc3ebb53849ca`。覆盖丢问题事件后的刷新、真实读取及宿主证据、确认后写入、拒绝仍阻止、长摘要和真实PowerShell exit7后继续写入；exceptions和fixtureErrors均为空。连接后主进程fetch无非夹具请求，不扩称所有网络API均拦截。root查看确认、刷新、长摘要3张代表图，面板存在可操作、未见新增遮挡；不是全部DPI或视觉认证。测试仍为隔离profile、合成2M窗口模型与本机工具，不代表真实供应商或用户现场；临时夹具按收据保留，没有操作真实数据库。
+
+### 发布元数据与边界
+
+现有[发布SQL](supabase/publish-release-1.3.8.sql)已更新为本轮真实ZIP的374747267字节和`8cb1ac04ba60ef149eba5d5a9359668c916461315ba5781ff9164a6bb33eede7`，新增本轮恢复修复说明，832字符、低于1000限制。SQL SHA-256=`889020a90c17a47ae4b8cd94645d30206925d4a327fd56d3c6a84187c661450e`；root及独立代理核对元数据、迁移字段/唯一索引/UPSERT、空URL在写入前抛错中止均一致，下载直链仍为空，未执行SQL。README含第107节Magpie使用指南、Release与手册等已在包前冻结；仅根交接、SQL及ignored证据在包后补充，未回写包内自身哈希。
+
+本轮不重复宣称新的全量Vitest，基线为第108节最终3914通过/18跳过/0失败；运行代码未再修改，本轮重新正式构建并增加真实包专项。18项环境跳过、3项既有moderate公告、真实Office/native/Docker及第三方所有版本等边界保留。没有付费请求、安装、升级、卸载、提交、推送、上传或发布。恢复保护与第108节去重/验证限制不变，没有自动清除真正未决操作。已安装1.3.8不会按同版本自动更新，需退出旧应用含托盘后手动运行本次新安装器；运行安装器仍由用户决定。
+
+## 110. 2026-11-30 / 旧计划认领持续阻塞修改、精确租约恢复及正式重建
+
+用户截图确认中断恢复已经接受，但终态旧运行仍持有 `stale` 计划认领；`begin_plan_step`、`update_todos` 和写操作分别被认领检查阻止，恢复工具却称没有未决副作用。它是计划认领与执行安全两条恢复链未贯通，不是用户未授权，也不能通过关闭保护或直接删库解决。本轮保持1.3.8、schema11和协议`2026-11-04.3`，保留所有工作区已有修改；没有直接操作真实用户profile、数据库、配置或工作目录。
+
+### 日志核对与运行修复
+
+用户最新日志只读检查得到14135条留存记录，13847错误/288警告，15MiB上限已生效；这是跨多日累计记录而非14135个独立新缺陷。最新一天是两条safeStorage弃用警告，以及同一次运行的begin_plan_step、run_command、update_todos失败。旧诊断只记录通用TOOL_RESULT_FAILED，没有工具正文，根因需由截图、代码及合成复现共同确认，不能仅凭日志推断。历史被动监听器、CSP、HTTP429/400/5xx、TLS和连接错误不全部视为本轮新增产品Bug；被动监听器已有修复，未放宽CSP，也未把真实供应商限制当作已修好。个人日志、内容、标识和凭据未加入源码、文档或夹具。
+
+`ChatService.settleRunPlanStepClaims`在精确运行完成/失败/中断且清理、检查点、执行安全、命令副作用、写入锁和工作区屏障均安全时释放未完成认领，步骤退回pending而非completed；真正不确定清理继续stale。准备阶段认领后失败仅在已知安全分支归还，斜杠预处理返回cleanupUnconfirmed或仍运行命令时保留保护。心跳过期不会杀任务或自动重派写操作。
+
+`reconcileOldPlanClaims`核实旧所有者终态、授权子运行、工作区、有效原始检查点、清理clear、无未决副作用及并发写入后CAS恢复旧stale；不确定状态转入真实检查/确认流程。新运行开始前保留旧认领及屏障所有者的精确检查点归档；归档字段、所有者、runId、状态、时间和工具记录严格校验，不能用false recoveryPresent掩盖保留未知记录。原始损坏JSON、缺少合法runId等不会被新checkpoint覆盖，保存安装标记防止catch/finally回写破坏旧记录。
+
+`resolve_interrupted`现在包含旧计划认领，即使没有独立未决工具仍可进入核实。缺失旧检查点仅在已知终态、其他记录合法、实际成功只读检查及真实用户确认后退回待办，面板明确提示无法从历史记录证明副作用；损坏或未知记录不静默清除。确认前后复核claimVersion/generation、记录、屏障、工具、命令和租约revision，工作区使用realpath规范检测别名写入；状态变化、拒绝、取消、活动执行或正在清理均不解锁。独立开发者recoverPlanClaim核验原始快照、证据和清理状态，不能用缺失/未知快照直接释放，需走符合条件的桌面人工路径。
+
+HostCommandService、PersistentCommandService和NativeSandboxService新增只读`runCleanupState: clear|active|uncertain`；ToolRegistry汇总时缺失、非法或抛错均保守，查询不清tombstone，active优先。confirmRunStopped不接受正在停止的执行。本次另修同一运行中不确定工具保留自身lease而导致面板永远不出现的死锁：内建命令、可写MCP/custom租约绑定toolCallId，`hasUnscopedRunLease`阻止无归属/其他未结算调用，`releaseRunCalls`只清此次确认的不确定调用；同run其他已确认调用的租约及其他run租约保留。确认不能证明任意远程调用停止或恰好执行一次，已确认副作用仍去重。
+
+工具提示不再让Agent向用户询问不存在的恢复入口。计划阻挡和typed PlanClaimError沿ToolOutcome保留固定PLAN_CLAIM原因码，诊断只接受有限白名单，不记录工具正文或扩展任意代码。README明确必须检查并调用resolve_interrupted、宿主证据和状态通过后才创建面板；双语手册/更新日志、运行治理、开发者接口、Release及Validation同步，Magpie接入指南保留。
+
+### 实际检查与失败记录
+
+- 最终Node/Web TypeScript、Biome659文件和diff空白均退出0。最终生产构建main206/renderer2396及3份preload通过，main约2933.67kB，compiled main SHA-256=`020fa1d8a4e1b36bfa4f3aff9477313a0797313e93b05febc4b275a00007cae9`；正式入口重构建相同内容。早期误调用不存在的D盘pnpm.cmd未启动构建，随后使用PATH中的正式pnpm11.25入口通过，没有修改机器PATH或依赖。
+- 最终认领/恢复联合5文件90/90，报告`.impeccable/review/v138-claim-lease-focused-final.json`，SHA-256=`6a52ddeacc06c1dfb96ae8577adf7163e1549c682702c1742817754242a778da`；新增计划恢复39项覆盖正常结算、准备失败、损坏记录保留、同/子会话、缺失快照、活动写入、CAS和当前run精确lease，包含真实run_command调度/acquire后返回可信cleanupUnconfirmed的夹具。后端76/76、文件锁4/4和PlanClaim11/11另有定向证据，不相加充作全量通过数。
+- 首次修改期间完整快照3935通过/27失败/16跳过，报告`.impeccable/review/v138-plan-claim-full-vitest.json`，SHA-256=`9baac01c61f5ac7a48a300fac103b77ae285b07053b8a546feb965b4fa6071fb`；包含预转换旧FileLock类与新方法不同步以及旧办公夹具状态缺失。补齐真实检查点及native清理夹具，不改产品保护或断言。
+- 稳定源码首轮完整3961通过/2失败/16跳过、545.60秒、退出1，报告`.impeccable/review/v138-plan-claim-full-vitest-final.json`，SHA-256=`7a6ba82d7a2b5e713ec7b9189b34bf482a660bd33da7fa171725a29d5f0c0fab`。两项既有办公用例触发原5000ms超时；独立完整办公文件37/37、原两项1265ms/108ms通过，报告`.impeccable/review/v138-document-standalone-post-full.json`，SHA-256=`6fb6a5f7a395c3e9608157b52844303a593e62e11f69eef675783b800f9e8814`。未放宽timeout、跳过或改断言，不能由复测证明超时根因或前轮所有临时异步操作已清理。
+- 最终所有产品/测试冻结、串行完整Vitest session29321退出0：281文件中278含通过断言/3整文件跳过，3963通过/16环境跳过/0失败、461.30秒。报告`.impeccable/review/v138-plan-claim-full-vitest-final-2.json`，SHA-256=`ae0d9a306b32eb05ab2eb8b49fe729ce03218e35174f439a2490d649addb5fe3`。含真实LibreOffice隔离渲染8743ms且源文件不变；16跳过含链接条件、Office COM、外部GitHub/MCP、native和Docker，不计通过。
+- 本轮根Node/Magpie20文件165/165及ACP回环桥接10/10、退出0已完成，早于最后lease改动且这部分未再修改。官方`package-win.cmd --check` session84640退出0：13893资源、依赖闭包及版本1.3.8通过。根/docs文档行内相对链接389目标存在；数量枚举口径71/72有差异，不宣称锚点、外网、引用式链接或全部Skill资料均验收。早期检查误把31个Windows绝对路径加行号引用当相对文件失败，限定相对文件检查后0缺失，未因此改历史调研。
+
+### 正式构建与实物核验
+
+包前冻结session43485退出0，`.impeccable/review/v138-plan-claim-source-freeze.json`共15041项、3689391字节，SHA-256=`f5d94404a532d28098cc96c78cf44517d8b46e4502f6adf33d0b29e7eed2da2d`。源码、随包docs/README、资源、SDK、Magpie、脚本、ignored native与TencentDB均冻结；根交接和SQL不随包且在冻结范围外。冻结后未修改包内输入。
+
+根`package-win.cmd` session51020完整退出0，新缓存`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-G7gk3J`。官方Electron45.2.1、原子图标/8帧安装动画、native、正式生产构建、13893资源、官方node-pty预构建、包内校验、NSIS、更新ZIP及发布复制全部完成，没有DLL复制失败。保留可选sharp app-local README和未配置签名证书提示；未改ACL、防护、官方二进制或依赖，未运行安装器。
+
+以下文件在release-artifacts与新缓存output逐项大小/SHA一致，root及独立代理核对；FileVersion/ProductVersion均1.3.8、Authenticode=NotSigned：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,809,093 | `5882b721f129436e10f464ed6bf8be4ae9f5ae0234a690d5a4bcf04089937639` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 390,113 | `5dc6ba234c43e145b279c28f5b64dd7a9eff26d058e4e04c2b0388e4b38dd5b7` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,765,944 | `99057350d9f86bbd7bd71b3b74a22cf81bdc2acd7dca65f89860763356f7da1b` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `eda4ce527e29914a505f22ca26d30c8f58796c657cc3d5f2b4c3d57c8282b7c0` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `e67f76f98351d9a25f53216a7fdef70959e3b79c662369f27068c000bdd94675` |
+
+产物审计session73049退出0，收据`.impeccable/review/v138-plan-claim-artifacts.json`4231字节，SHA-256=`0c35e881a281f97877670161275d127c8377495e50a0a2db7f69b328b3eef7b1`，审计脚本SHA仍`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。审计前后15041冻结集合/字节/哈希不变；ZIP唯一同名EXE条目的流大小/SHA与独立安装器一致，独立代理另以.NET流核对；旁置文件和版本/格式/大小/hash匹配。blockmap仅比对缓存/发布大小哈希，未独立验证算法。
+
+ASAR250739867字节、SHA-256=`6cf1ce4d6537da0477e88901e99fe5a24a055bdd61757a860bdc74bd8d23e3b3`，29978条、113编译文件、13842提示词、583解包成员均与当前来源匹配；63docs、7SDK、2文档worker、11历史worker、141LSP、4native、18TencentDB、3Magpie及原子图标/许可核对。独立MagpieZIP仍2512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，与三源文件一致，不声称本轮新生成或上传。已装7-Zip安全只读提取NSIS外层20/内层1111条，核对全部838应用resources，installerPayload.status=verified；路径、链接、重复和8GiB预算保留。非资源组件未全部独立核对，未执行安装器，审计目录已清理。
+
+### 新包运行、发布材料与边界
+
+严格`MSH_SMOKE_PACKAGED_EXE`指向G7gk3J的真实win-unpacked程序，核验isPackaged、EXE/ASAR、主进程PID、隔离profile及渲染归属。计划恢复session61078退出0、4/4，收据`.impeccable/review/v138-plan-claim-recovery-1796013468712/result.json`，SHA-256=`395b9c7ef777022131db97814d5d8e78bf88aab8d578f120cee7ba11ad1d4d81`；原恢复session52225退出0、5/5，收据`.impeccable/review/v138-recovery-runtime-1796013524491/result.json`，SHA-256=`3b1603a382fbe9b421fef04e8905444c827bc9a462e1eb5bbddfd2ac5dcc42d7`。两项各两次owned程序自然exit0，无exceptions/fixtureErrors，连接后主进程fetch没有非夹具请求，不扩称所有网络API都被拦截。测试前后win-unpacked EXE SHA-256=`f91ff5fd769dfbea4ad6793ac4cc3aac3877b9a47dacc3de756150f7bf424cb1`和ASAR均不变，脚本SHA分别`d4542b06432eab471bee306f10b0674b10c40fbfaf8c44410287c399d2cc4f29`/`bd7c1eaccc3f52b29982836d256f20b55d9d86725c39b56b544bc23fddeaadec`。
+
+实际覆盖旧认领自动释放后重新认领/写入、成功读检查后的真实确认、拒绝/未检查仍阻止、已确认写入NOT replayed，以及问题事件丢失后刷新、确认/拒绝/长摘要、真实文件标记和PowerShell非零命令不误触。root查看计划确认、刷新和长摘要三张代表图；前两者显示清晰，极长摘要仍把警示/选项推到内部滚动区域下方，滚动可操作，未进行无关布局重构，不是全部DPI/无障碍验收。夹具是隔离profile、本机合成模型及工具，临时目录按收据保留，不证明真实付费供应商或用户现场。
+
+[发布SQL](supabase/publish-release-1.3.8.sql)使用本轮ZIP374765944字节与`99057350d9f86bbd7bd71b3b74a22cf81bdc2acd7dca65f89860763356f7da1b`，新增认领及精确lease修复说明，notes916字符不超过1000；SQL SHA-256=`f4914c7ebf05bbb9e280dc663f4e3ec523890101298a172c8821632232423b27`。root与独立代理核对迁移字段、唯一索引/UPSERT和元数据一致，空URL在INSERT前中止事务；URL待用户填公开HTTPS ZIP直链，未执行SQL。文档/Release随包冻结，包后仅写本根交接、SQL和ignored收据，没有包后改写包内自身哈希。
+
+本轮所有执行会话均已等待终态。未安装、升级、卸载、付费请求、提交、推送、上传或发布。16项环境跳过、既有3项moderate公告、全部第三方版本、真实Office/native/Docker及安装体验仍是边界。损坏记录继续保守阻止，真实未确认操作不自动重放，旧验证不能证明新改动通过；确认也不撤销已发生副作用。已安装1.3.8不会按同版本自动更新，需退出旧应用含托盘后手动运行本次新安装器，建议先备份数据目录，不能把旧进程仍在运行当作已加载修复。
+
+## 111. 2026-11-30 / 多 Agent 协作、零并发禁用及正式重建
+
+用户要求改进父子 Agent 在同一仓库修改不同文件时的争用、反复恢复确认和主任务被迫等待，并追加最大子智能体数可设为0。参考公开任务生命周期、后台委派及结果收集方式，不声称获得商业产品私有实现或已经完全达到同等体验。版本保持1.3.8、schema11及协议`2026-11-04.3`；不创建子任务专属worktree、不移动工作目录，不清除历史、用户配置或已有未提交源码。
+
+### 协作及任务结算
+
+- `ChatService.managedCollaborators`只认可宿主登记的真实父子runId，不凭相同目录或会话祖先关系授予合作身份。确定完成的单次文件修改在结果规范化和持久检查点后释放租约；活动命令、清理失败和不确定副作用保留保护，`write_stdin`结算失败不能提前清锁。
+- 同组争用使用可取消的有界等待；释放后返回`COORDINATION_REFRESH_REQUIRED`，仍忙返回`COORDINATION_WRITER_BUSY`，均为`partial/effect:none`且被阻修改未执行。要求重新列目录、读文件和准备修改，不执行过期补丁、不冒充恢复授权，也不消耗普通重复失败循环。独立会话审批、旧文件哈希及真正未决副作用保护保持生效。
+- 新`delegated-task-service.ts`统一状态、指导收件箱和有界结果。父任务可继续独立工作，通过`subagents_status`查询、`send_subagent_message`向活跃子任务的下一次模型请求排队指导，`wait_subagents`按指定ID及any/all/timeout等待；旧`{}`语义保留。等待超时不取消任务，主子均不增加总运行时限。完成通知不是最终结果，持久答复仍权威，截断或超预算QA不能判通过。
+- 总控工作包结束后先保存父工具结果批次，再以真实父runId执行验证，之后独立QA和必要追加验证；不再生成永不结束的虚假宿主运行。计划generation、指纹与CAS及原子追加保留活动认领，不复活过期认领；安全释放后步骤仍可能待办，须结算计划而非重复写入。
+- 停止父任务只取消本轮精确关联的子运行，不误停历史子会话后来独立启动的运行。完成Hook争用单独记未执行告警，不覆盖真实答复或污染结构化QA，不自动重放；无可执行动作的事件经只读预检不申请写锁，Interrupt保持独立。受管子运行到SubagentStop/finally结束前均视为忙，防止旧清理干扰下一轮。
+
+### 可设为0的子 Agent 上限
+
+设置入口“设置 → 运行与集成 → Agent并行执行”范围0至8、默认3。0隐藏委派工具与配置发现，运行时明确disabled；自动委派、协同总控、手动`@`、旧子会话发送/重试/继续及直接压缩均拒绝，保留可读历史与主Agent普通工具。异步写入范围校验后再次检查禁用状态。子Agent不能递归创建子任务。
+
+运行、准备、排队、待交付或受管Hook收尾未结束时拒绝设0，不截断任务。数字框使用字符串草稿，清空不当作0；失败回读实际保存值。真实界面曾发现较早读取0迟到覆盖已保存3，增加revision令编辑/保存使旧读取失效。新增组件handler测试覆盖此竞态；没有进行无关UI样式或主题重构。
+
+### 源码验证与环境边界
+
+完整串行Vitest session48310退出0，288文件中285含通过断言、3整文件环境跳过，4059通过/16跳过/0失败、396.96秒。报告`.impeccable/review/v138-multiagent-full-vitest.json`，SHA-256=`75cf432f613d6863f6580e19516c251930cdbcb14d2e40e5a046e052f5f20d88`。包含真实LibreOffice临时副本渲染约6216ms且源不变；Office COM、外部GitHub/MCP、部分链接、native和Docker等跳过不计通过。测试类型最后仅修Effect可选字段的显式undefined兼容，不改变产品或断言；其4项与Web类型复跑通过。最终`pnpm typecheck`、Biome667文件及`git -c core.autocrlf=false diff --check`均退出0。
+
+协作联合9文件141/141，报告`v138-multiagent-focused-final.json`、SHA-256=`175ac0c8ee5481f531cdf5267e9f479cf4d2cb67dfe1f2a637f7b9aabfc46923`；恢复联合5文件87/87，报告`v138-multiagent-recovery-final.json`、SHA-256=`b174dc9e43ed5ff7b533a9b9e68b50c5eb1d06b5badb39059078251b5311ed22`。均在`.impeccable/review/`，不与完整回归累加。首轮协作140/1失败来自旧测试只清activeRuns未清受管子运行；修夹具真实结算状态后原恢复断言完整复跑。其他旧协同/停止夹具补足持久状态和精确停止期望，不降低权限保护。
+
+根Node/Magpie20文件165/165、0跳过/失败，报告`v138-multiagent-root-node.tap`、SHA-256=`ae41c83dc4f9e0519fe99484dd715de286a101331e397a44ca98c2b14c4d1fa1`；ACP本机桥接10/10、退出0，报告`v138-multiagent-acp-smoke.txt`、SHA-256=`8f46b1282fab3ebfb214b95c88a0b8889f523229411e032fd55b8b8101929ff7`。官方资源预检session62471退出0，13893资源/生产依赖闭包/版本通过。README、双语手册/日志、治理、API、Release、Validation及提示同步，Magpie说明保留；72份Markdown的393个行内相对链接存在，不代表全部锚点/外网/引用式链接已检。
+
+原生生命周期`pnpm --dir apps/desktop exec vitest run src/main/workspace/native-sandbox-run.test.ts --maxWorkers=1 --no-file-parallelism`为31/31、311ms，直接终端块77e030；正常继承宿主环境、独立沙箱profile和合成工作区的`MINGSHEN_NATIVE_E2E=1`真实`native-sandbox-live.test.ts`为3/3、38.98秒，session90412终态块069292。两项没有JSON收据，不能编造报告或据此证明严格环境通过。
+
+严格Electron夹具同时把USERPROFILE与LOCALAPPDATA改临时目录时，本机MXC内PowerShell进入CLM，原有文件通道失败；父/双子真实并行写入未通过。源码失败收据`v138-multiagent-runtime-1796023776116/result.json`保留。评估中的Node/C#文件助手不能证明路径竞争及动态目录边界安全，已精确撤回，未随包交付；原PowerShell通道及既有清理/tombstone逻辑保留。不通过恢复真实home、关闭防护、改ACL/官方二进制或回退host让夹具通过。
+
+源码零并发Electron最终6/6，两次自然退出0，真实界面及四次本机合成请求、隔离SQLite检查通过；报告`v138-subagent-disabled-1796029592187/result.json`、SHA-256=`ba457d59a089559d16da14f4021413a5d58ed42b31c414f1ec72960858c9ad20`。早期脚本错误假设改名Electron的isPackaged、bootstrap入口以及真实设置竞态失败均留档，身份断言修正为来源/加载入口/PID/profile/renderer/前后hash，未放宽六组业务断言。最早身份失败轮强制退出不算自然退出通过。
+
+### 冻结、正式包及资源核验
+
+包前冻结session81948退出0，`v138-multiagent-source-freeze.json`15051项、3691288字节，SHA-256=`9bac23dc8ac299cabd17069583a11dcdf7707fcc251f9b7e7ec69a5759e8a89c`。包含源码、随包docs/README/资源/SDK/插件/脚本和ignored native/TencentDB；根交接、SQL与ignored证据不随包。冻结后未再改包内输入。
+
+根`package-win.cmd` session14864完整退出0，新缓存`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-Uhg2fG`。官方Electron45.2.1、原子图标/8帧安装动画、native、生产构建main207/renderer2396/3份preload、13893资源、官方node-pty与其他原生依赖、afterPack、NSIS及ZIP复制完成。main约2978.25kB、SHA-256=`58d500469a64a97af0d7449b45c6b2fe0fd993da639b9b15052adeb225b329ec`。可选sharp app-local README缺失与无签名证书提示保留，没有伪造文件或改依赖。未执行安装器。
+
+以下5份文件在release-artifacts与新缓存output逐项大小/SHA一致，root与独立审查者复核；安装器FileVersion/ProductVersion均1.3.8、Authenticode=NotSigned：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,841,508 | `2aa5b53f902b2dd26cffbfd74310874b8b3737e0bb9e7c8727e5c5851b6f3d79` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,133 | `138e23763fc425a4a6d7a6674879ada159109f95dcb3273abe69523fb4030f79` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,796,768 | `406c9390f0b1c9dfbde894b4c322042bad13039a0b15f1d87fc03bac210320ed` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `b40f7123e42f9588bdca6a338fb9477b5ccd2289b4919a2fb0025d334c46d4b6` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `89e43bdc5bc03d024a33bda195f65b9db960ea604a9a9d2034f17757edee7190` |
+
+产物审计session36865退出0，`v138-multiagent-artifacts.json`4231字节、SHA-256=`416a2d38a32260cf2060a3c0b0bcc4a9ba21904831d1015aa082d5ce774756f9`；审计脚本SHA仍`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。前后15051项冻结输入相同；ZIP唯一同名EXE流式hash等于独立安装器，JSON及SHA文本一致，独立审查另行流读核验。blockmap仅核对两地大小/hash，不声称独立验证算法。
+
+ASAR250789803字节、SHA-256=`44dc3993153be2c9c6091c75b3e60f7dfa6db0df075853cb284bee41bcb1ee1d`，29978条/113编译文件/13842提示词/583解包成员逐项一致；63docs、7SDK、2文档worker、11历史worker、141LSP、4native、18TencentDB、3Magpie及图标/许可匹配。独立MagpieZIP仍2512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，未重新上传或宣称本轮新生成。已装完整7-Zip受控只读核对NSIS外20/内1111条、全部838应用resources，installerPayload.status=verified；路径/链接/重复/8GiB预算保留，非resources组件未全部独立核对，临时审计目录已清理。
+
+### 真实打包程序、SQL及未完成边界
+
+所有包后专项严格指定Uhg2fG的`output/win-unpacked/MingshenHarness.exe`，非安装器或源码替代；核验真实EXE/ASAR/主入口/PID/profile/renderer，前后EXE SHA-256=`6bbd095c0f929da29fafd9c9a2cf4d197af54d34524bb86bc82c32946532181e`和ASAR保持不变。
+
+- 零并发6/6、runner退出0，两次自然退出0；收据`v138-subagent-disabled-1796030637067/result.json`、SHA-256=`5e7f7fe5b321a1f5a9390ea2ad8d033effb2432c0b669c2020bc4da20d010839`。活动子任务拒绝0/回显3、空值拒绝、保存0及重启、主模型正常工具/无委派、手动@及旧子会话发送/压缩无请求拒绝、恢复3后续跑均通过。异常/夹具错误/非夹具网络0，SQLite integrity/FK通过。
+- 计划恢复session26634退出0、4/4，两次自然退出0；收据`v138-plan-claim-recovery-1796030762531/result.json`、SHA-256=`4a78f11499b5ad410b4b64d95b5131c941f5feeb0d70f879e9a301dba6df2e11`。自动安全归还、读检查后确认、拒绝/未检查继续保护、已确认写入不重放均通过。
+- 原恢复session12058退出0、5/5，两次自然退出0；收据`v138-recovery-runtime-1796030906095/result.json`、SHA-256=`4371eb586bfc5bc8d17d7b6d4120e381ab55dedb17f14c8f7640c54147af2d33`。问题事件丢失后刷新、真实读证据及确认/拒绝/长摘要、实际PowerShell非零结束不误触均通过。两套恢复异常及夹具错误0；连接后主进程fetch无非夹具请求，不扩大成所有网络API拦截。根目检0及3设置、计划确认和长摘要代表图，长摘要的警示/选项仍须内部滚动，不是全DPI/无障碍认证。
+- 真实并行文件边界复测session42648退出1、0通过，两次程序均自然退出0；收据`v138-multiagent-runtime-1796030992938/result.json`、SHA-256=`fbd040b37607d22e8b5ab95cb22329535912f78923ef8f4406306711ec0f3640`。父及双子模型请求确实并行到达，但原生PowerShell文件通道同样CLM失败；之后17项夹具期望失败且60秒未达预期终态，不当作产品全部完成或全绿。未放宽环境/断言，不用正常home的native3/3替代此失败。
+
+[发布SQL](supabase/publish-release-1.3.8.sql)改为本轮ZIP374796768字节及`406c9390f0b1c9dfbde894b4c322042bad13039a0b15f1d87fc03bac210320ed`，notes883字符、低于1000；SQL SHA-256=`b99639eaaba59a2870c6238591f5953f9f937747479bd9ed285b24ad17d58cf4`。root与独立审查核对迁移列/约束、UPSERT、元数据和空URL在INSERT前中止；链接仍空，未执行SQL。随包文档冻结后仅写根交接、SQL和ignored证据，没有回填包内自身hash。
+
+所有本轮命令和owned测试程序已等待终态；保留隔离诊断夹具，不清理真实用户数据或其他进程。16项环境跳过、既有3项moderate公告、上述严格原生环境失败、第三方所有版本、付费模型和安装/升级/卸载体验仍是边界；不能宣称完全等同任何商业Agent。不提交/推送/上传/发布、不执行SQL或安装器。已装1.3.8不会同版本自动更新，需备份并退出含托盘的旧应用，由用户手动运行本次新安装器。
+
+## 112. 2026-11-30 / 长会话准备、CTX恢复与目录快照管理
+
+用户要求减少长会话续聊在本地“运行中”的停顿，恢复重启后正确CTX，避免未执行的文件补丁失败反复要求进程恢复，父Agent等待子任务时仍可推进独立工作，并追加按工作文件夹管理快照、永久或按天保留及手动删除。保持1.3.8、schema11和协议`2026-11-04.3`。没有清空/改写真实历史或用户配置，没有更改工作目录、图标或主题，也没有关闭未知副作用保护或自动重放写操作。
+
+### 实现与保留边界
+
+- `Repository`增加惰性派生历史修订表，使用每会话epoch/revision/rewriteRevision和触发器识别追加、改写、删除、移动与同字节外部SQL变更，派生升级使用savepoint，不升schema。冷工具历史一批在有界worker读取，超元数据预算不能跳过消息。有效长历史CTX用修订、模型配置、检查点和消息锚点校验，短历史仍使用内容/配置签名；仅有界追加展示摘要可通过校验复用。事件时间单调递增；本地估算再次复用也可`restored:true`，来源以`source/estimateScope`和实际详情区分，不等于旧供应商计数有效。
+- 普通完整历史按顺序有界分段摘要并让出执行时间，失败/取消保留原文及完整检查点；5000消息夹具18次摘要且首中末约束仍在，不与不同夹具比较调用次数。导入会话继续保留近期85%总预算和未纳入历史提示。大历史本地估算可能超过100%，不能伪装已压缩或供应商实测。
+- `ChatService`延迟完整快照及有界Git基线至首次获准的潜在副作用，父子共享准备、子取消不取消父准备。只读、无效及被拒内置工具不触发；可执行自定义工具发现和动作Hook仍可能在首次模型请求前准备。`beforeEffect`在批准/校验后、实际执行前重新检查取消及策略；检查点保存失败未开始写入不能误标已执行。Git三秒/条目/文件/字节预算或不可用时显示不完整，不显示虚假+0/-0；元数据指纹不是内容证明。
+- 不唯一替换、过期版本、无效补丁等可信前置失败结算`effect:none`。多块补丁保留前面已完成部分；后续审批、读取、准备或检查点失败不能整体重放。Windows守护写入在延迟准备后复核hash。实际写入、取消或清理未知仍保护；非Windows host和隔离删除仍是相邻复查，未保证完全原子。
+- Hook首个不确定结果返回此前结果并停止后续动作，在真实writer租约释放前登记恢复；无调用编号每次只生成一个标记。SQLite暂时不可用时，先保留原真实目录与当前重叠目录的内存屏障，后续补存；不能因junction重定向把原保护移动走。数据库持续不可写且进程退出时内存不能持久化，首次登记前路径变化无法追溯。前面确定结果之后直接抛出的审批异常仍传播，未加入额外Hook回调协议。
+- 普通`wait_subagents`省略超时默认30000ms，同批次后续有工具且省略时注入0查询；显式0至300000ms保留，超时不取消子任务。宿主`finalJoin`仍等待真正完成，无父/子总运行时限。提示鼓励依赖允许的独立工作，不保证模型永远并行。父子write_scope仍只是协作提示，严格双变量临时profile的原生PowerShell CLM文件通道失败未解决。
+- 快照设置改为按保存的工作文件夹跨会话、含已删除会话记录列出；默认永久，全局1至3650天，启动/保存/每小时后台清理，跳过宿主追踪的活动/恢复/未决目录。删除会话不再连带删快照。恢复在首次await前登记重叠互锁，删除按ID及预期目录复核并确认。损坏或复制未确认结束的记录不作为可恢复快照、不自动清理。完整快照忽略Git/依赖/构建缓存，最多1GiB/100000文件，失败后现有修改流程仍可能继续，不能保证整目录回滚。
+- 快照互锁不检测任意系统进程，独立内嵌Shell及外部编辑器/脚本/同步写入须恢复前自行停止；文档已明确。路径别名用于真实路径保护，不等于目录列表别名合并。过期删除在最终忙碌检查后异步进行，新任务仍可能在删除结束前开始，同ID仍独占，未动态复现当前文件损坏，不宣称全局时序锁。
+- 简约主输入栏只做局部换行/最小可用宽度修正，不改光轨或QuickChat。中英文有草稿12控件在800x600/1440x900矩形、裁切、相互遮挡验证通过；CSS被Biome排除，不能称该CSS被单独lint验证。
+
+### 源码、调研与桌面检查
+
+完整串行单worker Vitest session88485退出0：303文件中300含通过断言、3整文件环境跳过；4231通过/16跳过/0失败、436.88秒。报告`.impeccable/review/v138-context-snapshot-full-vitest-final.json` SHA-256=`885324ee046f7ec623d7989629d46f4861d67b3ea21661d9652722a05706e659`。含真实LibreOffice临时副本渲染6891ms且源不变；Office COM、外部GitHub/MCP、部分链接、native和Docker等跳过不能计通过。首轮4191/9失败/16跳过报告保留：旧Hook参数断言和会话删除旧快照行为预期已按新契约修正，并使用真实异步清理门禁及真实SnapshotService证明快照内容保留，未提高超时、删业务断言或恢复连带删除。
+
+根Node/Magpie显式20文件165/165、20.525秒，报告`v138-context-snapshot-root-node.tap`实际是spec reporter，SHA-256=`8a3aa1a4a922acffee0967caaeafb39af01692b168112a29b4d6eef5b8c3e7e4`；ACP回环10/10，`v138-context-snapshot-acp-smoke.txt` SHA-256=`8f46b1282fab3ebfb214b95c88a0b8889f523229411e032fd55b8b8101929ff7`。报告本身不独立记全部命令参数及进程退出码，以当时终端执行为依据。最终包后再次`pnpm typecheck`、Biome687文件通过，diff空白检查通过。
+
+源码快照GUI6/6（3次自然退出），CTX乱序GUI9/9及额外4布局通过，最终性能GUI5/5（4次自然退出）；范围和收据见随包[验证记录](docs/VALIDATION_1.3.8.md)。源码性能10,450,049字节/320消息、2048文件，首摘要363ms、最终请求401ms、IPC最大174ms、重启选中后get3ms；不把源码性能当正式包结果或真实模型质量。调试早期worker未上线、同URL多个scriptId不能逐ID断点以及错误解释`restored`的失败均保留；显式NodeWorker继续、严格bundle SHA和快照探针正对照后完整通过，未修改生产代码以让夹具通过。
+
+README、双语手册/日志、Release、治理和开发者API同步；[公开源码参考](docs/AGENT_WORKFLOW_REFERENCES.md)固定到Codex、ZCode、T3 Code、OpenCode和开源Trae Agent实际提交，不冒充Trae商业IDE私有实现。主要6份文档137个行内本地目标存在，另一专项40链接/25锚点有效，不扩称所有外链/Skill资源均验收；最后修正文案无新增链接。
+
+### 冻结、正式包与资源审计
+
+包前冻结session53464退出0，`v138-context-snapshot-source-freeze.json`15075项、3695862字节，SHA-256=`0635aab43168eff502f01a3ec349f0690807ce5be54ad18a171c1ec0f37d692b`。冻结源码、随包docs/README、资源、SDK、Magpie、脚本及指定ignored native/TencentDB；不包括完整node_modules/工具链/外部缓存，不是可复现构建或供应链认证。根AGENT、SQL及ignored证据不随包且不在冻结范围。
+
+根`package-win.cmd` session3515退出0，新缓存`C:\Users\ASUS\AppData\Local\MingshenHarness\BuildCache\windows-1.3.8-dwGjCM`。官方Electron45.2.1、原子图标/八帧安装动画、native、生产构建208 main/2400 renderer/3preload、13893资源、原生依赖、afterPack、NSIS、更新ZIP和发布复制完成。main3047.01kB、SHA-256=`8f51276be43d364ff09408eea07f351ed201ee42c4d59d7d03c6d007bfab3a3b`。可选sharp app-local README缺失及无签名证书提示保留，未伪造资源/改依赖或系统防护，未执行安装器。
+
+以下5项release-artifacts与新缓存output大小/SHA逐项一致，独立代理另用.NET解压流核验ZIP唯一同名EXE；安装器PE FileVersion/ProductVersion=1.3.8、Authenticode=NotSigned：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374,889,617 | `197c408329eaebe0f970c32092e1c5a0936e7eefc97cdaead994ee66dc396479` |
+| `MingshenHarness-1.3.8-x64.exe.blockmap` | 389,389 | `11fdd87b951849240ee108c768357989b616314459646023de7f2852007dd311` |
+| `MingshenHarness-1.3.8-x64.zip` | 374,845,963 | `28ce40cb2506aeebf9650c087ef64468c1a834b3706f8aa90f18025248498499` |
+| `MingshenHarness-1.3.8-x64.zip.sha256` | 96 | `2439b070eb84569dc14a2ee785aac0f2335a6cffa6a2bbcb43130274f15c4f21` |
+| `MingshenHarness-1.3.8-x64.zip.json` | 216 | `ad02d50fd072c8829ba6ca2e5f7b2f5da64d5368332aecadfb93441a02d60b89` |
+
+产物审计session40111及包后复核90862均退出0，同一`v138-context-snapshot-artifacts.json`4237字节、SHA-256=`5036b0163b91847f20f674692ffeae355ede1c67c2e49c0b651fce953e083e41`；审计脚本SHA=`4c2a58f4ad23aba2be01d897e4d65ef1e110b418aab27ec8eb878c2ffb2f8ce5`。前后15075冻结输入不变；ASAR250879076字节、SHA-256=`d8ef8c4cbff6008632fa21f08a97b0a149e7e0780074d14a0b15c8958b3bf172`，29978条/113编译文件/13842提示词/583解包成员与来源匹配。64docs、7SDK、2文档worker、11历史worker、141LSP、4native、18TencentDB、3Magpie及图标/许可一致。独立MagpieZIP仍2512字节、SHA-256=`783aeef4ece3d0fafc6b9d09e5aab9120e00c174c602e648645c84c2d95ca43c`，与三源文件一致，不宣称本轮重新上传。安装器受控解包外20/内1112条、全部839应用resources匹配，`installerPayload.status=verified`；未执行安装器、未逐项独立审计全部非resources组件，blockmap只比大小/hash不验算法。
+
+### 新打包程序复测与发布材料
+
+下列均严格指定dwGjCM的真实`output/win-unpacked/MingshenHarness.exe`而非源码/旧包，核验PID、profile、renderer及app.asar身份。unpacked EXE SHA-256=`6d5b2e74a4a915d68226772f8f589abf9ec2a6cd964d4287a6aa3652c1f740d1`及ASAR在前后全部检查保持不变；GUI串行，无真实用户profile或付费模型。
+
+- 长历史/重启session97562退出0，5/5、4次自然退出，收据`v138-context-restart-1796052761233/result.json` SHA-256=`40713eba29cefb5beafd3c3cbece172a48a454da775b9de364fc3919ec00e187`。真实合成导入10,450,049字节/320消息，2048只读文件；发送至首摘要268ms、最终普通请求302ms、摘要1次、4次IPC样本最大169ms，选会话后重启get3ms。首请求前完整快照调用/目录0，已取消signal正对照计数+1；provider62100/64000和97%恢复，新消息后local估算、旧snapshot为空且原320条digest不变。不含启动/选择耗时，不验证模型摘要质量、Windows ACL或全部网络传输。
+- CTX事件与布局session31214退出0，13/13、1次自然退出；收据`v138-context-order-1796052862079/result.json` SHA-256=`427134ddee9b1b641b9157568198db839ed1140a74dcd97b81d0834c182452d2`。主窗/QuickChat乱序、迟到快照/回退/切换、行数不完整和中英800x600/1440x900有草稿12控件通过。根查看正式包英文800图，无明显遮挡；不是全DPI/光轨/无障碍认证。
+- 快照首次packaged专项session5815退出1、0通过，主模块首行已登记require.cache导致夹具误判，唯一owned进程需强退；收据`v138-snapshot-management-1796052932290/result.json` SHA-256=`fe3f44b62404cee0df1910d4708a6ce34d8bdc5dbfe71667e1541248bb122146`保留，不能算自然通过。未改冻结脚本或包，ignored内存overlay精确修正启动判断，验证Break on start、实际URL、首语句零基行1列15、source SHA等于bundle及cache.loaded=false后才安装原守卫/正对照，全部原业务断言保留。
+- overlay快照专项session51683退出0，6/6、3次自然退出，收据`v138-snapshot-management-1796053543620/result.json` SHA-256=`4484256a08de67cd883197b7fa09da3ab5fd666c3ec0bb0e6ba2f0412b1732e2`。中文取消/英文确认删除会话后保留快照/文件、跨会话列表、40天和永久重启、手动单项删除、800x720及SQLite integrity/FK通过。根目检最终permanent截图；仅合成manifest，不冒充真实快照创建/恢复验收。overlay `.impeccable/review/v138-snapshot-packaged-overlay.mjs` SHA=`deb6a7c11c6149b3115b54795f13ce3593304e7605fc16eeeaa3083d5305f25a`，冻结原脚本SHA=`a02804208a2dedf6f4ea99da8935fc0adb5a4c9f8529ebb04b11b8790a129ac6`、转换SHA=`52d29d664bda3f5736181fcf24b94385c813ba6a0f0cb3cb32a0b648f7c4f1fd`。可用本轮MSH_SMOKE_PACKAGED_EXE运行overlay复现，不修改原脚本。
+- 计划恢复session43509退出0，4/4、2次自然退出；`v138-plan-claim-recovery-1796053156018/result.json` SHA-256=`8e21d811ec2d7fad26025ad83c9e1e8b797d7ccfc59fcd7a5661c6b48e3f9113`。原恢复session65330退出0，5/5、2次自然退出；`v138-recovery-runtime-1796053223501/result.json` SHA-256=`d9167167ab7878d2baeb23f669421875bd620c1a5e92b425700c48fb61527acd`。真实检查后确认/拒绝、无检查仍保护、已确认不重放、问题刷新及真实PowerShell非零退出均覆盖；仅连接后主进程fetch无非夹具访问，不扩大为所有网络API守卫。根目检确认面板。
+- 零子任务session95669退出0，6/6、2次自然退出；`v138-subagent-disabled-1796053321080/result.json` SHA-256=`c166d9e0b556da130bef9bf0ff6ec05ab68c8fced96f58e5f7a4b6bfbd354974`。运行中拒绝0、空值不误保存、0重启、主工具/禁止委派/手动@/旧子压缩拒绝以及恢复3续跑通过，无异常/夹具错误。
+
+发布标题为“Mingshen Harness 1.3.8：长会话、并行协作与目录快照管理”，Release正文随包冻结。`supabase/publish-release-1.3.8.sql`使用新ZIP374845963及`28ce40cb2506aeebf9650c087ef64468c1a834b3706f8aa90f18025248498499`，notes819字符、低于1000；SQL SHA-256=`facd6f382ea8568ce074360a7e313ddba03ef7ebbfcfd5d717345dad916d6f15`。独立核对0001/0003字段/唯一索引/UPSERT及旁置元数据，URL空在INSERT前中止；待用户填公开HTTPS直链，未连接Supabase执行。
+
+全部owned脚本与程序已终态，包后Win32_Process检查未见本cache程序或六类本轮smoke残留；不清理其他进程/真实数据。包后仅更新根交接、SQL及ignored证据，未回写随包文档或包内自身SHA。16环境跳过、既有moderate公告、严格原生CLM失败、真实超大用户现场/付费模型/Office全环境/安装升级卸载仍是边界；不能宣称无Bug或达到商业产品完全同等水平。已安装1.3.8不触发同版本自动更新，先备份并退出含托盘旧进程，由用户手动运行本轮安装器。未安装、提交、推送、上传、发布或执行SQL。
+
+## 113. 主页侧栏与 Code/Work 工作流（1.3.8）
+
+本轮以反馈中的双侧栏堆叠和反复工具准备为范围；不改协议、数据库版本、用户目录、会话或安装版 profile。最新源码参考、用户说明和验证分别见[固定提交的公开源码](docs/AGENT_WORKFLOW_REFERENCES.md)、[使用手册](docs/USER_GUIDE.md)、[验证记录](docs/VALIDATION_1.3.8.md)和[发布简介](docs/RELEASE_1.3.8.md)。
+
+- `SessionSidebar` / `ProjectNavigator` 以全名选择项目，保留未读、项目/分支、工作树和项目操作，长标题截断而不挤压控制。`WorkspacePanel` 在两套主题将审查、文件、终端、任务、Git、浏览器分开；仅首次进入任务/终端才挂载，当前工作区切换页签不销毁已打开终端。关闭应用或切换会话不是终端会话持久化承诺。
+- `LocalReviewService` 单次读取固定 HEAD 文件对象，Git 子进程数量取决于所选文件；非活动审查不继续发起自动刷新，在途结果失效时不覆盖新页。缺失、二进制或截断统计不当真实零行，更详细的宿主警告当前保留中文。`host-context` / `tool-history` 同一运行覆盖已核验边界后增量处理，历史改写/锚点失效回退，不保证首次冷读/付费模型首字延迟。
+- `ChatService` 区分已确认的内置只读、文件修改、命令、子任务和 Hook；仅观察不会令已通过的项目验证无故重跑，失败和可能有实际变化的结果仍受正常检查。旧计划仅需回答文字时不强制中断，可信只读与真实中断核实可继续；匹配可执行 Hook 的受限读取不能静默绕过 Hook，`review_plan` 自身保留原 Hook 与审批路径。应用内受管 Office 文件删除且宿主复核已不存在时不做虚假交付，重建、权限和 IO 错误不吞掉。权限、安全边界和用户指定质量要求不因提示简化而放宽。
+- 按精确已发现 ID 读取 Skill 时只读目标入口；未命中授权工具名不重复发现目录。不能依靠工具自称只读或插件声明取得权限。范围明确的 Code/Work 请求可以直接执行，复杂、多依赖或用户明确要求的计划与交付检查保留。没有把上游项目整体引入依赖，不声称具备商业产品相同的私有能力或真实用户环境加速倍数。
+
+`SessionWorkbenchService.reviewGateState` 在普通工具入口只查当前会话与持久计划元数据，每次读取最新复核状态；不遍历待办/认领、不过早载入检查点与队列。已启用及未启用 `PlanClaimService` 两种配置均有真实 Repository/ToolRegistry 测试，覆盖缺失会话错误、策略等待期间的状态变化及写入保护；真正认领或修改计划的检查照常运行。第一轮完整串行 Vitest 的两个失败来自旧用例的 mock 缺少会话状态读取；已修正测试夹具，未放宽生产授权或跳过断言。相关七文件 147/147 通过。
+
+根 Node/Magpie 165/165、ACP 回环 10/10、真实 Windows PowerShell PTY 收发/调整大小/退出均通过。源码 GUI 简约5组、浅色光轨9组；测试检查项目、搜索、双语、任务计划和三种宽度，不将被隔离守卫拒绝的 Git 调用当成真实 diff。Git 使用独立真实临时仓库测试。冻结时 TypeScript 双目标与 693 文件 Biome 均通过；Git 空白检查通过。名单 `v138-sidebar-flow-source-freeze.json` 涵盖15,083项，SHA-256 `d7023b9a3c2d41eabae0b32e9e443780890910a9b98856c7b438ac03197b768a`。不含本交接、SQL、完整依赖树或外部构建工具链。
+
+**正式产物。** `package-win.cmd` 退出0，新缓存 `windows-1.3.8-h3X4Tr`，发布副本位于 `apps/desktop/release-artifacts`；官方 Electron 45.2.1、208 main/2401 renderer 模块、3 preload，13893 项资源预检通过。构建报告可选的 app-local sharp README 缺失，未补造；未配置 Windows 签名，安装器 FileVersion/ProductVersion=1.3.8、Authenticode=NotSigned。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.8-x64.exe` | 374921234 | `169f935b5267320cf0f63848f77aaa6ebebaeff24e4f9f46610d88a9795b13b2` |
+| `MingshenHarness-1.3.8-x64.zip` | 374877928 | `0205e45534569c3ff8972a1a3bf1a230da5ff71db97ecd495e074c9a3d9785db` |
+
+包后 `v138-sidebar-flow-artifacts.json` (SHA-256 `ea64892cfd78d384b3b0182e3713a3a6e9426cc503cd716a71e2c53569fa52f0`) 核对冻结输入、113个编译文件、13842个提示资源、583个解包成员、64份文档、SDK/worker/native/Magpie。安装器有界解包，839份 resources 与新 win-unpacked 相符，ASAR SHA-256 `aab59ec5c7cd3a05e7e2423015561463cfe0c00ade14fd2dcdc69d2892f35144`。独立 .NET 流式读取确认 ZIP 唯一文件与独立 EXE 大小及 SHA 相同；构建缓存与发布副本五件一致，未独立验证 blockmap 算法。发布标题见 Release，SQL notes 960字符，`v_download_url` 留空，未执行、上传、提交、发布或运行安装器。已装1.3.8需先备份并完全退出含托盘的旧进程，再手动使用该安装器。
+
+**新包运行。** 显式指定上述缓存的 `output/win-unpacked/MingshenHarness.exe`，新临时 profile。光轨浅色9/9和简约浅色5/5，两个程序自然退出，未捕获界面异常；收据 `v138-sidebar-1796058441728/result.json`、`v138-sidebar-1796058509275/result.json`，前者目录内含中英文任务与窄窗截图。`v138-context-restart-1796058651939/result.json` 为长历史/重启5/5；合成导入10450049字节/320条消息、2048文件，首次摘要请求304ms，最终请求341ms，4次本地IPC心跳最大188ms，已选中重启会话 context get 3ms；首请求前完整快照调用0，正对照通过。此为本机合成模型夹具，不能代表任意项目、真实模型质量或付费供应商时延。
+
+**最终回归与未通过项。** 冻结后完整串行 Vitest（单 worker）退出0：309个文件（306个含通过断言），4275项通过、18项环境跳过、0失败，约447.37秒。收据 `.impeccable/review/v138-sidebar-flow-frozen-vitest.json` SHA-256 `a030a856d31dd0334ce857a75a56698fdfc55ed6ede96016dea13a688aa02092`；外部服务、Office COM、部分链接/原生与 Docker 项目未验。开发中 `v138-sidebar-flow-full-vitest.json` 2个旧夹具失败，`v138-sidebar-flow-final-vitest.json` 尚在编辑的窄门禁用例对未启用的 claim spy 做断言失败1项；两次报告保留，不计全绿。新包计划认领恢复4/4（2次自然退出，`v138-plan-claim-recovery-1796058733144/result.json`）。另行测试严格隔离 USERPROFILE + LOCALAPPDATA 的 Windows 原生并行写入，父与两个子请求均已到达并获放行，但受限语言模式 CLM 拒绝原生受管文件操作，最终未通过（0项完成、2次自然退出，`v138-multiagent-runtime-1796058802927/result.json`）。保留原有系统隔离，不据单元测试宣称该环境可并行写入。没有运行安装器或测试真实安装/升级/卸载。
+
+## 114. 2026-12-01 长会话自由滚动与任务计划布局（1.3.8）
+
+旧版手动分页的原因是 renderer 对 SQLite 返回的单页直接替换，不是 SQLite 必须手动翻页。本轮不改 schema/协议，游标仍取同一会话的相邻消息。相邻页按 ID 合并、单方向淘汰，当前窗口最多 600 条、约 8 Mi 个序列化字符；其余仍在数据库。首次问题导航只对最多 20 个抽样结果取标题，后续游标请求可复用总数提示；累计数不是页边界依据。超大消息仍按需查看原文。公开源码依据见 `docs/AGENT_WORKFLOW_REFERENCES.md`。
+
+主对话和快捷 Chat 共用动态高度的虚拟时间线；折叠工具内容初始不挂载。划词侧聊保留独立的有界消息窗口。移除的是历史翻页按钮，不是超大单条的原文查看、错误重试或跳到最新输出的操作。任务计划的执行状态、完整执行者 ID 和依赖在标题下可换行，保留两侧操作。简约/光轨的 180、340 CSS 像素长 ID 夹具已验证；不能据此声称真实认领生命周期或所有设备均无卡顿。
+
+**回归证据。** `pnpm typecheck`、Biome 696 文件和生产构建通过。此轮首遍 Vitest `v138-free-scroll-vitest.json`：4,279 通过、7 个 Windows 链接夹具失败/超时、18 跳过。直接以 Node 启动串行 Vitest 复跑 `v138-free-scroll-final-vitest.json`：310 个文件、4,286 通过、18 跳过、0 失败；没有调低安全校验。根 Node/Magpie 165/165、ACP 10/10 及 13,893 项打包预检通过。测试不覆盖收费供应商、真实用户数据库、所有 DPI、故障重试全流程或实际安装升级。
+
+`.impeccable/review/` 下：源码桌面 `v138-history-performance-1796087613053/result.json` 11/11、`v138-selection-workflow-1796087613067/result.json` 11/11。后者包含 680 条侧聊、从两侧滚动、恢复阅读位置、按需展开工具及重启。`v138-history-runtime-1796087320575/result.json` 8/8，5,000 条合成会话，真实滚轮进入旧页、延迟发送回执/模型回复不跳最新、并发/取消、压缩和 hash/integrity 通过；测试应用自然退出但其临时合成目录因 EBUSY 保留。早期实测捕获主对话前插 -56px、侧聊约 28px 及空会话首事件漏显，修正后复测；一次性 scrollToOffset 在测高后定位错误，因此使用实测可达的 scrollToIndex。未逐条遍历两万条消息或证明所有设备零卡顿。
+
+**交付与验包。** 正式执行 `package-win.cmd` 退出 0，构建缓存 `windows-1.3.8-rVFhgR`；发布目录 `apps/desktop/release-artifacts`。EXE 374951549 字节，SHA-256 `234d9be66cef41d897911c803f33796136da8165023ea461a40dadda4e1c5367`；更新 ZIP 374907416 字节，SHA-256 `1e57fddf751c98f79a0c00207c88b9b06388380af5474227880dcacd6ea3d366`。`v138-free-scroll-artifacts.json` 收据 SHA-256 `417a962173887790906897222f7fedff699ed2665e144fd05b12685cc562e7d3`：15086 项冻结输入未变，ASAR 对照编译文件，安装器解包的 839 项应用资源与 win-unpacked 相同，更新 ZIP 的唯一 EXE 与独立安装器一致。缺签名证书，未签名；可选 sharp README 的提示未导致资源验证失败。
+
+包后从上述缓存的 win-unpacked 启动（不执行安装器），`v138-history-performance-1796087989017/result.json` 11/11，20,000 条消息，169191199 字节的合成库消息正文，打开 849 ms、观察 9 至 18 条挂载，前插后 12 帧阅读锚点 24→24 px。67 帧间隔 P95 16.8 ms、最长 83.4 ms；含 IPC 等待且有并发压缩，不能外推。计划窄栏简约 6/6、光轨 10/10，`v138-sidebar-1796088014119` / `v138-sidebar-1796088014551`，自然退出。发布说明在 `docs/RELEASE_1.3.8.md`；`supabase/publish-release-1.3.8.sql` 公告 960 字符，元数据与新 ZIP 及 sidecar 匹配，`v_download_url` 保持空白并拒绝空值提交。未安装、上传或执行 SQL，未改真实用户数据、提交或推送。

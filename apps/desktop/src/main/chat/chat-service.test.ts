@@ -36,6 +36,7 @@ describe("Chat MCP routing", () => {
     };
     const run = vi.fn(async () => []);
     const repository = {
+      getSetting: () => null,
       getAgentProfile: () => null,
       listSessionExtensionIds: () => [],
       getExtension: (id: string) => (id === extension.id ? extension : null),
@@ -83,7 +84,7 @@ describe("Chat MCP routing", () => {
       expect.any(Function),
       {},
       [extension.id],
-      { policyApproved: true },
+      { policyApproved: true, beforeEffect: expect.any(Function) },
     );
   });
 
@@ -130,7 +131,11 @@ describe("Chat MCP routing", () => {
         permissionMode: "request_approval",
         executionMode: "host",
       }),
-      getMessages: () => [],
+      trackSessionMessageRevision: () => ({ revision: 0, rewriteRevision: 0, dataVersion: 0 }),
+      getLastMessageIdentity: () => null,
+      verifiedPlainTextPrefix: () => 0,
+      toolHistoryBatchAsync: async () => ({ events: [], lastSeq: 0, exhausted: true }),
+      getSetting: () => null,
       listAgentProfiles: () => [childProfile],
       getAgentProfile: (id: string) => (id === parentProfile.id ? parentProfile : childProfile),
       getModel: (id: string) =>
@@ -857,10 +862,12 @@ process.exit(1);`,
     expect(onSessionRemoved).toHaveBeenCalledExactlyOnceWith("session");
     expect(exists).toBe(false);
   });
-  it("removes child histories and snapshots before the parent and retains the parent if snapshot cleanup fails", async () => {
+  it("removes child histories before the parent and retains workspace snapshots independently", async () => {
     const existing = new Set(["parent", "child"]);
     const operations: string[] = [];
-    let fail = true;
+    const removeSnapshots = vi.fn(async () => {
+      throw new Error("Snapshots are managed independently by workspace.");
+    });
     const chat = new ChatService({
       repository: {
         listChildSessions: (id: string) =>
@@ -871,21 +878,16 @@ process.exit(1);`,
         },
       },
       snapshotService: {
-        removeForSession: async (id: string) => {
-          operations.push(`snapshots:${id}`);
-          if (id === "parent" && fail) throw new Error("Fixture disk unavailable");
-        },
+        removeForSession: removeSnapshots,
       },
       approvalBroker: { cancelSession: vi.fn() },
       questionBroker: { cancelSession: vi.fn() },
       permissions: new PermissionStore(),
       emit: vi.fn(),
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
-    await expect(chat.removeSession("parent")).rejects.toThrow("disk unavailable");
-    expect(operations).toEqual(["snapshots:child", "db:child", "snapshots:parent"]);
-    expect(existing.has("parent")).toBe(true);
-    fail = false;
     await chat.removeSession("parent");
+    expect(operations).toEqual(["db:child", "db:parent"]);
+    expect(removeSnapshots).not.toHaveBeenCalled();
     expect(existing.size).toBe(0);
     expect(operations.at(-1)).toBe("db:parent");
   });
@@ -1514,8 +1516,21 @@ process.exit(1);`,
       output: "tool result",
       isError: false,
     }));
+    const session = {
+      id: "session",
+      agentMode: "code",
+      workspacePath: process.cwd(),
+      agentProfileId: "primary",
+      parentSessionId: null,
+      permissionMode: "full_access",
+      executionMode: "host",
+    } as SessionView;
     const chat = new ChatService({
-      repository: { getSetting: () => null },
+      repository: {
+        getSession: (id: string) => (id === session.id ? session : null),
+        getSetting: () => null,
+        listSessionTodos: () => [],
+      },
       pluginHookService: {},
       emit: vi.fn(),
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
@@ -1532,15 +1547,6 @@ process.exit(1);`,
     internal.runPluginHooks = runPluginHooks;
     internal.performToolCall = performToolCall;
     const signal = new AbortController().signal;
-    const session = {
-      id: "session",
-      agentMode: "code",
-      workspacePath: process.cwd(),
-      agentProfileId: "primary",
-      parentSessionId: null,
-      permissionMode: "full_access",
-      executionMode: "host",
-    } as SessionView;
 
     await expect(
       internal.executeToolCall({
@@ -1572,6 +1578,7 @@ process.exit(1);`,
         toolName: "read_file",
         toolInput: { path: "a.txt" },
       }),
+      undefined,
     );
     expect(runPluginHooks).toHaveBeenNthCalledWith(
       2,
@@ -1585,6 +1592,7 @@ process.exit(1);`,
         toolInput: { path: "a.txt" },
         toolResponse: expect.objectContaining({ output: "tool result", isError: false }),
       }),
+      undefined,
     );
   });
 });

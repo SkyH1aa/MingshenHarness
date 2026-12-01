@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessagePart, SessionMessage } from "../../../shared/domain";
-import { orbitTranscript } from "./orbit-transcript";
+import { orbitTranscript, orderedExecutionParts } from "./orbit-transcript";
 
 function message(
   id: string,
@@ -52,6 +52,37 @@ function providerState(): MessagePart {
 }
 
 describe("Orbit transcript grouping", () => {
+  it("bounds long execution groups while preserving order and the single assistant heading", () => {
+    const messages = Array.from({ length: 45 }, (_, index) =>
+      message(`call-${index}`, [tool(`call-${index}`)]),
+    );
+    const entries = orbitTranscript(messages);
+    expect(entries.map((entry) => entry.messages.length)).toEqual([20, 20, 5]);
+    expect(entries.flatMap((entry) => entry.messages)).toEqual(messages);
+    expect(entries.map((entry) => entry.showAssistantHeader)).toEqual([true, false, false]);
+    expect(entries.every((entry) => entry.execution)).toBe(true);
+  });
+  it("preserves interleaved reasoning and visible calls without changing their source positions", () => {
+    const first = { type: "reasoning", text: "Plan first." } satisfies MessagePart;
+    const hidden = tool("active");
+    const second = {
+      type: "reasoning",
+      text: "Review before the next call.",
+    } satisfies MessagePart;
+    const visible = tool("complete");
+    if (hidden.type !== "tool_call" || visible.type !== "tool_call") throw new Error("Bad fixture");
+    const mixed = message("mixed", [first, hidden, responsesState(), second, visible]);
+
+    expect(orderedExecutionParts(mixed, new Set([visible]))).toEqual([
+      { part: first, index: 0 },
+      { part: second, index: 3 },
+      { part: visible, index: 4 },
+    ]);
+    expect(
+      orderedExecutionParts(mixed, new Set([hidden, visible])).map(({ index }) => index),
+    ).toEqual([0, 1, 3, 4]);
+  });
+
   it("keeps provider continuation state invisible without splitting tool execution", () => {
     const first = message("first", [tool("first"), providerState()]);
     const hidden = message("hidden", [providerState()]);
@@ -81,6 +112,14 @@ describe("Orbit transcript grouping", () => {
     });
     expect(entries[1]?.messages[0]).toBe(first);
     expect(entries[1]?.messages[1]).toBe(second);
+  });
+
+  it("exposes oversized tool messages only when their original can be opened", () => {
+    const result = message("result", [{ type: "text", text: "Preview only" }], "tool");
+    expect(orbitTranscript([result])).toEqual([]);
+    expect(orbitTranscript([result], new Set(["result"]))).toEqual([
+      { messages: [result], execution: false, showAssistantHeader: false },
+    ]);
   });
 
   it("keeps consecutive reasoning and tool messages in original sequence", () => {

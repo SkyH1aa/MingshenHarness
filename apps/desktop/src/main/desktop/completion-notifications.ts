@@ -297,8 +297,8 @@ export class CompletionNotifications {
     const english = this.repository.getSetting("desktop.locale") === "en";
     const completion = english ? "Task completed" : "任务已完成";
     const last = this.repository
-      .getMessages(session.id)
-      .filter((message) => message.role === "assistant")
+      .messagePage({ sessionId: session.id, limit: 20 })
+      .messages.filter((message) => message.role === "assistant")
       .flatMap((message) =>
         message.parts.filter((part) => part.type === "text").map((part) => part.text),
       )

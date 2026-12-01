@@ -58,6 +58,11 @@ import type {
 import type { CompanionSessionNavigationFailure } from "../../shared/ipc";
 import type { QueuedPromptContinueResult, QueuedPromptView } from "../../shared/queued-prompt";
 import { APP_VERSION } from "../../shared/release";
+import type {
+  SessionMessagePage,
+  SessionMessagePageInput,
+  SessionQuestionMarker,
+} from "../../shared/session-catalog";
 import type { WorkbenchLayout } from "../../shared/ui-preferences";
 import { AgentGuide } from "./components/AgentGuide";
 import { AgentModeSwitcher } from "./components/AgentModeSwitcher";
@@ -90,13 +95,15 @@ import {
   newerPendingState,
   questionsFromSnapshot,
 } from "./lib/approval-state";
-import type { LiveRun, SessionUsage } from "./lib/chat-types";
+import { appendLivePreview, type LiveRun, type SessionUsage } from "./lib/chat-types";
 import {
   respondToCompanionNavigation,
   SessionSelectionSequence,
 } from "./lib/companion-session-navigation";
 import { ComposerDraftHandoff } from "./lib/composer-draft-handoff";
+import { latestContextUsage } from "./lib/context-usage";
 import { isActiveRuntimeRunStatus } from "./lib/format";
+import { appendHistoryEvent, mergeHistoryPage } from "./lib/history-page-merge";
 import { PendingSubmissionKeys } from "./lib/pending-submission-keys";
 import {
   applyChatBatchResult,
@@ -108,6 +115,7 @@ import {
 import type { SessionBatchAction, SessionBatchResult } from "./lib/session-management";
 import { sessionNavigationBlock } from "./lib/session-navigation-guard";
 import { composerDrafts } from "./lib/use-composer-draft";
+import { useStopRequests } from "./lib/use-stop-requests";
 
 type Theme = "day" | "night";
 type AppSurface = "conversation" | "workstation" | "image-studio";
@@ -140,27 +148,29 @@ function sessionAgentMode(session: SessionView | null | undefined): AgentMode {
     : "code";
 }
 
-function appendUnique(current: SessionMessage[], message: SessionMessage): SessionMessage[] {
-  if (current.some((item) => item.id === message.id)) {
-    return current;
-  }
-  return [...current, message].sort((a, b) => a.seq - b.seq);
-}
+const emptyMessages: SessionMessage[] = [];
 
 function errorMessage(error: unknown): string {
   return runtimeText(error instanceof Error ? error.message : String(error));
 }
 
 export function App() {
+  const {
+    requestStop,
+    beginSubmission,
+    endSubmission,
+    observeRun,
+    isStopping,
+    stoppingRunId,
+    hasPendingSubmission,
+  } = useStopRequests();
   const locale = useLocale();
   const { confirm } = useDialog();
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
-  const [viewportHeight, setViewportHeight] = useState(window.innerHeight);
   useEffect(() => {
     const resize = () => {
       setViewportWidth(window.innerWidth);
-      setViewportHeight(window.innerHeight);
     };
     window.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("resize", resize);
@@ -249,7 +259,21 @@ export function App() {
   const [completionNotifications, setCompletionNotifications] =
     useState<CompletionNotificationState | null>(null);
   const unreadCompletionCount = completionNotifications?.unread.length ?? 0;
-  const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [historyPage, setHistoryPage] = useState<SessionMessagePage | null>(null);
+  const [historyOwner, setHistoryOwner] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const historyPageRef = useRef<SessionMessagePage | null>(null);
+  const historyRequestGeneration = useRef(0);
+  const historyEventGeneration = useRef(0);
+  const historyQuestionGeneration = useRef(0);
+  const historyTarget = useRef<"latest" | "history">("latest");
+  const historyQuestions = useRef<{
+    questions: SessionQuestionMarker[];
+    totalQuestions?: number;
+  } | null>(null);
+  const visibleHistoryPage = historyOwner === selectedSessionId ? historyPage : null;
+  const messages = visibleHistoryPage?.messages ?? emptyMessages;
   const [liveBySession, setLiveBySession] = useState<Record<string, LiveRun>>({});
   const [runsBySession, setRunsBySession] = useState<Record<string, SessionRunState>>({});
   const runsBySessionRef = useRef<Record<string, SessionRunState>>({});
@@ -273,6 +297,7 @@ export function App() {
   );
   const [usageBySession, setUsageBySession] = useState<Record<string, SessionUsage>>({});
   const [contextsBySession, setContextsBySession] = useState<Record<string, ContextUsageView>>({});
+  const contextRequestGenerations = useRef(new Map<string, number>());
   const [approvalsBySession, setApprovalsBySession] = useState<Record<string, ApprovalRequest>>({});
   const [questionsBySession, setQuestionsBySession] = useState<Record<string, QuestionRequest>>({});
   const [search, setSearch] = useState("");
@@ -281,18 +306,12 @@ export function App() {
   const {
     layout,
     activeStyle,
+    ready: layoutReady,
     setLayout,
     error: layoutError,
     retry: retryLayout,
   } = useProjectLayout(currentWorkspace);
   const optical = activeStyle === "orbit";
-  const taskPanelCollapsed = optical && layout.taskPanelCollapsed === true;
-  const taskPanelMaxHeight = Math.max(160, Math.min(640, viewportHeight - 300));
-  const taskPanelHeight = Math.min(
-    taskPanelMaxHeight,
-    layout.taskPanelHeight ??
-      (viewportWidth <= 900 ? 160 : Math.max(224, Math.min(304, viewportHeight * 0.28))),
-  );
   const sidebarOpen = layout.sidebarOpen;
   const setSidebarOpen = (value: boolean | ((previous: boolean) => boolean)) => {
     const open = typeof value === "function" ? value(sidebarOpen) : value;
@@ -343,11 +362,19 @@ export function App() {
   const [activeWorkspaceTab, setActiveWorkspaceTab] =
     useState<WorkspaceTabRequest["tab"]>("review");
   const [taskViewRequest, setTaskViewRequest] = useState<TaskWorkbenchViewRequest | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Changing workspaces reapplies that workspace's saved layout.
+  useEffect(() => {
+    if (layoutReady && layout.mode === "agents") {
+      setWorkspaceTabRequest((current) => ({
+        tab: "tasks",
+        requestKey: (current?.requestKey ?? 0) + 1,
+      }));
+    }
+  }, [layoutReady, layout.mode, currentWorkspace]);
   const [planEditing, setPlanEditing] = useState(false);
   useEffect(() => {
     setTaskViewRequest((current) => (current?.sessionId === selectedSessionId ? current : null));
   }, [selectedSessionId]);
-  const [inspectorView, setInspectorView] = useState<"tasks" | "workspace">("tasks");
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [newSessionWorkspace, setNewSessionWorkspace] = useState<string | null>(null);
   const newSessionSelection = useRef<(() => boolean) | null>(null);
@@ -378,6 +405,10 @@ export function App() {
       if (!block) return true;
       if (block.reason === "busy") return false;
       setWorkspaceOpen(true);
+      setWorkspaceTabRequest((current) => ({
+        tab: "tasks",
+        requestKey: (current?.requestKey ?? 0) + 1,
+      }));
       setTaskViewRequest({
         sessionId: block.sessionId,
         tab: "plan",
@@ -523,6 +554,125 @@ export function App() {
     [agentMode, chatSessionId, workbenchSessionId],
   );
   const selectedSessionRef = useRef<string | null>(null);
+  const commitHistoryPage = useCallback((next: SessionMessagePage | null) => {
+    historyPageRef.current = next;
+    setHistoryOwner(next ? selectedSessionRef.current : null);
+    setHistoryPage(next);
+  }, []);
+  const loadHistoryForSession = useCallback(
+    async (
+      sessionId: string,
+      query: Omit<SessionMessagePageInput, "sessionId" | "limit" | "includeQuestions">,
+    ): Promise<boolean> => {
+      const request = ++historyRequestGeneration.current;
+      const questionRequest = historyQuestionGeneration.current;
+      const eventGeneration = historyEventGeneration.current;
+      const target =
+        query.beforeSeq !== undefined ||
+        query.afterSeq !== undefined ||
+        query.aroundMessageId !== undefined
+          ? "history"
+          : "latest";
+      historyTarget.current = target;
+      setHistoryLoading(true);
+      setHistoryError(null);
+      try {
+        const page = await window.mingshen.getSessionMessagePage({
+          sessionId,
+          ...query,
+          ...((query.beforeSeq !== undefined || query.afterSeq !== undefined) &&
+          historyPageRef.current
+            ? { totalHint: historyPageRef.current.total }
+            : {}),
+          includeQuestions: historyQuestions.current === null,
+        });
+        if (
+          selectedSessionRef.current !== sessionId ||
+          historyRequestGeneration.current !== request
+        )
+          return false;
+        if (page.questions && historyQuestionGeneration.current === questionRequest) {
+          historyQuestions.current = {
+            questions: page.questions,
+            ...(page.totalQuestions === undefined ? {} : { totalQuestions: page.totalQuestions }),
+          };
+        }
+        const merged = mergeHistoryPage(historyPageRef.current, page, query);
+        const hasLater =
+          merged.hasLater ||
+          (target === "history" && historyEventGeneration.current !== eventGeneration);
+        historyTarget.current = hasLater ? "history" : "latest";
+        commitHistoryPage({ ...merged, ...(historyQuestions.current ?? {}), hasLater });
+        return true;
+      } catch (error) {
+        if (
+          selectedSessionRef.current === sessionId &&
+          historyRequestGeneration.current === request
+        ) {
+          historyTarget.current = historyPageRef.current?.hasLater ? "history" : "latest";
+          setHistoryError(errorMessage(error));
+        }
+        return false;
+      } finally {
+        if (
+          selectedSessionRef.current === sessionId &&
+          historyRequestGeneration.current === request
+        )
+          setHistoryLoading(false);
+      }
+    },
+    [commitHistoryPage],
+  );
+  const refreshHistoryQuestions = useCallback(
+    async (sessionId: string) => {
+      const request = ++historyQuestionGeneration.current;
+      try {
+        const page = await window.mingshen.getSessionMessagePage({
+          sessionId,
+          limit: 1,
+          includeQuestions: true,
+        });
+        if (
+          selectedSessionRef.current !== sessionId ||
+          historyQuestionGeneration.current !== request ||
+          !page.questions
+        )
+          return;
+        historyQuestions.current = {
+          questions: page.questions,
+          ...(page.totalQuestions === undefined ? {} : { totalQuestions: page.totalQuestions }),
+        };
+        if (historyPageRef.current)
+          commitHistoryPage({ ...historyPageRef.current, ...historyQuestions.current });
+      } catch {
+        if (
+          selectedSessionRef.current === sessionId &&
+          historyQuestionGeneration.current === request
+        )
+          historyQuestions.current = null;
+      }
+    },
+    [commitHistoryPage],
+  );
+  const loadHistory = useCallback(
+    async (
+      sessionId: string,
+      query: Omit<SessionMessagePageInput, "sessionId" | "limit" | "includeQuestions">,
+    ) => {
+      if (
+        selectedSessionRef.current !== sessionId ||
+        !(await loadHistoryForSession(sessionId, query))
+      )
+        throw new Error("History request was not applied.");
+    },
+    [loadHistoryForSession],
+  );
+  const cancelHistoryLoad = useCallback((sessionId: string) => {
+    if (selectedSessionRef.current !== sessionId) return;
+    historyRequestGeneration.current += 1;
+    historyTarget.current = historyPageRef.current?.hasLater ? "history" : "latest";
+    setHistoryLoading(false);
+  }, []);
   const restoredNotificationDraftRef = useRef<string | null>(null);
   const approvalSnapshotRef = useRef<ApprovalState>({ revision: -1, requests: [] });
   const questionSnapshotRef = useRef<QuestionState>({ revision: -1, requests: [] });
@@ -923,32 +1073,43 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
+    historyRequestGeneration.current += 1;
+    historyQuestionGeneration.current += 1;
+    historyQuestions.current = null;
+    historyTarget.current = "latest";
+    commitHistoryPage(null);
+    setHistoryError(null);
     if (!selectedSessionId || !selectedSessionExists) {
-      setMessages([]);
+      setHistoryLoading(false);
       return;
     }
     if (agentMode !== "chat" && selectedSessionAgentMode !== agentMode) {
+      setHistoryLoading(false);
       return;
     }
 
+    void loadHistoryForSession(selectedSessionId, {});
+    const contextRequestGeneration = contextRequestGenerations.current.get(selectedSessionId) ?? 0;
     void Promise.all([
-      window.mingshen.getSessionMessages(selectedSessionId),
       window.mingshen.listSessionExtensions(selectedSessionId),
       window.mingshen.getContextUsage(selectedSessionId),
       agentMode === "chat"
         ? Promise.resolve([])
         : window.mingshen.listSessionBuiltinCapabilities(selectedSessionId),
     ])
-      .then(([loaded, extensionIds, context, builtinCapabilities]) => {
+      .then(([extensionIds, context, builtinCapabilities]) => {
         if (!cancelled) {
-          setMessages(loaded);
           setBootError(null);
-          if (context)
+          if (context && context.sessionId === selectedSessionId)
             setContextsBySession((current) => {
+              if (
+                (contextRequestGenerations.current.get(selectedSessionId) ?? 0) !==
+                contextRequestGeneration
+              )
+                return current;
               const existing = current[context.sessionId];
-              return !existing || Date.parse(context.updatedAt) >= Date.parse(existing.updatedAt)
-                ? { ...current, [context.sessionId]: context }
-                : current;
+              const next = latestContextUsage(existing, context);
+              return next === existing ? current : { ...current, [context.sessionId]: next };
             });
           setSessionExtensionsBySession((current) => ({
             ...current,
@@ -977,7 +1138,7 @@ export function App() {
                       : session.agentMode !== "chat"),
                 )?.id ?? null;
               void selectSession(next);
-              setMessages([]);
+              commitHistoryPage(null);
               setBootError(null);
             }
           });
@@ -988,9 +1149,13 @@ export function App() {
 
     return () => {
       cancelled = true;
+      historyRequestGeneration.current += 1;
+      historyQuestionGeneration.current += 1;
     };
   }, [
     agentMode,
+    commitHistoryPage,
+    loadHistoryForSession,
     refreshAll,
     selectSession,
     selectedSessionAgentMode,
@@ -1009,10 +1174,11 @@ export function App() {
         return;
       }
       if (event.type === "context_updated") {
-        setContextsBySession((current) => ({
-          ...current,
-          [event.context.sessionId]: event.context,
-        }));
+        setContextsBySession((current) => {
+          const existing = current[event.context.sessionId];
+          const next = latestContextUsage(existing, event.context);
+          return next === existing ? current : { ...current, [event.context.sessionId]: next };
+        });
         return;
       }
       if (event.type === "session_updated") {
@@ -1031,6 +1197,7 @@ export function App() {
         if (sameRun && previous && !isActiveRuntimeRunStatus(previous.status)) return;
         const startedAt = event.run.startedAt ?? event.run.createdAt;
         if (previous && !sameRun && Date.parse(startedAt) < Date.parse(previous.startedAt)) return;
+        observeRun(event.sessionId, event.run.runId, active);
         updateRunsBySession((current) => ({
           ...current,
           [event.sessionId]: {
@@ -1114,6 +1281,8 @@ export function App() {
 
       if (event.type === "run_started") {
         const previous = runsBySessionRef.current[event.sessionId];
+        if (previous && previous.runId !== event.runId && isActiveRuntimeRunStatus(previous.status))
+          return;
         if (previous?.runId === event.runId && !isActiveRuntimeRunStatus(previous.status)) return;
         updateModeStartLock(event.sessionId, true);
         updateModePreparationLock(event.sessionId, false);
@@ -1161,6 +1330,10 @@ export function App() {
       }
 
       if (event.type === "conversation_rewound") {
+        contextRequestGenerations.current.set(
+          event.sessionId,
+          (contextRequestGenerations.current.get(event.sessionId) ?? 0) + 1,
+        );
         setContextsBySession((current) => {
           const next = { ...current };
           delete next[event.sessionId];
@@ -1169,8 +1342,13 @@ export function App() {
         setSessions((current) =>
           current.map((session) => (session.id === event.session.id ? event.session : session)),
         );
-        if (event.sessionId === selectedSessionRef.current)
-          setMessages((current) => current.filter((message) => message.seq < event.fromSeq));
+        if (event.sessionId === selectedSessionRef.current) {
+          historyRequestGeneration.current += 1;
+          historyQuestionGeneration.current += 1;
+          historyQuestions.current = null;
+          commitHistoryPage(null);
+          void loadHistoryForSession(event.sessionId, {});
+        }
         updateRunsBySession((current) => {
           const next = { ...current };
           delete next[event.sessionId];
@@ -1197,7 +1375,6 @@ export function App() {
           url: event.url,
           requestKey: Date.now(),
         });
-        setInspectorView("workspace");
         setWorkspaceOpen(true);
         return;
       }
@@ -1229,13 +1406,33 @@ export function App() {
 
       if (event.type === "user_message" || event.type === "assistant_message") {
         if (event.sessionId === selectedSessionRef.current) {
-          setMessages((current) => appendUnique(current, event.message));
+          historyEventGeneration.current += 1;
+          if (event.type === "user_message") void refreshHistoryQuestions(event.sessionId);
+          const page = historyPageRef.current;
+          if (!page || (page.lastSeq != null && event.message.seq <= page.lastSeq)) {
+            void loadHistoryForSession(event.sessionId, {});
+          } else if (historyTarget.current === "latest") {
+            if (page.lastSeq !== null && event.message.seq > page.lastSeq + 1)
+              void loadHistoryForSession(event.sessionId, { afterSeq: page.lastSeq });
+            else commitHistoryPage(appendHistoryEvent(page, event.message));
+          } else if (page && !page.hasLater) {
+            commitHistoryPage({ ...page, hasLater: true });
+          }
         }
         if (event.type === "assistant_message") {
           setLiveBySession((current) => {
             const previous = current[event.sessionId];
             return previous?.runId === event.runId
-              ? { ...current, [event.sessionId]: { ...previous, text: "", reasoning: "" } }
+              ? {
+                  ...current,
+                  [event.sessionId]: {
+                    ...previous,
+                    text: "",
+                    reasoning: "",
+                    textTruncated: false,
+                    reasoningTruncated: false,
+                  },
+                }
               : current;
           });
         }
@@ -1246,7 +1443,16 @@ export function App() {
         setLiveBySession((current) => {
           const previous = current[event.sessionId];
           return previous?.runId === event.runId
-            ? { ...current, [event.sessionId]: { ...previous, text: "", reasoning: "" } }
+            ? {
+                ...current,
+                [event.sessionId]: {
+                  ...previous,
+                  text: "",
+                  reasoning: "",
+                  textTruncated: false,
+                  reasoningTruncated: false,
+                },
+              }
             : current;
         });
         return;
@@ -1254,21 +1460,28 @@ export function App() {
 
       if (event.type === "assistant_delta" || event.type === "reasoning_delta") {
         setLiveBySession((current) => {
-          const previous = current[event.sessionId] ?? {
+          const previous: LiveRun = current[event.sessionId] ?? {
             runId: event.runId,
             text: "",
             reasoning: "",
             startedAt: Date.now(),
           };
+          const text =
+            event.type === "assistant_delta"
+              ? appendLivePreview(previous.text, event.text, previous.textTruncated)
+              : { text: previous.text, truncated: previous.textTruncated ?? false };
+          const reasoning =
+            event.type === "reasoning_delta"
+              ? appendLivePreview(previous.reasoning, event.text, previous.reasoningTruncated)
+              : { text: previous.reasoning, truncated: previous.reasoningTruncated ?? false };
           return {
             ...current,
             [event.sessionId]: {
               ...previous,
-              text: event.type === "assistant_delta" ? previous.text + event.text : previous.text,
-              reasoning:
-                event.type === "reasoning_delta"
-                  ? previous.reasoning + event.text
-                  : previous.reasoning,
+              text: text.text,
+              textTruncated: text.truncated,
+              reasoning: reasoning.text,
+              reasoningTruncated: reasoning.truncated,
             },
           };
         });
@@ -1280,6 +1493,7 @@ export function App() {
         event.type === "run_completed" ||
         event.type === "run_failed"
       ) {
+        observeRun(event.sessionId, event.runId, false);
         const previous = runsBySessionRef.current[event.sessionId];
         if (!previous || previous.runId !== event.runId) return;
         updateModeStartLock(event.sessionId, false);
@@ -1311,8 +1525,12 @@ export function App() {
 
     return unsubscribe;
   }, [
+    observeRun,
     receiveApprovals,
     receiveQuestions,
+    commitHistoryPage,
+    loadHistoryForSession,
+    refreshHistoryQuestions,
     scheduleQueuedPromptsRefresh,
     syncPendingRequests,
     setWorkspaceOpen,
@@ -1379,7 +1597,7 @@ export function App() {
   const createSessionFromDialog = (session: SessionView, select = true) => {
     mergeSessions([session]);
     if (!select) return;
-    if (applySessionSelection(session)) setMessages([]);
+    if (applySessionSelection(session)) commitHistoryPage(null);
     setNewSessionOpen(false);
     setNewSessionWorkspace(null);
   };
@@ -1756,9 +1974,11 @@ export function App() {
       temporaryInstruction: turnOptions?.temporaryInstruction,
     };
     const idempotencyKey = pendingSubmissionKeys.current.acquire(identity);
+    beginSubmission(sessionId, idempotencyKey);
     updateModeStartLock(sessionId, true);
+    let admittedRunId: string | undefined;
     try {
-      await window.mingshen.sendChat({
+      const result = await window.mingshen.sendChat({
         sessionId,
         text,
         attachments,
@@ -1768,10 +1988,13 @@ export function App() {
           ? { temporaryInstruction: turnOptions.temporaryInstruction }
           : {}),
       });
+      admittedRunId = result.runId;
       pendingSubmissionKeys.current.release(identity);
     } catch (error) {
       updateModeStartLock(sessionId, false);
       throw error;
+    } finally {
+      endSubmission(sessionId, idempotencyKey, admittedRunId);
     }
   };
 
@@ -1782,16 +2005,7 @@ export function App() {
     await selectSession(forked.id);
   };
 
-  const stopRun = async () => {
-    if (selectedSessionId) {
-      const runtimeRun = selectedRunState;
-      const runId =
-        runtimeRun && isActiveRuntimeRunStatus(runtimeRun.status)
-          ? runtimeRun.runId
-          : selectedLiveRun?.runId;
-      await window.mingshen.stopChat(selectedSessionId, runId);
-    }
-  };
+  const stopRun = requestStop;
 
   const compactSession = async (sessionId: string) => {
     updateModeStartLock(sessionId, true);
@@ -1808,28 +2022,40 @@ export function App() {
       if (!selectedSessionId) {
         throw new Error(tr("\u8BF7\u5148\u9009\u62E9\u4F1A\u8BDD\u3002"));
       }
+      if (historyPageRef.current?.truncatedMessageIds.includes(messageId)) {
+        throw new Error(tr("这条消息仅显示部分内容，不能编辑或重新发送。"));
+      }
       updateModeStartLock(selectedSessionId, true);
+      const idempotencyKey = crypto.randomUUID();
+      beginSubmission(selectedSessionId, idempotencyKey);
+      let admittedRunId: string | undefined;
       try {
-        await window.mingshen.rewriteAndSendChat({
+        const result = await window.mingshen.rewriteAndSendChat({
           sessionId: selectedSessionId,
           messageId,
           text,
+          idempotencyKey,
         });
+        admittedRunId = result.runId;
       } catch (error) {
         updateModeStartLock(selectedSessionId, false);
         throw error;
+      } finally {
+        endSubmission(selectedSessionId, idempotencyKey, admittedRunId);
       }
     },
-    [selectedSessionId, updateModeStartLock],
+    [selectedSessionId, updateModeStartLock, beginSubmission, endSubmission],
   );
 
   const openWorkspaceFromConversation = useCallback(() => {
-    setInspectorView("workspace");
+    setWorkspaceTabRequest((current) => ({
+      tab: "review",
+      requestKey: (current?.requestKey ?? 0) + 1,
+    }));
     setWorkspaceOpen(true);
   }, [setWorkspaceOpen]);
   const openFileFromConversation = useCallback(
     (path: string) => {
-      setInspectorView("workspace");
       setFileRequest({ path, requestKey: Date.now() });
       setWorkspaceOpen(true);
     },
@@ -1837,13 +2063,16 @@ export function App() {
   );
 
   const changeLayout = (mode: WorkbenchLayout) => {
-    setInspectorView(mode === "agents" ? "tasks" : "workspace");
     setLayout({
       mode,
       inspectorOpen: optical || mode !== "chat",
       ...((optical || mode !== "chat") && sidebarDrawer ? { sidebarOpen: false } : {}),
     });
-    if (optical && mode === "agents") {
+    if (mode === "agents") {
+      setWorkspaceTabRequest((current) => ({
+        tab: "tasks",
+        requestKey: (current?.requestKey ?? 0) + 1,
+      }));
       setTaskViewRequest((current) => ({
         sessionId: selectedSessionId,
         tab: "agents",
@@ -1856,7 +2085,6 @@ export function App() {
       tab,
       requestKey: (current?.requestKey ?? 0) + 1,
     }));
-    setInspectorView("workspace");
     setLayout({
       mode: "code",
       inspectorOpen: true,
@@ -2226,7 +2454,6 @@ export function App() {
                   aria-label={tr("\u6253\u5F00\u5DE5\u4F5C\u533A")}
                   title={tr("\u5DE5\u4F5C\u533A")}
                   onClick={() => {
-                    setInspectorView("workspace");
                     setWorkspaceOpen((value) => !value);
                   }}
                 >
@@ -2332,15 +2559,11 @@ export function App() {
             {
               "--sidebar-width": `${layout.sidebarWidth}px`,
               "--inspector-width": `${layout.inspectorWidth}px`,
-              "--orbit-task-height-override": layout.taskPanelHeight
-                ? `${layout.taskPanelHeight}px`
-                : undefined,
             } as CSSProperties
           }
           data-inspector-drawer={inspectorDrawer}
           data-sidebar-drawer={sidebarDrawer}
           data-chat-sidebar-open={chatSidebarOpen}
-          data-task-collapsed={taskPanelCollapsed}
         >
           {optical && agentMode !== "chat" ? (
             <>
@@ -2599,6 +2822,11 @@ export function App() {
               selectedSessionId ? (queuedPromptsBySession[selectedSessionId] ?? []) : []
             }
             messages={messages}
+            historyPage={visibleHistoryPage}
+            historyLoading={historyLoading}
+            historyError={historyError}
+            onLoadHistory={loadHistory}
+            onCancelHistoryLoad={cancelHistoryLoad}
             live={selectedSessionId ? (liveBySession[selectedSessionId] ?? null) : null}
             allLive={liveBySession}
             runState={selectedSessionId ? (runsBySession[selectedSessionId] ?? null) : null}
@@ -2618,6 +2846,19 @@ export function App() {
             onRewriteMessage={rewriteMessage}
             onModePreparationChange={updateModePreparationLock}
             onStop={stopRun}
+            stopping={Boolean(
+              selectedSessionId &&
+                (isStopping(
+                  selectedSessionId,
+                  selectedRuntimeActive
+                    ? (selectedRunState?.runId ?? selectedLiveRun?.runId)
+                    : undefined,
+                ) ||
+                  isStopping(selectedSessionId, stoppingRunId(selectedSessionId))),
+            )}
+            pendingSubmission={Boolean(
+              selectedSessionId && hasPendingSubmission(selectedSessionId),
+            )}
             onFork={forkSession}
             onCompact={compactSession}
             onPatch={patchSession}
@@ -2672,21 +2913,48 @@ export function App() {
             />
           ) : null}
           <div className="inspector-host" hidden={agentMode === "chat" || !workspaceOpen}>
-            <div
-              className="inspector-workspace"
-              hidden={!optical && layout.mode === "agents" && inspectorView === "tasks"}
-            >
+            <div className="inspector-workspace">
               <WorkspacePanel
                 sessionId={selectedSessionId}
                 messages={messages}
+                historyPartial={Boolean(
+                  visibleHistoryPage?.hasEarlier || visibleHistoryPage?.hasLater,
+                )}
                 runState={selectedSessionId ? (runsBySession[selectedSessionId] ?? null) : null}
                 activities={selectedSessionId ? (activitiesBySession[selectedSessionId] ?? []) : []}
                 root={selectedSession?.workspacePath ?? null}
                 browserRequest={browserRequest}
                 fileRequest={fileRequest}
                 tabRequest={workspaceTabRequest}
+                active={agentMode !== "chat" && workspaceOpen && surface === "conversation"}
                 onReviewComment={(text) => appendComposerDraft(text)}
                 onTabChange={setActiveWorkspaceTab}
+                taskContent={
+                  agentMode !== "chat" && selectedSession ? (
+                    <TaskWorkbench
+                      key={selectedSession.id}
+                      docked
+                      viewRequest={taskViewRequest}
+                      onEditingChange={setPlanEditing}
+                      session={selectedSession}
+                      onDraft={(text) => appendComposerDraft(text)}
+                      sessions={sessions.filter((session) => session.agentMode !== "chat")}
+                      activities={activitiesBySession}
+                      liveBySession={liveBySession}
+                      onSelect={(sessionId) => void selectSession(sessionId)}
+                      onOpenFile={openFileFromConversation}
+                    />
+                  ) : (
+                    <div className="orbit-task-empty">
+                      <strong>{tr("任务计划")}</strong>
+                      <p>
+                        {locale === "en"
+                          ? "Select a conversation to view its tasks."
+                          : "选择会话以查看任务进度"}
+                      </p>
+                    </div>
+                  )
+                }
                 onChooseRoot={async () => {
                   const path = await window.mingshen.chooseWorkspace();
                   if (path && selectedSession) {
@@ -2710,61 +2978,6 @@ export function App() {
                 onClose={() => setWorkspaceOpen(false)}
               />
             </div>
-          </div>
-          {optical && agentMode !== "chat" && workspaceOpen && !taskPanelCollapsed ? (
-            <PanelResizeHandle
-              side="bottom"
-              value={taskPanelHeight}
-              min={160}
-              max={taskPanelMaxHeight}
-              onChange={(taskPanelHeight) => setLayout({ taskPanelHeight })}
-              onReset={() => setLayout({ taskPanelHeight: undefined })}
-            />
-          ) : null}
-          <div
-            className={`task-host${optical || (layout.mode === "agents" && workspaceOpen && inspectorView === "tasks") ? " task-host--docked" : ""}`}
-            hidden={agentMode === "chat" || (optical && !workspaceOpen)}
-          >
-            {agentMode !== "chat" && selectedSession ? (
-              <TaskWorkbench
-                key={selectedSession.id}
-                docked={
-                  optical ||
-                  (layout.mode === "agents" && workspaceOpen && inspectorView === "tasks")
-                }
-                viewRequest={taskViewRequest}
-                onEditingChange={setPlanEditing}
-                collapsed={taskPanelCollapsed}
-                {...(optical
-                  ? {
-                      onToggleCollapsed: () =>
-                        setLayout({ taskPanelCollapsed: !taskPanelCollapsed }),
-                    }
-                  : {})}
-                onReveal={() => {
-                  if (optical && taskPanelCollapsed) setLayout({ taskPanelCollapsed: false });
-                }}
-                session={selectedSession}
-                onDraft={(text) => appendComposerDraft(text)}
-                sessions={sessions.filter((session) => session.agentMode !== "chat")}
-                activities={activitiesBySession}
-                liveBySession={liveBySession}
-                onSelect={(sessionId) => void selectSession(sessionId)}
-                onOpenFile={(path) => {
-                  setInspectorView("workspace");
-                  openFileFromConversation(path);
-                }}
-              />
-            ) : agentMode !== "chat" && optical ? (
-              <div className="orbit-task-empty">
-                <strong>{tr("任务计划")}</strong>
-                <p>
-                  {locale === "en"
-                    ? "Select a conversation to view its tasks."
-                    : "选择会话以查看任务进度"}
-                </p>
-              </div>
-            ) : null}
           </div>
         </div>
       </div>

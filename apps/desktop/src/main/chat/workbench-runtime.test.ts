@@ -1,6 +1,9 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { AgentProfileService } from "../agents/agent-profile-service";
+import { PluginHookService } from "../extensions/plugin-hook-service";
+import type { McpService } from "../mcp/mcp-service";
 import { ApprovalBroker } from "../permissions/approval-broker";
 import { PermissionStore } from "../permissions/permission-store";
 import { QuestionBroker } from "../permissions/question-broker";
@@ -29,10 +32,17 @@ function fixture() {
   const permissions = new PermissionStore();
   const broker = new ApprovalBroker();
   const tools = vi.fn(async (): Promise<ToolExecutionResult> => ({ output: "ok", isError: false }));
-  const confirmRunStopped = vi.fn();
+  const cleanupStates = new Map<string, "clear" | "active" | "uncertain">();
+  const runCleanupState = vi.fn((runId: string) => cleanupStates.get(runId) ?? "clear");
+  const confirmRunStopped = vi.fn((runId: string) => cleanupStates.delete(runId));
   const registryShutdown = vi.fn(async () => {});
   const questionBroker = new QuestionBroker();
-  const custom = { has: async () => false };
+  const custom = {
+    has: vi.fn(async (_name: string, _workspacePath: string | null) => false),
+    execute: vi.fn(
+      async (): Promise<ToolExecutionResult> => ({ output: "custom", isError: false }),
+    ),
+  };
   const chat = new ChatService({
     repository,
     permissions,
@@ -46,13 +56,14 @@ function fixture() {
         ["read_file", "list_files", "write_file", "run_command"].map((name) => ({ name })),
       execute: tools,
       confirmRunStopped,
+      runCleanupState,
       shutdown: registryShutdown,
     },
     emit: (event: ChatStreamEvent) => events.push(event),
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
   const internal = chat as unknown as {
     requestApproval(request: ApprovalRequest, signal: AbortSignal): Promise<unknown>;
-    repairInterruptedToolResults(id: string): void;
+    repairInterruptedToolResults(id: string, signal?: AbortSignal): Promise<void>;
     executeToolCall(input: {
       session: SessionView;
       runId: string;
@@ -97,6 +108,8 @@ function fixture() {
     permissions,
     broker,
     tools,
+    custom,
+    cleanupStates,
     confirmRunStopped,
     registryShutdown,
     chat,
@@ -104,6 +117,105 @@ function fixture() {
     questionBroker,
   };
 }
+
+function actionHookFixture(
+  f: ReturnType<typeof fixture>,
+  events: readonly ("PreToolUse" | "PostToolUse")[],
+  matcher: string,
+) {
+  const hookCalls: Array<{ event: string; reviewRequired: boolean }> = [];
+  const spawn = vi.fn((_executable: string, args: string[]) => {
+    const command = args.at(-1) ?? "";
+    hookCalls.push({
+      event: command.includes("pre-hook") ? "PreToolUse" : "PostToolUse",
+      reviewRequired: f.chat.workbench.state(f.session.id).plan.reviewRequired === true,
+    });
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: Object.assign(new EventEmitter(), { end: vi.fn() }),
+    });
+    setImmediate(() => {
+      child.emit("spawn");
+      child.emit("close", 0);
+    });
+    return child;
+  });
+  const hooks = Object.fromEntries(
+    events.map((event) => [
+      event,
+      [
+        {
+          matcher,
+          hooks: [
+            {
+              type: "command",
+              command: `Write-Output ${event === "PreToolUse" ? "pre" : "post"}-hook`,
+            },
+          ],
+        },
+      ],
+    ]),
+  );
+  f.repository.insertExtension({
+    id: "plan-review-action-hook",
+    type: "plugin",
+    name: "Plan review hook fixture",
+    description: "Executable tool hook",
+    sourcePath: process.cwd(),
+    installedPath: process.cwd(),
+    manifestJson: JSON.stringify({ hooks }),
+    contentHash: "plan-review-hook-fixture",
+  });
+  f.repository.setSessionExtension(f.session.id, "plan-review-action-hook", true);
+  f.repository.setProjectTrusted(f.session.workspacePath as string, true);
+  f.repository.setSetting("plugin.shellHooksEnabled", true);
+  const hookService = new PluginHookService(f.repository, {} as McpService, {
+    commandRuntime: { spawn: spawn as never },
+  });
+  const hookRun = vi.spyOn(hookService, "run");
+  (
+    f.chat as unknown as { options: { pluginHookService: PluginHookService } }
+  ).options.pluginHookService = hookService;
+  const approval = vi
+    .spyOn(f.internal, "requestApproval")
+    .mockResolvedValue({ decision: "allow_once" });
+  return { spawn, hookCalls, hookRun, approval, hookService };
+}
+
+function prepareReview(f: ReturnType<typeof fixture>) {
+  f.chat.workbench.update({
+    sessionId: f.session.id,
+    revision: 0,
+    paused: true,
+    steps: [
+      {
+        id: "old",
+        content: "Previous task",
+        status: "in_progress",
+        priority: "medium",
+        updatedAt: "",
+      },
+    ],
+  });
+  return f.chat.workbench.prepareTurn(f.session.id);
+}
+
+function runtimeCall(
+  f: ReturnType<typeof fixture>,
+  session: SessionView,
+  name: string,
+  args: object,
+) {
+  return f.internal.executeToolCall({
+    session,
+    runId: "plan-review-hook-run",
+    signal: new AbortController().signal,
+    toolCall: { index: 0, callId: name, name, arguments: JSON.stringify(args) },
+  });
+}
+
 function request(
   id: string,
   sessionId: string,
@@ -150,6 +262,18 @@ describe("workbench runtime boundaries", () => {
       });
       expect(result, result.output).toMatchObject({ isError: true, cleanupUnconfirmed: true });
       expect(f.internal.executionSafety.inspect(runId)).toMatchObject({ resolved: false });
+      f.cleanupStates.set(runId, "uncertain");
+      f.chat.workbench.checkpoint(f.session.id, {
+        runId,
+        state: "interrupted",
+        updatedAt: new Date().toISOString(),
+        lastSafeTool: null,
+        lastSafeCallId: null,
+        completedTools: 0,
+        uncertainTools: [
+          { callId: "unconfirmed-command", name: "run_command", state: "executing" },
+        ],
+      });
       await expect(
         f.internal.fileLocks.acquire(
           [f.session.workspacePath as string],
@@ -325,7 +449,11 @@ describe("workbench runtime boundaries", () => {
   });
   it.each([
     { output: "cleanup status unknown", isError: true, cleanupUnconfirmed: true },
-    { output: "COMMAND_CLEANUP_UNCONFIRMED: process still unknown", isError: true },
+    {
+      output: "COMMAND_CLEANUP_UNCONFIRMED: process still unknown",
+      isError: true,
+      cleanupUnconfirmed: true,
+    },
     {
       output: "command still running",
       isError: false,
@@ -364,9 +492,217 @@ describe("workbench runtime boundaries", () => {
       }
     },
   );
-  it("blocks unrelated actions until the current model reviews the previous plan, without granting file permissions", async () => {
+  it.each(["code", "work"] as const)(
+    "allows %s read-only work but blocks effects and plan changes until the previous plan is reviewed",
+    async (mode) => {
+      const f = fixture();
+      try {
+        const session = { ...f.session, agentMode: mode };
+        f.chat.workbench.update({
+          sessionId: f.session.id,
+          revision: 0,
+          paused: true,
+          steps: [
+            {
+              id: "old",
+              content: "Old task",
+              status: "in_progress",
+              priority: "medium",
+              updatedAt: "",
+            },
+          ],
+        });
+        const plan = f.chat.workbench.prepareTurn(f.session.id);
+        const call = (name: string, args: object) =>
+          f.internal.executeToolCall({
+            session,
+            runId: "review",
+            signal: new AbortController().signal,
+            toolCall: { index: 0, callId: name, name, arguments: JSON.stringify(args) },
+          });
+        const oldPlan = f.chat.workbench.state(f.session.id).plan;
+        expect((await call("read_file", { path: "old.txt" })).isError).toBe(false);
+        expect((await call("list_files", { path: "." })).isError).toBe(false);
+        expect(f.tools).toHaveBeenCalledTimes(2);
+        for (const [name, args] of [
+          ["write_file", { path: "new.txt", content: "must not be written" }],
+          ["run_command", { command: "Remove-Item old.txt" }],
+          ["github_create_issue", { title: "Should not be created", body: "Test" }],
+          ["update_todos", { revision: plan.revision, todos: [] }],
+          ["begin_plan_step", { revision: plan.revision, step_id: "old" }],
+        ] as const) {
+          const blocked = await call(name, args);
+          expect(blocked.isError, name).toBe(true);
+          expect(blocked.output, name).toContain("PLAN_REVIEW_REQUIRED");
+        }
+        expect(f.tools).toHaveBeenCalledTimes(2);
+        expect(f.chat.workbench.state(f.session.id).plan).toEqual(oldPlan);
+        expect(
+          (
+            await call("review_plan", {
+              revision: plan.revision - 1,
+              action: "discard",
+              reason: "Different task",
+            })
+          ).isError,
+        ).toBe(true);
+        expect(
+          (
+            await call("review_plan", {
+              revision: plan.revision,
+              action: "discard",
+              reason: "Latest request does not need the old task",
+            })
+          ).isError,
+        ).toBe(false);
+        expect(f.chat.workbench.state(f.session.id).plan).toMatchObject({
+          steps: [],
+          paused: false,
+          reviewRequired: false,
+        });
+        expect((await call("read_file", { path: "new.txt" })).isError).toBe(false);
+        expect(f.repository.getSession(f.session.id)?.permissionMode).toBe("request_approval");
+      } finally {
+        f.db.close();
+      }
+    },
+  );
+  it.each([
+    ["code", "PreToolUse"],
+    ["code", "PostToolUse"],
+    ["work", "PreToolUse"],
+    ["work", "PostToolUse"],
+  ] as const)(
+    "blocks %s inspection and its matching %s action until the plan is reviewed",
+    async (mode, hookEvent) => {
+      const f = fixture();
+      try {
+        const session = f.repository.updateSession(f.session.id, {
+          agentMode: mode,
+          permissionMode: "full_access",
+        });
+        const hooks = actionHookFixture(f, [hookEvent], "read_file");
+        const plan = prepareReview(f);
+        const before = f.chat.workbench.state(f.session.id).plan;
+        const blocked = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+        expect(blocked).toMatchObject({
+          isError: true,
+          output: expect.stringContaining("PLAN_REVIEW_HOOK_BLOCKED"),
+        });
+        expect(f.chat.workbench.state(f.session.id).plan).toEqual(before);
+        expect(f.tools).not.toHaveBeenCalled();
+        expect(hooks.hookRun).not.toHaveBeenCalled();
+        expect(hooks.spawn).not.toHaveBeenCalled();
+        expect(hooks.approval).not.toHaveBeenCalled();
+
+        const review = await runtimeCall(f, session, "review_plan", {
+          revision: plan.revision,
+          action: "discard",
+          reason: "The latest task does not need the old plan",
+        });
+        expect(review.isError, review.output).toBe(false);
+        expect(hooks.spawn).not.toHaveBeenCalled();
+        const read = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+        expect(read.isError, read.output).toBe(false);
+        expect(f.tools).toHaveBeenCalledOnce();
+        expect(hooks.hookRun.mock.calls.map(([event]) => event)).toEqual([hookEvent]);
+        expect(hooks.hookCalls).toEqual([{ event: hookEvent, reviewRequired: false }]);
+        expect(hooks.approval).toHaveBeenCalledOnce();
+        expect(hooks.approval.mock.calls[0]?.[0]).toMatchObject({
+          toolName: `hook:${hookEvent}`,
+          manualOnly: true,
+        });
+      } finally {
+        f.db.close();
+      }
+    },
+  );
+  it("keeps wildcard action hooks and their approvals on review_plan, then allows reads", async () => {
     const f = fixture();
     try {
+      const session = f.repository.updateSession(f.session.id, { permissionMode: "full_access" });
+      const hooks = actionHookFixture(f, ["PreToolUse", "PostToolUse"], "*");
+      const plan = prepareReview(f);
+      const blocked = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(blocked).toMatchObject({
+        isError: true,
+        output: expect.stringContaining("PLAN_REVIEW_HOOK_BLOCKED"),
+      });
+      expect(f.tools).not.toHaveBeenCalled();
+      expect(hooks.hookRun).not.toHaveBeenCalled();
+      expect(hooks.spawn).not.toHaveBeenCalled();
+      expect(hooks.approval).not.toHaveBeenCalled();
+
+      const review = await runtimeCall(f, session, "review_plan", {
+        revision: plan.revision,
+        action: "discard",
+        reason: "The latest task does not need the old plan",
+      });
+      expect(review.isError, review.output).toBe(false);
+      expect(f.chat.workbench.state(f.session.id).plan.reviewRequired).toBe(false);
+      expect(hooks.hookCalls).toEqual([
+        { event: "PreToolUse", reviewRequired: true },
+        { event: "PostToolUse", reviewRequired: false },
+      ]);
+      expect(
+        hooks.approval.mock.calls.map(([request]) => [request.toolName, request.manualOnly]),
+      ).toEqual([
+        ["hook:PreToolUse", true],
+        ["hook:PostToolUse", true],
+      ]);
+      expect(f.tools).not.toHaveBeenCalled();
+
+      const read = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(read.isError, read.output).toBe(false);
+      expect(f.tools).toHaveBeenCalledOnce();
+      expect(hooks.hookCalls.slice(2)).toEqual([
+        { event: "PreToolUse", reviewRequired: false },
+        { event: "PostToolUse", reviewRequired: false },
+      ]);
+      expect(hooks.approval).toHaveBeenCalledTimes(4);
+    } finally {
+      f.db.close();
+    }
+  });
+  it("does not let a full-access custom read_file bypass the plan review inspection whitelist", async () => {
+    const f = fixture();
+    try {
+      const session = f.repository.updateSession(f.session.id, { permissionMode: "full_access" });
+      const plan = prepareReview(f);
+      const before = f.chat.workbench.state(f.session.id).plan;
+      const builtinRead = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(builtinRead.isError, builtinRead.output).toBe(false);
+      expect(f.tools).toHaveBeenCalledOnce();
+
+      f.custom.has.mockImplementation(async (name) => name === "read_file");
+      const blocked = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(blocked).toMatchObject({
+        isError: true,
+        output: expect.stringContaining("PLAN_REVIEW_REQUIRED"),
+      });
+      expect(f.chat.workbench.state(f.session.id).plan).toEqual(before);
+      expect(f.custom.execute).not.toHaveBeenCalled();
+      expect(f.tools).toHaveBeenCalledOnce();
+
+      const review = await runtimeCall(f, session, "review_plan", {
+        revision: plan.revision,
+        action: "discard",
+        reason: "The latest task does not need the old plan",
+      });
+      expect(review.isError, review.output).toBe(false);
+      const customRead = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(customRead.isError, customRead.output).toBe(false);
+      expect(f.custom.execute).toHaveBeenCalledOnce();
+      expect(f.tools).toHaveBeenCalledOnce();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("blocks the tool and hook when the plan becomes review-required during hook approval", async () => {
+    const f = fixture();
+    try {
+      const session = f.repository.updateSession(f.session.id, { permissionMode: "full_access" });
+      const hooks = actionHookFixture(f, ["PreToolUse"], "read_file");
       f.chat.workbench.update({
         sessionId: f.session.id,
         revision: 0,
@@ -374,50 +710,28 @@ describe("workbench runtime boundaries", () => {
         steps: [
           {
             id: "old",
-            content: "Old task",
+            content: "Previous task",
             status: "in_progress",
             priority: "medium",
             updatedAt: "",
           },
         ],
       });
-      const plan = f.chat.workbench.prepareTurn(f.session.id);
-      const call = (name: string, args: object) =>
-        f.internal.executeToolCall({
-          session: f.session,
-          runId: "review",
-          signal: new AbortController().signal,
-          toolCall: { index: 0, callId: name, name, arguments: JSON.stringify(args) },
-        });
-      expect((await call("read_file", { path: "old.txt" })).output).toContain(
-        "PLAN_REVIEW_REQUIRED",
-      );
-      expect(f.tools).not.toHaveBeenCalled();
-      expect(
-        (
-          await call("review_plan", {
-            revision: plan.revision - 1,
-            action: "discard",
-            reason: "Different task",
-          })
-        ).isError,
-      ).toBe(true);
-      expect(
-        (
-          await call("review_plan", {
-            revision: plan.revision,
-            action: "discard",
-            reason: "Latest request does not need the old task",
-          })
-        ).isError,
-      ).toBe(false);
-      expect(f.chat.workbench.state(f.session.id).plan).toMatchObject({
-        steps: [],
-        paused: false,
-        reviewRequired: false,
+      expect(f.chat.workbench.state(f.session.id).plan.reviewRequired).toBe(false);
+      hooks.approval.mockImplementation(async () => {
+        f.chat.workbench.prepareTurn(f.session.id);
+        return { decision: "allow_once" };
       });
-      expect((await call("read_file", { path: "new.txt" })).isError).toBe(false);
-      expect(f.repository.getSession(f.session.id)?.permissionMode).toBe("request_approval");
+      const blocked = await runtimeCall(f, session, "read_file", { path: "old.txt" });
+      expect(blocked).toMatchObject({
+        isError: true,
+        output: expect.stringContaining("PLAN_REVIEW_HOOK_BLOCKED"),
+      });
+      expect(f.chat.workbench.state(f.session.id).plan.reviewRequired).toBe(true);
+      expect(hooks.hookRun).toHaveBeenCalledOnce();
+      expect(hooks.approval).toHaveBeenCalledOnce();
+      expect(hooks.spawn).not.toHaveBeenCalled();
+      expect(f.tools).not.toHaveBeenCalled();
     } finally {
       f.db.close();
     }
@@ -720,7 +1034,17 @@ describe("workbench runtime boundaries", () => {
       await f.internal.withExternalWriter(f.session, "uncertain", signal, async () => ({
         output: "MCP_OUTCOME_UNCERTAIN: transport ended",
         isError: true,
+        cleanupUnconfirmed: true,
       }));
+      f.chat.workbench.checkpoint(f.session.id, {
+        runId: "uncertain",
+        state: "interrupted",
+        updatedAt: new Date().toISOString(),
+        lastSafeTool: null,
+        lastSafeCallId: null,
+        completedTools: 0,
+        uncertainTools: [{ callId: "mcp-write", name: "mcp_tool", state: "executing" }],
+      });
       f.internal.executionSafety.finish("uncertain");
       f.internal.executionSafety.begin(f.session.id, "retry");
       expect((await call("write_file", { path: "x.txt", content: "blocked" })).output).toContain(
@@ -848,7 +1172,7 @@ describe("workbench runtime boundaries", () => {
       f.db.close();
     }
   });
-  it("repairs missing tool results once with uncertainty, preserving confirmed writes and restart checkpoints", () => {
+  it("repairs missing tool results once with uncertainty, preserving confirmed writes and restart checkpoints", async () => {
     const f = fixture();
     try {
       f.repository.appendMessage({
@@ -876,8 +1200,8 @@ describe("workbench runtime boundaries", () => {
         role: "tool",
         parts: [{ type: "tool_result", callId: "done", output: "Written", isError: false }],
       });
-      f.internal.repairInterruptedToolResults(f.session.id);
-      f.internal.repairInterruptedToolResults(f.session.id);
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      await f.internal.repairInterruptedToolResults(f.session.id);
       const results = f.repository
         .getMessages(f.session.id)
         .flatMap((message) => message.parts.filter((part) => part.type === "tool_result"));
@@ -905,6 +1229,148 @@ describe("workbench runtime boundaries", () => {
         uncertainTools: [{ callId: "unknown" }],
       });
       expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("repairs the final unfinished call when an earlier call reused its ID", async () => {
+    const f = fixture();
+    try {
+      const call = (name: string) => ({
+        type: "tool_call" as const,
+        callId: "reused",
+        name,
+        arguments: "{}",
+        status: "pending" as const,
+      });
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [call("read_file")],
+      });
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "tool",
+        parts: [{ type: "tool_result", callId: "reused", output: "done", isError: false }],
+      });
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [call("write_file")],
+      });
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      const results = f.repository
+        .getMessages(f.session.id)
+        .flatMap((message) => message.parts.filter((part) => part.type === "tool_result"));
+      expect(results).toHaveLength(2);
+      expect(results[1]).toMatchObject({
+        callId: "reused",
+        isError: true,
+        output: expect.stringContaining("INTERRUPTED_TOOL: write_file"),
+      });
+    } finally {
+      f.db.close();
+    }
+  });
+  it("stops between recovery writes and completes the remaining markers on retry", async () => {
+    const f = fixture();
+    try {
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: Array.from({ length: 40 }, (_, index) => ({
+          type: "tool_call" as const,
+          callId: `pending-${index}`,
+          name: "write_file",
+          arguments: "{}",
+          status: "pending" as const,
+        })),
+      });
+      const controller = new AbortController();
+      const append = f.repository.appendMessage.bind(f.repository);
+      let scheduled = false;
+      const spy = vi.spyOn(f.repository, "appendMessage").mockImplementation((input) => {
+        const result = append(input);
+        if (input.role === "tool" && !scheduled) {
+          scheduled = true;
+          setImmediate(() => controller.abort());
+        }
+        return result;
+      });
+      await expect(
+        f.internal.repairInterruptedToolResults(f.session.id, controller.signal),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      spy.mockRestore();
+      const results = () =>
+        f.repository
+          .getMessages(f.session.id)
+          .flatMap((message) => message.parts.filter((part) => part.type === "tool_result"));
+      expect(results()).toHaveLength(16);
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      expect(results()).toHaveLength(40);
+      expect(new Set(results().map((part) => part.callId)).size).toBe(40);
+      expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("allows unrelated writes while repairing a long history and rejects an in-place rewrite", async () => {
+    const f = fixture();
+    try {
+      const call = f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            callId: "unknown",
+            name: "write_file",
+            arguments: "{}",
+            status: "pending",
+          },
+        ],
+      });
+      for (let index = 0; index < 33; index++)
+        f.repository.appendMessage({
+          sessionId: f.session.id,
+          role: "user",
+          parts: [{ type: "text", text: `history ${index}` }],
+        });
+      const other = f.repository.insertSession({
+        title: "Other session",
+        providerId: null,
+        modelId: null,
+        workspacePath: null,
+        agentProfileId: "primary",
+        systemPrompt: "",
+        reasoningLevel: null,
+        permissionMode: "request_approval",
+        executionMode: "host",
+        patchOnly: false,
+      });
+      const checking = f.internal.repairInterruptedToolResults(f.session.id);
+      f.repository.setSetting("test.unrelated", { progress: 1 });
+      f.repository.appendMessage({
+        sessionId: other.id,
+        role: "user",
+        parts: [{ type: "text", text: "other" }],
+      });
+      await expect(checking).resolves.toBeUndefined();
+      expect(f.repository.getMessages(f.session.id).at(-1)?.parts[0]).toMatchObject({
+        type: "tool_result",
+        callId: "unknown",
+      });
+
+      // Invalidate the completed scan, then rewrite an earlier row while the new scan yields.
+      f.db
+        .prepare("update messages set parts_json = ? where id = ?")
+        .run(JSON.stringify(call.parts), call.id);
+      const retry = f.internal.repairInterruptedToolResults(f.session.id);
+      f.db
+        .prepare("update messages set parts_json = ? where id = ?")
+        .run(JSON.stringify(call.parts), call.id);
+      await expect(retry).rejects.toThrow(/会话数据发生变化|恢复工具结果期间/);
     } finally {
       f.db.close();
     }

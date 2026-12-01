@@ -32,6 +32,7 @@ import { normalizeRemoteImageUrl } from "./image-result-download";
 import type { BeforeModelRequestHook } from "./model-stream";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+const IMAGE_CONNECTION_TEST_TIMEOUT_MS = 600_000;
 const MAX_DIAGNOSTIC_BODY = 50_000;
 const MAX_CONNECTION_TEST_RESPONSE_BYTES = 36 * 1024 * 1024;
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -566,17 +567,25 @@ function summarizeImageResponse(payload: unknown): string {
     summary.b64_json = `[base64 omitted, ${first.b64_json.length} characters]`;
   }
   if (first && typeof first.url === "string") summary.url = "[URL omitted]";
-  if (first && typeof first.revised_prompt === "string") {
-    summary.revised_prompt = first.revised_prompt.slice(0, 1_000);
+  const error =
+    record?.error && typeof record.error === "object" && !Array.isArray(record.error)
+      ? (record.error as Record<string, unknown>)
+      : null;
+  const errorSummary: Record<string, string> = {};
+  for (const field of ["code", "type"]) {
+    const value = error?.[field];
+    if (typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value))
+      errorSummary[field] = value;
   }
-  if (record?.error && typeof record.error === "object") summary.error = record.error;
   return Object.keys(summary).length > 0
     ? JSON.stringify(
-        { data: first ? [summary] : [], ...(record?.error ? { error: record.error } : {}) },
+        { data: first ? [summary] : [], ...(error ? { error: errorSummary } : {}) },
         null,
         2,
       )
-    : "[image response omitted]";
+    : error
+      ? JSON.stringify({ error: errorSummary })
+      : "[image response omitted]";
 }
 
 const REMOTE_IMAGE_CONNECTION_MESSAGE =
@@ -994,6 +1003,16 @@ export class ProviderService {
     const request = buildConnectionTestRequest(provider.protocol, model);
     const url = `${provider.baseUrl}${request.path}`;
     const startedAt = performance.now();
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => {
+        controller.abort(
+          new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+        );
+      },
+      imageTest ? IMAGE_CONNECTION_TEST_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
+    );
+    timeout.unref();
 
     try {
       const response = await fetch(url, {
@@ -1001,7 +1020,7 @@ export class ProviderService {
         redirect: "error",
         headers: buildAuthHeaders(this.wireContext(provider, apiKey)),
         body: JSON.stringify(request.body),
-        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        signal: controller.signal,
       });
       const raw = await readBoundedResponse(response, MAX_CONNECTION_TEST_RESPONSE_BYTES);
       const latencyMs = Math.round(performance.now() - startedAt);
@@ -1071,6 +1090,8 @@ export class ProviderService {
         error: redactSecrets(error instanceof Error ? error.message : String(error), apiKey),
         usage: null,
       };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
