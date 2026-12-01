@@ -10,9 +10,19 @@
 
 **版本 1.3.8** · **Windows 10/11 x64** · **简体中文 / English**
 
-[版本亮点](#138-本地模型发现与导入) · [快速开始](#快速开始) · [Magpie 接入](#使用-magpie-模型) · [Agent 模式](#agent-模式) · [技能与插件](#技能与本地插件) · [开发与构建](#开发与构建) · [文档](#文档)
+[版本亮点](#138-本地模型发现与导入) · [快速开始](#快速开始) · [QunaAPI 接入](#使用-qunaapi) · [Magpie 接入](#使用-magpie-模型) · [Agent 模式](#agent-模式) · [技能与插件](#技能与本地插件) · [开发与构建](#开发与构建) · [文档](#文档) · [赞助商](#赞助商)
 
 由新哲文院算法社维护，发布者 Ming。
+
+## 赞助商
+
+<a href="https://qunaapi.com/"><img src="docs/images/qunaapi/qunaapi-logo.png" width="249" height="60" alt="QunaAPI Logo" /></a>
+
+感谢供应商 **[QunaAPI](https://qunaapi.com/)** 对 Mingshen Harness 的赞助！
+
+赞助商介绍：**ChatGPT 0.08 倍率全模型不降智！** 具体适用模型、分组、倍率与可用性以 [QunaAPI 官网](https://qunaapi.com/)实时说明为准。
+
+初次接入可直接参考下方的 [QunaAPI 图文教程](#使用-qunaapi)。Mingshen Harness 仍支持自由配置其他供应商，不绑定赞助商服务。
 
 ## 功能概览
 
@@ -171,6 +181,67 @@ Images 另有可手动选择的“白名单兼容”参数模式，用于尝试�
 4. 选择 CodeAgent 或 WorkAgent 并指定工作文件夹；如需不带本地工具的普通问答，切换到 ChatAgent 新建独立对话。
 
 安装版无需另装开发用 Node.js/pnpm。项目命令、stdio MCP 和外部运行时按各自依赖配置。应用不提供免费模型额度或 ChatGPT 订阅；界面中的 `Chatgpt Pro` 仅为可编辑的示例供应商名称。
+
+### 使用 QunaAPI
+
+下面以 QunaAPI 为例，使用用户提供的真实操作截图演示从创建密钥到开始对话的完整流程。截图已裁去密钥和无关账户信息；请使用自己的账号和完整 API Key，不要照抄截图中的模型或分组配置。
+
+#### 1. 注册并充值
+
+打开 [QunaAPI 官网](https://qunaapi.com/)，注册或登录后，在控制台的“钱包”中充值。**建议先充值 10 元体验**，再按实际需求增加额度；具体计费与支付规则以 QunaAPI 页面为准。
+
+#### 2. 创建 API 密钥
+
+在 QunaAPI 控制台进入“API 密钥”，点击“创建 API 密钥”。
+
+![QunaAPI 控制台的 API 密钥页面与创建入口](docs/images/qunaapi/api-keys.png)
+
+为密钥填写便于识别的名称，例如 `Mingshen Harness`，选择需要的**分组或智能路由**，确认目标模型在该分组或路由内可用后创建。截图中的分组和倍率仅演示操作位置，不是固定推荐配置。
+
+![创建 QunaAPI 密钥时填写名称并选择分组](docs/images/qunaapi/create-api-key.png)
+
+按页面提示复制并妥善保管**完整 API Key**。不要使用列表里的星号掩码，也不要将密钥放入公开截图、README、聊天记录或 Git 仓库。
+
+#### 3. 在 Mingshen Harness 中填写连接
+
+打开“**设置 → 供应商与模型 → 添加供应商**”。首次启动尚未配置供应商时，也可直接在供应商配置页填写。按下表录入：
+
+| 字段 | 填写示例 |
+| --- | --- |
+| 名称 | `Quna API`，可自行命名 |
+| API Key 标签 | `主账号`，用于区分同一供应商下的多把密钥 |
+| Base URL | `https://qunaapi.com/v1` |
+| 协议 | `OpenAI /v1/responses`，与本示例截图一致 |
+| 鉴权方式 | `Authorization: Bearer` |
+| API Key | 粘贴上一步从 QunaAPI 复制的完整密钥；这里不提供可用密钥 |
+
+Base URL 可直接复制：
+
+```text
+https://qunaapi.com/v1
+```
+
+Base URL 只填到 `/v1`，**不要再追加 `/responses` 或 `/chat/completions`**；API Key 输入框只粘贴密钥本身，不要手动添加 `Bearer ` 前缀。保留“保存后不可再次查看，只能替换”的保护选项，点击“**保存连接**”。
+
+![Mingshen Harness 中已添加的 Quna API 供应商及连接、API Keys、模型页签](docs/images/qunaapi/provider-settings.png)
+
+本示例使用支持 Responses 的路由。若所选模型或分组要求 Chat Completions，请另建对应连接并选择 `OpenAI /v1/chat/completions`，填入适用的 Key；不要仅凭模型名称假定接口通用。同一供应商连接使用一种协议，也可在“连接”页修改现有配置。
+
+#### 4. 拉取并添加模型
+
+选中刚创建的 **Quna API**，进入“**模型**”页，点击“**拉取模型列表**”。点击所需模型前的 **+**，核对配置后点击“**添加模型**”；打勾且不可再点击的条目表示已经添加。按需重复操作，不必把整个列表全部导入。如果供应商未返回模型列表，可点击“**手动添加**”并填写其提供的精确 Model ID。
+
+![拉取 QunaAPI 模型列表、添加所需模型及查看已添加模型](docs/images/qunaapi/fetch-models.png)
+
+软件已内置 **DeepSeek 与部分 ChatGPT 系列的首次创建预设**：Model ID 以 `deepseek-` 或 `gpt-6` 开头时，会预填可编辑的上下文、最大输出、输入模态与思考等级；已有模型不会被预设覆盖。**预设不等于供应商能力检测**，请根据 QunaAPI 对应模型与分组的实际限制核对，尤其是上下文、图片输入、工具调用和思考档位。用于普通对话的模型不要勾选“仅图片生成模型”。
+
+#### 5. 选择模型，开始使用
+
+回到主界面，在模型选择器中选中 **Quna API → 已添加的模型**。普通问答可切换到 **ChatAgent** 新建对话，先发送一句 `hi` 确认能收到回复；编程或办公任务则选择 **CodeAgent / WorkAgent** 并指定工作文件夹。
+
+![在 ChatAgent 中选择 Quna API 模型并收到对话回复的操作示例](docs/images/qunaapi/start-chat.png)
+
+连接完成，就可以开始使用啦！如果请求失败，先检查账户额度、密钥是否启用、分组是否开放该模型，以及协议与 Model ID 是否匹配；不要通过反复切换协议自动重试来判断可用性，以免产生额外用量。
 
 ### 使用 Magpie 模型
 
