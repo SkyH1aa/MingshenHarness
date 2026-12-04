@@ -1,5 +1,12 @@
 import { LoaderCircle, Maximize2, Pin, PinOff, SquarePen, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import type {
   ActivityEvent,
@@ -13,13 +20,16 @@ import type { QuickChatAction, QuickChatState } from "../../shared/quick-chat";
 import type { SessionMessagePage, SessionMessagePageInput } from "../../shared/session-catalog";
 import { BrandMark } from "./components/BrandMark";
 import { ChatView } from "./components/ChatView";
+import { useUiPreferences } from "./components/UiPreferences";
+import { OrbitBackdrop } from "./components/WorkbenchField";
 import { setLocale, tr, useLocale } from "./i18n/index";
 import { runtimeText } from "./i18n/runtime";
-import { appendLivePreview, type LiveRun } from "./lib/chat-types";
 import { contextUsageFromSnapshot, latestContextUsage } from "./lib/context-usage";
 import { isActiveRuntimeRunStatus } from "./lib/format";
-import { appendHistoryEvent, mergeHistoryPage } from "./lib/history-page-merge";
+import { appendHistoryEvent, mergeHistoryReceipt } from "./lib/history-page-merge";
+import { LivePreviewStore } from "./lib/live-preview-store";
 import { PendingSubmissionKeys } from "./lib/pending-submission-keys";
+import { QuickChatPreview } from "./lib/quick-chat-preview";
 import {
   QuickChatTransitionWork,
   quickChatTransitionReady,
@@ -172,6 +182,7 @@ function ArchivedDraft({
 }
 
 export function QuickChatApp() {
+  const { activeStyle } = useUiPreferences();
   const {
     requestStop,
     beginSubmission,
@@ -186,7 +197,11 @@ export function QuickChatApp() {
   const [historyPage, setHistoryPage] = useState<SessionMessagePage | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [live, setLive] = useState<LiveRun | null>(null);
+  const [liveStore] = useState(() => new LivePreviewStore());
+  const [livePreview] = useState(() => new QuickChatPreview(liveStore));
+  const liveHeaders = useSyncExternalStore(liveStore.subscribeHeaders, liveStore.getHeaders);
+  const live = snapshot?.session ? (liveHeaders[snapshot.session.id] ?? null) : null;
+  useEffect(() => () => liveStore.clear(), [liveStore]);
   const [runState, setRunState] = useState<SessionRunState | null>(null);
   const runStateRef = useRef<SessionRunState | null>(null);
   const [activities, setActivities] = useState<ActivityEvent[]>([]);
@@ -370,7 +385,12 @@ export function QuickChatApp() {
           };
         }
         const questions = questionSnapshot.current;
-        const merged = mergeHistoryPage(historyPageRef.current, next, query);
+        const merged = mergeHistoryReceipt(
+          historyPageRef.current,
+          next,
+          query,
+          historyEventGeneration.current !== eventGeneration,
+        );
         const hasLater =
           merged.hasLater ||
           (target === "history" && historyEventGeneration.current !== eventGeneration);
@@ -457,17 +477,32 @@ export function QuickChatApp() {
   );
 
   const applySnapshot = useCallback(
-    (next: QuickChatState, focus = false) => {
+    (next: QuickChatState, focus = false, requestRunVersion?: number) => {
       snapshotGeneration.current += 1;
-      runEventVersion.current += 1;
       const previousSessionId = currentSessionId.current;
       const changed = previousSessionId !== (next.session?.id ?? null);
+      const preserveRun =
+        !changed &&
+        requestRunVersion !== undefined &&
+        requestRunVersion !== runEventVersion.current;
+      const effectiveRun = preserveRun ? runStateRef.current : next.runState;
+      const effectiveSession =
+        preserveRun && next.session && effectiveRun
+          ? { ...next.session, status: runtimeSessionStatus(effectiveRun.status) }
+          : next.session;
+      runEventVersion.current += 1;
       if (changed && previousSessionId && transitionRef.current) {
         deferredConsumed.current.delete(previousSessionId);
         composerDrafts.forget([previousSessionId]);
       }
       currentSessionId.current = next.session?.id ?? null;
-      setSnapshot(next);
+      livePreview.acceptSnapshot(
+        next.session?.id ?? null,
+        next.previewRevision,
+        next.livePreview,
+        next.runState,
+      );
+      setSnapshot({ ...next, session: effectiveSession, runState: effectiveRun });
       if (changed) {
         historyRequestGeneration.current += 1;
         questionRequestGeneration.current += 1;
@@ -479,17 +514,47 @@ export function QuickChatApp() {
         setHistoryLoading(false);
         if (next.session) void loadHistoryForSession(next.session.id, {});
       }
-      commitRunState(next.runState);
+      commitRunState(effectiveRun);
       setContext((current) => contextUsageFromSnapshot(current, next.context, changed));
       setError(next.error);
       setInitialStatus("ready");
       if (changed) {
-        setLive(null);
         setActivities([]);
+        if (next.session) {
+          const sessionId = next.session.id;
+          const version = runEventVersion.current;
+          // A run event can arrive before the new quick-chat session is selected.
+          void window.mingshen
+            .getSessionRunState(sessionId)
+            .then((latest) => {
+              if (currentSessionId.current !== sessionId || runEventVersion.current !== version)
+                return;
+              commitRunState(latest);
+              if (latest)
+                setSnapshot((current) =>
+                  currentSessionId.current === sessionId && current?.session
+                    ? {
+                        ...current,
+                        session: {
+                          ...current.session,
+                          status: runtimeSessionStatus(latest.status),
+                        },
+                        runState: latest,
+                      }
+                    : current,
+                );
+            })
+            .catch(() => undefined);
+        }
       }
       if (focus) focusComposer();
     },
-    [commitHistoryPage, commitRunState, loadHistoryForSession],
+    [commitHistoryPage, commitRunState, loadHistoryForSession, livePreview],
+  );
+
+  useEffect(
+    () => window.mingshen.onRuntimeEvent((event) => livePreview.receive(event)),
+    [livePreview],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: initialRetry explicitly restarts startup loading.
@@ -498,6 +563,7 @@ export function QuickChatApp() {
     setInitialStatus("loading");
     setError(null);
     const requestGeneration = snapshotGeneration.current;
+    const requestRunVersion = runEventVersion.current;
     const unsubscribe = window.mingshen.onQuickChatState((next) => {
       if (!active) return;
       if (transitionRef.current) flushSync(() => applySnapshot(next, true));
@@ -507,8 +573,8 @@ export function QuickChatApp() {
       .getQuickChatState()
       .then((next) => {
         if (!active || snapshotGeneration.current !== requestGeneration) return;
-        if (transitionRef.current) flushSync(() => applySnapshot(next, true));
-        else applySnapshot(next, true);
+        if (transitionRef.current) flushSync(() => applySnapshot(next, true, requestRunVersion));
+        else applySnapshot(next, true, requestRunVersion);
       })
       .catch((cause) => {
         if (!active || snapshotGeneration.current !== requestGeneration) return;
@@ -589,7 +655,6 @@ export function QuickChatApp() {
               : snapshot,
           );
           if (!isActiveRuntimeRunStatus(resolved?.status ?? event.run.status)) {
-            setLive((current) => (current?.runId === event.run.runId ? null : current));
             if (resolved?.status === "failed" || resolved?.status === "blocked_policy") {
               setError(runtimeText(event.run.terminalReason ?? resolved.status));
             }
@@ -630,7 +695,6 @@ export function QuickChatApp() {
           commitHistoryPage(null);
           setHistoryLoading(false);
           setHistoryError(null);
-          setLive(null);
           commitRunState(null);
           setContext(null);
           setActivities([]);
@@ -639,7 +703,11 @@ export function QuickChatApp() {
           runEventVersion.current += 1;
           setError(null);
           const previous = runStateRef.current;
-          if (previous && previous.runId !== event.runId) {
+          if (
+            previous &&
+            previous.runId !== event.runId &&
+            isActiveRuntimeRunStatus(previous.status)
+          ) {
             return;
           }
           if (previous?.runId === event.runId && !isActiveRuntimeRunStatus(previous.status)) {
@@ -655,47 +723,14 @@ export function QuickChatApp() {
               : current,
           );
           setActivities([]);
-          if (event.kind !== "compaction")
-            setLive({ runId: event.runId, text: "", reasoning: "", startedAt: Date.now() });
-          else setLive(null);
           return;
         }
         case "model_attempt_reset":
-          setLive((current) => {
-            if (currentSessionId.current !== sessionId) return current;
-            return current?.runId === event.runId
-              ? {
-                  ...current,
-                  text: "",
-                  reasoning: "",
-                  textTruncated: false,
-                  reasoningTruncated: false,
-                }
-              : current;
-          });
           return;
         case "assistant_delta":
-          setLive((current) => {
-            if (currentSessionId.current !== sessionId) return current;
-            const base: LiveRun =
-              current?.runId === event.runId
-                ? current
-                : { runId: event.runId, text: "", reasoning: "", startedAt: Date.now() };
-            const preview = appendLivePreview(base.text, event.text, base.textTruncated);
-            return { ...base, text: preview.text, textTruncated: preview.truncated };
-          });
+        case "reasoning_delta": {
           return;
-        case "reasoning_delta":
-          setLive((current) => {
-            if (currentSessionId.current !== sessionId) return current;
-            const base: LiveRun =
-              current?.runId === event.runId
-                ? current
-                : { runId: event.runId, text: "", reasoning: "", startedAt: Date.now() };
-            const preview = appendLivePreview(base.reasoning, event.text, base.reasoningTruncated);
-            return { ...base, reasoning: preview.text, reasoningTruncated: preview.truncated };
-          });
-          return;
+        }
         case "user_message":
         case "assistant_message": {
           historyEventGeneration.current += 1;
@@ -714,24 +749,13 @@ export function QuickChatApp() {
             if (event.type === "user_message") void refreshHistoryQuestions(sessionId);
             if (!currentPage) void loadHistoryForSession(sessionId, {});
             else if (historyTarget.current === "latest") {
-              if (currentPage.lastSeq !== null && event.message.seq > currentPage.lastSeq + 1)
+              if (currentPage.hasLater) void loadHistoryForSession(sessionId, {});
+              else if (currentPage.lastSeq !== null && event.message.seq > currentPage.lastSeq + 1)
                 void loadHistoryForSession(sessionId, { afterSeq: currentPage.lastSeq });
               else commitHistoryPage(appendHistoryEvent(currentPage, event.message));
             } else if (currentPage && !currentPage.hasLater)
               commitHistoryPage({ ...currentPage, hasLater: true });
           }
-          if (event.type === "assistant_message")
-            setLive((current) =>
-              currentSessionId.current === sessionId && current?.runId === event.runId
-                ? {
-                    ...current,
-                    text: "",
-                    reasoning: "",
-                    textTruncated: false,
-                    reasoningTruncated: false,
-                  }
-                : current,
-            );
           return;
         }
         case "activity":
@@ -754,7 +778,6 @@ export function QuickChatApp() {
           observeRun(sessionId, event.runId, false);
           runEventVersion.current += 1;
           if (runStateRef.current && runStateRef.current.runId !== event.runId) {
-            setLive((current) => (current?.runId === event.runId ? null : current));
             return;
           }
           setSnapshot((current) =>
@@ -791,7 +814,6 @@ export function QuickChatApp() {
               : current,
           );
           if (event.type === "run_failed") setError(runtimeText(event.error));
-          setLive((current) => (current?.runId === event.runId ? null : current));
           return;
         case "conversation_rewound":
           snapshotGeneration.current += 1;
@@ -802,7 +824,6 @@ export function QuickChatApp() {
               : current,
           );
           commitRunState(null);
-          setLive(null);
           setContext(null);
           historyRequestGeneration.current += 1;
           questionRequestGeneration.current += 1;
@@ -830,12 +851,15 @@ export function QuickChatApp() {
       actionBusyRef.current = true;
       const request = ++actionSequence.current;
       const generation = snapshotGeneration.current;
+      const requestRunVersion = runEventVersion.current;
       flushSync(() => setActionBusy(true));
       setError(null);
       try {
         const next = await window.mingshen.quickChatAction(name);
         if (next && request === actionSequence.current && generation === snapshotGeneration.current)
-          flushSync(() => applySnapshot(next, name === "show" || name === "new"));
+          flushSync(() =>
+            applySnapshot(next, name === "show" || name === "new", requestRunVersion),
+          );
       } catch (cause) {
         if (request === actionSequence.current && generation === snapshotGeneration.current)
           setError(errorText(cause));
@@ -982,6 +1006,7 @@ export function QuickChatApp() {
 
   return (
     <div className="quick-chat" data-run-state={runState?.status ?? "idle"}>
+      {activeStyle === "orbit" ? <OrbitBackdrop sceneKey={session?.id ?? "quick-chat"} /> : null}
       <header className="quick-chat__bar">
         <div className="quick-chat__identity">
           <BrandMark size={22} />
@@ -1115,7 +1140,7 @@ export function QuickChatApp() {
             onLoadHistory={loadHistory}
             onCancelHistoryLoad={cancelHistoryLoad}
             live={live}
-            allLive={live && session ? { [session.id]: live } : {}}
+            liveStore={liveStore}
             runState={runState}
             usage={null}
             context={context}

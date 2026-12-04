@@ -1,0 +1,44 @@
+:root[data-interface-style="orbit"] .chat-view .composer-wrap .composer:has(> .orbit-composer-effects) {
+  isolation: isolate;
+  border-color: color-mix(in srgb, var(--orbit-accent, var(--v9-signal)) 46%, var(--v9-edge));
+  background:
+    linear-gradient(145deg, color-mix(in srgb, var(--orbit-reflector, #fff) 12%, transparent), transparent 38%, color-mix(in srgb, var(--orbit-accent-secondary, var(--v9-signal-2)) 4%, transparent)),
+    color-mix(in srgb, var(--orbit-surface, var(--surface)) 96%, transparent);
+}
+:root[data-interface-style="orbit"] .chat-view .composer-wrap .composer:has(> .orbit-composer-effects)::before,
+:root[data-interface-style="orbit"] .chat-view .composer-wrap .composer:has(> .orbit-composer-effects)::after { display: none; }
+.orbit-composer-effects {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  contain: strict;
+  pointer-events: none;
+  background-image: linear-gradient(color-mix(in srgb, var(--orbit-accent, var(--v9-signal)) 6%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--orbit-accent, var(--v9-signal)) 6%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.orbit-composer-effects::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid color-mix(in srgb, var(--orbit-accent, var(--v9-signal)) 14%, transparent);
+  border-radius: max(3px, calc(var(--v9-radius-lg, 8px) - 3px));
+  pointer-events: none;
+}
+.orbit-composer-effects > canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+:root[data-interface-style="orbit"] .chat-view[data-run-state="approval"] .composer-wrap .composer:has(> .orbit-composer-effects) { border-color: var(--warning); }
+:root[data-interface-style="orbit"] .chat-view[data-run-state="question"] .composer-wrap .composer:has(> .orbit-composer-effects) { border-color: var(--focus); }
+:root[data-interface-style="orbit"] .chat-view[data-run-state="error"] .composer-wrap .composer:has(> .orbit-composer-effects) { border-color: var(--danger); }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root[data-interface-style="orbit"] .chat-view .composer-wrap .composer:has(> .orbit-composer-effects) { background: var(--surface); }
+  .orbit-composer-effects { background: none; }
+  .orbit-composer-effects::after, .orbit-composer-effects > canvas { display: none; }
+}
+@media (forced-colors: active) {
+  :root[data-interface-style="orbit"] .chat-view .composer-wrap .composer:has(> .orbit-composer-effects) { color: CanvasText; background: Canvas; border-color: ButtonText; }
+}
+@media (prefers-reduced-motion: reduce) { .orbit-composer-effects > canvas { display: none; } }
+:root[data-motion="off"] .orbit-composer-effects > canvas,
+:root[data-page-visible="false"] .orbit-composer-effects > canvas,
+:root[data-orbit-background="static"] .orbit-composer-effects > canvas { display: none; }

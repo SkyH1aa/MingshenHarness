@@ -1,0 +1,332 @@
+/* MingshenHarness 1.3.9 Lattice Signal: shell layer (caption, topbar, navigation, splitters, viewport). */
+
+:root[data-interface-style] .desktop-caption {
+  position: relative;
+  background: var(--v9-deck);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035), inset 0 -1px 0 var(--v9-edge);
+}
+
+:root[data-interface-style] .desktop-caption .desktop-caption__actions {
+  background: transparent;
+}
+
+:root[data-interface-style] .desktop-caption::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  display: block;
+  height: 1px;
+  pointer-events: none;
+  opacity: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--v9-signal) 55%, transparent) 18%,
+    color-mix(in oklab, var(--v9-signal-2) 30%, transparent) 46%,
+    transparent 78%
+  );
+  animation: none;
+}
+
+:root[data-interface-style]:not([data-motion="off"]) .desktop-caption::after {
+  animation: none;
+}
+
+:root[data-interface-style] .desktop-caption::before {
+  content: "";
+  position: absolute;
+  inset: auto auto 0 0;
+  display: block;
+  width: 32%;
+  height: 1px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--v9-signal), transparent);
+}
+
+:root[data-interface-style="simple"] .app-topbar,
+:root[data-interface-style="orbit"] .desktop-caption .app-topbar--orbit {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+
+:root[data-interface-style] .app-topbar .brand-mark {
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--v9-signal) 30%, transparent),
+    0 4px 14px -4px rgb(0 0 0 / 0.4);
+  transition: box-shadow var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .app-topbar .brand:hover .brand-mark {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--v9-signal) 48%, transparent),
+    0 0 20px -2px var(--v9-glow);
+}
+
+:root[data-interface-style] .app-topbar .brand__copy strong {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .agent-mode-switcher {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 82%, var(--v9-deck));
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.14);
+}
+
+:root[data-interface-style="orbit"] .app-topbar--orbit .agent-mode-switcher {
+  padding: 2px;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--v9-ground) 82%, var(--v9-deck));
+}
+
+:root[data-interface-style] .agent-mode-switcher__mode {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-standard),
+    transform var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .agent-mode-switcher__mode:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+:root[data-interface-style] .agent-mode-switcher__mode[data-agent-mode="code"] {
+  --agent-mode-accent: var(--v9-signal);
+}
+
+:root[data-interface-style] .agent-mode-switcher__mode[aria-pressed="true"],
+:root[data-interface-style="orbit"] .app-topbar--orbit .agent-mode-switcher__mode[aria-pressed="true"] {
+  color: var(--text);
+  border-color: transparent;
+  background: color-mix(in oklab, var(--agent-mode-accent, var(--v9-signal)) 11%, var(--v9-float));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--agent-mode-accent, var(--v9-signal)) 42%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    0 3px 8px -3px rgb(0 0 0 / 0.3);
+}
+
+:root[data-interface-style] .agent-mode-switcher__mode[aria-pressed="true"] > svg {
+  color: var(--agent-mode-accent, var(--v9-signal));
+}
+
+:root[data-interface-style] .surface-navigation button {
+  position: relative;
+  border-radius: 6px;
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .surface-navigation button:hover {
+  color: var(--text);
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+}
+
+:root[data-interface-style] .surface-navigation button[aria-pressed="true"] {
+  color: var(--text);
+  border-color: transparent;
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--v9-edge),
+    inset 0 -2px 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .surface-navigation button[aria-pressed="true"] > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .app-topbar .icon-button {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .app-topbar .icon-button:hover {
+  color: var(--text);
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+}
+
+:root[data-interface-style] .desktop-caption__close:hover {
+  color: #fff;
+  background: #c42b1c;
+}
+
+:root[data-interface-style="simple"] .panel-resize {
+  position: relative;
+  background: transparent;
+}
+
+:root[data-interface-style="simple"] .panel-resize::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(50% - 0.5px);
+  width: 1px;
+  background: var(--line);
+  transition:
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-interface-style="simple"] .panel-resize:is(:hover, :focus-visible, :active) {
+  background: transparent;
+}
+
+:root[data-interface-style="simple"] .panel-resize:is(:hover, :focus-visible, :active)::before {
+  background: var(--v9-signal);
+  box-shadow: 0 0 10px var(--v9-glow);
+}
+
+:root[data-interface-style="orbit"] .panel-resize:not(.panel-resize--bottom)::after {
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 0.5px);
+  opacity: 0.6;
+  background: var(--orbit-hairline);
+  transition:
+    opacity var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style="orbit"] .panel-resize:not(.panel-resize--bottom):is(:hover, :focus-visible)::after {
+  opacity: 1;
+  background: var(--v9-signal);
+  box-shadow: 0 0 10px var(--v9-glow);
+}
+
+:root[data-interface-style="orbit"] .panel-resize--bottom::after {
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+:root[data-interface-style="orbit"] .panel-resize--bottom:is(:hover, :focus-visible)::after {
+  background: var(--v9-signal);
+}
+
+:root[data-interface-style] .conversation-viewport {
+  background-color: var(--v9-ground);
+  background-image: none;
+}
+
+:root[data-interface-style="orbit"] .conversation-viewport {
+  background-color: var(--orbit-pane);
+  background-image:
+    radial-gradient(100% 45% at 50% -20%, color-mix(in oklab, var(--v9-signal) 4%, transparent), transparent 60%),
+    radial-gradient(circle at 1px 1px, var(--v9-lattice) 1px, transparent 1.4px);
+  background-size:
+    100% 100%,
+    22px 22px;
+}
+
+:root[data-interface-style="orbit"] .orbit-tool-rail {
+  background: var(--orbit-shell);
+  box-shadow: inset -1px 0 0 var(--v9-edge), inset 1px 0 0 rgb(255 255 255 / 0.02);
+}
+
+:root[data-interface-style="orbit"] .orbit-tool-rail button {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-interface-style="orbit"] .orbit-tool-rail button[aria-pressed="true"],
+:root[data-interface-style="orbit"] .orbit-tool-rail button[aria-current="page"] {
+  color: var(--v9-signal-text);
+  background: color-mix(in oklab, var(--v9-signal) 12%, var(--v9-deck));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 22%, transparent);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header {
+  background: var(--orbit-panel-header);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.025), inset 0 -1px 0 var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header__path {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style="orbit"] .orbit-status-bar {
+  background: var(--v9-deck);
+  box-shadow: inset 0 1px 0 var(--v9-edge);
+  font-family: var(--v9-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The dock and its inspector are separate surfaces, not tinted extensions of
+   the conversation.  Their boundaries remain static while history scrolls. */
+:root[data-interface-style="orbit"] .app-body--orbit > .sidebar-host,
+:root[data-interface-style="orbit"] .app-body--chat > .chat-sidebar-host {
+  background: var(--orbit-shell);
+}
+
+:root[data-interface-style="orbit"] .app-body--orbit > .inspector-host,
+:root[data-interface-style="orbit"] .workspace-panel--orbit {
+  background: var(--v9-deck);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header .layout-picker {
+  background: color-mix(in oklab, var(--v9-ground) 65%, var(--v9-deck));
+  box-shadow: inset 0 0 0 1px var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header .layout-picker button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--v9-float);
+  box-shadow: inset 0 -2px 0 var(--v9-signal), 0 1px 3px rgb(0 0 0 / 0.14);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header .layout-picker button[aria-pressed="true"] > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style="orbit"] .app-shell[data-run-state="running"] .orbit-status-bar__state {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style="orbit"] .orbit-topbar-state i {
+  background: currentColor;
+}
+
+:root[data-interface-style="orbit"] .app-topbar[data-run-state="error"] .orbit-topbar-state,
+:root[data-interface-style="orbit"] .orbit-status-bar__state[data-state="error"] {
+  color: var(--danger);
+}
+
+:root[data-interface-style="orbit"] .app-topbar:is([data-run-state="blocked"], [data-run-state="interrupted"]) .orbit-topbar-state,
+:root[data-interface-style="orbit"] .orbit-status-bar__state:is([data-state="blocked"], [data-state="interrupted"]) {
+  color: var(--warning);
+}
+
+:root[data-interface-style="orbit"] .app-topbar[data-run-state="completed"] .orbit-topbar-state,
+:root[data-interface-style="orbit"] .orbit-status-bar__state[data-state="completed"] {
+  color: var(--success);
+}
+
+:root[data-interface-style="orbit"] .orbit-status-bar__state:is([data-state="error"], [data-state="blocked"], [data-state="interrupted"], [data-state="completed"])::before {
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-interface-style]:not([data-motion="off"]):not([data-page-visible="false"]) .desktop-caption:has(.app-topbar[data-run-state="running"])::before {
+    opacity: 1;
+    animation: v9-run-beam 900ms var(--v9-ease-standard) both;
+  }
+}
+
+@keyframes v9-run-beam {
+  from {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  25%, 75% { opacity: 1; }
+  to {
+    opacity: 0;
+    transform: translateX(210%);
+  }
+}

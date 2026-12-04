@@ -1,0 +1,117 @@
+.image-studio-drift {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout paint;
+  pointer-events: none;
+  perspective: 1200px;
+  background: color-mix(in srgb, var(--surface) 94%, var(--brand));
+}
+
+.image-studio-drift__plane {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: 138%;
+  height: 180%;
+  min-width: 660px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 18px;
+  transform: translate(-50%, -50%) scale(1.18) rotateX(16deg) rotateY(-14deg) rotateZ(-8deg) translateZ(-120px);
+  transform-style: preserve-3d;
+}
+
+.image-studio-drift__column {
+  min-width: 0;
+}
+
+.image-studio-drift__track {
+  transform: translate3d(0, calc(-450px * var(--drift-phase, 0)), 0);
+}
+
+.image-studio-drift[data-drift-started="true"] .image-studio-drift__track {
+  animation: image-studio-drift-column var(--drift-duration) linear var(--drift-delay) infinite var(--drift-direction);
+  animation-play-state: paused;
+}
+
+.image-studio-drift[data-drift-state="running"] .image-studio-drift__track,
+.image-studio-drift[data-drift-state="economy"] .image-studio-drift__track {
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.image-studio-drift[data-drift-state="economy"] .image-studio-drift__track {
+  animation-duration: calc(var(--drift-duration) * 3);
+}
+
+.image-studio-drift__copy {
+  display: grid;
+  gap: 18px;
+  padding-bottom: 18px;
+}
+
+.image-studio-drift__tile {
+  height: 132px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--surface-raised) 68%, transparent);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: 0 5px 18px #1013201f;
+}
+
+.image-studio-drift__tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-studio-drift__veil {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 22%, transparent), color-mix(in srgb, var(--surface) 8%, transparent) 35%, color-mix(in srgb, var(--surface) 28%, transparent)),
+    radial-gradient(ellipse at 50% 48%, color-mix(in srgb, var(--surface) 52%, transparent), transparent 74%);
+}
+
+:root[data-interface-style="simple"] .image-studio-drift__plane {
+  opacity: 0.78;
+  filter: saturate(0.68);
+}
+
+:root[data-interface-style="orbit"] .image-studio-drift {
+  background: color-mix(in srgb, var(--surface) 88%, var(--v9-signal));
+}
+
+:root[data-interface-style="orbit"] .image-studio-drift__tile {
+  border-color: color-mix(in srgb, var(--v9-signal) 55%, var(--surface-raised));
+  box-shadow: 0 5px 18px #10132033, inset 0 1px #ffffff7a;
+}
+
+:root[data-interface-style="orbit"][data-theme="night"] .image-studio-drift__plane {
+  filter: saturate(1.12) brightness(0.83);
+}
+
+:root[data-interface-style="orbit"][data-theme="night"] .image-studio-drift__veil {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 30%, transparent), transparent 48%, color-mix(in srgb, var(--brand) 24%, transparent));
+}
+
+@keyframes image-studio-drift-column {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, -20%, 0); }
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .image-studio-drift[data-reactbits-drift-wall] .image-studio-drift__track {
+    animation: none;
+    will-change: auto;
+  }
+
+  .image-studio-drift__plane {
+    filter: none;
+  }
+}

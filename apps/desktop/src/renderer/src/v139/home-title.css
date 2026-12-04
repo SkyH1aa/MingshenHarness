@@ -1,0 +1,175 @@
+/* GradientText text layer adapted from DavidHDev/react-bits, revision
+   c83b5e7e026f003af33ff9ebc3d93afb5c86ad22:
+   src/ts-default/TextAnimations/GradientText/GradientText.css.
+   Copyright (c) 2025 David Haz. MIT + Commons Clause: THIRD_PARTY_NOTICES.md.
+   The upstream blur wrapper and optional border overlay are not used. */
+
+.workspace-home__title-typewriter {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  position: relative;
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.workspace-home__title-size,
+.workspace-home__title-gradient,
+.workspace-home__title-reserve {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.workspace-home__title-size {
+  visibility: hidden;
+}
+
+.workspace-home__title-reserve {
+  display: grid;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.workspace-home__title-reserve > span { grid-area: 1 / 1; min-width: 0; }
+
+.workspace-home__wordmark-text {
+  --radiant-width: 56px;
+  min-width: 0;
+}
+
+.workspace-home__mode-word,
+.workspace-home__mode-letter {
+  display: inline-block;
+}
+
+:root[data-interface-style="orbit"] .workspace-home__title-gradient {
+  --rb-title-solid: #c8efff;
+  --rb-title-middle: #bedaff;
+  --rb-title-blue: #95d5ff;
+  color: var(--rb-title-solid);
+}
+
+:root[data-interface-style="orbit"][data-theme="day"] .workspace-home__title-gradient {
+  --rb-title-solid: #173b78;
+  --rb-title-middle: #593caa;
+  --rb-title-blue: #245eb4;
+}
+
+@keyframes mingshen-gradient-text {
+  0% {
+    background-position: 0% 50%;
+  }
+
+  50% {
+    background-position: 100% 50%;
+  }
+
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+/* FlipWords.vue letter reveal and RadiantText.vue sweep adapted from Inspira UI,
+   revision cc384ec9d240bbbadb6b8e7375d20d3657f071a7 (MIT).
+   The actual selected mode enters once; labels never cycle to unselected modes. */
+@keyframes mingshen-mode-letter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes mingshen-radiant-wordmark {
+  0%, 90%, 100% {
+    background-position: calc(-100% - var(--radiant-width)) 0;
+  }
+
+  30%, 60% {
+    background-position: calc(100% + var(--radiant-width)) 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"]
+    .workspace-home__title-gradient:is([data-title-phase="typing"], [data-title-phase="deleting"])::after {
+    content: "";
+    display: inline-block;
+    width: 0;
+    height: 0.76em;
+    margin-inline-end: -2px;
+    border-inline-start: 2px solid var(--rb-title-solid);
+    vertical-align: -0.03em;
+    pointer-events: none;
+  }
+
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-orbit-background="static"]):not([data-page-visible="false"])
+    .chat-view[data-workspace-home="true"]:not(.chat-view--quick):has(
+      .orbit-flow:is([data-flow-state="running"], [data-flow-state="economy"])
+    )
+    .workspace-home__header:has(.workspace-home__title-gradient:is([data-title-intro="active"], [data-title-intro="complete"]))
+    .workspace-home__wordmark-text {
+    background-image: linear-gradient(to right, transparent, var(--text), transparent);
+    background-size: var(--radiant-width) 100%;
+    background-repeat: no-repeat;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: color-mix(in srgb, var(--text) 80%, transparent);
+    animation: mingshen-radiant-wordmark 1.6s linear 1 both;
+  }
+
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-orbit-background="static"]):not([data-page-visible="false"])
+    .chat-view[data-workspace-home="true"]:not(.chat-view--quick):has(
+      .orbit-flow:is([data-flow-state="running"], [data-flow-state="economy"])
+    )
+    .workspace-home__header:has(.workspace-home__title-gradient:is([data-title-intro="active"], [data-title-intro="complete"]))
+    .workspace-home__mode-letter {
+    animation-name: mingshen-mode-letter;
+    animation-duration: 200ms;
+    animation-timing-function: ease;
+    animation-fill-mode: both;
+  }
+
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-orbit-background="static"]):not([data-page-visible="false"])
+    .chat-view[data-workspace-home="true"]:not(.chat-view--quick):has(
+      .orbit-flow:is([data-flow-state="running"], [data-flow-state="economy"])
+    )
+    .workspace-home__title-gradient:is(
+      [data-title-phase="waiting"],
+      [data-title-phase="typing"],
+      [data-title-phase="holding"],
+      [data-title-phase="deleting"]
+    ) {
+    background-image: linear-gradient(
+      to right,
+      var(--rb-title-solid),
+      var(--rb-title-middle),
+      var(--rb-title-blue),
+      var(--rb-title-middle),
+      var(--rb-title-solid)
+    );
+    background-size: 300% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: mingshen-gradient-text 12s linear infinite;
+  }
+
+  :root[data-interface-style="orbit"]
+    .chat-view[data-workspace-home="true"]:has(.orbit-flow[data-flow-state="economy"])
+    .workspace-home__title-gradient {
+    animation-duration: 20s;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-interface-style="orbit"] .workspace-home__title-gradient {
+    color: CanvasText;
+  }
+}

@@ -14,6 +14,9 @@ export interface WorkspaceFileSearchInput {
   sessionId: string;
   query: string;
   limit?: number;
+  requestId?: string;
+  cursor?: string;
+  cancel?: boolean;
 }
 
 export interface WorkspaceFileSearchItem {
@@ -26,4 +29,7 @@ export interface WorkspaceFileSearchResult {
   items: WorkspaceFileSearchItem[];
   root: string;
   truncated: boolean;
+  nextCursor: string | null;
+  hasMore: boolean;
+  skipped: number;
 }

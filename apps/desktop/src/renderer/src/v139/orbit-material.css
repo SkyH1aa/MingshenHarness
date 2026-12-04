@@ -1,0 +1,832 @@
+/* Orbit 1.3.91: vermilion enamel by day, cyan/violet titanium by night.
+   The material ladder replaces the former icy glass, without changing geometry.
+   Reflections are local, pointer-driven chrome; reading and approval stay solid. */
+:root[data-interface-style="orbit"] {
+  --orbit-accent: #4DDBE8;
+  --orbit-accent-secondary: #A18BFF;
+  --orbit-accent-ink: #09262C;
+  --orbit-accent-rgb: 77, 219, 232;
+  --orbit-accent-secondary-rgb: 161, 139, 255;
+  --orbit-reflector: rgb(224 238 255 / 28%);
+  --orbit-surface: #181921;
+  --orbit-surface-raised: #22232F;
+  --orbit-ink: #F5F4F8;
+  --bg: #101115;
+  --surface: var(--orbit-surface);
+  --surface-raised: var(--orbit-surface-raised);
+  --surface-hover: #2A2D39;
+  --line: #373944;
+  --line-strong: #626473;
+  --text: var(--orbit-ink);
+  --muted: #BDC0CD;
+  --faint: #A5A8B8;
+  --brand: var(--orbit-accent);
+  --brand-strong: #B7F7FC;
+  --brand-soft: rgb(77 219 232 / 12%);
+  --primary: var(--orbit-accent);
+  --primary-hover: #A4EEF5;
+  --primary-text: var(--orbit-accent-ink);
+  --focus: var(--orbit-accent);
+  --overlay: rgb(5 6 10 / 76%);
+  --shadow: 0 24px 56px -20px rgb(0 0 0 / 76%);
+
+  --orbit-light: var(--orbit-accent);
+  --orbit-signal: var(--orbit-accent-secondary);
+  --orbit-metal: #767B8C;
+  --orbit-edge: rgb(194 201 224 / 23%);
+  --orbit-grid: rgb(194 201 224 / 4%);
+  --orbit-glow: rgb(77 219 232 / 14%);
+  --orbit-shell: #14151A;
+  --orbit-pane: var(--orbit-surface);
+  --orbit-selected: #25383F;
+  --orbit-hairline: var(--line);
+  --orbit-panel-header: #252732;
+
+  --v9-signal: var(--orbit-accent);
+  --v9-signal-2: var(--orbit-accent-secondary);
+  --v9-signal-soft: var(--brand-soft);
+  --v9-signal-text: #A8F2F7;
+  --v9-glow: rgb(77 219 232 / 18%);
+  --v9-ground: var(--bg);
+  --v9-deck: var(--orbit-surface);
+  --v9-float: var(--orbit-surface-raised);
+  --v9-edge: var(--line);
+  --v9-edge-strong: var(--line-strong);
+  --v9-lattice: rgb(194 201 224 / 4%);
+  --v9-lattice-strong: rgb(194 201 224 / 9%);
+  --v9-scrim: var(--overlay);
+  --v9x-on-signal: var(--primary-text);
+  --v9c-on-signal: var(--primary-text);
+  --v9s-on-signal: var(--primary-text);
+  --v9x-signal-hover: var(--primary-hover);
+  --v9s-signal-hover: var(--primary-hover);
+  --v9s-card: var(--orbit-surface-raised);
+  --v9s-panel: var(--orbit-surface);
+  --v9s-spot-glow: none;
+  --v9-side-selected: var(--orbit-selected);
+  --v9-side-selected-edge: inset 1px 0 0 var(--orbit-accent), inset 0 0 0 1px var(--line);
+  --v9-side-field: var(--om-field);
+  --v9-side-ring: 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
+  --v9-elev-1: inset 0 1px 0 rgb(242 245 255 / 10%), 0 2px 4px -2px rgb(0 0 0 / 45%);
+  --v9-elev-2: inset 0 1px 0 rgb(242 245 255 / 13%), 0 10px 20px -12px rgb(0 0 0 / 62%);
+  --v9-elev-3: inset 0 1px 0 rgb(242 245 255 / 16%), 0 24px 56px -20px rgb(0 0 0 / 78%);
+
+  /* Legacy material consumers resolve to the new palette, not a second skin. */
+  --om-blue: var(--orbit-accent);
+  --om-violet: var(--orbit-accent-secondary);
+  --om-highlight: rgb(224 238 255 / 20%);
+  --om-reflection: var(--orbit-reflector);
+  --om-reflection-edge: rgb(232 244 255 / 64%);
+  --om-recess: rgb(0 0 0 / 38%);
+  --om-shadow: rgb(0 0 0 / 58%);
+  --om-chrome-fill: #242631;
+  --om-control-fill: #30333F;
+  --om-field: #121319;
+  --om-reading: #181921;
+  --om-shell-material: var(--orbit-shell);
+  --om-pane-material: linear-gradient(155deg, rgb(255 255 255 / 3%), transparent 42%), var(--orbit-pane);
+  --om-chrome-material: linear-gradient(180deg, rgb(255 255 255 / 7%), transparent 44%, rgb(0 0 0 / 7%)), var(--om-chrome-fill);
+  --om-control-material: linear-gradient(180deg, rgb(255 255 255 / 14%), rgb(255 255 255 / 2%) 45%, rgb(0 0 0 / 12%) 55%, rgb(255 255 255 / 4%)), var(--om-control-fill);
+  --om-card-material: var(--om-reflective-environment, linear-gradient(transparent, transparent)) center / 100% 100% no-repeat, linear-gradient(135deg, rgb(255 255 255 / 7%), transparent 38%, rgb(255 255 255 / 2%) 65%), var(--orbit-surface-raised);
+  --om-selected-material: linear-gradient(115deg, color-mix(in srgb, var(--orbit-accent) 15%, transparent), color-mix(in srgb, var(--orbit-accent-secondary) 7%, transparent)), var(--orbit-surface-raised);
+  --om-floating-material: var(--orbit-surface-raised);
+  --om-rim:
+    inset 0 1px 0 var(--om-highlight),
+    inset 1px 0 0 rgb(240 244 255 / 5%),
+    inset -1px -1px 0 rgb(0 0 0 / 16%);
+  --om-control-rim:
+    inset 0 1px 1px var(--om-highlight),
+    inset 1px 0 0 rgb(240 244 255 / 9%),
+    inset -1px -1px 0 rgb(0 0 0 / 28%),
+    0 3px 6px -3px var(--om-shadow);
+}
+
+:root[data-interface-style="orbit"][data-theme="day"] {
+  --orbit-accent: #C34525;
+  --orbit-accent-secondary: #E18632;
+  --orbit-accent-ink: #672313;
+  --orbit-accent-rgb: 195, 69, 37;
+  --orbit-accent-secondary-rgb: 225, 134, 50;
+  --orbit-reflector: rgb(255 255 255 / 74%);
+  --orbit-surface: #FFFDFC;
+  --orbit-surface-raised: #FFFFFF;
+  --orbit-ink: #2C211E;
+  --bg: #F5F3F1;
+  --surface-hover: #F2ECE7;
+  --line: #DAD3CE;
+  --line-strong: #B6A79E;
+  --muted: #685A54;
+  --faint: #786A63;
+  --brand-strong: #963219;
+  --brand-soft: rgb(195 69 37 / 9%);
+  --primary-hover: #A6361C;
+  --primary-text: #FFFFFF;
+  --overlay: rgb(42 30 25 / 34%);
+  --shadow: 0 24px 56px -20px rgb(65 40 30 / 25%);
+
+  --orbit-metal: #AC998D;
+  --orbit-edge: rgb(135 105 87 / 24%);
+  --orbit-grid: rgb(135 105 87 / 4%);
+  --orbit-glow: rgb(195 69 37 / 11%);
+  --orbit-shell: #F7F5F3;
+  --orbit-selected: #FAEAE2;
+  --orbit-panel-header: #F3EEEA;
+  --v9-signal-text: #8E321C;
+  --v9-glow: rgb(195 69 37 / 13%);
+  --v9-lattice: rgb(92 67 54 / 4%);
+  --v9-lattice-strong: rgb(92 67 54 / 9%);
+  --v9-elev-1: inset 0 1px 0 #FFFFFF, 0 2px 4px -2px rgb(65 40 30 / 12%);
+  --v9-elev-2: inset 0 1px 0 #FFFFFF, 0 10px 20px -12px rgb(65 40 30 / 20%);
+  --v9-elev-3: inset 0 1px 0 #FFFFFF, 0 24px 56px -20px rgb(65 40 30 / 27%);
+
+  --om-highlight: rgb(255 255 255 / 96%);
+  --om-reflection-edge: rgb(255 255 255 / 96%);
+  --om-recess: rgb(91 62 44 / 13%);
+  --om-shadow: rgb(65 40 30 / 23%);
+  --om-chrome-fill: #F2EEEB;
+  --om-control-fill: #F0EAE5;
+  --om-field: #FFFFFF;
+  --om-reading: #FFFDFC;
+  --om-pane-material: linear-gradient(155deg, rgb(255 255 255 / 80%), transparent 42%), var(--orbit-pane);
+  --om-chrome-material: linear-gradient(180deg, rgb(255 255 255 / 88%), transparent 44%, rgb(91 62 44 / 3%)), var(--om-chrome-fill);
+  --om-control-material: linear-gradient(180deg, #FFFFFF, rgb(255 255 255 / 15%) 45%, rgb(91 62 44 / 5%) 55%, rgb(255 255 255 / 20%)), var(--om-control-fill);
+  --om-card-material: var(--om-reflective-environment, linear-gradient(transparent, transparent)) center / 100% 100% no-repeat, linear-gradient(135deg, #FFFFFF, rgb(255 255 255 / 5%) 38%, rgb(195 69 37 / 3%) 100%), var(--orbit-surface-raised);
+  --om-rim:
+    inset 0 1px 0 var(--om-highlight),
+    inset 1px 0 0 rgb(255 255 255 / 72%),
+    inset -1px -1px 0 rgb(91 62 44 / 8%);
+  --om-control-rim:
+    inset 0 1px 1px #ffffff,
+    inset 1px 0 1px rgb(255 255 255 / 94%),
+    inset -1px -1px 0 rgb(91 62 44 / 16%),
+    0 3px 6px -3px var(--om-shadow);
+}
+
+/* Shell and fixed chrome keep the existing grid and measured row geometry. */
+:root[data-interface-style="orbit"] .desktop-shell,
+:root[data-interface-style="orbit"] .app-body.app-body--orbit,
+:root[data-interface-style="orbit"] .app-body.app-body--chat {
+  background: var(--om-shell-material);
+}
+
+:root[data-interface-style="orbit"] .desktop-caption {
+  background: var(--om-chrome-material);
+  box-shadow: var(--om-rim), inset 0 -1px 0 var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .desktop-caption .app-topbar--orbit,
+:root[data-interface-style="orbit"] .desktop-caption .desktop-caption__actions {
+  background: transparent;
+}
+
+:root[data-interface-style="orbit"] .desktop-caption::after {
+  background: linear-gradient(90deg, transparent, var(--om-blue) 19%, var(--om-violet) 56%, transparent 88%);
+  opacity: 0.6;
+}
+
+:root[data-interface-style="orbit"] .orbit-tool-rail {
+  background: var(--om-pane-material);
+  box-shadow: var(--om-rim), inset -1px 0 0 var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .orbit-workspace-header,
+:root[data-interface-style="orbit"] .workspace-panel--orbit .workspace-panel__header,
+:root[data-interface-style="orbit"] .task-workbench--orbit .task-workbench__header {
+  background: var(--om-chrome-material);
+  box-shadow: var(--om-rim), inset 0 -1px 0 var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .orbit-status-bar {
+  background: var(--om-chrome-material);
+  box-shadow: inset 0 1px 0 var(--v9-edge), inset 0 -1px 0 var(--om-highlight);
+}
+
+:root[data-interface-style="orbit"] .app-body--orbit > .sidebar-host,
+:root[data-interface-style="orbit"] .app-body--chat > .chat-sidebar-host,
+:root[data-interface-style="orbit"] .session-sidebar,
+:root[data-interface-style="orbit"] .chat-sidebar,
+:root[data-interface-style="orbit"] .app-body--orbit > .inspector-host,
+:root[data-interface-style="orbit"] .workspace-panel--orbit {
+  background: var(--om-pane-material);
+  box-shadow: var(--om-rim);
+}
+
+:root[data-interface-style="orbit"] .session-sidebar__heading,
+:root[data-interface-style="orbit"] .chat-sidebar__header,
+:root[data-interface-style="orbit"] .session-sidebar .session-sidebar__footer {
+  background: var(--om-chrome-material);
+}
+
+:root[data-interface-style="orbit"] .app-topbar--orbit .agent-mode-switcher,
+:root[data-interface-style="orbit"] .orbit-workspace-header .layout-picker,
+:root[data-interface-style="orbit"] .session-sidebar .session-view-toggle,
+:root[data-interface-style="orbit"] .creative-mode-toggle {
+  border-color: var(--v9-edge);
+  background: color-mix(in srgb, var(--om-field) 86%, transparent);
+  box-shadow: inset 0 1px 3px var(--om-recess), inset 0 -1px 0 var(--om-highlight);
+}
+
+:root[data-interface-style="orbit"] .app-topbar--orbit .agent-mode-switcher__mode[aria-pressed="true"],
+:root[data-interface-style="orbit"] .surface-navigation button[aria-pressed="true"],
+:root[data-interface-style="orbit"] .orbit-tool-rail .icon-button[aria-pressed="true"],
+:root[data-interface-style="orbit"] .orbit-tool-rail .icon-button[aria-current="page"],
+:root[data-interface-style="orbit"] .orbit-workspace-header .layout-picker button[aria-pressed="true"],
+:root[data-interface-style="orbit"] .session-sidebar .session-view-toggle > button[aria-pressed="true"] {
+  color: var(--v9-signal-text);
+  background: var(--om-selected-material);
+  box-shadow: var(--om-control-rim), inset 0 -1px 0 color-mix(in srgb, var(--om-blue) 68%, var(--line));
+}
+
+:root[data-interface-style="orbit"] .session-sidebar .session-new-button,
+:root[data-interface-style="orbit"] .chat-sidebar .chat-sidebar__new {
+  border-color: var(--v9-edge-strong);
+  color: var(--text);
+  background: var(--om-control-material);
+  box-shadow: var(--om-control-rim);
+}
+
+:root[data-interface-style="orbit"] .session-sidebar .session-new-button:hover:not(:disabled),
+:root[data-interface-style="orbit"] .chat-sidebar .chat-sidebar__new:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--v9-signal) 60%, var(--line));
+  color: var(--text);
+  background: var(--om-selected-material);
+  box-shadow: var(--om-control-rim), 0 5px 14px -10px var(--om-shadow);
+}
+
+:root[data-interface-style="orbit"] .session-sidebar .session-search,
+:root[data-interface-style="orbit"] .session-sidebar .project-navigator,
+:root[data-interface-style="orbit"] .chat-sidebar .chat-sidebar__search {
+  background: var(--om-field);
+  box-shadow: inset 0 1px 2px var(--om-recess), inset 0 -1px 0 color-mix(in srgb, var(--om-highlight) 52%, transparent);
+}
+
+:root[data-interface-style="orbit"] .session-sidebar .session-row--selected,
+:root[data-interface-style="orbit"] .chat-sidebar .chat-session-row--selected {
+  background: var(--om-selected-material);
+  box-shadow: inset 1px 0 0 var(--v9-signal), inset 0 0 0 1px var(--v9-edge), inset 0 1px 0 var(--om-highlight);
+}
+
+/* Task, project and review chrome share the material, never the source lines. */
+:root[data-interface-style="orbit"] .task-workbench,
+:root[data-interface-style="orbit"] .task-workbench--orbit .task-workbench__body,
+:root[data-interface-style="orbit"] .local-review,
+:root[data-interface-style="orbit"] .local-review__empty {
+  border-color: var(--v9-edge);
+  background: var(--om-reading);
+}
+
+:root[data-interface-style="orbit"] .task-workbench--orbit .task-workbench__toolbar,
+:root[data-interface-style="orbit"] .workspace-panel .workspace-section-heading,
+:root[data-interface-style="orbit"] .workspace-panel .workspace-terminal__modes,
+:root[data-interface-style="orbit"] .local-review__toolbar,
+:root[data-interface-style="orbit"] .local-review__diff > header,
+:root[data-interface-style="orbit"] .local-review__pending > header {
+  border-color: var(--v9-edge);
+  background: var(--om-chrome-material);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--om-highlight) 60%, transparent);
+}
+
+:root[data-interface-style="orbit"] .workspace-panel--orbit .workspace-tab--active,
+:root[data-interface-style="orbit"] .task-workbench--orbit .task-workbench__toolbar > button[aria-selected="true"],
+:root[data-interface-style="orbit"] .local-review__scopes button.is-active {
+  color: var(--v9-signal-text);
+  background: var(--om-selected-material);
+  box-shadow: inset 0 1px 0 var(--om-highlight), inset 0 -1px 0 var(--v9-signal);
+}
+
+:root[data-interface-style="orbit"] .local-review__meta,
+:root[data-interface-style="orbit"] .local-review__base,
+:root[data-interface-style="orbit"] .local-review__pagination,
+:root[data-interface-style="orbit"] .local-review__folder {
+  border-color: var(--v9-edge);
+  background: color-mix(in srgb, var(--v9-deck) 76%, var(--om-reading));
+}
+
+:root[data-interface-style="orbit"] .local-review__files,
+:root[data-interface-style="orbit"] .local-review__pending,
+:root[data-interface-style="orbit"] .workspace-files {
+  border-color: var(--v9-edge);
+  background: var(--om-reading);
+}
+
+:root[data-interface-style="orbit"] .local-review__file.is-selected {
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+:root[data-interface-style="orbit"] .task-focus:not([data-blocked="true"]) {
+  border-color: var(--v9-signal);
+  background: color-mix(in srgb, var(--v9-signal) 8%, var(--om-reading));
+}
+
+:root[data-interface-style="orbit"] .task-workbench--orbit .plan-step--in_progress:not(.plan-step--static) > button {
+  color: var(--v9-signal);
+}
+
+/* Studios use the same material ladder, with solid editors and image pixels. */
+:root[data-interface-style="orbit"] .creative-workstation,
+:root[data-interface-style="orbit"] .image-studio {
+  background: var(--om-shell-material);
+}
+
+:root[data-interface-style="orbit"] .creative-workstation__header,
+:root[data-interface-style="orbit"] .creative-editor__footer,
+:root[data-interface-style="orbit"] .creative-panel__heading,
+:root[data-interface-style="orbit"] .image-studio__header,
+:root[data-interface-style="orbit"] .image-workspace__toolbar,
+:root[data-interface-style="orbit"] .image-library__heading,
+:root[data-interface-style="orbit"] .image-inspector__heading {
+  border-color: var(--v9-edge);
+  background: var(--om-chrome-material);
+  box-shadow: var(--om-rim);
+}
+
+:root[data-interface-style="orbit"] .creative-library,
+:root[data-interface-style="orbit"] .creative-preview,
+:root[data-interface-style="orbit"] .image-library,
+:root[data-interface-style="orbit"] .image-inspector {
+  border-color: var(--v9-edge);
+  background: var(--om-pane-material);
+  box-shadow: var(--om-rim);
+}
+
+:root[data-interface-style="orbit"] .creative-workstation__status,
+:root[data-interface-style="orbit"] .creative-editor__intro,
+:root[data-interface-style="orbit"] .creative-template-options__heading,
+:root[data-interface-style="orbit"] .creative-preview__hero {
+  border-color: var(--v9-edge);
+  background: color-mix(in srgb, var(--v9-deck) 80%, var(--om-reading));
+}
+
+:root[data-interface-style="orbit"] .creative-template,
+:root[data-interface-style="orbit"] .image-canvas-project,
+:root[data-interface-style="orbit"] .image-asset,
+:root[data-interface-style="orbit"] .image-choice-grid > button,
+:root[data-interface-style="orbit"] .image-ratio-grid > button {
+  border-color: var(--v9-edge);
+  background-color: var(--v9-deck);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--om-highlight) 40%, transparent);
+}
+
+:root[data-interface-style="orbit"] .creative-template[aria-pressed="true"],
+:root[data-interface-style="orbit"] .creative-template[aria-pressed="true"]:hover,
+:root[data-interface-style="orbit"] .creative-mode-toggle button[aria-pressed="true"],
+:root[data-interface-style="orbit"] .image-library__tabs > button.is-active,
+:root[data-interface-style="orbit"] .image-choice-grid > button.is-selected,
+:root[data-interface-style="orbit"] .image-ratio-grid > button.is-selected {
+  border-color: color-mix(in srgb, var(--v9-signal) 58%, var(--line));
+  color: var(--v9-signal-text);
+  background: var(--om-selected-material);
+  box-shadow: inset 0 1px 0 var(--om-highlight), inset 0 -1px 0 var(--v9-signal);
+}
+
+:root[data-interface-style="orbit"] .creative-workstation__mark,
+:root[data-interface-style="orbit"] .image-studio__mark,
+:root[data-interface-style="orbit"] .image-viewport__empty {
+  border-color: var(--v9-edge-strong);
+  color: var(--v9-signal-text);
+  background: var(--om-control-material);
+  box-shadow: var(--om-control-rim);
+}
+
+:root[data-interface-style="orbit"] .creative-workstation__actions .creative-icon-button[aria-pressed="true"] {
+  border-color: var(--v9-edge-strong);
+  color: var(--v9-signal-text);
+  background: var(--om-selected-material);
+  box-shadow: var(--om-control-rim);
+}
+
+@media (forced-colors: none) {
+  :root[data-interface-style="orbit"][data-theme="day"] :is(
+    .creative-template[aria-pressed="true"],
+    .creative-icon-button[aria-pressed="true"],
+    .creative-mode-toggle button[aria-pressed="true"],
+    .image-library__tabs > button.is-active,
+    .image-choice-grid > button.is-selected,
+    .image-ratio-grid > button.is-selected,
+    .session-row--selected,
+    .chat-session-row--selected
+  ) {
+    --muted: #685047;
+    --faint: #73594E;
+    --brand: #963219;
+    --v9-signal-text: #8E321C;
+    --v9-side-meta: var(--faint);
+    --v9-side-label: var(--muted);
+  }
+}
+
+:root[data-interface-style="orbit"] .image-inspector__section,
+:root[data-interface-style="orbit"] .creative-section,
+:root[data-interface-style="orbit"] .creative-preview__hero dl > div {
+  border-color: var(--v9-edge);
+  background-color: var(--om-reading);
+  box-shadow: none;
+}
+
+/* Settings, menus and floating tools are part of the same application shell. */
+:root[data-interface-style="orbit"] .settings-layer,
+:root[data-interface-style="orbit"] .settings-workspace,
+:root[data-interface-style="orbit"] .settings-content {
+  background: var(--om-reading);
+}
+
+:root[data-interface-style="orbit"] .settings-nav {
+  border-color: var(--v9-edge);
+  background: var(--om-pane-material);
+  box-shadow: var(--om-rim);
+}
+
+:root[data-interface-style="orbit"] .settings-nav__header,
+:root[data-interface-style="orbit"] .settings-nav__footer,
+:root[data-interface-style="orbit"] .settings-content__header,
+:root[data-interface-style="orbit"] .command-palette__search,
+:root[data-interface-style="orbit"] .command-palette__footer,
+:root[data-interface-style="orbit"] .composer-assist-popover__header {
+  border-color: var(--v9-edge);
+  background: var(--om-chrome-material);
+  box-shadow: inset 0 1px 0 var(--om-highlight);
+}
+
+:root[data-interface-style="orbit"] .settings-search,
+:root[data-interface-style="orbit"] .settings-workspace .field :is(input, select, textarea) {
+  border-color: var(--v9-edge-strong);
+  background: var(--om-field);
+}
+
+:root[data-interface-style="orbit"] .settings-block,
+:root[data-interface-style="orbit"] .setting-list,
+:root[data-interface-style="orbit"] .setting-row {
+  border-color: var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .settings-block__heading {
+  color: var(--text);
+}
+
+:root[data-interface-style="orbit"] .settings-block__heading h3::before {
+  background: linear-gradient(180deg, var(--om-blue), var(--om-violet));
+}
+
+:root[data-interface-style="orbit"] .settings-nav__item--active,
+:root[data-interface-style="orbit"] .settings-nav__item--active:hover,
+:root[data-interface-style="orbit"] .provider-master button[aria-current="true"],
+:root[data-interface-style="orbit"] .command-palette__item[data-selected="true"] {
+  border-color: var(--v9-edge-strong);
+  color: var(--text);
+  background: var(--om-selected-material);
+  box-shadow: inset 1px 0 0 var(--v9-signal), inset 0 1px 0 var(--om-highlight);
+}
+
+:root[data-interface-style="orbit"] .mingshen-dialog,
+:root[data-interface-style="orbit"] .dialog,
+:root[data-interface-style="orbit"] .settings-drawer,
+:root[data-interface-style="orbit"] .command-palette,
+:root[data-interface-style="orbit"] .session-menu,
+:root[data-interface-style="orbit"] .model-picker__panel,
+:root[data-interface-style="orbit"] .context-details,
+:root[data-interface-style="orbit"] .composer-assist-popover,
+:root[data-interface-style="orbit"] .slash-command-menu,
+:root[data-interface-style="orbit"] .mention-menu {
+  border-color: var(--v9-edge-strong);
+  background: var(--om-floating-material);
+  box-shadow: var(--om-rim), 0 20px 50px -18px var(--om-shadow);
+}
+
+:root[data-interface-style="orbit"] .mingshen-dialog:has(.mingshen-dialog__icon--danger) {
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-3);
+}
+
+/* Reflective cards use a titanium/enamel face, not backdrop blur. Their content
+   never moves; a single local specular band follows the delegated pointer. */
+:root[data-interface-style="orbit"] :is(
+  .theme-card,
+  .interface-style-option,
+  .creative-template,
+  .image-canvas-project,
+  .image-asset,
+  .task-focus:not([data-blocked="true"])
+) {
+  position: relative;
+  isolation: isolate;
+  border-color: var(--line);
+  background: var(--om-card-material);
+  box-shadow: var(--om-rim), 0 5px 12px -8px var(--om-shadow);
+  backdrop-filter: none;
+  transition: border-color 160ms var(--v9-ease-out), box-shadow 200ms var(--v9-ease-out);
+}
+
+:root[data-interface-style="orbit"] :is(
+  .theme-card--active,
+  .interface-style-option:has(:checked),
+  .creative-template[aria-pressed="true"],
+  .image-asset--selected
+) {
+  border-color: var(--orbit-accent);
+  background: var(--om-selected-material);
+  box-shadow: var(--om-rim), inset 0 0 0 1px color-mix(in srgb, var(--orbit-accent) 22%, transparent), 0 5px 12px -8px var(--om-shadow);
+}
+
+/* Low-frequency product commands get a machined edge. Danger, approvals,
+   message controls, the composer and Diff controls are intentionally absent. */
+:root[data-interface-style="orbit"] :is(
+  .settings-workspace,
+  .workspace-tasks,
+  .creative-workstation,
+  .image-studio__header,
+  .image-inspector
+) .btn:not(.btn--danger) {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  background: var(--om-control-material);
+  box-shadow: var(--om-control-rim);
+  text-shadow: none;
+  transition: border-color 160ms var(--v9-ease-out), box-shadow 200ms var(--v9-ease-out), transform 160ms var(--v9-ease-out);
+}
+
+:root[data-interface-style="orbit"] :is(
+  .settings-workspace,
+  .workspace-tasks,
+  .creative-workstation,
+  .image-studio__header,
+  .image-inspector
+) .btn--primary:not(.btn--danger) {
+  border-color: color-mix(in srgb, var(--orbit-accent) 72%, var(--line-strong));
+  color: var(--primary-text);
+  background: linear-gradient(180deg, rgb(255 255 255 / 18%), transparent 47%, rgb(0 0 0 / 10%)), var(--primary);
+}
+
+:root[data-interface-style="orbit"] :is(
+  .settings-workspace,
+  .workspace-tasks,
+  .creative-workstation,
+  .image-studio__header,
+  .image-inspector
+) .btn:not(.btn--danger):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+:root[data-interface-style="orbit"] :is(
+  .settings-workspace,
+  .workspace-tasks,
+  .creative-workstation,
+  .image-studio__header,
+  .image-inspector
+) .btn:not(.btn--danger):active:not(:disabled) {
+  transform: none;
+  box-shadow: inset 0 2px 4px var(--om-recess), inset 0 -1px 0 var(--om-highlight);
+}
+
+:root[data-interface-style="orbit"] :is(
+  .theme-card,
+  .interface-style-option,
+  .creative-template,
+  .image-canvas-project,
+  .image-asset,
+  .task-focus:not([data-blocked="true"]),
+  .provider-master button,
+  .settings-workspace .btn:not(.btn--danger),
+  .creative-workstation .btn:not(.btn--danger),
+  .image-studio__header .btn:not(.btn--danger),
+  .image-inspector .btn:not(.btn--danger),
+  .workspace-tasks .btn:not(.btn--danger)
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(118deg, transparent 23%, color-mix(in srgb, var(--orbit-reflector) 50%, transparent) 39%, transparent 54%) var(--prism-x, 50%) 0 / 220% 100%,
+    radial-gradient(ellipse 150px 90px at var(--prism-x, 50%) var(--prism-y, 50%), var(--orbit-reflector), transparent 78%);
+  box-shadow: inset 0 1px 0 var(--om-reflection-edge);
+  transition: opacity 160ms var(--v9-ease-out);
+}
+
+:root[data-interface-style="orbit"] :is(.provider-master button, .task-workbench__toolbar > button) {
+  position: relative;
+  isolation: isolate;
+}
+
+/* A bounded, local reflection. The controller opts in only a few buttons,
+   clears coordinates on leave and never animates without pointer input. */
+:root[data-interface-style="orbit"] button[data-prism-shell] {
+  position: relative;
+  isolation: isolate;
+}
+
+:root[data-interface-style="orbit"] button[data-prism-shell]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse var(--om-reflection-width, 120px) var(--om-reflection-height, 54px) at var(--prism-x, 50%) var(--prism-y, 50%), var(--om-reflection), transparent 78%),
+    linear-gradient(118deg, transparent 22%, color-mix(in srgb, var(--orbit-reflector) 54%, transparent) 40%, transparent 57%) var(--prism-x, 50%) 0 / 220% 100%;
+  box-shadow: inset 0 1px 0 var(--om-highlight);
+  transition: opacity 160ms var(--v9-ease-out);
+}
+
+:root[data-interface-style="orbit"] .creative-workstation__actions .creative-icon-button[data-prism-shell] {
+  --om-reflection-width: 30px;
+  --om-reflection-height: 30px;
+}
+
+:root[data-interface-style="orbit"] button[data-prism-shell]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:root[data-interface-style="orbit"] button[data-prism-shell]:active:not(:disabled) {
+  box-shadow: inset 0 2px 5px var(--om-recess), inset 0 -1px 0 var(--om-highlight);
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) button[data-prism-shell]:focus-visible:not([data-run-state="running"] *):not(:disabled)::before {
+    opacity: 1;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) button[data-prism-shell][data-prism-lit]:not(:disabled)::before {
+    opacity: 1;
+  }
+}
+
+:root[data-interface-style="orbit"] .desktop-caption {
+  backdrop-filter: none;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) :is(
+    .theme-card,
+    .interface-style-option,
+    .creative-template,
+    .image-canvas-project,
+    .image-asset,
+    .task-focus:not([data-blocked="true"]),
+    .provider-master button,
+    .settings-workspace .btn:not(.btn--danger),
+    .creative-workstation .btn:not(.btn--danger),
+    .image-studio__header .btn:not(.btn--danger),
+    .image-inspector .btn:not(.btn--danger),
+    .workspace-tasks .btn:not(.btn--danger)
+  )[data-prism-lit]:not([data-run-state="running"] *):not(:disabled):not([aria-disabled="true"])::before {
+    opacity: 1;
+  }
+
+  :root[data-interface-style="orbit"] :is(.theme-card, .interface-style-option, .creative-template, .image-canvas-project, .image-asset):hover {
+    border-color: color-mix(in srgb, var(--orbit-accent) 54%, var(--line-strong));
+    box-shadow: var(--om-rim), 0 9px 18px -12px var(--om-shadow);
+  }
+
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) :is(.settings-workspace, .workspace-tasks, .creative-workstation, .image-studio__header, .image-inspector) .btn:not(.btn--danger):hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: color-mix(in srgb, var(--orbit-accent) 54%, var(--line-strong));
+    box-shadow: var(--om-control-rim), 0 6px 12px -8px var(--om-shadow);
+    transform: translateY(-1px);
+  }
+}
+
+/* No backdrop sampling in a scroller, code surface, approval or reading area. */
+:root[data-interface-style="orbit"] :is(
+  .conversation-scroll,
+  .message__content,
+  .local-review__empty,
+  .local-review__code,
+  .local-review__line,
+  .workspace-files,
+  .creative-library__list,
+  .creative-editor__scroll,
+  .image-library__list,
+  .task-workbench__body,
+  .settings-content__body,
+  .approval-card,
+  .approval-request
+) {
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root[data-interface-style="orbit"][data-theme] {
+    --om-shell-material: var(--orbit-shell);
+    --om-pane-material: var(--v9-deck);
+    --om-chrome-material: var(--orbit-panel-header);
+    --om-control-material: var(--v9-float);
+    --om-card-material: var(--v9-float);
+    --om-selected-material: var(--orbit-selected);
+    --om-floating-material: var(--v9-float);
+    --om-rim: inset 0 0 0 1px var(--line-strong);
+    --om-control-rim: inset 0 0 0 1px var(--line-strong);
+  }
+
+  :root[data-interface-style="orbit"] .desktop-caption {
+    backdrop-filter: none;
+  }
+
+  :root[data-interface-style="orbit"] button[data-prism-shell]::before {
+    display: none;
+  }
+
+  :root[data-interface-style="orbit"] [data-prism-lit]::before {
+    display: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root[data-interface-style="orbit"][data-theme] {
+    --v9-edge: var(--line-strong);
+    --v9-edge-strong: var(--line-strong);
+  }
+
+  :root[data-interface-style="orbit"] :is(.settings-nav__item--active, .workspace-tab--active, .session-row--selected, .chat-session-row--selected) {
+    outline: 1px solid var(--focus);
+    outline-offset: -2px;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-interface-style="orbit"][data-theme] {
+    --bg: Canvas;
+    --surface: Canvas;
+    --surface-raised: Canvas;
+    --surface-hover: Canvas;
+    --text: CanvasText;
+    --muted: CanvasText;
+    --faint: CanvasText;
+    --line: ButtonText;
+    --line-strong: ButtonText;
+    --brand: LinkText;
+    --brand-strong: LinkText;
+    --brand-soft: Canvas;
+    --primary: Highlight;
+    --primary-hover: Highlight;
+    --primary-text: HighlightText;
+    --focus: Highlight;
+    --orbit-pane: Canvas;
+    --orbit-shell: Canvas;
+    --orbit-panel-header: Canvas;
+    --orbit-selected: Canvas;
+    --v9-ground: Canvas;
+    --v9-deck: Canvas;
+    --v9-float: Canvas;
+    --v9-edge: ButtonText;
+    --v9-edge-strong: ButtonText;
+    --v9-signal: LinkText;
+    --v9-signal-2: LinkText;
+    --v9-signal-soft: Canvas;
+    --v9-signal-text: LinkText;
+    --om-field: Canvas;
+    --om-reading: Canvas;
+    --om-shell-material: Canvas;
+    --om-pane-material: Canvas;
+    --om-chrome-material: Canvas;
+    --om-control-material: Canvas;
+    --om-card-material: Canvas;
+    --om-selected-material: Canvas;
+    --om-floating-material: Canvas;
+    --om-rim: none;
+    --om-control-rim: none;
+  }
+
+  :root[data-interface-style="orbit"] .desktop-caption {
+    backdrop-filter: none;
+  }
+
+  :root[data-interface-style="orbit"] button[data-prism-shell]::before,
+  :root[data-interface-style="orbit"] [data-prism-lit]::before,
+  :root[data-interface-style="orbit"] .desktop-caption::after {
+    display: none;
+  }
+
+  :root[data-interface-style="orbit"] :is(.settings-nav__item--active, .workspace-tab--active, .session-row--selected, .chat-session-row--selected) {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* Source adaptation: Inspira InteractiveHoverButton.vue@cc384ec9 (MIT).
+   Its small primary dot expands over 300ms. A background-only variant covers
+   native/bare buttons too, preserving real labels, existing pseudo-elements,
+   dimensions and handlers. Protected/destructive/native-caption controls opt out. */
+@keyframes orbit-interactive-accent {
+  from { background-size: 8px 8px; }
+  to { background-size: 600% 600%; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) button:not(:disabled):not([aria-disabled="true"]):not([class*="danger"]):not([class*="delete"]):not([class*="destructive"]):not([data-variant="destructive"]):not([data-orbit-protected="true"]):not(.desktop-caption *):not(.approval-card *):not(.approval-request *):not(.policy-dialog *):not(.autodrive-dialog *):not([role="alertdialog"] *):not(.mingshen-dialog:has(.mingshen-dialog__icon--danger) *):not([hidden] *):not([inert] *):is(:hover, :focus-visible) {
+    background-image: radial-gradient(circle, color-mix(in srgb, var(--primary) 16%, transparent) 68%, transparent 70%);
+    background-position: 12% 50%;
+    background-repeat: no-repeat;
+    animation: orbit-interactive-accent 300ms var(--v9-ease-out) 1 both;
+  }
+}

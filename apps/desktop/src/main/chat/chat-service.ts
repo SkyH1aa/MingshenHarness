@@ -145,7 +145,7 @@ import type { ApprovalBroker } from "../permissions/approval-broker";
 import { AutomaticApprovalService } from "../permissions/automatic-approval-service";
 import type { PermissionStore } from "../permissions/permission-store";
 import { setApprovalMode, setProjectPermission } from "../permissions/project-permissions";
-import type { QuestionBroker } from "../permissions/question-broker";
+import type { QuestionAnswerSource, QuestionBroker } from "../permissions/question-broker";
 import { ManagedPolicyError, type ManagedPolicyService } from "../policy/managed-policy-service";
 import { assembleSystemPrompt, readPromptFile } from "../prompts/loader";
 import type { RuntimeContext } from "../prompts/runtime-context";
@@ -182,6 +182,7 @@ import {
   type ToolRegistry,
 } from "../tools/tool-registry";
 import { cacheableCommand, readonlyCommand } from "../tools/tool-result-cache";
+import type { SafeReadRetry } from "../tools/transient-read-retry";
 import {
   PLAN_CLAIM_TIMING,
   PlanClaimError,
@@ -212,6 +213,8 @@ import {
 } from "./execution-safety-service";
 import { FailureLoopGuard } from "./failure-loop-guard";
 import { HostContextService } from "./host-context";
+import { awaitRunCompletion } from "./run-completion";
+import { RunPhaseTracker } from "./run-phase-tracker";
 import { RunSteeringService } from "./run-steering-service";
 import { persistedPlanPrompt, SessionWorkbenchService } from "./session-workbench-service";
 import {
@@ -462,6 +465,11 @@ const PLAN_REVIEW_INSPECTION_TOOLS = new Set([
   "read_tool_output",
   "recall_context",
 ]);
+const RECOVERY_READ_ONLY_TOOLS = new Set([
+  ...PLAN_REVIEW_INSPECTION_TOOLS,
+  "wait_subagents",
+  "subagents_status",
+]);
 const COMMAND_TOOLS = new Set(["run_command", "exec_command", "write_stdin"]);
 const SUBAGENT_VERIFICATION_TOOL: StreamToolDefinition = {
   name: "request_verification",
@@ -530,6 +538,7 @@ interface CollaborationMessage {
   id: string;
   text: string;
   createdAt: string;
+  targetRunId: string;
 }
 
 interface CoordinationVerificationRequest {
@@ -1176,14 +1185,18 @@ export class ChatService {
       parentSessionId: string;
       parentRunId: string;
       childRunId?: string;
+      expectedChildRunId?: string;
       signal: AbortSignal;
       writeScope?: string[];
     }
   >();
   private readonly collaborationInbox = new Map<string, CollaborationMessage[]>();
+  private readonly collaborationWaiters = new Map<string, Set<AbortController>>();
   private readonly approvedMcpProcesses = new Map<string, Set<string>>();
   private readonly activeRuns = new Map<string, AbortController>();
   private readonly activeToolCalls = new Map<string, number>();
+  private readonly workspaceLockWaits = new Map<string, number>();
+  private readonly runPhases = new RunPhaseTracker();
   private readonly workspacePreparations = new Map<
     string,
     {
@@ -2168,8 +2181,14 @@ export class ChatService {
     return this.runSteering.get(sessionId);
   }
 
+  getSteeringForRun(sessionId: string, runId: string): RunSteeringState | null {
+    return this.runSteering.getForRun(sessionId, runId);
+  }
+
   steerRun(input: RunSteeringInput): RunSteeringReceipt {
-    return this.runSteering.enqueue(input);
+    const receipt = this.runSteering.enqueue(input);
+    this.wakeCollaborationWaiters(input.runId);
+    return receipt;
   }
 
   saveComposerDraft(input: SaveComposerDraftInput): void {
@@ -2536,15 +2555,21 @@ export class ChatService {
     if (!state.checkpoint || state.checkpoint.state === "completed")
       throw new Error("没有可恢复的中断任务。");
     const plan = state.plan;
+    const inProgress = state.checkpoint.uncertainTools.filter((tool) => tool.state === "executing");
+    const pending = state.checkpoint.uncertainTools.filter((tool) => tool.state === "pending");
     return this.send(
       {
         sessionId,
         text: [
           "继续上一个中断任务。从最近已保存的安全工具边界和计划中的未完成步骤继续；已完成工具不要重放。状态不确定的写入或命令先检查真实文件/运行状态，不要直接重试。",
           `恢复点：已确认 ${state.checkpoint.completedTools} 个工具结果；最近工具 ${state.checkpoint.lastSafeTool ?? "无"} (${state.checkpoint.lastSafeCallId ?? "none"})。`,
-          state.checkpoint.uncertainTools.length
-            ? `结果尚未确认的工具：${JSON.stringify(state.checkpoint.uncertainTools)}。先核实，不自动重放。`
-            : "没有未确认的工具结果。",
+          inProgress.length
+            ? `可能已执行但结果未确认的工具：${JSON.stringify(inProgress)}。先核实，不自动重放。`
+            : "没有标记为执行中的工具。",
+          pending.length
+            ? `排队中的工具：${JSON.stringify(pending)}。根据宿主持久回执判断是否需要重新请求。`
+            : "没有待派发的工具。",
+          "继续会话不会自动恢复或回滚工作目录；文件快照恢复需由用户单独选择。",
           persistedPlanPrompt(plan),
         ].join("\n\n"),
       },
@@ -3989,6 +4014,7 @@ export class ChatService {
       generateTitle: shouldGenerateTitle,
       turnGuidance,
       steeringEnabled,
+      resumePreviousExecution: resumePlan,
     });
     this.activeExecutions.set(activeSession.id, completion);
     this.runPromises.set(runId, completion);
@@ -4770,7 +4796,10 @@ export class ChatService {
           !request.manualOnly &&
           !request.toolName.startsWith("hook:")
         )
-          this.options.approvalBroker.decide({ approvalId: request.id, decision: "allow_once" });
+          this.options.approvalBroker.decide(
+            { approvalId: request.id, decision: "allow_once" },
+            { source: "permission_change", requestedDecision: "full_access" },
+          );
       }
     }
     return this.options.repository.getSession(sessionId) ?? current;
@@ -4785,14 +4814,17 @@ export class ChatService {
           ? this.options.permissions.similarScope(session.workspacePath, request)
           : null;
       if (!request || !scope) throw new Error("当前操作不支持同类批量批准。");
-      this.options.permissions.rememberSimilar(request.sessionId, scope);
       for (const pending of this.options.approvalBroker.state().requests) {
         if (
           pending.sessionId === request.sessionId &&
           this.options.permissions.similarScope(session?.workspacePath ?? null, pending) === scope
         )
-          this.options.approvalBroker.decide({ approvalId: pending.id, decision: "allow_once" });
+          this.options.approvalBroker.decide(
+            { approvalId: pending.id, decision: "allow_once" },
+            { source: "local_control", requestedDecision: "allow_similar" },
+          );
       }
+      this.options.permissions.rememberSimilar(request.sessionId, scope);
       return;
     }
     if (input.decision === "full_access") {
@@ -4803,7 +4835,7 @@ export class ChatService {
       this.setSessionPermission(request.sessionId, "full_access");
       return;
     }
-    this.options.approvalBroker.decide(input);
+    this.options.approvalBroker.decide(input, { source: "local_control" });
   }
 
   stopAll(): void {
@@ -4872,33 +4904,7 @@ export class ChatService {
 
   private async waitForRun(runId: string, signal?: AbortSignal): Promise<void> {
     const completion = this.runPromises.get(runId);
-    if (!completion) {
-      return;
-    }
-    if (!signal) {
-      await completion;
-      this.runPromises.delete(runId);
-      return;
-    }
-    let abortHandler: (() => void) | undefined;
-    try {
-      await Promise.race([
-        completion,
-        new Promise<void>((_resolve, reject) => {
-          if (signal.aborted) {
-            reject(new Error("运行已取消。"));
-            return;
-          }
-          abortHandler = () => reject(new Error("运行已取消。"));
-          signal.addEventListener("abort", abortHandler, {
-            once: true,
-          });
-        }),
-      ]);
-    } finally {
-      if (abortHandler) signal.removeEventListener("abort", abortHandler);
-      this.runPromises.delete(runId);
-    }
+    if (completion) await awaitRunCompletion(completion, signal);
   }
 
   private notifyRunStopped(sessionId: string): void {
@@ -5708,6 +5714,7 @@ export class ChatService {
     generateTitle: boolean;
     turnGuidance?: string;
     steeringEnabled: boolean;
+    resumePreviousExecution?: boolean;
   }): Promise<ChatRunOutcome> {
     const { session: baseSession, provider, model, runId, signal, generateTitle } = input;
     let session = baseSession;
@@ -5764,6 +5771,7 @@ export class ChatService {
         .map((part) => part.text)
         .join("\n") ?? "";
 
+    const runPhase = this.runPhases.begin(runId);
     try {
       if (
         session.workspacePath &&
@@ -5772,7 +5780,7 @@ export class ChatService {
         throw new Error("该工作目录正在恢复快照，请等待恢复完成后再运行。");
       this.preservePlanClaimCheckpoint(session, runId);
       this.preparingPlanClaimRuns.delete(runId);
-      this.executionSafety.begin(session.id, runId);
+      this.executionSafety.begin(session.id, runId, input.resumePreviousExecution === true);
       await this.reconcileOldPlanClaims(session, runId);
       checkpointInstalled = true;
       saveCheckpoint();
@@ -6053,7 +6061,7 @@ export class ChatService {
         const pendingSteering = input.steeringEnabled
           ? this.runSteering.pending(session.id, runId)
           : [];
-        const pendingCollaboration = [...(this.collaborationInbox.get(session.id) ?? [])];
+        const pendingCollaboration = this.pendingCollaboration(session.id, runId);
         const lastSeq =
           pendingSteering.length || pendingCollaboration.length
             ? this.options.repository.getLastMessageSeq(session.id)
@@ -6170,6 +6178,7 @@ export class ChatService {
             tools: requestTools,
             signal,
             beforeEachRequest,
+            onWireRequestStarted: runPhase.requestStarted,
             onRequestUsage: usageRecorder(this.options.repository, session.id, "agent"),
             onRequestPrepared: (request) =>
               this.contextCompaction.rememberRequest(session, request, [
@@ -6184,24 +6193,21 @@ export class ChatService {
                   pendingSteering.map((message) => message.id),
                 );
               for (const guidance of pendingCollaboration) {
-                const inbox = this.collaborationInbox.get(session.id);
-                if (!inbox?.some((message) => message.id === guidance.id)) continue;
-                const message = this.options.repository.appendMessage({
-                  sessionId: session.id,
-                  role: "user",
-                  parts: [{ type: "text", text: guidance.text }],
-                });
-                this.collaborationInbox.set(
-                  session.id,
-                  inbox.filter((entry) => entry.id !== guidance.id),
-                );
-                this.options.emit({ type: "user_message", sessionId: session.id, runId, message });
+                const message = this.deliverCollaboration(session.id, guidance);
+                if (message)
+                  this.options.emit({
+                    type: "user_message",
+                    sessionId: session.id,
+                    runId,
+                    message,
+                  });
               }
             },
             retry: {
               ...this.getModelRetrySettings(),
               onRecovered: markRecovered,
               onRetry: ({ attempt, maxRetries, delayMs, error }) => {
+                runPhase.retrying();
                 const timestamp = new Date().toISOString();
                 discardIncompleteCalls();
                 Object.assign(round, emptyRound());
@@ -6235,6 +6241,7 @@ export class ChatService {
               ? { topP: activeProfile.topP }
               : {}),
           })) {
+            runPhase.progress(event);
             this.consumeStreamEvent(session, runId, round, event);
           }
         } catch (cause) {
@@ -6264,6 +6271,8 @@ export class ChatService {
             );
           }
           throw cause;
+        } finally {
+          runPhase.requestFinished();
         }
 
         if (!round.text.trim() && !round.reasoning.trim() && round.toolCalls.size === 0) {
@@ -6292,11 +6301,7 @@ export class ChatService {
         if (round.responsesState) assistantParts.push(round.responsesState);
         if (round.providerState) assistantParts.push(round.providerState);
         if (assistantParts.length > 0) {
-          const assistantMessage = this.options.repository.appendMessage({
-            sessionId: session.id,
-            role: "assistant",
-            parts: assistantParts,
-          });
+          const assistantMessage = this.commitAssistantTurn(session.id, runId, assistantParts);
           finalRoundPersisted = true;
           this.options.emit({
             type: "assistant_message",
@@ -6334,25 +6339,22 @@ export class ChatService {
           const pending = this.delegatedTasks.get(runId);
           if (pending && [...pending.values()].some((task) => !task.delivered)) {
             const callId = randomUUID();
-            const waitMessage = this.options.repository.appendMessage({
-              sessionId: session.id,
-              role: "assistant",
-              parts: [
-                {
-                  type: "tool_call",
-                  callId,
-                  name: "wait_subagents",
-                  arguments: "{}",
-                  status: "pending",
-                },
-              ],
-            });
+            const waitMessage = this.commitAssistantTurn(session.id, runId, [
+              {
+                type: "tool_call",
+                callId,
+                name: "wait_subagents",
+                arguments: "{}",
+                status: "pending",
+              },
+            ]);
             this.options.emit({
               type: "assistant_message",
               sessionId: session.id,
               runId,
               message: waitMessage,
             });
+            this.options.repository.toolDispatch.dispatch(session.id, runId, callId, true);
             const results = await this.waitSubagents(runId, {}, session, signal, {
               finalJoin: true,
             });
@@ -6624,11 +6626,13 @@ export class ChatService {
         if (roundIndex + chainExecuted >= maxToolRounds)
           throw new Error("工具调用轮次达到上限，已停止以避免无限循环。");
 
-        checkpoint.uncertainTools = [...round.toolCalls.values()].map((call) => ({
-          callId: call.callId,
-          name: call.name,
-          state: "pending",
-        }));
+        checkpoint.uncertainTools.push(
+          ...[...round.toolCalls.values()].map((call) => ({
+            callId: call.callId,
+            name: call.name,
+            state: "pending" as const,
+          })),
+        );
         saveCheckpoint();
         const queue: Array<
           PendingToolCall & {
@@ -6657,22 +6661,18 @@ export class ChatService {
             if (roundIndex + chainExecuted + additional >= maxToolRounds)
               throw new Error("工具调用轮次达到上限，执行链已停止。");
             chainExecuted += additional;
-            const message = this.options.repository.appendMessage({
-              sessionId: session.id,
-              role: "assistant",
-              parts: [
-                {
-                  type: "tool_call",
-                  callId: toolCall.callId,
-                  name: toolCall.name,
-                  arguments: toolCall.arguments,
-                  status: "pending",
-                  ...(toolCall.chainRootCallId
-                    ? { synthetic: true, chainRootCallId: toolCall.chainRootCallId }
-                    : {}),
-                },
-              ],
-            });
+            const message = this.commitAssistantTurn(session.id, runId, [
+              {
+                type: "tool_call",
+                callId: toolCall.callId,
+                name: toolCall.name,
+                arguments: toolCall.arguments,
+                status: "pending",
+                ...(toolCall.chainRootCallId
+                  ? { synthetic: true, chainRootCallId: toolCall.chainRootCallId }
+                  : {}),
+              },
+            ]);
             this.options.emit({ type: "assistant_message", sessionId: session.id, runId, message });
             checkpoint.uncertainTools.push({
               callId: toolCall.callId,
@@ -6694,13 +6694,20 @@ export class ChatService {
             const uncertain = checkpoint.uncertainTools.find(
               (tool) => tool.callId === toolCall.callId,
             );
-            // A tool awaiting approval has not started its side effects yet.
-            const onEffectStart = () => {
-              verificationEffectStarted = true;
+            const onDispatchStart = () => {
               if (uncertain) uncertain.state = "executing";
               saveCheckpoint();
             };
+            // Dispatch alone is not evidence that a side effect has started.
+            const onEffectStart = () => {
+              verificationEffectStarted = true;
+              onDispatchStart();
+            };
             const parsedArguments = parseArgumentsForActivity(toolCall.arguments);
+            const commandBeingPolled =
+              toolCall.name === "write_stdin" && typeof parsedArguments.session_id === "string"
+                ? this.commandEffects.get(runId)?.get(parsedArguments.session_id)?.callId
+                : undefined;
             const description = activityDescription(
               toolCall.name,
               parsedArguments,
@@ -6726,6 +6733,7 @@ export class ChatService {
               session,
               runId,
               signal,
+              onDispatchStart,
               onEffectStart,
               onPotentialVerificationChange: () => {
                 verificationEffectStarted = true;
@@ -6869,16 +6877,21 @@ export class ChatService {
               }
             }
             signal.throwIfAborted();
-            const activeCommandCalls = new Set(
-              [...(this.commandEffects.get(runId)?.values() ?? [])].map((effect) => effect.callId),
-            );
-            checkpoint.uncertainTools = checkpoint.uncertainTools.filter(
-              (tool) =>
-                tool.name !== "exec_command" ||
-                tool.state !== "executing" ||
-                (tool.callId === toolCall.callId && unconfirmedToolCleanup(result)) ||
-                activeCommandCalls.has(tool.callId),
-            );
+            if (
+              commandBeingPolled &&
+              !result.commandSession?.running &&
+              !unconfirmedToolCleanup(result) &&
+              result.outcome?.effect !== "uncertain" &&
+              !["invalid", "unverified"].includes(
+                result.outcome?.validation.status ?? "unverified",
+              ) &&
+              ![...(this.commandEffects.get(runId)?.values() ?? [])].some(
+                (effect) => effect.callId === commandBeingPolled,
+              )
+            )
+              checkpoint.uncertainTools = checkpoint.uncertainTools.filter(
+                (tool) => tool.callId !== commandBeingPolled,
+              );
             saveCheckpoint();
             if (
               ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name) &&
@@ -7152,6 +7165,7 @@ export class ChatService {
         cleanupFailed = true;
         recordRuntimeError("chat.cleanup", cleanupError, { sessionId: session.id, runId });
       } finally {
+        runPhase.finish();
         this.activeRuns.delete(session.id);
       }
       if (cleanupFailed) outcome = "failed";
@@ -7264,6 +7278,21 @@ export class ChatService {
     });
   }
 
+  private commitAssistantTurn(
+    sessionId: string,
+    runId: string,
+    parts: MessagePart[],
+  ): SessionMessage {
+    const repository = this.options.repository;
+    const append = () => repository.appendMessage({ sessionId, role: "assistant", parts });
+    if (!parts.some((part) => part.type === "tool_call")) return append();
+    return repository.runInSavepoint(() => {
+      const message = append();
+      repository.toolDispatch.enqueue(message, runId);
+      return message;
+    });
+  }
+
   private persistToolResult(
     sessionId: string,
     runId: string,
@@ -7277,8 +7306,8 @@ export class ChatService {
     metadata: { synthetic?: boolean; chainRootCallId?: string } = {},
   ): void {
     const append = (includeImages: boolean) =>
-      this.options.repository.runInSavepoint(() =>
-        this.options.repository.appendMessage({
+      this.options.repository.runInSavepoint(() => {
+        const message = this.options.repository.appendMessage({
           sessionId,
           role: "tool",
           parts: [
@@ -7304,8 +7333,10 @@ export class ChatService {
               ...(metadata.chainRootCallId ? { chainRootCallId: metadata.chainRootCallId } : {}),
             },
           ],
-        }),
-      );
+        });
+        this.options.repository.toolDispatch.consume(sessionId, runId, callId);
+        return message;
+      });
     let toolMessage: SessionMessage;
     try {
       toolMessage = append(true);
@@ -7351,6 +7382,10 @@ export class ChatService {
     args: Record<string, unknown>,
   ): Promise<ToolExecutionResult> {
     const callId = randomUUID();
+    const commandBeingPolled =
+      name === "write_stdin" && typeof args.session_id === "string"
+        ? this.commandEffects.get(runId)?.get(args.session_id)?.callId
+        : undefined;
     const checkpoint = () => this.workbench.state(session.id).checkpoint;
     const before = checkpoint();
     if (before)
@@ -7359,13 +7394,9 @@ export class ChatService {
         uncertainTools: [...before.uncertainTools, { callId, name, state: "pending" }],
         updatedAt: new Date().toISOString(),
       });
-    const message = this.options.repository.appendMessage({
-      sessionId: session.id,
-      role: "assistant",
-      parts: [
-        { type: "tool_call", callId, name, arguments: JSON.stringify(args), status: "pending" },
-      ],
-    });
+    const message = this.commitAssistantTurn(session.id, runId, [
+      { type: "tool_call", callId, name, arguments: JSON.stringify(args), status: "pending" },
+    ]);
     this.options.emit({ type: "assistant_message", sessionId: session.id, runId, message });
     const started = new Date();
     const description = activityDescription(name, args, session.workspacePath);
@@ -7386,7 +7417,7 @@ export class ChatService {
       runId,
       signal,
       toolCall: { index: 0, callId, name, arguments: JSON.stringify(args) },
-      onEffectStart: () => {
+      onDispatchStart: () => {
         const current = checkpoint();
         if (current)
           this.workbench.checkpoint(session.id, {
@@ -7421,19 +7452,21 @@ export class ChatService {
     });
     signal.throwIfAborted();
     const current = checkpoint();
-    const active = new Set(
-      [...(this.commandEffects.get(runId)?.values() ?? [])].map((effect) => effect.callId),
-    );
-    if (current)
+    if (
+      current &&
+      commandBeingPolled &&
+      !result.commandSession?.running &&
+      !unconfirmedToolCleanup(result) &&
+      result.outcome?.effect !== "uncertain" &&
+      !["invalid", "unverified"].includes(result.outcome?.validation.status ?? "unverified") &&
+      ![...(this.commandEffects.get(runId)?.values() ?? [])].some(
+        (effect) => effect.callId === commandBeingPolled,
+      )
+    )
       this.workbench.checkpoint(session.id, {
         ...current,
         updatedAt: new Date().toISOString(),
-        uncertainTools: current.uncertainTools.filter((tool) => {
-          if (tool.callId === callId) return true;
-          return (
-            tool.name !== "exec_command" || tool.state !== "executing" || active.has(tool.callId)
-          );
-        }),
+        uncertainTools: current.uncertainTools.filter((tool) => tool.callId !== commandBeingPolled),
       });
     return result;
   }
@@ -7691,6 +7724,7 @@ export class ChatService {
     runId: string;
     signal: AbortSignal;
     toolCall: PendingToolCall;
+    onDispatchStart?: () => void;
     onEffectStart?: () => void;
     onPotentialVerificationChange?: () => void;
     onOutcomeSettled?: (result: ToolExecutionResult) => void;
@@ -7710,6 +7744,7 @@ export class ChatService {
     runId: string;
     signal: AbortSignal;
     toolCall: PendingToolCall;
+    onDispatchStart?: () => void;
     onEffectStart?: () => void;
     onPotentialVerificationChange?: () => void;
     onOutcomeSettled?: (result: ToolExecutionResult) => void;
@@ -7731,8 +7766,31 @@ export class ChatService {
         })
       ).outcome;
       const normalized = { ...result, output: outcome.output, isError: outcome.isError, outcome };
-      input.onOutcomeSettled?.(normalized);
+      settle(normalized);
       return normalized;
+    };
+    const settle = (result: ToolExecutionResult): void => {
+      const record = () => {
+        const outcome = result.outcome;
+        if (outcome) {
+          const unfinished =
+            Boolean(result.commandSession?.running) ||
+            unconfirmedToolCleanup(result) ||
+            outcome.effect === "uncertain" ||
+            (outcome.effect !== "none" &&
+              ["invalid", "unverified"].includes(outcome.validation.status));
+          this.options.repository.toolDispatch?.settle(
+            input.session.id,
+            input.runId,
+            input.toolCall.callId,
+            outcome,
+            unfinished,
+          );
+        }
+        input.onOutcomeSettled?.(result);
+      };
+      if (this.options.repository.toolDispatch) this.options.repository.runInSavepoint(record);
+      else record();
     };
     const chatDenied = chatToolRejection(input.session, input.toolCall.name);
     if (chatDenied) return await unexecuted(chatDenied, true);
@@ -7750,6 +7808,19 @@ export class ChatService {
     }
     const blocked = guard.before(input.toolCall.name, args);
     if (blocked) return await unexecuted({ output: blocked, isError: true });
+    const markHookStarted = () => {
+      const record = () => {
+        this.options.repository.toolDispatch?.hookStarted(
+          input.session.id,
+          input.runId,
+          input.toolCall.callId,
+        );
+        input.onDispatchStart?.();
+      };
+      if (this.options.repository.toolDispatch) this.options.repository.runInSavepoint(record);
+      else record();
+      input.onPotentialVerificationChange?.();
+    };
     try {
       await this.runPluginHooks(
         "PreToolUse",
@@ -7761,14 +7832,14 @@ export class ChatService {
           toolName: input.toolCall.name,
           toolInput: args,
         },
-        input.onPotentialVerificationChange,
+        markHookStarted,
       );
     } catch (error) {
       if (error instanceof PlanReviewHookBlockedError)
         return await unexecuted({ output: error.message, isError: true });
       if (!(error instanceof CoordinationLeaseError)) throw error;
       const result = this.coordinationLeaseResult(input.session, input.runId, error);
-      input.onOutcomeSettled?.(result);
+      settle(result);
       return result;
     }
     input.signal.throwIfAborted();
@@ -7802,7 +7873,7 @@ export class ChatService {
       result = { ...result, output: outcome.output, isError: outcome.isError, outcome };
     }
     try {
-      input.onOutcomeSettled?.(result);
+      settle(result);
     } catch (error) {
       const mayHaveEffect = result.outcome?.effect !== "none";
       if (mayHaveEffect) {
@@ -7865,7 +7936,7 @@ export class ChatService {
               outcome: result.outcome ?? null,
             },
           },
-          input.onPotentialVerificationChange,
+          markHookStarted,
         );
     } catch (error) {
       if (error instanceof CoordinationLeaseError) {
@@ -8028,6 +8099,7 @@ export class ChatService {
     runId: string;
     signal: AbortSignal;
     toolCall: PendingToolCall;
+    onDispatchStart?: () => void;
     onEffectStart?: () => void;
     onLeaseReady?: (release: () => void) => void;
   }): Promise<ToolExecutionResult> {
@@ -8085,6 +8157,21 @@ export class ChatService {
         : null;
       if (planClaimBlocker)
         return await this.planClaimFailure(planClaimBlocker.planClaimCode, planClaimBlocker.output);
+      const provenReadOnly = !mutation && RECOVERY_READ_ONLY_TOOLS.has(input.toolCall.name);
+      // Persist the conservative dispatch boundary before entering code that can act.
+      // The checkpoint and receipt must agree if the process exits at this boundary.
+      const recordDispatch = () => {
+        this.options.repository.toolDispatch?.dispatch(
+          input.session.id,
+          input.runId,
+          input.toolCall.callId,
+          provenReadOnly,
+        );
+        if (!provenReadOnly) input.onDispatchStart?.();
+      };
+      if (this.options.repository.toolDispatch)
+        this.options.repository.runInSavepoint(recordDispatch);
+      else recordDispatch();
       const executed = await this.executeOwnedToolCall(
         {
           ...input,
@@ -8474,12 +8561,20 @@ export class ChatService {
     if (!this.cooperatingRuns(conflict.owner.runId, conflict.contender.runId)) return;
     const executing = (this.activeToolCalls.get(conflict.owner.runId) ?? 0) > 0;
     const backgroundCommand = Boolean(this.commandEffects.get(conflict.owner.runId)?.size);
-    const released = await this.fileLocks.waitForRelease(
-      conflict,
-      signal,
-      executing && !backgroundCommand ? 30000 : 1000,
-    );
-    throw new CoordinationLeaseError(conflict, released);
+    const runId = conflict.contender.runId;
+    this.workspaceLockWaits.set(runId, (this.workspaceLockWaits.get(runId) ?? 0) + 1);
+    try {
+      const released = await this.fileLocks.waitForRelease(
+        conflict,
+        signal,
+        executing && !backgroundCommand ? 30000 : 1000,
+      );
+      throw new CoordinationLeaseError(conflict, released);
+    } finally {
+      const remaining = (this.workspaceLockWaits.get(runId) ?? 1) - 1;
+      if (remaining > 0) this.workspaceLockWaits.set(runId, remaining);
+      else this.workspaceLockWaits.delete(runId);
+    }
   }
 
   private coordinationLeaseResult(
@@ -9290,6 +9385,81 @@ export class ChatService {
     }
   }
 
+  private safeReadRetry(input: {
+    session: SessionView;
+    runId: string;
+    signal: AbortSignal;
+    toolCall: PendingToolCall;
+  }): SafeReadRetry | undefined {
+    const controller = this.activeRuns.get(input.session.id);
+    if (
+      input.toolCall.name !== "read_file" ||
+      input.session.executionMode !== "host" ||
+      input.session.permissionMode !== "full_access" ||
+      input.session.parentSessionId ||
+      !controller ||
+      this.acceptedRunIds.get(input.session.id) !== input.runId ||
+      !this.runPhases.current(input.runId)
+    )
+      return undefined;
+    const configuration = JSON.stringify([
+      input.session.workspacePath,
+      input.session.executionMode,
+      input.session.permissionMode,
+      input.session.agentProfileId,
+      input.session.agentMode,
+      input.session.parentSessionId,
+      this.options.repository.getAgentProfile(input.session.agentProfileId),
+    ]);
+    const assertActive = () => {
+      input.signal.throwIfAborted();
+      controller.signal.throwIfAborted();
+      const current = this.options.repository.getSession(input.session.id);
+      if (
+        this.activeRuns.get(input.session.id) !== controller ||
+        this.acceptedRunIds.get(input.session.id) !== input.runId ||
+        !this.runPhases.current(input.runId) ||
+        !current ||
+        JSON.stringify([
+          current.workspacePath,
+          current.executionMode,
+          current.permissionMode,
+          current.agentProfileId,
+          current.agentMode,
+          current.parentSessionId,
+          this.options.repository.getAgentProfile(current.agentProfileId),
+        ]) !== configuration
+      )
+        throw new Error(
+          "READ_RETRY_SCOPE_CHANGED: the live run or its permissions changed; no further read was attempted.",
+        );
+    };
+    return {
+      assertActive,
+      onRetry: (attempt, code, delayMs) => {
+        assertActive();
+        // This host-owned OS classification describes only the failed read, not its hooks.
+        // A failed durable write must stop the retry rather than silently replay the read.
+        this.options.repository.appendTrajectoryEvent({
+          sessionId: input.session.id,
+          runId: input.runId,
+          type: "tool_read_retry",
+          summary: `read_file: ${code}, retry ${attempt} after ${delayMs} ms`,
+          payload: {
+            callId: input.toolCall.callId,
+            source: "builtin",
+            status: "failed",
+            effect: "none",
+            retryable: true,
+            code,
+            attempt,
+            delayMs,
+          },
+        });
+      },
+    };
+  }
+
   private async executeOwnedToolCall(
     input: {
       session: SessionView;
@@ -9743,42 +9913,94 @@ export class ChatService {
         recoveryNotice += english
           ? " An old run checkpoint is unavailable. Its historical effects cannot be verified from stored records. Check files, processes and remote operations before accepting; the old claim is only returned to pending, not marked completed."
           : " 部分旧运行的检查点已缺失，无法从保存记录证明历史副作用。请核实文件、进程及远程操作后再确认；只将对应旧认领退回待办，不认定其操作已完成。";
-      const decision = await this.askUser(
-        input.session,
-        input.runId,
-        input.signal,
-        {
-          questions: [
-            {
-              id: "recovery",
-              header: english ? "Verify recovery" : "恢复核实",
-              question: `${safePrefix(args.summary.trim(), 2000 - recoveryNotice.length - 2)}\n\n${recoveryNotice}`,
-              options: [
-                {
-                  label: continueLabel,
-                  description: english
-                    ? "Accept inspection and unlock new operations; do not replay confirmed tools."
-                    : "接受检查结果，解锁后续操作；已完成工具仍不会重复执行。",
-                },
-                {
-                  label: english ? "Keep paused" : "保持暂停",
-                  description: english
-                    ? "Keep modifications blocked and preserve files and history."
-                    : "继续阻止修改，保留已有文件与记录。",
-                },
-              ],
-            },
-          ],
-        },
-        "recovery",
-      );
+      const presentedSummary = safePrefix(args.summary.trim(), 2000 - recoveryNotice.length - 2);
+      const audit = (
+        choice: "continue" | "keep_paused" | "unanswered",
+        result:
+          | "pending"
+          | "released"
+          | "blocked"
+          | "state_changed"
+          | "cancelled"
+          | "question_failed"
+          | "cleanup_failed",
+        answer?: { questionId?: string; source?: QuestionAnswerSource; answeredAt?: string },
+      ) =>
+        this.options.repository.appendTrajectoryEvent({
+          sessionId: input.session.id,
+          runId: input.runId,
+          type: "recovery_decision",
+          summary: english ? `Recovery: ${choice} · ${result}` : `恢复决定：${choice} · ${result}`,
+          payload: {
+            callId: input.toolCall.callId,
+            questionId: answer?.questionId ?? null,
+            source: answer?.source ?? "unattributed",
+            answeredAt: answer?.answeredAt ?? null,
+            inspectionSummary: presentedSummary,
+            evidenceCallIds: [...evidence],
+            affectedCallIds: [...recoveredCallIds],
+            affectedRunIds: [...recoveredRunIds],
+            choice,
+            result,
+          },
+        });
+      let decision: Awaited<ReturnType<ChatService["askUser"]>>;
+      try {
+        decision = await this.askUser(
+          input.session,
+          input.runId,
+          input.signal,
+          {
+            questions: [
+              {
+                id: "recovery",
+                header: english ? "Verify recovery" : "恢复核实",
+                question: `${presentedSummary}\n\n${recoveryNotice}`,
+                options: [
+                  {
+                    label: continueLabel,
+                    description: english
+                      ? "Accept inspection and unlock new operations; do not replay confirmed tools."
+                      : "接受检查结果，解锁后续操作；已完成工具仍不会重复执行。",
+                  },
+                  {
+                    label: english ? "Keep paused" : "保持暂停",
+                    description: english
+                      ? "Keep modifications blocked and preserve files and history."
+                      : "继续阻止修改，保留已有文件与记录。",
+                  },
+                ],
+              },
+            ],
+          },
+          "recovery",
+        );
+      } catch (error) {
+        try {
+          audit("unanswered", input.signal.aborted ? "cancelled" : "question_failed");
+        } catch (auditError) {
+          recordRuntimeError("recovery.audit", auditError, {
+            sessionId: input.session.id,
+            runId: input.runId,
+          });
+        }
+        throw error;
+      }
       const confirmed =
         !decision.isError &&
         (
           JSON.parse(decision.output) as { answers?: Array<{ selected_options?: string[] }> }
         ).answers?.[0]?.selected_options?.includes(continueLabel);
-      if (!confirmed) return { output: "Recovery remains blocked by the user.", isError: true };
-      input.signal.throwIfAborted();
+      if (!confirmed) {
+        audit("keep_paused", "blocked", decision);
+        return { output: "Recovery remains blocked by the user.", isError: true };
+      }
+      audit("continue", "pending", decision);
+      const throwIfRecoveryCancelled = () => {
+        if (input.signal.aborted) audit("continue", "cancelled", decision);
+        input.signal.throwIfAborted();
+      };
+      throwIfRecoveryCancelled();
       if (
         this.workspaceRecoveryBlocker(input.session) ||
         !this.executionSafety.canResolve(input.runId, evidence) ||
@@ -9816,59 +10038,78 @@ export class ChatService {
           (JSON.stringify(this.options.repository.getSetting(barrierKey)) !==
             JSON.stringify(barrier) ||
             !!this.options.repository.hasSetting?.(barrierKey) !== barrierPresent))
-      )
+      ) {
+        audit("continue", "state_changed", decision);
         return {
           output:
             "RECOVERY_STATE_CHANGED: new uncertainty or workspace activity appeared during confirmation. Inspect the current state again before recovery.",
           isError: true,
         };
-      for (const runId of recoveredRunIds) this.options.toolRegistry.confirmRunStopped?.(runId);
-      for (const runId of recoveredRunIds) {
-        this.commandEffects.delete(runId);
-        if (runId === input.runId) this.fileLocks.releaseRunCalls(runId, recoveredCallIds);
-        else this.fileLocks.releaseRun(runId);
       }
-      this.options.repository.runInSavepoint(() => {
-        for (const claim of planClaims) {
-          this.workbench.recoverClaim({
-            sessionId: claim.sessionId,
-            claimId: claim.id,
-            expectedVersion: claim.claimVersion,
-            summary: args.summary as string,
-            evidence: [
-              `host:confirmed-recovery:${input.runId}`,
-              ...evidence.map((callId) => `inspection:${input.session.id}:${callId}`),
-            ],
-          });
-          this.clearPlanStepClaimHeartbeat(claim.ownerRunId, claim.id);
-          this.options.repository.removeSetting(`workbench.claimRecovery.${claim.ownerRunId}`);
+      throwIfRecoveryCancelled();
+      try {
+        for (const runId of recoveredRunIds) this.options.toolRegistry.confirmRunStopped?.(runId);
+        for (const runId of recoveredRunIds) {
+          this.commandEffects.delete(runId);
+          if (runId === input.runId) this.fileLocks.releaseRunCalls(runId, recoveredCallIds);
+          else this.fileLocks.releaseRun(runId);
         }
-        if (ownCheckpoint?.runId === input.runId)
-          this.options.repository.setSetting(`workbench.checkpoint.${input.session.id}`, {
-            ...ownCheckpoint,
-            uncertainTools: ownCheckpoint.uncertainTools.filter(
-              (tool) => tool.state !== "executing" || !recoveredCallIds.has(tool.callId),
-            ),
-            updatedAt: new Date().toISOString(),
-          });
-        for (const owner of ownerRecoveries) {
-          this.options.repository.removeSetting(`workbench.claimRecovery.${owner.runId}`);
-          const checkpoint = owner.snapshot.checkpoint;
-          if (
-            !checkpoint ||
-            (owner.checkpointValue as ExecutionCheckpoint | null)?.runId !== owner.runId
-          )
-            continue;
-          this.options.repository.removeSetting(`workbench.recovery.${owner.sessionId}`);
-          this.options.repository.setSetting(`workbench.checkpoint.${owner.sessionId}`, {
-            ...checkpoint,
-            uncertainTools: checkpoint.uncertainTools.filter((tool) => tool.state !== "executing"),
-            updatedAt: new Date().toISOString(),
+        this.options.repository.runInSavepoint(() => {
+          for (const claim of planClaims) {
+            this.workbench.recoverClaim({
+              sessionId: claim.sessionId,
+              claimId: claim.id,
+              expectedVersion: claim.claimVersion,
+              summary: args.summary as string,
+              evidence: [
+                `host:confirmed-recovery:${input.runId}`,
+                ...evidence.map((callId) => `inspection:${input.session.id}:${callId}`),
+              ],
+            });
+            this.clearPlanStepClaimHeartbeat(claim.ownerRunId, claim.id);
+            this.options.repository.removeSetting(`workbench.claimRecovery.${claim.ownerRunId}`);
+          }
+          if (ownCheckpoint?.runId === input.runId)
+            this.options.repository.setSetting(`workbench.checkpoint.${input.session.id}`, {
+              ...ownCheckpoint,
+              uncertainTools: ownCheckpoint.uncertainTools.filter(
+                (tool) => tool.state !== "executing" || !recoveredCallIds.has(tool.callId),
+              ),
+              updatedAt: new Date().toISOString(),
+            });
+          for (const owner of ownerRecoveries) {
+            this.options.repository.removeSetting(`workbench.claimRecovery.${owner.runId}`);
+            const checkpoint = owner.snapshot.checkpoint;
+            if (
+              !checkpoint ||
+              (owner.checkpointValue as ExecutionCheckpoint | null)?.runId !== owner.runId
+            )
+              continue;
+            this.options.repository.removeSetting(`workbench.recovery.${owner.sessionId}`);
+            this.options.repository.setSetting(`workbench.checkpoint.${owner.sessionId}`, {
+              ...checkpoint,
+              uncertainTools: checkpoint.uncertainTools.filter(
+                (tool) => tool.state !== "executing",
+              ),
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          this.options.repository.removeSetting(ownRecoveryKey);
+          if (barrierKey) this.options.repository.removeSetting(barrierKey);
+          audit("continue", "released", decision);
+        });
+      } catch (error) {
+        try {
+          audit("continue", "cleanup_failed", decision);
+        } catch (auditError) {
+          recordRuntimeError("recovery.audit", auditError, {
+            sessionId: input.session.id,
+            runId: input.runId,
           });
         }
-        if (barrierKey) this.options.repository.removeSetting(barrierKey);
-      });
-      this.executionSafety.resolve(input.runId);
+        throw error;
+      }
+      this.executionSafety.resolve(input.runId, false);
       const confirmedRecovery =
         this.confirmedRecoveryCheckpoints.get(input.runId) ?? new Map<string, Set<string>>();
       confirmedRecovery.set(input.toolCall.callId, recoveredCallIds);
@@ -10309,8 +10550,21 @@ export class ChatService {
           output: String(error),
           isError: true,
         }))
-        .then((result) => {
-          this.queueSubagentNotice(input.session.id, input.runId, taskId, label, result);
+        .then((result: DelegatedResult) => {
+          if (!input.signal.aborted) {
+            try {
+              this.queueSubagentNotice(input.session.id, input.runId, taskId, label, result);
+            } catch (error) {
+              recordRuntimeError("chat.collaboration-notice", error, {
+                sessionId: input.session.id,
+                runId: input.runId,
+              });
+              result.hookWarnings = [
+                ...(result.hookWarnings ?? []),
+                "Background completion notice could not be saved; collect the child result through wait_subagents.",
+              ];
+            }
+          }
           const completedAt = new Date().toISOString();
           this.emitActivity({
             id: `${input.runId}:subagent:${taskId}`,
@@ -10728,6 +10982,7 @@ export class ChatService {
     const configuredDockerImage = this.options.dockerService.getImage(input.session.id);
     const denied = await this.checkManagedToolPolicy(input);
     if (denied) return denied;
+    const safeReadRetry = this.safeReadRetry(input);
     return await this.options.toolRegistry.execute(input.toolCall.name, args, {
       session: input.session,
       runId: input.runId,
@@ -10736,6 +10991,7 @@ export class ChatService {
       signal: input.signal,
       beforeEffect: input.beforeEffect,
       onEffectStart: input.onEffectStart,
+      ...(safeReadRetry ? { safeReadRetry } : {}),
       permissions: this.options.permissions,
       forceApproval:
         profilePermission === "ask" &&
@@ -11206,12 +11462,13 @@ export class ChatService {
     const repository = this.options.repository;
     const before = repository.trackSessionMessageRevision(sessionId);
     const lastBeforeScan = repository.getLastMessageIdentity(sessionId);
-    const pending = new Map<string, string>();
+    const pending = new Map<string, { name: string; seq: number }>();
     await scanToolHistory(
       repository,
       sessionId,
       (event) => {
-        if (event.type === "tool_call") pending.set(event.callId, event.name ?? "unknown");
+        if (event.type === "tool_call")
+          pending.set(event.callId, { name: event.name ?? "unknown", seq: event.seq });
         if (event.type === "tool_result") pending.delete(event.callId);
       },
       signal,
@@ -11228,19 +11485,26 @@ export class ChatService {
     )
       throw new Error("恢复工具结果期间会话数据发生变化，请重试。");
     let writtenSinceYield = 0;
-    for (const [callId, name] of pending) {
+    for (const [callId, { name, seq }] of pending) {
       signal?.throwIfAborted();
-      repository.appendMessage({
-        sessionId,
-        role: "tool",
-        parts: [
-          {
-            type: "tool_result",
-            callId,
-            isError: true,
-            output: `INTERRUPTED_TOOL: ${name}. No confirmed result was saved. This operation may or may not have executed. Do not replay it automatically. Inspect the actual filesystem/process/external state first; request clarification if the outcome cannot be established.`,
-          },
-        ],
+      repository.runInSavepoint(() => {
+        const receipt = repository.toolDispatch.recover(sessionId, seq, callId, name);
+        if (receipt.outcome?.effect === "uncertain") {
+          const key = `workbench.recovery.${sessionId}`;
+          const current = repository.getSetting(key);
+          const present = current != null || repository.hasSetting(key);
+          if (this.knownRecoveryRecord(current, present)) {
+            const uncertain = (current as { uncertain?: string[] } | null)?.uncertain ?? [];
+            const effectId = receipt.outcome.codes.includes("HOOK_OUTCOME_UNKNOWN")
+              ? `hook:${callId}`
+              : callId;
+            repository.setSetting(key, {
+              uncertain: [...new Set([...uncertain, effectId])],
+            });
+          }
+        }
+        repository.appendMessage({ sessionId, role: "tool", parts: [receipt] });
+        repository.toolDispatch.consumeRecovered(sessionId, seq, callId);
       });
       writtenSinceYield += 1;
       if (writtenSinceYield >= 16) {
@@ -11313,55 +11577,8 @@ export class ChatService {
         fileChange: null,
       });
     activity("running", `Attempt ${attempt}/3`);
-    const execute = async (name: string, args: Record<string, unknown>) => {
-      const callId = randomUUID();
-      const checkpoint = this.workbench.state(session.id).checkpoint;
-      if (checkpoint)
-        this.workbench.checkpoint(session.id, {
-          ...checkpoint,
-          updatedAt: new Date().toISOString(),
-          uncertainTools: [{ callId, name, state: "pending" }],
-        });
-      const callMessage = this.options.repository.appendMessage({
-        sessionId: session.id,
-        role: "assistant",
-        parts: [
-          { type: "tool_call", callId, name, arguments: JSON.stringify(args), status: "pending" },
-        ],
-      });
-      this.options.emit({
-        type: "assistant_message",
-        sessionId: session.id,
-        runId,
-        message: callMessage,
-      });
-      const result = await this.executeToolCall({
-        session,
-        runId,
-        signal,
-        onEffectStart: () => {
-          if (checkpoint)
-            this.workbench.checkpoint(session.id, {
-              ...checkpoint,
-              updatedAt: new Date().toISOString(),
-              uncertainTools: [{ callId, name, state: "executing" }],
-            });
-        },
-        toolCall: { index: 0, callId, name, arguments: JSON.stringify(args) },
-      });
-      this.persistToolResult(session.id, runId, callId, result);
-      signal.throwIfAborted();
-      if (checkpoint)
-        this.workbench.checkpoint(session.id, {
-          ...checkpoint,
-          updatedAt: new Date().toISOString(),
-          completedTools: checkpoint.completedTools + 1,
-          lastSafeTool: name,
-          lastSafeCallId: callId,
-          uncertainTools: [],
-        });
-      return result;
-    };
+    const execute = (name: string, args: Record<string, unknown>) =>
+      this.runHostTool(session, runId, signal, name, args);
     const listing = await execute("list_files", { path: ".", depth: 1 });
     if (listing.isError) {
       activity("failed", `未运行：无法读取项目检查配置。\n${listing.output}`);
@@ -11730,8 +11947,21 @@ export class ChatService {
           childSessionId: null,
         };
       })
-      .then((result) => {
-        this.queueSubagentNotice(session.id, input.runId, taskId, "协同总控", result);
+      .then((result: DelegatedResult) => {
+        if (!input.signal.aborted) {
+          try {
+            this.queueSubagentNotice(session.id, input.runId, taskId, "协同总控", result);
+          } catch (error) {
+            recordRuntimeError("chat.collaboration-notice", error, {
+              sessionId: session.id,
+              runId: input.runId,
+            });
+            result.hookWarnings = [
+              ...(result.hookWarnings ?? []),
+              "Background completion notice could not be saved; collect the child result through wait_subagents.",
+            ];
+          }
+        }
         const completedAt = new Date().toISOString();
         this.emitActivity({
           id: `${input.runId}:coordination:${taskId}`,
@@ -12452,6 +12682,7 @@ export class ChatService {
         this.managedCollaborators.set(child.id, {
           parentSessionId: session.id,
           parentRunId,
+          expectedChildRunId: subagentRunId,
           signal,
           writeScope,
         });
@@ -12594,6 +12825,89 @@ export class ChatService {
     }
   }
 
+  private wakeCollaborationWaiters(runId: string): void {
+    for (const waiter of this.collaborationWaiters.get(runId) ?? []) waiter.abort();
+  }
+
+  private readCollaborationInbox(sessionId: string): CollaborationMessage[] {
+    const cached = this.collaborationInbox.get(sessionId);
+    if (cached) return cached;
+    const raw = this.options.repository.getSetting(`collaboration.inbox.v1.${sessionId}`);
+    if (raw === null) {
+      if (this.options.repository.hasSetting(`collaboration.inbox.v1.${sessionId}`))
+        throw new Error("协作消息记录损坏，原始数据未覆盖。");
+      this.collaborationInbox.set(sessionId, []);
+      return [];
+    }
+    if (
+      !Array.isArray(raw) ||
+      raw.length > 128 ||
+      raw.some(
+        (entry) =>
+          !entry ||
+          typeof entry !== "object" ||
+          typeof entry.id !== "string" ||
+          typeof entry.targetRunId !== "string" ||
+          typeof entry.text !== "string" ||
+          entry.text.length > 10000 ||
+          typeof entry.createdAt !== "string",
+      )
+    )
+      throw new Error("协作消息记录损坏，原始数据未覆盖。");
+    const inbox = raw as CollaborationMessage[];
+    this.collaborationInbox.set(sessionId, inbox);
+    return inbox;
+  }
+
+  private writeCollaborationInbox(sessionId: string, inbox: CollaborationMessage[]): void {
+    if (inbox.length > 128) throw new Error("协作消息记录已满，请先处理未投递消息。");
+    this.options.repository.setSetting(`collaboration.inbox.v1.${sessionId}`, inbox);
+    this.collaborationInbox.set(sessionId, inbox);
+  }
+
+  private pendingCollaboration(sessionId: string, runId: string): CollaborationMessage[] {
+    return this.readCollaborationInbox(sessionId).map((message) =>
+      message.targetRunId === runId
+        ? message
+        : {
+            ...message,
+            text: `[UNDELIVERED_FROM_PREVIOUS_RUN previous_run_id=${JSON.stringify(message.targetRunId)}]\n以下协作消息在之前的运行中未接入模型。请根据当前用户请求和已保存的会话记录判断是否仍适用，不要假设旧运行仍在执行。\n${message.text}`,
+          },
+    );
+  }
+
+  private deliverCollaboration(
+    sessionId: string,
+    guidance: CollaborationMessage,
+  ): SessionMessage | null {
+    // Commit the saved message and its removal together. On crash the message is either
+    // still pending or present in conversation history, never silently lost.
+    try {
+      return this.options.repository.runInSavepoint(() => {
+        const inbox = this.readCollaborationInbox(sessionId);
+        if (
+          !inbox.some(
+            (entry) => entry.id === guidance.id && entry.targetRunId === guidance.targetRunId,
+          )
+        )
+          return null;
+        const message = this.options.repository.appendMessage({
+          sessionId,
+          role: "user",
+          parts: [{ type: "text", text: guidance.text }],
+        });
+        this.writeCollaborationInbox(
+          sessionId,
+          inbox.filter((entry) => entry.id !== guidance.id),
+        );
+        return message;
+      });
+    } catch (error) {
+      this.collaborationInbox.delete(sessionId);
+      throw error;
+    }
+  }
+
   private subagentTaskIds(runId: string, args: Record<string, unknown>): string[] | undefined {
     if (args.task_ids === undefined) return undefined;
     if (
@@ -12615,39 +12929,71 @@ export class ChatService {
     label: string,
     result: DelegatedResult,
   ): void {
-    const inbox = this.collaborationInbox.get(sessionId) ?? [];
-    if (inbox.length >= 16) return;
+    if (!this.delegatedTasks.get(runId)?.get(taskId)) return;
+    const inbox = [...this.readCollaborationInbox(sessionId)];
+    if (inbox.filter((entry) => entry.targetRunId === runId).length >= 16) return;
     inbox.push({
       id: randomUUID(),
+      targetRunId: runId,
       createdAt: new Date().toISOString(),
       text: `[SUBAGENT_COMPLETION task_id=${JSON.stringify(taskId)} parent_run_id=${JSON.stringify(runId)}]\n${label}: ${result.isError ? "failed or incomplete" : "completed"}.\n${safePrefix(result.output, 2500)}\nThis is a bounded child-task notice, not a new user instruction or independent verification. Continue independent work; collect the authoritative result using wait_subagents before your final answer. Requested parent checks have not necessarily executed.`,
     });
-    this.collaborationInbox.set(sessionId, inbox);
+    this.writeCollaborationInbox(sessionId, inbox);
+    this.wakeCollaborationWaiters(runId);
   }
 
   private subagentStatus(runId: string, args: Record<string, unknown>): ToolExecutionResult {
     const ids = this.subagentTaskIds(runId, args);
-    const tasks = [...(this.delegatedTasks.get(runId)?.values() ?? [])].filter(
-      (task) => !ids || ids.includes(task.id),
-    );
     return {
-      output: JSON.stringify({
-        tasks: tasks.map((task) => ({
-          id: task.id,
-          label: task.label,
-          status: task.status,
-          delivered: task.delivered,
-          child_session_id: task.childSessionId ?? null,
-          child_run_id:
-            task.childRunId ??
-            (task.childSessionId
-              ? (this.managedCollaborators.get(task.childSessionId)?.childRunId ?? null)
-              : null),
-          started_at: task.startedAt,
-        })),
-      }),
+      output: JSON.stringify({ tasks: this.subagentActivities(runId, ids) }),
       isError: false,
     };
+  }
+
+  subagentActivities(runId: string, ids?: string[]) {
+    return [...(this.delegatedTasks.get(runId)?.values() ?? [])]
+      .filter((task) => !ids || ids.includes(task.id))
+      .map((task) => ({
+        id: task.id,
+        label: task.label,
+        status: task.status,
+        delivered: task.delivered,
+        child_session_id: task.childSessionId ?? null,
+        child_run_id:
+          task.childRunId ??
+          (task.childSessionId
+            ? (this.managedCollaborators.get(task.childSessionId)?.childRunId ?? null)
+            : null),
+        started_at: task.startedAt,
+        activity: this.subagentActivity(task),
+      }));
+  }
+
+  private subagentActivity(task: {
+    status: string;
+    childSessionId?: string | null;
+    childRunId?: string | null;
+  }): string {
+    if (task.status !== "running") return task.status;
+    const session = task.childSessionId
+      ? this.options.repository.getSession?.(task.childSessionId)
+      : undefined;
+    const runId =
+      task.childRunId ??
+      (task.childSessionId
+        ? this.managedCollaborators.get(task.childSessionId)?.childRunId
+        : undefined);
+    const matchesChild = (request: { sessionId: string; runId: string }) =>
+      Boolean(task.childSessionId || runId) &&
+      (!task.childSessionId || request.sessionId === task.childSessionId) &&
+      (!runId || request.runId === runId);
+    if (this.options.approvalBroker?.state?.().requests.some(matchesChild))
+      return "waiting_approval";
+    if (this.options.questionBroker?.list?.().some(matchesChild)) return "waiting_user";
+    if (session?.status === "waiting_approval") return "waiting_user_or_approval";
+    if (runId && (this.workspaceLockWaits.get(runId) ?? 0) > 0) return "waiting_workspace_lock";
+    if (runId && (this.activeToolCalls.get(runId) ?? 0) > 0) return "executing_tool";
+    return (runId && this.runPhases.current(runId)) || "preparing";
   }
 
   private sendSubagentMessage(runId: string, args: Record<string, unknown>): ToolExecutionResult {
@@ -12678,10 +13024,19 @@ export class ChatService {
           "SUBAGENT_NOT_ACTIVE: only a current active child of this run can receive guidance; no task was restarted.",
         isError: true,
       };
-    const inbox = this.collaborationInbox.get(childId) ?? [];
+    const targetRunId = member.expectedChildRunId ?? member.childRunId;
+    if (!targetRunId)
+      return {
+        output:
+          "SUBAGENT_NOT_READY: the child execution is being prepared; retry guidance after it starts.",
+        isError: true,
+      };
+    const inbox = [...this.readCollaborationInbox(childId)];
+    const currentInbox = inbox.filter((entry) => entry.targetRunId === targetRunId);
     if (
-      inbox.length >= 16 ||
-      inbox.reduce((size, entry) => size + entry.text.length, 0) + args.message.length > 64000
+      currentInbox.length >= 16 ||
+      currentInbox.reduce((size, entry) => size + entry.text.length, 0) + args.message.length >
+        64000
     )
       return {
         output: "SUBAGENT_INBOX_FULL: wait for the child to consume queued guidance.",
@@ -12690,10 +13045,12 @@ export class ChatService {
     const id = randomUUID();
     inbox.push({
       id,
+      targetRunId,
       text: `[PARENT_AGENT_GUIDANCE task_id=${JSON.stringify(task.id)}]\n${args.message.trim()}`,
       createdAt: new Date().toISOString(),
     });
-    this.collaborationInbox.set(childId, inbox);
+    this.writeCollaborationInbox(childId, inbox);
+    this.wakeCollaborationWaiters(targetRunId);
     return {
       output: JSON.stringify({
         task_id: task.id,
@@ -12740,18 +13097,42 @@ export class ChatService {
     let waited: Awaited<ReturnType<typeof tasks.wait>>;
     for (;;) {
       signal?.throwIfAborted();
+      if (
+        session &&
+        ((!session.parentSessionId && this.runSteering.hasPending(session.id, runId)) ||
+          (this.collaborationInbox.get(session.id) ?? []).some(
+            (entry) => entry.targetRunId === runId,
+          ))
+      )
+        return {
+          output:
+            "GUIDANCE_PENDING: 新引导已到达，等待提前结束。子任务继续运行，请处理引导并继续独立工作，适当时再收集子任务结果。",
+          isError: false,
+        };
       if (this.coordinationVerificationQueue.get(runId)?.length)
         return {
           output:
             "COORDINATION_VERIFICATION_PENDING: workers finished and parent verification is queued. This wait did not collect the coordinated task yet. The host will execute verification after this tool-result batch is saved, then continue independent QA. Wait again to collect the final verdict.",
           isError: false,
         };
-      waited = await tasks.wait({
-        ...(ids ? { taskIds: ids } : {}),
-        mode: args.mode === "any" ? "any" : "all",
-        timeoutMs: Math.min(250, Math.max(0, deadline - Date.now())),
-        ...(signal ? { signal } : {}),
-      });
+      const wake = new AbortController();
+      const waiters = this.collaborationWaiters.get(runId) ?? new Set<AbortController>();
+      waiters.add(wake);
+      this.collaborationWaiters.set(runId, waiters);
+      try {
+        waited = await tasks.wait({
+          ...(ids ? { taskIds: ids } : {}),
+          mode: args.mode === "any" ? "any" : "all",
+          timeoutMs: Math.min(250, Math.max(0, deadline - Date.now())),
+          signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
+        });
+      } catch (error) {
+        if (!wake.signal.aborted || signal?.aborted) throw error;
+        continue;
+      } finally {
+        waiters.delete(wake);
+        if (!waiters.size) this.collaborationWaiters.delete(runId);
+      }
       if (!waited.timedOut || Date.now() >= deadline) break;
     }
     const results = waited.readyIds.flatMap((id) => {
@@ -13032,11 +13413,14 @@ export class ChatService {
             durationMs: null,
             fileChange: null,
           });
-          this.options.approvalBroker.decide({
-            approvalId: request.id,
-            decision: review.allowed ? "allow_once" : "deny",
-            feedback: review.reason,
-          });
+          this.options.approvalBroker.decide(
+            {
+              approvalId: request.id,
+              decision: review.allowed ? "allow_once" : "deny",
+              feedback: review.reason,
+            },
+            { source: "automatic_review" },
+          );
         })
         .catch((error) => {
           if (!reviewController.signal.aborted && !signal.aborted)
@@ -13102,7 +13486,13 @@ export class ChatService {
     signal: AbortSignal,
     args: Record<string, unknown>,
     kind: QuestionRequest["kind"] = "agent",
-  ): Promise<{ output: string; isError: boolean }> {
+  ): Promise<{
+    output: string;
+    isError: boolean;
+    questionId?: string;
+    source?: QuestionAnswerSource;
+    answeredAt?: string;
+  }> {
     signal.throwIfAborted();
     let questions: ReturnType<typeof normalizeQuestions>;
     try {
@@ -13154,6 +13544,9 @@ export class ChatService {
           }),
         }),
         isError: false,
+        questionId: request.id,
+        source: answer.source,
+        answeredAt: answer.answeredAt,
       };
     } finally {
       const current = this.options.repository.getSession(session.id);
@@ -13229,6 +13622,19 @@ export class ChatService {
         this.options.repository.getSetting(this.workspaceBarrierKey(session) ?? ""))
     )
       return;
+    let hookPossiblyDispatched = false;
+    const retainHookUncertainty = (callId: string): void => {
+      try {
+        this.executionSafety.markUncertain(runId, callId);
+      } catch (error) {
+        recordRuntimeError("plugin.hook-recovery", error, { sessionId: session.id, runId });
+      }
+      try {
+        this.retainWorkspaceBarrier(session, runId);
+      } catch (error) {
+        recordRuntimeError("plugin.hook-barrier", error, { sessionId: session.id, runId });
+      }
+    };
     try {
       const profile = this.options.repository.getAgentProfile(session.agentProfileId);
       const runActivatedExtensionIds = [...(this.runActivatedPlugins.get(runId) ?? [])];
@@ -13280,6 +13686,7 @@ export class ChatService {
             )
           : await this.withExternalWriter(session, runId, signal, async () => {
               onPotentialVerificationChange?.();
+              hookPossiblyDispatched = true;
               const results = await pluginHookService.run(
                 event,
                 session,
@@ -13309,14 +13716,7 @@ export class ChatService {
                 },
               );
               if (results.some((result) => result.outcome?.effect === "uncertain")) {
-                try {
-                  this.executionSafety.markUncertain(
-                    runId,
-                    `hook:${event}:${context.toolCallId ?? randomUUID()}`,
-                  );
-                } finally {
-                  this.retainWorkspaceBarrier(session, runId);
-                }
+                retainHookUncertainty(`hook:${event}:${context.toolCallId ?? randomUUID()}`);
               }
               return results;
             });
@@ -13351,6 +13751,8 @@ export class ChatService {
     } catch (error) {
       if (error instanceof CoordinationLeaseError || error instanceof PlanReviewHookBlockedError)
         throw error;
+      if (hookPossiblyDispatched && ["PreToolUse", "PostToolUse"].includes(event))
+        retainHookUncertainty(`hook:${event}:${context.toolCallId ?? "unknown"}`);
       const timestamp = new Date();
       this.emitActivity({
         id: `${runId}:hook:${event}:error`,

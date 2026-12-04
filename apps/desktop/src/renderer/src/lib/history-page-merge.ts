@@ -45,6 +45,30 @@ function messageSize(message: SessionMessagePage["messages"][number]): number {
   return size;
 }
 
+/** A latest-page read can finish after a newer committed message arrived over IPC. */
+export function mergeHistoryReceipt(
+  current: SessionMessagePage | null,
+  incoming: SessionMessagePage,
+  query: Pick<SessionMessagePageInput, "beforeSeq" | "afterSeq" | "aroundMessageId">,
+  receivedNewMessages: boolean,
+): SessionMessagePage {
+  if (
+    !receivedNewMessages ||
+    !current ||
+    current.hasLater ||
+    query.beforeSeq !== undefined ||
+    query.afterSeq !== undefined ||
+    query.aroundMessageId !== undefined ||
+    current.lastSeq === null ||
+    current.lastSeq <= (incoming.lastSeq ?? 0)
+  )
+    return mergeHistoryPage(current, incoming, query);
+  const end = incoming.lastSeq ?? 0;
+  const newer = current.messages.filter((message) => message.seq > end);
+  if (newer[0]?.seq !== end + 1) return current;
+  return mergeHistoryPage(incoming, { ...current, messages: newer }, { afterSeq: end });
+}
+
 export function mergeHistoryPage(
   current: SessionMessagePage | null,
   incoming: SessionMessagePage,

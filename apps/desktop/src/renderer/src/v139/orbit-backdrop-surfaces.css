@@ -1,0 +1,62 @@
+/* The shell owns the scene. Its opaque ground is below the canvases and
+   workspace items paint above them, including during a surface switch. */
+:root[data-interface-style="orbit"] :is(.app-shell--orbit, .setup-shell) {
+  position: relative;
+  isolation: isolate;
+  background: var(--orbit-shell);
+}
+
+.app-shell--orbit > :not(.workbench-field) {
+  z-index: 1;
+}
+
+:root[data-interface-style="orbit"] .setup-shell > .setup-content {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-interface-style="orbit"] .app-shell--orbit > .app-body,
+:root[data-interface-style="orbit"] .app-shell--orbit .app-body--orbit > .chat-view,
+:root[data-interface-style="orbit"] .app-shell--orbit .chat-view :is(.conversation-viewport, .conversation-scroll, .composer-wrap),
+:root[data-interface-style="orbit"] .app-shell--orbit .app-studio-host > :is(.creative-workstation, .image-studio) {
+  background: transparent;
+}
+
+/* A solid reading column moves with the transcript, leaving its gutters and
+   the spaces between turns open. There is no backdrop filter in a scroller. */
+:root[data-interface-style="orbit"] .app-shell--orbit .chat-view .message--assistant,
+:root[data-interface-style="orbit"] .app-shell--orbit .chat-view .message--system {
+  background-color: var(--om-reading);
+}
+
+:root[data-interface-style="orbit"] .app-shell--orbit :is(.creative-editor, .harness-dashboard),
+:root[data-interface-style="orbit"] .app-shell--orbit .image-workspace {
+  background: color-mix(in srgb, var(--orbit-shell) 32%, transparent);
+}
+
+:root[data-interface-style="orbit"] .app-shell--orbit :is(.creative-workstation__header, .image-studio__header) {
+  background: color-mix(in srgb, var(--om-chrome-fill) 68%, transparent);
+}
+
+:root[data-interface-style="orbit"] .app-shell--orbit .image-viewport {
+  background-color: transparent;
+}
+
+:root[data-interface-style="orbit"] .app-shell--orbit .harness-dashboard :is(.harness-dashboard__chart, .harness-dashboard__table-scroll) {
+  background-color: var(--om-reading);
+}
+
+/* Settings replaces the workspace visually. Expose only the shared scene
+   behind its margins, with no underlying text or controls showing through. */
+.app-shell--orbit[data-settings-open] > :is(.app-body, .app-studio-host, .surface-error) {
+  visibility: hidden;
+}
+
+:root[data-interface-style="orbit"] .settings-layer,
+:root[data-interface-style="orbit"] .settings-layer :is(.settings-content, .settings-workspace) {
+  background: transparent;
+}
+
+:root[data-interface-style="orbit"] .settings-layer .settings-page {
+  background-color: var(--om-reading);
+}

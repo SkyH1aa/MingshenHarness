@@ -10,6 +10,7 @@ asarUnpack:
   - "node_modules/@img/**/*"
   - "node_modules/detect-libc/**/*"
   - "node_modules/semver/**/*"
+  - "node_modules/diff/**/*"
   - "node_modules/node-pty/**/*"
   - "node_modules/tesseract.js/**/*"
   - "node_modules/tesseract.js-core/**/*"
@@ -51,7 +52,28 @@ extraResources:
   - from: ../../docs
     to: docs
     filter:
-      - "*.md"
+      - "USER_GUIDE{,.en}.md"
+      - "CHANGELOG{,.en}.md"
+      - "TERMS_OF_SERVICE{,.en}.md"
+      - "PRIVACY_POLICY{,.en}.md"
+      - "DISCLAIMER{,.en}.md"
+      - "COMPANION_ANIMATIONS_1.3.5.md"
+      - "COMPANION_ANIMATION_ASSET_GUIDE_1.3.5.md"
+      - "COMPANION_VIDEO_PROMPTS_1.3.5.md"
+      - "DEVELOPER_API.md"
+      - "DOCUMENT_TOOLS.md"
+      - "GITHUB_OAUTH_SETUP.md"
+      - "LOCAL_HISTORY_IMPORT.md"
+      - "LOCAL_MODEL_IMPORT.md"
+      - "LOCAL_PLUGINS.md"
+      - "OFFICE_DELIVERY.md"
+      - "PROVIDER_CACHING.md"
+      - "RUNTIME_GOVERNANCE.md"
+      - "SUPABASE_DEPLOY.md"
+      - "SYSTEM_PROMPTS.md"
+      - "WORKSTATION_TEMPLATES.md"
+      - "*VALIDATION*.md"
+      - "RELEASE_*.md"
   - from: resources/lsp
     to: lsp
     filter:

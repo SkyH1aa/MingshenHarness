@@ -48,16 +48,33 @@ function cursorBlinkEnabled(): boolean {
   return motion !== "off" && motion !== "reduced";
 }
 
+// 1.3.9 Lattice Signal terminal surfaces: background and signal cursor per palette.
+const TERMINAL_SURFACES = {
+  simple: {
+    night: { background: "#090a0c", cursor: "#86d9e6" },
+    day: { background: "#f9fafb", cursor: "#0f6f7d" },
+  },
+  orbit: {
+    night: { background: "#071315", cursor: "#6cf2cf" },
+    day: { background: "#edf4f2", cursor: "#00705e" },
+  },
+} as const;
+
 function readTheme(): ITheme {
-  const styles = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const styles = getComputedStyle(root);
   const variable = (name: string) => styles.getPropertyValue(name).trim();
-  const day = document.documentElement.dataset.theme === "day";
+  const day = root.dataset.theme === "day";
+  const surface =
+    TERMINAL_SURFACES[root.dataset.interfaceStyle === "orbit" ? "orbit" : "simple"][
+      day ? "day" : "night"
+    ];
   return {
-    background: variable("--bg"),
+    background: surface.background,
     foreground: variable("--text"),
-    cursor: variable("--brand"),
-    cursorAccent: variable("--bg"),
-    selectionBackground: variable("--brand-soft"),
+    cursor: surface.cursor,
+    cursorAccent: surface.background,
+    selectionBackground: day ? `${surface.cursor}33` : `${surface.cursor}40`,
     selectionInactiveBackground: variable("--surface-hover"),
     black: day ? "#27393a" : "#172225",
     red: variable("--danger"),

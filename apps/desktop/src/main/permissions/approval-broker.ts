@@ -1,4 +1,14 @@
-import type { ApprovalDecision, ApprovalRequest, ApprovalState } from "../../shared/domain";
+import type {
+  ApprovalDecision,
+  ApprovalDecisionRecord,
+  ApprovalRequest,
+  ApprovalState,
+} from "../../shared/domain";
+
+export interface ApprovalDecisionContext {
+  source: ApprovalDecisionRecord["source"];
+  requestedDecision?: ApprovalDecision["decision"];
+}
 
 interface PendingApproval {
   request: ApprovalRequest;
@@ -13,7 +23,13 @@ export class ApprovalBroker {
   private readonly handled = new Map<string, { decision: ApprovalDecision; expiresAt: number }>();
   private revision = 0;
 
-  constructor(private readonly onChange?: (state: ApprovalState) => void) {}
+  constructor(
+    private readonly onChange?: (state: ApprovalState) => void,
+    private readonly recordDecision?: (
+      request: ApprovalRequest,
+      record: ApprovalDecisionRecord,
+    ) => void,
+  ) {}
 
   state(): ApprovalState {
     return {
@@ -62,7 +78,10 @@ export class ApprovalBroker {
     });
   }
 
-  decide(input: ApprovalDecision): void {
+  decide(
+    input: ApprovalDecision,
+    context: ApprovalDecisionContext = { source: "unspecified" },
+  ): void {
     if (!["allow_once", "allow_session", "deny"].includes(input.decision))
       throw new Error("Invalid approval decision.");
     const pending = this.pending.get(input.approvalId);
@@ -74,6 +93,17 @@ export class ApprovalBroker {
       throw new Error("审批请求不存在或已经处理。");
     }
 
+    // A failed durable write must not release the operation awaiting approval.
+    this.recordDecision?.(pending.request, {
+      approvalId: input.approvalId,
+      toolCallId: pending.request.toolCallId,
+      toolName: pending.request.toolName,
+      decision: input.decision,
+      requestedDecision: context.requestedDecision ?? input.decision,
+      source: context.source,
+      recordedAt: new Date().toISOString(),
+      stage: "decision_recorded",
+    });
     this.pending.delete(input.approvalId);
     pending.signal.removeEventListener("abort", pending.abortHandler);
     for (const [id, handled] of this.handled) {

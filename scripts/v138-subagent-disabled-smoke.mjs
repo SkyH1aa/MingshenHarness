@@ -235,7 +235,7 @@ async function launch() {
   assert.ok(count > 0);
   assert.equal(await renderer.evaluate("globalThis.__recoverySmokeOwnership"), ownership);
   rendererOwned = true;
-  assert.equal(await renderer.evaluate("window.mingshen.getAppInfo().then(info=>info.version)"), "1.3.81");
+  assert.equal(await renderer.evaluate("window.mingshen.getAppInfo().then(info=>info.version)"), "1.3.91");
   assert.ok(binding.node && binding.electron, "The inspected process must be Electron's Node runtime");
   assert.equal(binding.loadedMain, true, "The app's declared main entry must be loaded in the actual Electron process");
   if (packagedExecutable) {

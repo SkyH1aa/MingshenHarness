@@ -75,7 +75,13 @@ export function VirtualConversation<T>({
       observer.observe(scroll);
       if (parent) {
         observer.observe(parent);
-        for (const child of parent.children) if (child !== list) observer.observe(child);
+        // Only nodes before the virtual list can move its top edge. Streaming
+        // tails, workflow records and status rows are siblings after the list;
+        // observing them made every token trigger a virtualizer state update.
+        for (const child of parent.children) {
+          if (child === list) break;
+          observer.observe(child);
+        }
       }
       updateMargin();
     };

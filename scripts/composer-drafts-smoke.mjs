@@ -95,7 +95,7 @@ async function connect(port, page = false) {
   for (let attempt = 0; attempt < 180; attempt++) {
     try {
       target = (await fetch(`http://127.0.0.1:${port}/json`).then(value => value.json()))
-        .find(item => item.webSocketDebuggerUrl && (!page || item.type === 'page'));
+        .find(item => item.webSocketDebuggerUrl && (!page || item.type === 'page' && /\/renderer\/index\.html(?:[?#]|$)/.test(item.url)));
       if (target) break;
     } catch {}
     await sleep(80);
@@ -107,6 +107,14 @@ async function connect(port, page = false) {
   await new Promise((done, reject) => {
     socket.addEventListener('open', done, { once: true });
     socket.addEventListener('error', reject, { once: true });
+    socket.addEventListener('close', () => reject(new Error('CDP connection closed before opening')), { once: true });
+  });
+  socket.addEventListener('close', () => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error('CDP connection closed'));
+    }
+    pending.clear();
   });
   socket.addEventListener('message', event => {
     const message = JSON.parse(String(event.data));
@@ -122,6 +130,10 @@ async function connect(port, page = false) {
     message.error ? waiter.reject(new Error(message.error.message)) : waiter.done(message.result);
   });
   const send = (method, params = {}) => new Promise((done, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error('CDP connection is not open'));
+      return;
+    }
     const id = ++sequence;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 30000);
     pending.set(id, { done, reject, timer });

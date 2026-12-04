@@ -44,6 +44,7 @@ import { tr } from "../i18n/index";
 import { AgentSettings } from "./AgentSettings";
 import { BrandMark } from "./BrandMark";
 import { BrowserConnectionsSettings } from "./BrowserConnectionsSettings";
+import { ChangelogButton } from "./ChangelogTimeline";
 import { ContextSettings } from "./ContextSettings";
 import { DesktopExperienceSettings } from "./DesktopExperienceSettings";
 import { useDialog } from "./DialogProvider";
@@ -326,6 +327,7 @@ export function SettingsDrawer({
                         }
                         type="button"
                         key={item.id}
+                        data-prism-shell={section === item.id ? "" : undefined}
                         disabled={sessionManagementBusy}
                         onClick={() => {
                           if (item.id === section) return;
@@ -514,6 +516,30 @@ function AppearanceSettings({
           </select>
         </label>
         <label className="settings-row">
+          <span>{locale === "en" ? "Light Trails: static background" : "光轨：静态背景"}</span>
+          <input
+            type="checkbox"
+            checked={preferences.orbitStaticBackground}
+            disabled={!ready}
+            onChange={(event) => {
+              const orbitStaticBackground = event.target.checked;
+              update((current) => ({ ...current, orbitStaticBackground }));
+            }}
+          />
+        </label>
+        <label className="settings-row">
+          <span>{locale === "en" ? "Light Trails: 3D background" : "光轨：3D 背景"}</span>
+          <input
+            type="checkbox"
+            checked={preferences.orbit3dEnabled}
+            disabled={!ready}
+            onChange={(event) => {
+              const orbit3dEnabled = event.target.checked;
+              update((current) => ({ ...current, orbit3dEnabled }));
+            }}
+          />
+        </label>
+        <label className="settings-row">
           <span>{tr("在输入区显示 Markdown 和公式预览开关")}</span>
           <input
             type="checkbox"
@@ -549,6 +575,7 @@ function AppearanceSettings({
           <legend className="visually-hidden">{tr("\u754C\u9762\u4E3B\u9898")}</legend>
           <button
             className={theme === "day" ? "theme-card theme-card--active" : "theme-card"}
+            aria-pressed={theme === "day"}
             type="button"
             onClick={() => onThemeChange("day")}
           >
@@ -563,15 +590,15 @@ function AppearanceSettings({
                 <strong>
                   {activeStyle === "orbit"
                     ? locale === "en"
-                      ? "Day · Ice"
-                      : "日间 · 冰白"
+                      ? "Day · Ice blue"
+                      : "日间 · 冰蓝"
                     : tr("\u65E5\u95F4 \xB7 \u67D4\u767D")}
                 </strong>
                 <small>
                   {activeStyle === "orbit"
                     ? locale === "en"
-                      ? "Ice white and mineral green"
-                      : "冰白底色与矿青线条"
+                      ? "Ice blue glass with lilac highlights"
+                      : "冰蓝玻璃与淡紫辉光"
                     : tr(
                         "\u67D4\u767D\u754C\u9762\u3001\u77F3\u58A8\u6587\u5B57\u3001\u9752\u8272\u539F\u5B50\u6807\u4E0E\u4E2D\u6027\u64CD\u4F5C\u8272",
                       )}
@@ -581,6 +608,7 @@ function AppearanceSettings({
           </button>
           <button
             className={theme === "night" ? "theme-card theme-card--active" : "theme-card"}
+            aria-pressed={theme === "night"}
             type="button"
             onClick={() => onThemeChange("night")}
           >
@@ -595,15 +623,15 @@ function AppearanceSettings({
                 <strong>
                   {activeStyle === "orbit"
                     ? locale === "en"
-                      ? "Night · Mineral"
-                      : "夜间 · 墨青"
+                      ? "Night · Neon violet"
+                      : "夜间 · 霓紫"
                     : tr("\u591C\u95F4 \xB7 \u58A8\u9ED1")}
                 </strong>
                 <small>
                   {activeStyle === "orbit"
                     ? locale === "en"
-                      ? "Deep teal and optical edges"
-                      : "深墨青底色与冷光边缘"
+                      ? "Dark glass with electric blue and violet edges"
+                      : "深色玻璃与电蓝、霓紫亮边"
                     : tr(
                         "\u8FD1\u9ED1\u5DE5\u4F5C\u533A\u3001\u51B7\u767D\u6587\u5B57\u3001\u9752\u8272\u72B6\u6001\u5149\u4E0E\u514B\u5236\u7684\u6731\u7EA2\u8B66\u793A",
                       )}
@@ -1150,6 +1178,9 @@ function AboutSettings({ appInfo }: { appInfo: AppInfo | null }) {
           </p>
         ) : null}
         {updates ? <UpdateControls status={updates} onChange={setUpdates} /> : null}
+        <div className="settings-actions">
+          <ChangelogButton />
+        </div>
       </section>
       <div className="settings-actions">
         {(["terms", "privacy", "disclaimer", "manual"] as const).map((name) => (

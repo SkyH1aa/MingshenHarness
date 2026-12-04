@@ -1,0 +1,62 @@
+.workspace-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 3px 5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 8px;
+  -webkit-app-region: no-drag;
+}
+:root[data-interface-style="orbit"][data-theme] .workspace-dock nav.agent-mode-switcher[data-gooey-nav] {
+  --agent-gooey-fill: color-mix(in srgb, var(--orbit-accent, var(--primary)) 18%, var(--surface));
+  --agent-gooey-ink: var(--text);
+  --agent-gooey-tone-1: var(--orbit-accent, var(--primary));
+  --agent-gooey-tone-2: var(--orbit-accent-secondary, var(--focus));
+  --agent-gooey-pad: 0px;
+  --agent-gooey-gap: 3px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+:root[data-interface-style="orbit"] .workspace-dock nav.agent-mode-switcher[data-gooey-nav] > .agent-mode-switcher__mode {
+  min-width: 0;
+  height: 32px;
+  padding-inline: 8px;
+}
+.workspace-dock .surface-navigation { border-inline-start: 1px solid var(--line); padding-inline-start: 5px; }
+.workspace-dock .surface-navigation button { position: relative; min-height: 32px; }
+.workspace-dock .surface-navigation button[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 32% 1px;
+  height: 2px;
+  background: var(--orbit-accent, var(--primary));
+  border-radius: 2px;
+  pointer-events: none;
+}
+.workspace-dock button svg { flex-shrink: 0; transform: translateY(calc((1 - var(--dock-zoom, 1)) * 5px)) scale(var(--dock-zoom, 1)); transition: transform 110ms ease-out; }
+.workspace-dock button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+@media (max-width: 1280px) {
+  :root[data-interface-style="orbit"] .workspace-dock nav.agent-mode-switcher[data-gooey-nav] .agent-mode-switcher__label { display: none; }
+  :root[data-interface-style="orbit"] .workspace-dock nav.agent-mode-switcher[data-gooey-nav] > .agent-mode-switcher__mode { width: 34px; padding: 0; }
+}
+@media (max-width: 840px) {
+  .workspace-dock { gap: 3px; padding-inline: 3px; }
+  .workspace-dock .surface-navigation { padding-inline-start: 3px; }
+  .workspace-dock .surface-navigation button { width: 30px; }
+  :root[data-interface-style="orbit"] .workspace-dock nav.agent-mode-switcher[data-gooey-nav] > .agent-mode-switcher__mode { width: 30px; }
+}
+@media (prefers-reduced-motion: reduce), (hover: none), (forced-colors: active) {
+  .workspace-dock button svg { transform: none; transition: none; }
+}
+:root[data-motion="off"] .workspace-dock button svg { transform: none; transition: none; }
+.dashboard-loading { margin: auto; padding: 24px; color: var(--muted); }

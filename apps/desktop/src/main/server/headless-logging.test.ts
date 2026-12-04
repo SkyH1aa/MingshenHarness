@@ -24,9 +24,9 @@ vi.mock("../diagnostics/runtime-log", () => ({
 
 const services: HeadlessServerService[] = [];
 
-function fixture(): HeadlessServerService {
+function fixture(repository: Partial<Repository> = {}): HeadlessServerService {
   const service = new HeadlessServerService(
-    { getSession: vi.fn().mockReturnValue(null) } as unknown as Repository,
+    { getSession: vi.fn().mockReturnValue(null), ...repository } as Repository,
     {} as SessionService,
     {} as ChatService,
     {} as AgentProfileService,
@@ -82,13 +82,38 @@ describe("headless API logging", () => {
     expect(recordRuntimeError).not.toHaveBeenCalled();
   });
 
-  it("records server failures once without copying malformed body or exception text", async () => {
+  it("records malformed JSON once as a client error without copying its body", async () => {
     const service = fixture();
     const status = await service.start("127.0.0.1", 0);
     const response = await fetch(`${status.url}/session`, {
       method: "POST",
       headers: { Authorization: `Bearer ${status.token}`, "Content-Type": "application/json" },
       body: '{"private_input":"fixture-secret",',
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "Request body must contain valid JSON." });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(recordRuntimeWarning).toHaveBeenCalledTimes(1);
+    expect(recordRuntimeWarning).toHaveBeenCalledWith(
+      "local-api.response",
+      "Local API request returned an unsuccessful HTTP status.",
+      { operation: "POST /session", status: 400, code: "HTTP_400" },
+    );
+    expect(JSON.stringify(vi.mocked(recordRuntimeWarning).mock.calls)).not.toContain(
+      "fixture-secret",
+    );
+    expect(recordRuntimeError).not.toHaveBeenCalled();
+  });
+
+  it("records unexpected server failures once without copying exception text", async () => {
+    const service = fixture({
+      listSessions: () => {
+        throw new Error("fixture-secret");
+      },
+    });
+    const status = await service.start("127.0.0.1", 0);
+    const response = await fetch(`${status.url}/session`, {
+      headers: { Authorization: `Bearer ${status.token}` },
     });
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ error: expect.any(String) });
@@ -97,7 +122,7 @@ describe("headless API logging", () => {
     expect(recordRuntimeError).toHaveBeenCalledWith(
       "local-api.request",
       "Local API request failed unexpectedly.",
-      { operation: "POST /session", status: 500, code: "LOCAL_API_EXCEPTION" },
+      { operation: "GET /session", status: 500, code: "LOCAL_API_EXCEPTION" },
     );
     expect(JSON.stringify(vi.mocked(recordRuntimeError).mock.calls)).not.toContain(
       "fixture-secret",
@@ -166,7 +191,7 @@ describe("headless API logging", () => {
     expect(recordRuntimeWarning).not.toHaveBeenCalled();
   });
 
-  it("logs an unexpected live SSE write failure and cleans up the subscription", () => {
+  it("logs an unexpected live SSE write failure and cleans up the subscription", async () => {
     const service = fixture();
     const request = Object.assign(new EventEmitter(), { headers: {}, aborted: false });
     let failWrite = false;
@@ -209,9 +234,12 @@ describe("headless API logging", () => {
       runtime,
     );
     expect(listener).toBeDefined();
+    await vi.waitFor(() =>
+      expect(response.write).toHaveBeenCalledWith(expect.stringContaining("server.connected")),
+    );
     failWrite = true;
     listener?.({ eventId: null }, "session", "run");
-    expect(unsubscribe).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
     expect(response.destroyed).toBe(true);
     expect(recordRuntimeError).toHaveBeenCalledWith(
       "local-api.runtime-events",

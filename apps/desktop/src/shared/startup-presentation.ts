@@ -9,6 +9,8 @@ export type StartupPresentationStage = "preparing" | "settings" | "services" | "
 export type StartupPresentationLocale = "zh-CN" | "en";
 
 export interface StartupPresentationApi {
+  getScenePowerState(): Promise<ScenePowerState>;
+  onScenePowerState(listener: (state: ScenePowerState) => void): () => void;
   onStage(
     listener: (stage: StartupPresentationStage, locale: StartupPresentationLocale) => void,
   ): () => void;
@@ -18,3 +20,5 @@ export interface StartupPresentationApi {
 export function startupPresentationEnabled(value: unknown): boolean {
   return value !== false;
 }
+
+import type { ScenePowerState } from "./scene-power";

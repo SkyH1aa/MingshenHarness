@@ -14,6 +14,16 @@ let connectionCount = 0;
 let lastEventId = 0;
 let activeEventResponse = null;
 const eventConnectionCursors = [];
+const recoverySnapshotQueries = [];
+let expireNext = null;
+let recoveryRunStatus = "running";
+let recoveryRunLookups = 0;
+let cancelRunLookups = 0;
+let cancelMode = "accepted";
+let legacyAbortCalls = 0;
+let delayedTurnReceived = false;
+let delayedCancelCalls = 0;
+const delayedTurn = Promise.withResolvers();
 let secondConnectionResolve;
 const secondConnection = new Promise((resolve) => {
   secondConnectionResolve = resolve;
@@ -44,6 +54,13 @@ const server = createServer(async (request, response) => {
     connectionCount += 1;
     lastEventId = Number(url.searchParams.get("after") || 0);
     eventConnectionCursors.push(lastEventId);
+    if (expireNext !== null) {
+      const earliestCursor = expireNext;
+      expireNext = null;
+      response.writeHead(410, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ code: "CURSOR_EXPIRED", earliestCursor }));
+      return;
+    }
     response.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-store",
@@ -94,11 +111,19 @@ const server = createServer(async (request, response) => {
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body || "{}");
     const text = String(input.text || "");
-    const runId = text.includes("blocked")
+    const runId = text.includes("delayed")
+      ? "delayed-run"
+      : text.includes("recovery")
+      ? "recovery-run"
+      : text.includes("blocked")
       ? "blocked-run"
       : text.includes("cancel")
         ? "cancel-run"
         : "resume-run";
+    if (runId === "delayed-run") {
+      delayedTurnReceived = true;
+      await delayedTurn.promise;
+    }
     response.writeHead(202, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ runId }));
     return;
@@ -109,6 +134,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (url.pathname === "/v1/runs/cancel-run" && request.method === "GET") {
+    cancelRunLookups += 1;
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ runId: "cancel-run", status: "running" }));
     return;
@@ -118,7 +144,50 @@ const server = createServer(async (request, response) => {
     response.end(JSON.stringify({ runId: "blocked-run", status: "running" }));
     return;
   }
+  if (url.pathname === "/v1/runs/recovery-run" && request.method === "GET") {
+    recoveryRunLookups += 1;
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ runId: "recovery-run", status: recoveryRunStatus }));
+    return;
+  }
+  if (url.pathname === "/v1/runs/delayed-run" && request.method === "GET") {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ runId: "delayed-run", status: "running" }));
+    return;
+  }
+  if (url.pathname === "/v1/runs/delayed-run/cancel" && request.method === "POST") {
+    delayedCancelCalls += 1;
+    response.writeHead(202, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ accepted: true }));
+    setTimeout(() => {
+      const interrupted = {
+        eventId: 6,
+        sessionId: "session",
+        runId: "delayed-run",
+        event: { type: "run_interrupted" },
+      };
+      activeEventResponse?.write(`id: 6\ndata: ${JSON.stringify(interrupted)}\n\n`);
+    }, 10);
+    return;
+  }
+  if (url.pathname === "/v1/sessions/session/snapshot" && request.method === "GET") {
+    recoverySnapshotQueries.push(Object.fromEntries(url.searchParams));
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ eventCursor: 50 }));
+    return;
+  }
+  if (url.pathname === "/session/session/abort" && request.method === "POST") {
+    legacyAbortCalls += 1;
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end("{}");
+    return;
+  }
   if (url.pathname === "/v1/runs/cancel-run/cancel" && request.method === "POST") {
+    if (cancelMode === "missing") {
+      response.writeHead(404, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: "Run not found" }));
+      return;
+    }
     response.writeHead(202, { "Content-Type": "application/json" });
     response.end(
       JSON.stringify({
@@ -135,11 +204,7 @@ const server = createServer(async (request, response) => {
         sessionId: "session",
         runId: "cancel-run",
         type: "run_interrupted",
-        event: {
-          type: "run_interrupted",
-          sessionId: "session",
-          runId: "cancel-run",
-        },
+        event: { type: "run_interrupted" },
         createdAt: "2026-01-01T00:00:02.000Z",
       };
       activeEventResponse?.write(
@@ -218,7 +283,7 @@ async function waitFor(predicate, label, timeoutMs = 2_000) {
 
 try {
   const initialized = await rpc("initialize", { protocolVersion: 1 });
-  assert.equal(initialized.agentInfo.version, "1.3.81");
+  assert.equal(initialized.agentInfo.version, "1.3.91");
   assert.deepEqual(initialized.permissionCapabilities.availableModes, ["request_approval"]);
   const session = await rpc("session/new", { cwd: process.cwd() });
   assert.deepEqual(
@@ -435,11 +500,11 @@ try {
     sessionId: "session",
     runId: "resume-run",
     type: "run_completed",
-    event: { type: "run_completed", sessionId: "session", runId: "resume-run" },
+    event: { type: "run_completed" },
     createdAt: "2026-01-01T00:00:01.000Z",
   };
   activeEventResponse.write(
-    `id: 3\nevent: runtime\ndata: ${JSON.stringify(completed)}\n\n`,
+    `id: 3\r\nevent: runtime\r\ndata: ${JSON.stringify(completed)}\r\n\r\n`,
   );
   assert.deepEqual(await prompt, { stopReason: "end_turn" });
   assert.equal(lastEventId, 2);
@@ -458,6 +523,20 @@ try {
   });
   const blockedAssertion = assert.rejects(blocked, /Managed policy denied this run/i);
   await new Promise((resolve) => setTimeout(resolve, 50));
+  // A delayed event carries the old run only in its envelope. It must not
+  // settle the next prompt or leak its text into that prompt's output.
+  const staleRunOutput = {
+    sessionId: "session",
+    runId: "resume-run",
+    event: { type: "assistant_delta", text: "stale run output must not leak" },
+  };
+  const staleRunCompletion = {
+    sessionId: "session",
+    runId: "resume-run",
+    event: { type: "run_completed" },
+  };
+  activeEventResponse.write(`data: ${JSON.stringify(staleRunOutput)}\r\n\r\n`);
+  activeEventResponse.write(`data: ${JSON.stringify(staleRunCompletion)}\r\n\r\n`);
   const blockedPolicy = {
     eventId: 4,
     seq: 1,
@@ -477,6 +556,11 @@ try {
     `id: 4\nevent: runtime\ndata: ${JSON.stringify(blockedPolicy)}\n\n`,
   );
   await blockedAssertion;
+  assert.ok(
+    notifications.every(
+      (message) => message.params?.update?.content?.text !== "stale run output must not leak",
+    ),
+  );
 
   const cancellable = rpc("session/prompt", {
     sessionId: "session",
@@ -486,13 +570,69 @@ try {
   notify("session/cancel", { sessionId: "session" });
   assert.deepEqual(await cancellable, { stopReason: "cancelled" });
 
+  cancelMode = "missing";
+  const missing = rpc("session/prompt", {
+    sessionId: "session",
+    prompt: [{ type: "text", text: "cancel a missing exact run" }],
+  });
+  const missingAssertion = assert.rejects(missing, /remote stop is not confirmed/i);
+  await waitFor(() => cancelRunLookups >= 2, "the second exact cancellation run");
+  await assert.rejects(
+    rpc("session/cancel", { sessionId: "session" }),
+    /remote stop is not confirmed/i,
+  );
+  await missingAssertion;
+  assert.equal(legacyAbortCalls, 0);
+
+  const delayed = rpc("session/prompt", {
+    sessionId: "session",
+    prompt: [{ type: "text", text: "delayed cancel during admission" }],
+  });
+  await waitFor(() => delayedTurnReceived, "delayed admission");
+  activeEventResponse.write(`data: ${JSON.stringify({
+    sessionId: "session",
+    runId: "delayed-run",
+    event: { type: "assistant_delta", text: "early acknowledged run output" },
+  })}\n\n`);
+  const delayedCancellation = rpc("session/cancel", { sessionId: "session" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(delayedCancelCalls, 0);
+  delayedTurn.resolve();
+  assert.equal(await delayedCancellation, null);
+  assert.deepEqual(await delayed, { stopReason: "cancelled" });
+  assert.equal(delayedCancelCalls, 1);
+  assert.ok(notifications.some(
+    (message) => message.params?.update?.content?.text === "early acknowledged run output",
+  ));
+
+  expireNext = 21;
+  activeEventResponse.end();
+  await waitFor(
+    () => eventConnectionCursors.at(-1) === 20,
+    "cursor recovery with no active prompt",
+  );
+  assert.deepEqual(recoverySnapshotQueries, []);
+
+  const recovered = rpc("session/prompt", {
+    sessionId: "session",
+    prompt: [{ type: "text", text: "recovery after cursor expires" }],
+  });
+  await waitFor(() => recoveryRunLookups === 1, "active recovery run lookup");
+  recoveryRunStatus = "completed";
+  expireNext = 41;
+  activeEventResponse.end();
+  assert.deepEqual(await recovered, { stopReason: "end_turn" });
+  await waitFor(() => eventConnectionCursors.at(-1) === 50, "snapshot cursor replay");
+  assert.deepEqual(recoverySnapshotQueries, [{ messageLimit: "1", runLimit: "1" }]);
+  assert.equal(recoveryRunLookups, 2);
+
   console.log(
     JSON.stringify(
       {
         ok: true,
         passed: [
           "ACP advertises only policy-derived permission modes",
-          "ACP version is 1.3.81",
+          "ACP version is 1.3.91",
           "ACP resumes the v1 event stream using its persisted cursor",
           "transient runtime deltas are forwarded without advancing the reconnect cursor",
           "an ignored external-session event still advances the global reconnect cursor",
@@ -501,6 +641,12 @@ try {
           "a terminal event received after reconnect settles the prompt",
           "runtime.status blocked_policy rejects the active prompt",
           "exact run cancellation resolves only after accepted and interrupted",
+          "envelope-only run identity and CRLF frames are accepted for the matching run",
+          "late output and completion from an earlier run cannot affect the new prompt",
+          "a missing exact-run cancellation never falls back to a session-wide stop",
+          "cancellation during admission waits for and stops only the acknowledged run",
+          "an expired idle cursor resumes at the earliest retained event without a snapshot",
+          "an active expired cursor uses a bounded snapshot and reconciles the exact run",
         ],
       },
       null,

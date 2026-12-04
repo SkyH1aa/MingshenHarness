@@ -9,12 +9,18 @@ import type {
 } from "../../shared/domain";
 import { IPC_CHANNELS } from "../../shared/ipc";
 import { isTextModel } from "../../shared/model-capabilities";
-import { QUICK_CHAT_TTL_MS, type QuickChatState } from "../../shared/quick-chat";
+import {
+  QUICK_CHAT_TTL_MS,
+  type QuickChatLivePreview,
+  type QuickChatState,
+} from "../../shared/quick-chat";
+import { RUNTIME_TERMINAL_STATUSES } from "../../shared/runtime";
 import type { SessionService } from "../sessions/session-service";
 import type { Repository } from "../storage/repository";
 
 const LEASE_SETTING_KEY = "desktop.quickChat.lease";
 const ALWAYS_ON_TOP_SETTING_KEY = "desktop.quickChat.alwaysOnTop";
+const PREVIEW_LIMIT = 32 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SESSION_UPDATE_KEYS = new Set([
   "sessionId",
@@ -73,6 +79,9 @@ export class QuickChatController {
   private lease: StoredLease | null;
   private activation: Promise<QuickChatState> | null = null;
   private lastError: string | null = null;
+  private preview: (QuickChatLivePreview & { sessionId: string }) | null = null;
+  private previewRevision = 0;
+  private terminalRunId: string | null = null;
 
   constructor(options: QuickChatControllerOptions) {
     this.repository = options.repository;
@@ -145,6 +154,7 @@ export class QuickChatController {
     const session = sessionId ? this.structuralSession(sessionId, true) : null;
     if (sessionId && !session) {
       this.lease = null;
+      this.clearPreview();
       this.persistLease();
     }
     let error: string | null = null;
@@ -155,12 +165,31 @@ export class QuickChatController {
     } else {
       error = this.lastError;
     }
+    const runState = session ? this.repository.latestSessionRun(session.id) : null;
+    const preview = this.preview;
+    const livePreview =
+      session &&
+      !session.archived &&
+      preview?.sessionId === session.id &&
+      runState?.runId === preview.runId &&
+      !RUNTIME_TERMINAL_STATUSES.has(runState.status)
+        ? {
+            runId: preview.runId,
+            startedAt: preview.startedAt,
+            text: preview.text,
+            reasoning: preview.reasoning,
+            ...(preview.textTruncated ? { textTruncated: true } : {}),
+            ...(preview.reasoningTruncated ? { reasoningTruncated: true } : {}),
+          }
+        : null;
     return {
       session,
       providers,
       // The window loads an independently bounded message page after accepting the snapshot.
       messages: [],
-      runState: session ? this.repository.latestSessionRun(session.id) : null,
+      runState,
+      previewRevision: this.previewRevision,
+      livePreview,
       context: session ? context : null,
       expiresAt: this.lease?.expiresAt ?? null,
       pinned: this.pinned,
@@ -254,6 +283,79 @@ export class QuickChatController {
     return false;
   }
 
+  /** Observe before forwarding, so a returned snapshot and its revision are atomic. */
+  observeRuntimeEvent(event: ChatStreamEvent): number | undefined {
+    const sessionId = this.currentSessionId;
+    if (!sessionId) return undefined;
+    if (event.type === "session_updated") {
+      if (event.session.id !== sessionId || !event.session.archived) return undefined;
+      this.clearPreview();
+      return ++this.previewRevision;
+    }
+    if (!("sessionId" in event) || event.sessionId !== sessionId) return undefined;
+    if (event.type === "session_removed" || event.type === "conversation_rewound") {
+      this.clearPreview();
+      return ++this.previewRevision;
+    }
+    switch (event.type) {
+      case "run_started": {
+        const latest = this.repository.latestSessionRun(sessionId);
+        if (
+          event.kind === "compaction" ||
+          event.runId === this.terminalRunId ||
+          (latest &&
+            (latest.runId !== event.runId || RUNTIME_TERMINAL_STATUSES.has(latest.status))) ||
+          (!latest && this.preview && this.preview.runId !== event.runId)
+        )
+          return undefined;
+        if (this.preview?.runId !== event.runId)
+          this.preview = {
+            sessionId,
+            runId: event.runId,
+            startedAt: this.now(),
+            text: "",
+            reasoning: "",
+          };
+        return ++this.previewRevision;
+      }
+      case "assistant_delta":
+      case "reasoning_delta": {
+        const preview = this.preview;
+        if (preview?.runId !== event.runId) return undefined;
+        const field = event.type === "assistant_delta" ? "text" : "reasoning";
+        const truncated = field === "text" ? "textTruncated" : "reasoningTruncated";
+        if (!preview[truncated]) {
+          const next = appendPreview(preview[field], event.text);
+          this.preview = { ...preview, [field]: next.text, [truncated]: next.truncated };
+        }
+        return ++this.previewRevision;
+      }
+      case "assistant_message":
+      case "model_attempt_reset":
+        if (this.preview?.runId !== event.runId) return undefined;
+        this.preview = {
+          sessionId,
+          runId: event.runId,
+          startedAt: this.preview.startedAt,
+          text: "",
+          reasoning: "",
+        };
+        return ++this.previewRevision;
+      case "runtime_run_updated":
+        if (this.preview?.runId !== event.runId) return undefined;
+        if (RUNTIME_TERMINAL_STATUSES.has(event.run.status)) this.finishPreview(event.runId);
+        return ++this.previewRevision;
+      case "run_completed":
+      case "run_interrupted":
+      case "run_failed":
+        if (this.preview?.runId !== event.runId) return undefined;
+        this.finishPreview(event.runId);
+        return ++this.previewRevision;
+      default:
+        return undefined;
+    }
+  }
+
   private async performActivate(forceNew: boolean): Promise<QuickChatState> {
     if (!forceNew && this.reusableLease()) {
       this.lastError = null;
@@ -262,6 +364,7 @@ export class QuickChatController {
     }
 
     this.lease = null;
+    this.clearPreview();
     const selection = this.selectModel();
     if (!selection) {
       this.lastError = this.missingModelError();
@@ -446,8 +549,20 @@ export class QuickChatController {
   private releaseSessionIfInvalid(): void {
     if (this.lease && !this.structuralSession(this.lease.sessionId)) {
       this.lease = null;
+      this.clearPreview();
       this.persistLease();
     }
+  }
+
+  private finishPreview(runId: string): void {
+    if (this.preview?.runId !== runId) return;
+    this.preview = null;
+    this.terminalRunId = runId;
+  }
+
+  private clearPreview(): void {
+    this.preview = null;
+    this.terminalRunId = null;
   }
 
   private persistLease(): void {
@@ -471,4 +586,25 @@ export class QuickChatController {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function appendPreview(existing: string, delta: string): { text: string; truncated: boolean } {
+  const available = Math.max(0, PREVIEW_LIMIT - existing.length);
+  if (delta.length <= available) return { text: existing + delta, truncated: false };
+  if (available === 0) {
+    const previous = existing.charCodeAt(existing.length - 1);
+    const next = delta.charCodeAt(0);
+    return {
+      text:
+        previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+          ? existing.slice(0, -1)
+          : existing,
+      truncated: true,
+    };
+  }
+  let end = available;
+  const previous = delta.charCodeAt(end - 1);
+  const next = delta.charCodeAt(end);
+  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
+  return { text: existing + delta.slice(0, end), truncated: true };
 }

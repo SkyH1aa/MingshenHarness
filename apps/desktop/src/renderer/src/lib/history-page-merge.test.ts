@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { SessionMessagePage } from "../../../shared/session-catalog";
-import { appendHistoryEvent, HISTORY_WINDOW_LIMIT, mergeHistoryPage } from "./history-page-merge";
+import {
+  appendHistoryEvent,
+  HISTORY_WINDOW_LIMIT,
+  mergeHistoryPage,
+  mergeHistoryReceipt,
+} from "./history-page-merge";
 
 function page(first: number, last: number, text = "x"): SessionMessagePage {
   return {
@@ -25,6 +30,16 @@ function page(first: number, last: number, text = "x"): SessionMessagePage {
 }
 
 describe("history page merge", () => {
+  it("keeps newer commits on a delayed latest-page receipt while respecting explicit anchor jumps", () => {
+    const current = { ...page(3, 10), hasLater: false };
+    const late = { ...page(1, 8), hasLater: false };
+    const merged = mergeHistoryReceipt(current, late, {}, true);
+    expect(merged.messages.map((message) => message.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(merged.messages.at(-1)).toBe(current.messages.at(-1));
+    expect(mergeHistoryReceipt(current, late, { aroundMessageId: "3" }, true)).toBe(late);
+    expect(mergeHistoryReceipt(current, late, {}, false)).toBe(late);
+    expect(mergeHistoryReceipt(current, page(1, 1), {}, true)).toBe(current);
+  });
   it("shows the first event in an empty session and tracks its total", () => {
     const empty = {
       ...page(1, 1),

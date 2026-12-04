@@ -1,0 +1,31 @@
+.electric-logo {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 72px;
+  aspect-ratio: 1;
+  place-items: center;
+  contain: layout paint;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.electric-logo > img {
+  display: block;
+  width: 66.6667%;
+  height: 66.6667%;
+  object-fit: contain;
+}
+
+.electric-logo > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .electric-logo > canvas {
+    visibility: hidden;
+  }
+}

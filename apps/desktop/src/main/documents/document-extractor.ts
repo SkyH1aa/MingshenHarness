@@ -6,8 +6,21 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fromBuffer } from "yauzl";
+import type { WorkspaceDocumentPreview } from "../../shared/workspace-preview";
 
-const DOCUMENT_EXTENSIONS = new Set([".doc", ".docx", ".pdf", ".xlsx", ".xls", ".pptx", ".odt"]);
+const DOCUMENT_EXTENSIONS = new Set([
+  ".doc",
+  ".docx",
+  ".pdf",
+  ".xlsx",
+  ".xls",
+  ".pptx",
+  ".ppt",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".rtf",
+]);
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 4_000;
 const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
@@ -33,6 +46,7 @@ export interface DocumentExtractionResult {
     lastPage?: number;
   };
   pageImages?: Array<{ page: number; pageId?: string; bytes?: number; dataUrl: string }>;
+  document?: WorkspaceDocumentPreview;
 }
 
 export function isDocumentPath(filePath: string): boolean {
@@ -48,6 +62,7 @@ async function extractInWorker(
   signal?: AbortSignal,
   mode: PdfReadMode = "ocr",
   pdfOptions: PdfExtractionOptions = {},
+  structuredPreview = false,
 ): Promise<DocumentExtractionResult> {
   signal?.throwIfAborted();
   while (activeWorkers >= 2) {
@@ -99,6 +114,7 @@ async function extractInWorker(
           pdfStartPage: pdfOptions.startPage,
           pdfPageLimit: pdfOptions.pageLimit,
           pdfMaxImageBytes: pdfOptions.maxImageBytes,
+          structuredPreview,
         },
         resourceLimits: { maxOldGenerationSizeMb: 384 },
       });
@@ -119,14 +135,15 @@ async function extractInWorker(
       const abort = () => {
         void finish(undefined, signal?.reason ?? new Error("Document parsing cancelled."));
       };
+      const timeoutSeconds = extension === ".ppt" ? 15 : 180;
       const timer = setTimeout(() => {
         void finish(
           undefined,
           new Error(
-            "Document parsing exceeded 180 seconds. Split the document into smaller files.",
+            `Document parsing exceeded ${timeoutSeconds} seconds. Split the document into smaller files.`,
           ),
         );
-      }, 180_000);
+      }, timeoutSeconds * 1000);
       worker.once("message", (message) => {
         void finish(message.result, message.error ? new Error(message.error) : undefined);
       });
@@ -170,11 +187,14 @@ export async function extractDocumentBuffer(
   signal?: AbortSignal,
   pdfMode: PdfReadMode = "ocr",
   pdfOptions: PdfExtractionOptions = {},
+  structuredPreview = false,
 ): Promise<DocumentExtractionResult> {
   signal?.throwIfAborted();
   if (buffer.length > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds the 25 MiB limit.");
   const extension = extname(filePath).toLowerCase();
-  if ([".docx", ".xlsx", ".pptx", ".odt"].includes(extension))
+  if (extension === ".ppt" && buffer.length > 8 * 1024 * 1024)
+    throw new Error("Legacy PPT preview exceeds the 8 MiB limit. Use its system application.");
+  if ([".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"].includes(extension))
     await validateDocumentArchive(buffer);
 
   switch (extension) {
@@ -182,12 +202,37 @@ export async function extractDocumentBuffer(
     case ".xlsx":
     case ".xls":
     case ".pptx":
+    case ".ppt":
     case ".odt":
-      return await extractInWorker(buffer, extension, signal, pdfMode);
+    case ".ods":
+    case ".odp":
+    case ".rtf":
+      return await extractInWorker(
+        buffer,
+        extension,
+        signal,
+        pdfMode,
+        pdfOptions,
+        structuredPreview,
+      );
     case ".pdf":
-      return await extractInWorker(buffer, extension, signal, pdfMode, pdfOptions);
+      return await extractInWorker(
+        buffer,
+        extension,
+        signal,
+        pdfMode,
+        pdfOptions,
+        structuredPreview,
+      );
     case ".doc":
-      return await extractInWorker(buffer, extension, signal, pdfMode);
+      return await extractInWorker(
+        buffer,
+        extension,
+        signal,
+        pdfMode,
+        pdfOptions,
+        structuredPreview,
+      );
     default:
       throw new Error(`不支持的文档格式：${extension || "未知"}`);
   }

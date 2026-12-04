@@ -1,0 +1,32 @@
+.tool-call > summary { min-width: 0; }
+.tool-call > summary > svg { flex: 0 0 auto; }
+.tool-call > summary > code { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.tool-call > summary > span:not(.orbit-execution-label):last-of-type { flex: 0 0 auto; font-size: 11px; }
+.tool-call[data-status="failed"] > summary, .tool-call[data-status="denied"] > summary { color: var(--danger); }
+.tool-call[data-status="running"] > summary > svg { color: var(--brand); }
+.tool-call__receipt { display: flex; min-width: 0; gap: 10px; align-items: baseline; padding: 8px 12px; color: var(--muted); background: var(--surface); font-size: 11px; }
+.tool-call__receipt > code { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-size: 11px; }
+.tool-call__body > section > pre { overflow-wrap: anywhere; }
+.tool-call__section-heading { display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 11px; color: var(--muted); font-size: 11px; }
+.tool-call__section-heading > strong { min-width: 0; font-weight: 500; }
+
+@media (forced-colors: active) {
+  .tool-call[data-status="failed"] > summary, .tool-call[data-status="denied"] > summary { color: CanvasText; }
+}
+
+.tool-call.ai-element { min-width: 0; margin-block: 4px; border: 0; background: transparent; }
+.tool-call.ai-element summary span { margin-left: 0; color: inherit; font-family: inherit; }
+.tool-call.ai-element summary > .ai-trace-chevron { margin-inline-start: auto; }
+.tool-call.ai-element > summary .ai-trace-title,
+.tool-call.ai-element .ai-element-header .ai-trace-title { display: flex; min-width: 0; flex: 1 1 auto; align-items: baseline; gap: 8px; }
+.tool-call.ai-element summary .ai-trace-line { min-width: 0; flex: 1; }
+.tool-call.ai-element .ai-trace-title > code,
+.tool-call.ai-element .workflow-tool-target,
+.tool-call.ai-element .workflow-evidence__frame-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-call.ai-element .workflow-tool-status { flex: 0 0 auto; margin-inline-start: auto; font-size: 11px; }
+.tool-call.ai-element > .ai-trace-content > .ai-trace-content-inner { padding-inline-start: 10px; }
+.tool-call.ai-element .workflow-raw > summary { width: fit-content; min-height: 30px; padding: 2px 4px; font-size: 11px; list-style: none; }
+.workflow-raw > summary::-webkit-details-marker { display: none; }
+.workflow-raw[open] > summary svg { transform: rotate(90deg); }
+.workflow-terminal .ai-code-block-content { max-height: 7.5em; }
+.workflow-subagent p { margin: 4px 0; }

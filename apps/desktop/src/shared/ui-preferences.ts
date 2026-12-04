@@ -13,6 +13,8 @@ export interface UiPreferences {
   interfaceStyle: InterfaceStyle;
   defaultLayout: WorkbenchLayout;
   motion: "system" | "off";
+  orbitStaticBackground: boolean;
+  orbit3dEnabled: boolean;
   composerRichPaste: boolean;
   projects: Record<string, ProjectLayout>;
 }
@@ -27,6 +29,10 @@ export function normalizeUiPreferences(
   input: unknown,
   fallbackInterfaceStyle: InterfaceStyle = "simple",
   fallbackComposerRichPaste = true,
+  fallbackOrbit: Pick<UiPreferences, "orbitStaticBackground" | "orbit3dEnabled"> = {
+    orbitStaticBackground: false,
+    orbit3dEnabled: true,
+  },
 ): UiPreferences {
   const value = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const mode = (item: unknown): WorkbenchLayout =>
@@ -64,6 +70,14 @@ export function normalizeUiPreferences(
           : "simple",
     defaultLayout: mode(value.defaultLayout),
     motion: value.motion === "off" ? "off" : "system",
+    orbitStaticBackground:
+      typeof value.orbitStaticBackground === "boolean"
+        ? value.orbitStaticBackground
+        : fallbackOrbit.orbitStaticBackground,
+    orbit3dEnabled:
+      typeof value.orbit3dEnabled === "boolean"
+        ? value.orbit3dEnabled
+        : fallbackOrbit.orbit3dEnabled,
     composerRichPaste:
       value.composerRichPaste === undefined
         ? fallbackComposerRichPaste
@@ -78,4 +92,19 @@ export function projectLayoutKey(
   const project =
     workspace?.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase() || "@unassigned";
   return style === "orbit" ? `@orbit:${project}` : project;
+}
+
+export function resolveProjectLayout(
+  preferences: UiPreferences,
+  key: string,
+  style: InterfaceStyle,
+): ProjectLayout {
+  return (
+    preferences.projects[key] ?? {
+      ...DEFAULT_PROJECT_LAYOUT,
+      ...(style === "orbit" ? { sidebarWidth: 228, inspectorWidth: 360 } : {}),
+      mode: preferences.defaultLayout,
+      inspectorOpen: preferences.defaultLayout !== "chat",
+    }
+  );
 }

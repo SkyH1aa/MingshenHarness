@@ -514,7 +514,16 @@ export function createAppServices(input: {
   });
   terminalService.setManagedPolicy(managedPolicy);
   const dockerService = new DockerService();
-  const approvalBroker = new ApprovalBroker((state) => emit({ type: "approval_state", state }));
+  const approvalBroker = new ApprovalBroker(
+    (state) => emit({ type: "approval_state", state }),
+    (request, record) =>
+      emit({
+        type: "approval_decided",
+        sessionId: request.sessionId,
+        runId: request.runId,
+        record,
+      }),
+  );
   const questionBroker = new QuestionBroker(
     (request) =>
       emit({ type: "question_resolved", sessionId: request.sessionId, questionId: request.id }),

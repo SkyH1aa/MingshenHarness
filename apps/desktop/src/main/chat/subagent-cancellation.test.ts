@@ -27,6 +27,8 @@ function fixture() {
     preparingControllers: Map<string, AbortController>;
     preparingSends: Map<string, Promise<unknown>>;
     autoDrives: Map<string, { controller: AbortController; promise: Promise<unknown> }>;
+    runPromises: Map<string, Promise<unknown>>;
+    waitForRun(runId: string, signal?: AbortSignal): Promise<void>;
   };
   return { chat, internal, removed, cancelApproval, cancelQuestion };
 }
@@ -39,6 +41,27 @@ function active(f: ReturnType<typeof fixture>, session: string, run: string) {
 }
 
 describe("subagent cancellation ownership", () => {
+  it("does not discard a shared run when one waiter is cancelled", async () => {
+    const f = fixture();
+    let finish!: () => void;
+    const completion = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    f.internal.runPromises.set("child", completion);
+    const controller = new AbortController();
+    const first = f.internal.waitForRun("child", controller.signal);
+    let secondDone = false;
+    const second = f.internal.waitForRun("child").then(() => {
+      secondDone = true;
+    });
+    controller.abort();
+    await expect(first).rejects.toThrow("运行已取消");
+    expect(f.internal.runPromises.get("child")).toBe(completion);
+    expect(secondDone).toBe(false);
+    finish();
+    await second;
+    expect(secondDone).toBe(true);
+  });
   it("stops the exact delegated run and leaves independently running historical children alone", () => {
     const f = fixture();
     const parent = active(f, "parent", "parent-run");

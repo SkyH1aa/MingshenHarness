@@ -532,6 +532,13 @@ describe("Token Saver persistence, recall and accounting", () => {
       totalTokens: 14,
       failedRequests: 0,
     });
+    expect(f.repository.usageDashboard.snapshot().allTimeTotals).toMatchObject({
+      requestCount: 1,
+      inputTokens: 11,
+      outputTokens: 3,
+      totalTokens: 14,
+      failedCount: 0,
+    });
   });
   it("includes usage from a failed stream and its successful retry without double counting frames", async () => {
     const f = fixture();
@@ -569,5 +576,42 @@ describe("Token Saver persistence, recall and accounting", () => {
       cacheMeasuredRequests: 2,
       cacheMeasuredInputTokens: 18,
     });
+    expect(f.repository.usageDashboard.snapshot().allTimeTotals).toMatchObject({
+      requestCount: 2,
+      inputTokens: 18,
+      outputTokens: 4,
+      totalTokens: 22,
+      cachedInputTokens: 12,
+      failedCount: 1,
+    });
+  });
+  it("does not count a rejected before-request hook as a sent provider request", async () => {
+    const f = fixture();
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const record = vi.fn(usageRecorder(f.repository, f.session.id, "agent"));
+    await expect(async () => {
+      for await (const _event of streamModelTurn({
+        ...f,
+        apiKey: "fixture",
+        systemPrompt: "",
+        messages: [],
+        tools: [],
+        reasoningLevel: null,
+        signal: new AbortController().signal,
+        beforeEachRequest: async () => {
+          throw new Error("Synthetic preflight rejection");
+        },
+        onRequestUsage: record,
+      })) {
+        /* Consume the production lifecycle. */
+      }
+    }).rejects.toThrow("BeforeModelRequest failed");
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: expect.any(String), wireStarted: false }),
+    );
+    expect(f.repository.usageDashboard.snapshot().allTimeTotals.requestCount).toBe(0);
+    expect(f.repository.getSetting(`tokenSaver.usage.${f.session.id}`)).toBeNull();
   });
 });

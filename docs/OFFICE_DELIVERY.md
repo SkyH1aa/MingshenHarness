@@ -1,6 +1,6 @@
 # Mingshen Harness 办公交付验证
 
-适用版本：1.3.81 · 主 CodeAgent / WorkAgent · Windows 10/11 x64
+适用版本：1.3.91 · 主 CodeAgent / WorkAgent · Windows 10/11 x64
 
 本文说明 DOCX、XLSX、PPTX 和 PDF 的交付回执、重算、渲染、逐页视觉检查、预算和降级状态。文件生成成功与交付验证通过是两个独立结论。
 

@@ -1,0 +1,621 @@
+/* MingshenHarness 1.3.9 Lattice Signal: studio layer
+   Scope: Image Studio (image-studio.css), Mingshen workstation
+   (creative-workstation.css + studio-navigation.css) and the desktop
+   experience settings page (desktop-experience-settings.css).
+
+   Colour, edge, elevation and static backdrops only: no geometry changes.
+   Hover affordances transition opacity/colour only; the global motion gates
+   in tokens.css neutralise them. Helper tokens (--v9x-*) come from
+   overlays.css, with local fallbacks for safety. */
+
+:root {
+  --v9s-on-signal: var(--v9x-on-signal, #031014);
+  --v9s-signal-hover: var(--v9x-signal-hover, var(--v9-signal));
+  --v9s-item-hover: var(--v9x-item-hover, color-mix(in oklab, var(--text) 6%, transparent));
+  --v9s-card: color-mix(in oklab, var(--v9-float) 72%, var(--v9-ground));
+  --v9s-panel: var(--v9-deck);
+  --v9s-lattice:
+    linear-gradient(var(--v9-lattice) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, var(--v9-lattice) 1px, transparent 1px) 0 0 / 32px 32px;
+  --v9s-lattice-major:
+    linear-gradient(var(--v9-lattice-strong) 1px, transparent 1px) -1px -1px / 160px 160px,
+    linear-gradient(90deg, var(--v9-lattice-strong) 1px, transparent 1px) -1px -1px / 160px 160px;
+  --v9s-spot-glow:
+    radial-gradient(
+      120% 90% at 50% 0%,
+      color-mix(in oklab, var(--v9-signal) 11%, transparent),
+      transparent 62%
+    ),
+    linear-gradient(
+        90deg,
+        transparent,
+        color-mix(in oklab, var(--v9-signal) 70%, transparent),
+        transparent
+      )
+      top / 100% 1px no-repeat;
+}
+
+:root[data-theme="day"] {
+  --v9s-card: var(--v9-float);
+}
+
+/* ==========================================================================
+   Surface navigation (Conversations / Workstation / Image studio)
+   ========================================================================== */
+:root[data-interface-style] .surface-navigation button {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    border-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .surface-navigation button:hover:not([aria-pressed="true"]) {
+  color: var(--text);
+  background: var(--v9s-item-hover);
+}
+
+:root[data-interface-style] .surface-navigation button[aria-pressed="true"] {
+  border-color: transparent;
+  color: var(--text);
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  box-shadow: inset 0 0 0 1px var(--v9-edge), inset 0 -2px 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .surface-navigation button[aria-pressed="true"] > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .surface-error {
+  border-bottom-color: color-mix(in oklab, var(--danger) 30%, var(--v9-edge));
+  background: color-mix(in oklab, var(--danger) 6%, var(--v9-ground));
+}
+
+/* ==========================================================================
+   Image Studio
+   ========================================================================== */
+:root[data-interface-style] .image-studio {
+  background: var(--v9-ground);
+}
+
+:root[data-interface-style] .image-studio__header {
+  border-bottom-color: var(--v9-edge);
+  background: var(--v9s-panel);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 4%, transparent);
+}
+
+:root[data-interface-style] .image-studio__mark,
+:root[data-interface-style] .creative-workstation__mark {
+  border-color: color-mix(in oklab, var(--v9-signal) 38%, transparent);
+  color: var(--v9-signal);
+  background:
+    radial-gradient(
+      100% 100% at 30% 20%,
+      color-mix(in oklab, var(--v9-signal) 22%, transparent),
+      transparent 70%
+    ),
+    color-mix(in oklab, var(--v9-signal) 8%, var(--v9-float));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 0 0 3px color-mix(in oklab, var(--v9-signal) 6%, transparent);
+}
+
+:root[data-interface-style] .image-studio__title strong,
+:root[data-interface-style] .creative-workstation__identity strong {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .image-library,
+:root[data-interface-style] .image-inspector {
+  border-color: var(--v9-edge);
+  background: var(--v9s-panel);
+}
+
+:root[data-interface-style] .image-library__heading,
+:root[data-interface-style] .creative-panel__heading {
+  color: var(--text);
+}
+
+:root[data-interface-style] .image-library__heading,
+:root[data-interface-style] .image-inspector__section,
+:root[data-interface-style] .image-setting-toggle--wide {
+  border-color: var(--v9-edge);
+}
+
+/* Tabs (library + remote dialog + canvas workspace) */
+:root[data-interface-style] .image-library__tabs > button:hover:not(:disabled),
+:root[data-interface-style] .image-remote__tabs > button:hover,
+:root[data-interface-style] .image-workspace__tab:hover {
+  color: var(--text);
+  background: var(--v9s-item-hover);
+}
+
+:root[data-interface-style] .image-library__tabs > button.is-active,
+:root[data-interface-style] .image-remote__tabs > button.is-active {
+  border-color: color-mix(in oklab, var(--v9-signal) 27%, var(--v9-edge));
+  color: var(--text);
+  background: color-mix(in oklab, var(--v9-signal) 9%, var(--v9-float));
+  box-shadow: inset 0 -2px 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .image-library__tabs > button > span {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .image-library__tabs > button.is-active > span {
+  color: var(--v9-signal-text);
+  background: color-mix(in oklab, var(--v9-signal) 14%, transparent);
+}
+
+:root[data-interface-style] .image-workspace__toolbar {
+  border-bottom-color: var(--v9-edge);
+  background: var(--v9s-panel);
+}
+
+:root[data-interface-style] .image-workspace__tab:has(> button.is-active) {
+  border-bottom-color: var(--v9-signal);
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+:root[data-interface-style] .image-workspace__tools > span,
+:root[data-interface-style] .image-viewport__hint {
+  font-family: var(--v9-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Canvas area: static lattice backdrop */
+:root[data-interface-style] .image-viewport {
+  background:
+    var(--v9s-lattice-major),
+    var(--v9s-lattice),
+    radial-gradient(
+      120% 80% at 50% 0%,
+      color-mix(in oklab, var(--v9-signal) 4%, transparent),
+      transparent 70%
+    ),
+    var(--v9-ground);
+}
+
+:root[data-interface-style] .image-viewport__hint {
+  border-color: var(--v9-edge);
+  background: color-mix(in oklab, var(--v9-float) 86%, transparent);
+}
+
+:root[data-interface-style] .image-viewport__empty {
+  border-color: color-mix(in oklab, var(--v9-signal) 28%, var(--v9-edge-strong));
+  background: color-mix(in oklab, var(--v9-float) 82%, transparent);
+  box-shadow: var(--v9-elev-2);
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .image-viewport__empty:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 60%, transparent);
+  background: color-mix(in oklab, var(--v9-signal) 6%, var(--v9-float));
+}
+
+:root[data-interface-style] .image-viewport__empty > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .image-canvas-surface {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--v9-signal) 34%, transparent),
+    0 24px 64px -16px rgb(0 0 0 / 0.5);
+}
+
+:root[data-interface-style][data-theme="day"] .image-canvas-surface {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--v9-signal) 30%, transparent),
+    0 24px 64px -18px rgb(16 24 32 / 0.26);
+}
+
+:root[data-interface-style] .image-canvas-layer--selected {
+  outline-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .image-studio__drop-overlay {
+  border-color: var(--v9-signal);
+  color: var(--v9-signal-text);
+  background: color-mix(in oklab, var(--v9-float) 90%, transparent);
+}
+
+:root[data-interface-style] .image-studio__drop-overlay > span {
+  border-color: color-mix(in oklab, var(--v9-signal) 34%, transparent);
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-3);
+}
+
+:root[data-interface-style] .image-studio__drop-overlay svg {
+  color: var(--v9-signal);
+}
+
+/* Cards: edge + hover spotlight */
+:root[data-interface-style] .image-asset,
+:root[data-interface-style] .image-canvas-project,
+:root[data-interface-style] .image-generation-request,
+:root[data-interface-style] .image-reference-preview__item,
+:root[data-interface-style] .creative-template,
+:root[data-interface-style] .creative-section,
+:root[data-interface-style] .creative-preview__hero dl > div {
+  border-color: var(--v9-edge);
+  background-color: var(--v9s-card);
+  box-shadow: var(--v9-elev-1);
+}
+
+:root[data-interface-style] .image-asset,
+:root[data-interface-style] .image-canvas-project,
+:root[data-interface-style] .creative-template {
+  isolation: isolate;
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .image-asset::after,
+:root[data-interface-style] .image-canvas-project::after,
+:root[data-interface-style] .creative-template::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--v9s-spot-glow);
+  opacity: 0;
+  transition: opacity var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .image-asset:hover::after,
+:root[data-interface-style] .image-canvas-project:hover::after,
+:root[data-interface-style] .image-canvas-project:focus-within::after,
+:root[data-interface-style] .creative-template:hover::after {
+  opacity: 1;
+}
+
+:root[data-interface-style] .image-asset:hover,
+:root[data-interface-style] .image-canvas-project:hover,
+:root[data-interface-style] .image-canvas-project:focus-within,
+:root[data-interface-style] .creative-template:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 34%, var(--v9-edge-strong));
+  background-color: color-mix(in oklab, var(--v9-signal) 3%, var(--v9s-card));
+}
+
+:root[data-interface-style] .image-asset--selected,
+:root[data-interface-style] .image-asset--selected:hover {
+  border-color: var(--v9-signal);
+  box-shadow:
+    inset 0 -2px 0 var(--v9-signal),
+    0 0 0 3px color-mix(in oklab, var(--v9-signal) 12%, transparent);
+}
+
+:root[data-interface-style] .image-asset__preview b {
+  color: var(--v9s-on-signal);
+  background: var(--v9-signal);
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .image-canvas-project--unavailable {
+  border-color: color-mix(in oklab, var(--danger) 30%, var(--v9-edge));
+  background-color: color-mix(in oklab, var(--danger) 4%, var(--v9s-card));
+}
+
+:root[data-interface-style] .image-canvas-project__main > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .image-canvas-project--unavailable .image-canvas-project__main > svg {
+  color: var(--danger);
+}
+
+/* Generation queue */
+:root[data-interface-style] .image-generation-request[data-status="running"] {
+  border-color: color-mix(in oklab, var(--v9-signal) 44%, transparent);
+  background-color: color-mix(in oklab, var(--v9-signal) 7%, var(--v9s-card));
+  box-shadow:
+    var(--v9-elev-1),
+    inset 2px 0 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .image-generation-request[data-status="cancelling"] {
+  border-color: color-mix(in oklab, var(--warning) 46%, transparent);
+  background-color: color-mix(in oklab, var(--warning) 6%, var(--v9s-card));
+}
+
+:root[data-interface-style] .image-generation-request[data-status="failed"] {
+  border-color: color-mix(in oklab, var(--danger) 44%, transparent);
+}
+
+:root[data-interface-style] .image-generation-request[data-status="running"] .image-generation-request__status,
+:root[data-interface-style] .image-generation-request[data-status="completed"] .image-generation-request__status {
+  color: var(--v9-signal);
+}
+
+/* Inspector controls */
+:root[data-interface-style] .image-choice-grid > button,
+:root[data-interface-style] .image-ratio-grid > button {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9s-card);
+}
+
+:root[data-interface-style] .image-choice-grid > button:hover:not(:disabled),
+:root[data-interface-style] .image-ratio-grid > button:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 46%, var(--v9-edge-strong));
+  color: var(--text);
+}
+
+:root[data-interface-style] .image-choice-grid > button.is-selected,
+:root[data-interface-style] .image-ratio-grid > button.is-selected,
+:root[data-interface-style] .image-choice-grid > button.is-selected:hover:not(:disabled),
+:root[data-interface-style] .image-ratio-grid > button.is-selected:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 72%, transparent);
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--v9-signal) 10%, transparent);
+}
+
+:root[data-interface-style] .image-setting-toggle input,
+:root[data-interface-style] .image-studio input[type="checkbox"],
+:root[data-interface-style] .image-studio input[type="range"],
+:root[data-interface-style] .creative-workstation input[type="checkbox"],
+:root[data-interface-style] .creative-workstation input[type="radio"] {
+  accent-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .image-prompt,
+:root[data-interface-style] .image-library__search input,
+:root[data-interface-style] .image-dimension-field input,
+:root[data-interface-style] .image-generation-settings__custom-count input,
+:root[data-interface-style] .creative-search input,
+:root[data-interface-style] .creative-category-select select,
+:root[data-interface-style] .creative-field input,
+:root[data-interface-style] .creative-field textarea,
+:root[data-interface-style] .creative-section__content input,
+:root[data-interface-style] .creative-section__content textarea {
+  border-color: var(--v9-edge-strong);
+  background-color: color-mix(in oklab, var(--v9-ground) 66%, var(--v9-float));
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .image-prompt:focus,
+:root[data-interface-style] .image-library__search input:focus,
+:root[data-interface-style] .image-dimension-field input:focus,
+:root[data-interface-style] .creative-search input:focus,
+:root[data-interface-style] .creative-category-select select:focus,
+:root[data-interface-style] .creative-field input:focus,
+:root[data-interface-style] .creative-field textarea:focus,
+:root[data-interface-style] .creative-section__content input:focus,
+:root[data-interface-style] .creative-section__content textarea:focus {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 14%, transparent);
+}
+
+:root[data-interface-style] .image-studio__error {
+  border-color: color-mix(in oklab, var(--danger) 56%, transparent);
+  background: color-mix(in oklab, var(--danger) 9%, var(--v9-float));
+  box-shadow: var(--v9-elev-3);
+}
+
+/* Primary actions: signal-filled */
+:root[data-interface-style] .image-studio .btn--primary,
+:root[data-interface-style] .creative-workstation .creative-button--primary {
+  border-color: transparent;
+  color: var(--v9s-on-signal);
+  background: var(--v9-signal);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 1px 2px rgb(0 0 0 / 0.18);
+  transition:
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-out);
+}
+
+:root[data-interface-style] .image-studio .btn--primary:hover:not(:disabled),
+:root[data-interface-style] .creative-workstation .creative-button--primary:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--v9s-on-signal);
+  background: var(--v9s-signal-hover);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 1px 2px rgb(0 0 0 / 0.18),
+    0 0 0 3px color-mix(in oklab, var(--v9-signal) 16%, transparent);
+}
+
+:root[data-interface-style] .image-studio .btn--primary:disabled,
+:root[data-interface-style] .creative-workstation .creative-button--primary:disabled {
+  box-shadow: none;
+}
+
+:root[data-interface-style] .image-studio .btn--secondary {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9s-card);
+}
+
+:root[data-interface-style] .image-studio .btn--secondary:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 42%, var(--v9-edge-strong));
+}
+
+/* ==========================================================================
+   Mingshen workstation (creative workstation)
+   ========================================================================== */
+:root[data-interface-style] .creative-workstation {
+  background: var(--v9-ground);
+}
+
+:root[data-interface-style] .creative-workstation__header,
+:root[data-interface-style] .creative-editor__footer {
+  border-color: var(--v9-edge);
+  background: var(--v9s-panel);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 4%, transparent);
+}
+
+:root[data-interface-style] .creative-workstation__status {
+  border-bottom-color: var(--v9-edge);
+  background: var(--v9-ground);
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .creative-workstation__divider {
+  background: var(--v9-edge-strong);
+}
+
+:root[data-interface-style] .creative-save-state--saving i {
+  border-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .creative-library,
+:root[data-interface-style] .creative-preview {
+  border-color: var(--v9-edge);
+  background: var(--v9s-panel);
+}
+
+:root[data-interface-style] .creative-panel__heading,
+:root[data-interface-style] .creative-editor__intro,
+:root[data-interface-style] .creative-template-options,
+:root[data-interface-style] .creative-preview__hero {
+  border-color: var(--v9-edge);
+}
+
+/* Editor canvas: static lattice backdrop */
+:root[data-interface-style] .creative-editor {
+  background:
+    var(--v9s-lattice),
+    linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--v9-signal) 3%, transparent),
+      transparent 240px
+    ),
+    var(--v9-ground);
+}
+
+:root[data-interface-style] .creative-icon-button:hover:not(:disabled),
+:root[data-interface-style] .creative-button--quiet:hover:not(:disabled) {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9s-item-hover);
+}
+
+:root[data-interface-style] .creative-icon-button[aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--v9-signal) 30%, transparent);
+  color: var(--v9-signal);
+  background: var(--v9-signal-soft);
+}
+
+:root[data-interface-style] .creative-template[aria-pressed="true"],
+:root[data-interface-style] .creative-template[aria-pressed="true"]:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 60%, transparent);
+  background-color: var(--v9-signal-soft);
+  box-shadow:
+    var(--v9-elev-1),
+    inset 2px 0 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .creative-template__selected,
+:root[data-interface-style] .creative-kicker {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .creative-mode-toggle {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 55%, transparent);
+}
+
+:root[data-interface-style] .creative-mode-toggle button:hover:not([aria-pressed="true"]) {
+  background: var(--v9s-item-hover);
+}
+
+:root[data-interface-style] .creative-mode-toggle button[aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--v9-signal) 34%, transparent);
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+:root[data-interface-style] .creative-format-badge {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .creative-editor__workspace code {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .creative-preview__hero h2,
+:root[data-interface-style] .creative-editor__intro h2,
+:root[data-interface-style] .creative-template-options__heading h2 {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .creative-preview__hero dd {
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-interface-style] .creative-workstation__error {
+  border-color: color-mix(in oklab, var(--danger) 56%, transparent);
+  background: color-mix(in oklab, var(--danger) 8%, var(--v9-float));
+}
+
+/* ==========================================================================
+   Desktop experience settings
+   ========================================================================== */
+:root[data-interface-style] .desktop-experience-row,
+:root[data-interface-style] .desktop-experience-control {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .desktop-experience-row input[type="checkbox"],
+:root[data-interface-style] .desktop-experience-control input[type="range"] {
+  accent-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .desktop-experience-control output,
+:root[data-interface-style] .desktop-experience-status code {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .desktop-experience-control output {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .desktop-experience-row--select select,
+:root[data-interface-style] .desktop-experience-number input {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 66%, var(--v9-float));
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .desktop-experience-row--select select:hover,
+:root[data-interface-style] .desktop-experience-number input:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 36%, var(--v9-edge-strong));
+}
+
+:root[data-interface-style] .desktop-experience-actions .secondary-button {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9s-card);
+  box-shadow: var(--v9-elev-1);
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .desktop-experience-actions .secondary-button:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 50%, transparent);
+  background: color-mix(in oklab, var(--v9-signal) 6%, var(--v9s-card));
+}
+
+:root[data-interface-style] .desktop-experience-actions .text-button:hover:not(:disabled) {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .desktop-experience-status--saved {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .desktop-experience-error {
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+  background: color-mix(in oklab, var(--danger) 7%, transparent);
+}

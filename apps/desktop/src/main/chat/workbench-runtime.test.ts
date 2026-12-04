@@ -492,6 +492,116 @@ describe("workbench runtime boundaries", () => {
       }
     },
   );
+  it("does not discard an unrelated uncertain command when running a host check", async () => {
+    const f = fixture();
+    try {
+      f.chat.workbench.checkpoint(f.session.id, {
+        runId: "host-run",
+        state: "running",
+        updatedAt: "",
+        lastSafeTool: null,
+        lastSafeCallId: null,
+        completedTools: 0,
+        uncertainTools: [
+          { callId: "unresolved-command", name: "exec_command", state: "executing" },
+        ],
+      });
+      vi.spyOn(f.internal, "executeToolCall").mockResolvedValue({
+        output: "checked",
+        isError: false,
+      });
+      await f.internal.runHostTool(
+        f.session,
+        "host-run",
+        new AbortController().signal,
+        "read_file",
+        { path: "x" },
+      );
+      expect(f.chat.workbench.state(f.session.id).checkpoint?.uncertainTools).toContainEqual({
+        callId: "unresolved-command",
+        name: "exec_command",
+        state: "executing",
+      });
+    } finally {
+      f.db.close();
+    }
+  });
+  it.each([
+    { name: "read_file", args: { path: "file.txt" }, effect: "none", checkpoint: "pending" },
+    {
+      name: "run_command",
+      args: { command: "Write-Output task" },
+      effect: "uncertain",
+      checkpoint: "executing",
+    },
+  ])(
+    "records the dispatch boundary before running $name",
+    async ({ name, args, effect, checkpoint }) => {
+      const f = fixture();
+      try {
+        f.chat.workbench.checkpoint(f.session.id, {
+          runId: "host-run",
+          state: "running",
+          updatedAt: "",
+          lastSafeTool: null,
+          lastSafeCallId: null,
+          completedTools: 0,
+          uncertainTools: [],
+        });
+        f.internal.executionSafety.begin(f.session.id, "host-run");
+        let observed = false;
+        let settlementObserved = false;
+        const append = f.repository.appendMessage.bind(f.repository);
+        vi.spyOn(f.repository, "appendMessage").mockImplementation((input) => {
+          if (input.role === "tool") {
+            const source = f.repository
+              .getMessages(f.session.id)
+              .findLast((message) => message.parts.some((part) => part.type === "tool_call"));
+            const part = source?.parts.find((candidate) => candidate.type === "tool_call");
+            if (!source || !part || part.type !== "tool_call")
+              throw new Error("missing source call");
+            expect(
+              f.repository.toolDispatch.recover(f.session.id, source.seq, part.callId, name)
+                .outcome,
+            ).toMatchObject({ effect: effect === "none" ? "none" : "confirmed" });
+            settlementObserved = true;
+          }
+          return append(input);
+        });
+        f.tools.mockImplementation(async () => {
+          const source = f.repository
+            .getMessages(f.session.id)
+            .findLast((message) => message.parts.some((part) => part.type === "tool_call"));
+          const part = source?.parts.find((candidate) => candidate.type === "tool_call");
+          if (!source || !part || part.type !== "tool_call") throw new Error("missing source call");
+          expect(
+            f.repository.toolDispatch.recover(f.session.id, source.seq, part.callId, name).outcome,
+          ).toMatchObject({ effect });
+          expect(f.chat.workbench.state(f.session.id).checkpoint?.uncertainTools).toContainEqual({
+            callId: part.callId,
+            name,
+            state: checkpoint,
+          });
+          observed = true;
+          return { output: "ok", isError: false };
+        });
+        await f.internal.runHostTool(
+          f.session,
+          "host-run",
+          new AbortController().signal,
+          name,
+          args,
+        );
+        expect(observed).toBe(true);
+        expect(settlementObserved).toBe(true);
+        expect(f.db.prepare("select count(*) as count from chat_tool_dispatch_v1").get()).toEqual({
+          count: 0,
+        });
+      } finally {
+        f.db.close();
+      }
+    },
+  );
   it.each(["code", "work"] as const)(
     "allows %s read-only work but blocks effects and plan changes until the previous plan is reviewed",
     async (mode) => {
@@ -1269,6 +1379,315 @@ describe("workbench runtime boundaries", () => {
         isError: true,
         output: expect.stringContaining("INTERRUPTED_TOOL: write_file"),
       });
+    } finally {
+      f.db.close();
+    }
+  });
+  it("repairs missing tool results from durable receipts without replaying their effects", async () => {
+    const f = fixture();
+    try {
+      const message = f.repository.runInSavepoint(() => {
+        const saved = f.repository.appendMessage({
+          sessionId: f.session.id,
+          role: "assistant",
+          parts: ["queued", "reading", "dispatched", "settled", "confirmed", "hook"].map(
+            (callId) => ({
+              type: "tool_call" as const,
+              callId,
+              name: "write_file",
+              arguments: "{}",
+              status: "pending" as const,
+            }),
+          ),
+        });
+        f.repository.toolDispatch.enqueue(saved, "old-run");
+        return saved;
+      });
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "reading", true);
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "dispatched", false);
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "settled", false);
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "confirmed", false);
+      f.repository.toolDispatch.hookStarted(f.session.id, "old-run", "hook");
+      f.repository.toolDispatch.settle(
+        f.session.id,
+        "old-run",
+        "settled",
+        {
+          output: "effect unknown",
+          isError: true,
+          status: "unverified",
+          effect: "uncertain",
+          retryable: false,
+          codes: [],
+          validation: { status: "unverified", source: null },
+          evidence: [],
+        },
+        false,
+      );
+      f.repository.toolDispatch.settle(
+        f.session.id,
+        "old-run",
+        "confirmed",
+        {
+          output: "done",
+          isError: false,
+          status: "success",
+          effect: "confirmed",
+          retryable: false,
+          codes: [],
+          validation: { status: "validated", source: "builtin" },
+          evidence: [],
+        },
+        false,
+      );
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      const results = f.repository
+        .getMessages(f.session.id)
+        .flatMap((entry) => entry.parts.filter((part) => part.type === "tool_result"));
+      expect(results).toHaveLength(6);
+      expect(results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            callId: "queued",
+            outcome: expect.objectContaining({ effect: "none", retryable: true }),
+          }),
+          expect.objectContaining({
+            callId: "reading",
+            outcome: expect.objectContaining({ effect: "none", retryable: true }),
+          }),
+          expect.objectContaining({
+            callId: "dispatched",
+            outcome: expect.objectContaining({ effect: "uncertain", retryable: false }),
+          }),
+          expect.objectContaining({
+            callId: "settled",
+            outcome: expect.objectContaining({ effect: "uncertain", retryable: false }),
+          }),
+          expect.objectContaining({
+            callId: "confirmed",
+            outcome: expect.objectContaining({ effect: "confirmed", retryable: false }),
+          }),
+          expect.objectContaining({
+            callId: "hook",
+            outcome: expect.objectContaining({
+              effect: "uncertain",
+              codes: ["HOOK_OUTCOME_UNKNOWN"],
+            }),
+          }),
+        ]),
+      );
+      expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toEqual({
+        uncertain: ["dispatched", "settled", "hook:hook"],
+      });
+      f.internal.executionSafety.begin(f.session.id, "next-run");
+      expect(f.internal.executionSafety.before("next-run", "write_file", {}, true)).toMatchObject({
+        isError: true,
+        output: expect.stringContaining("RECOVERY_INSPECTION_REQUIRED"),
+      });
+      expect(
+        f.repository.toolDispatch.recover(f.session.id, message.seq, "queued", "write_file")
+          .outcome,
+      ).toMatchObject({ effect: "uncertain" });
+      expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("blocks writes when a legacy tool call has no durable receipt", async () => {
+    const f = fixture();
+    try {
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            callId: "legacy",
+            name: "write_file",
+            arguments: "{}",
+            status: "pending",
+          },
+        ],
+      });
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toEqual({
+        uncertain: ["legacy"],
+      });
+      expect(f.repository.getMessages(f.session.id).at(-1)?.parts[0]).toMatchObject({
+        callId: "legacy",
+        outcome: { effect: "uncertain", retryable: false },
+      });
+      f.internal.executionSafety.begin(f.session.id, "next-run");
+      expect(
+        f.internal.executionSafety.before("next-run", "write_file", {}, true)?.output,
+      ).toContain("RECOVERY_INSPECTION_REQUIRED");
+      expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("retains and deduplicates known recovery entries", async () => {
+    const f = fixture();
+    try {
+      f.repository.setSetting(`workbench.recovery.${f.session.id}`, {
+        uncertain: ["existing", "legacy"],
+      });
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: ["legacy", "new"].map((callId) => ({
+          type: "tool_call" as const,
+          callId,
+          name: "write_file",
+          arguments: "{}",
+          status: "pending" as const,
+        })),
+      });
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toEqual({
+        uncertain: ["existing", "legacy", "new"],
+      });
+    } finally {
+      f.db.close();
+    }
+  });
+  it("does not create a recovery barrier for absent or confirmed effects", async () => {
+    const f = fixture();
+    try {
+      const message = f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: ["queued", "reading", "confirmed"].map((callId) => ({
+          type: "tool_call" as const,
+          callId,
+          name: "write_file",
+          arguments: "{}",
+          status: "pending" as const,
+        })),
+      });
+      f.repository.toolDispatch.enqueue(message, "old-run");
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "reading", true);
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "confirmed", false);
+      f.repository.toolDispatch.settle(
+        f.session.id,
+        "old-run",
+        "confirmed",
+        {
+          output: "done",
+          isError: false,
+          status: "success",
+          effect: "confirmed",
+          retryable: false,
+          codes: [],
+          validation: { status: "validated", source: "builtin" },
+          evidence: [],
+        },
+        false,
+      );
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      expect(f.repository.hasSetting(`workbench.recovery.${f.session.id}`)).toBe(false);
+      f.internal.executionSafety.begin(f.session.id, "next-run");
+      expect(f.internal.executionSafety.before("next-run", "write_file", {}, true)).toBeNull();
+      expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
+  it("preserves unrecognized recovery records while repairing uncertain receipts", async () => {
+    for (const raw of [
+      "false",
+      "null",
+      "[]",
+      '{"uncertain":[null]}',
+      '{"uncertain":["old"],"futureField":true}',
+      "{bad json",
+    ]) {
+      const f = fixture();
+      try {
+        const key = `workbench.recovery.${f.session.id}`;
+        f.db
+          .prepare("insert into app_settings (key, value_json, updated_at) values (?, ?, ?)")
+          .run(key, raw, "2000-01-01T00:00:00.000Z");
+        f.repository.appendMessage({
+          sessionId: f.session.id,
+          role: "assistant",
+          parts: [
+            {
+              type: "tool_call",
+              callId: "legacy",
+              name: "write_file",
+              arguments: "{}",
+              status: "pending",
+            },
+          ],
+        });
+        await f.internal.repairInterruptedToolResults(f.session.id);
+        f.internal.executionSafety.begin(f.session.id, "next-run");
+        expect(
+          f.internal.executionSafety.before("next-run", "write_file", {}, true)?.output,
+        ).toContain("RECOVERY_INSPECTION_REQUIRED");
+        expect(f.repository.hasSetting(key)).toBe(true);
+        expect(
+          f.db.prepare("select value_json, updated_at from app_settings where key = ?").get(key),
+        ).toEqual({ value_json: raw, updated_at: "2000-01-01T00:00:00.000Z" });
+        expect(f.repository.getMessages(f.session.id).at(-1)?.parts[0]).toMatchObject({
+          callId: "legacy",
+          outcome: { effect: "uncertain" },
+        });
+      } finally {
+        f.db.close();
+      }
+    }
+  });
+  it("rolls back a recovered barrier, message, and receipt consumption together", async () => {
+    const f = fixture();
+    try {
+      const message = f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            callId: "dispatched",
+            name: "write_file",
+            arguments: "{}",
+            status: "pending",
+          },
+        ],
+      });
+      f.repository.toolDispatch.enqueue(message, "old-run");
+      f.repository.toolDispatch.dispatch(f.session.id, "old-run", "dispatched", false);
+      const consume = f.repository.toolDispatch.consumeRecovered.bind(f.repository.toolDispatch);
+      const spy = vi
+        .spyOn(f.repository.toolDispatch, "consumeRecovered")
+        .mockImplementation((...args) => {
+          consume(...args);
+          throw new Error("recovery interrupted");
+        });
+      await expect(f.internal.repairInterruptedToolResults(f.session.id)).rejects.toThrow(
+        "recovery interrupted",
+      );
+      spy.mockRestore();
+      expect(f.repository.hasSetting(`workbench.recovery.${f.session.id}`)).toBe(false);
+      expect(f.repository.getMessages(f.session.id)).toHaveLength(1);
+      expect(
+        f.db.prepare("select phase from chat_tool_dispatch_v1 where call_id = ?").get("dispatched"),
+      ).toEqual({ phase: "dispatched" });
+
+      await f.internal.repairInterruptedToolResults(f.session.id);
+      expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toEqual({
+        uncertain: ["dispatched"],
+      });
+      expect(f.repository.getMessages(f.session.id)).toHaveLength(2);
+      expect(f.repository.getMessages(f.session.id).at(-1)?.parts[0]).toMatchObject({
+        callId: "dispatched",
+        outcome: { effect: "uncertain" },
+      });
+      expect(
+        f.db.prepare("select phase from chat_tool_dispatch_v1 where call_id = ?").get("dispatched"),
+      ).toBeUndefined();
+      expect(f.tools).not.toHaveBeenCalled();
     } finally {
       f.db.close();
     }

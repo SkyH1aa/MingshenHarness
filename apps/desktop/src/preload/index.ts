@@ -9,6 +9,7 @@ import {
 } from "../shared/history-import";
 import type { ComposerDraftFlushPurpose, MingshenDesktopApi } from "../shared/ipc";
 import { IPC_CHANNELS } from "../shared/ipc";
+import { isScenePowerState } from "../shared/scene-power";
 
 function isHistoryProgress(value: unknown): value is HistoryImportProgress {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -82,6 +83,18 @@ ipcRenderer.on(
 );
 
 const api: MingshenDesktopApi = {
+  getScenePowerState: async () => {
+    const state: unknown = await ipcRenderer.invoke(IPC_CHANNELS.scenePowerGet);
+    if (!isScenePowerState(state)) throw new Error("Invalid scene power state.");
+    return state;
+  },
+  onScenePowerState: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: unknown) => {
+      if (isScenePowerState(state)) listener(state);
+    };
+    ipcRenderer.on(IPC_CHANNELS.scenePowerEvent, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.scenePowerEvent, handler);
+  },
   getProjectMemory: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.projectMemoryGet, sessionId),
   getProjectMemorySelection: (workspacePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.projectMemorySelection, workspacePath),
@@ -427,8 +440,12 @@ const api: MingshenDesktopApi = {
   },
   listWorkspace: (root, relativePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.workspaceList, root, relativePath),
+  listWorkspacePage: (root, relativePath, offset) =>
+    ipcRenderer.invoke(IPC_CHANNELS.workspaceListPage, root, relativePath, offset),
   readWorkspaceFile: (root, relativePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.workspaceRead, root, relativePath),
+  previewWorkspaceFile: (root, relativePath, options) =>
+    ipcRenderer.invoke(IPC_CHANNELS.workspacePreview, root, relativePath, options),
   readAbsoluteFile: (path) => ipcRenderer.invoke(IPC_CHANNELS.workspaceReadAbsolute, path),
   writeWorkspaceFile: (root, relativePath, content) =>
     ipcRenderer.invoke(IPC_CHANNELS.workspaceWrite, root, relativePath, content),
@@ -443,6 +460,7 @@ const api: MingshenDesktopApi = {
   runUserCommand: (root, command) =>
     ipcRenderer.invoke(IPC_CHANNELS.workspaceRunCommand, root, command),
   getLocalReview: (input) => ipcRenderer.invoke(IPC_CHANNELS.localReviewGet, input),
+  cancelLocalReview: (requestId) => ipcRenderer.invoke(IPC_CHANNELS.localReviewCancel, requestId),
   submitLocalReviewComments: (input) => ipcRenderer.invoke(IPC_CHANNELS.localReviewSubmit, input),
   listTerminals: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.terminalList, sessionId),
   createTerminal: (input) => ipcRenderer.invoke(IPC_CHANNELS.terminalCreate, input),
@@ -544,6 +562,7 @@ const api: MingshenDesktopApi = {
     ipcRenderer.invoke(IPC_CHANNELS.customToolsList, workspacePath),
   getModelRetrySettings: () => ipcRenderer.invoke(IPC_CHANNELS.modelRetryGet),
   getTokenSaver: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.tokenSaverGet, sessionId),
+  getUsageDashboard: (input) => ipcRenderer.invoke(IPC_CHANNELS.usageDashboardGet, input),
   setTokenSaver: (settings) => ipcRenderer.invoke(IPC_CHANNELS.tokenSaverSet, settings),
   recallContext: (sessionId, messageId, partIndex, startLine, charOffset) =>
     ipcRenderer.invoke(

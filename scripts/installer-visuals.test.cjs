@@ -129,6 +129,12 @@ test("update handoff carries both Electron and legacy NSIS update flags", () => 
   );
 });
 
+test("installer welcome titles use the actual builder version in both languages", () => {
+  const include = fs.readFileSync(path.join(build, "installer.nsh"), "utf8");
+  assert.match(include, /LangString MSH_SETUP_TITLE 1033 "Welcome to MingshenHarness \$\{VERSION\}"/);
+  assert.match(include, /LangString MSH_SETUP_TITLE 2052 "欢迎使用 MingshenHarness \$\{VERSION\}"/);
+});
+
 test("custom NSIS welcome page compiles in an isolated UI-only fixture", t => {
   const makensis = findMakensis();
   if (!makensis) {
@@ -153,6 +159,7 @@ test("custom NSIS welcome page compiles in an isolated UI-only fixture", t => {
     'Name "Mingshen Installer UI Fixture"',
     `OutFile "${path.join(fixture, "installer-ui-fixture.exe")}"`,
     '!include "MUI2.nsh"',
+    `!define VERSION "${JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8")).version}"`,
     `!define BUILD_RESOURCES_DIR "${build}"`,
     `!include "${path.join(build, "installer.nsh")}"`,
     "!insertmacro customWelcomePage",

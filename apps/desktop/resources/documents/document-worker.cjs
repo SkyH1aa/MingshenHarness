@@ -219,6 +219,7 @@ async function pdf(bytes, mode) {
         lastPage: inspected,
       },
       pageImages: pages,
+      ...(workerData.structuredPreview ? { document: { kind: 'pdf', totalPages: doc.numPages, startPage: selectedPages ? startPage : 0, endPage: inspected } } : {}),
     };
   } finally { await doc.loadingTask.destroy(); }
 }
@@ -226,10 +227,14 @@ async function main() {
   try {
     const bytes = Buffer.from(workerData.bytes);
     let result;
-    if (workerData.extension === '.docx') result = await docx(bytes);
-    else if (workerData.extension === '.xlsx' || workerData.extension === '.xls') result = spreadsheet(bytes, workerData.extension);
+    if (workerData.structuredPreview && ['.docx', '.xlsx', '.xls', '.pptx', '.ods', '.odp'].includes(workerData.extension)) result = require('./workspace-preview.cjs')(bytes, workerData.extension, requireApp, safeArchive);
+    else if (workerData.extension === '.docx') result = await docx(bytes);
+    else if (workerData.extension === '.xlsx' || workerData.extension === '.xls' || workerData.extension === '.ods') result = spreadsheet(bytes, workerData.extension);
     else if (workerData.extension === '.pptx') result = pptx(bytes);
     else if (workerData.extension === '.odt') result = odt(bytes);
+    else if (workerData.extension === '.odp') result = require('./workspace-preview.cjs')(bytes, workerData.extension, requireApp, safeArchive);
+    else if (workerData.extension === '.rtf') result = require('./workspace-preview.cjs')(bytes, workerData.extension, requireApp, safeArchive);
+    else if (workerData.extension === '.ppt') result = require('./legacy-ppt-preview.cjs')(bytes);
     else if (workerData.extension === '.doc') {
       if (!bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'))) throw Error('Invalid or unsupported legacy DOC file. Expected a Word 97-2003 OLE document; encrypted documents must be decrypted first.');
       const WordExtractor = requireApp('word-extractor');

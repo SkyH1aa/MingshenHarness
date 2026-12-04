@@ -38,3 +38,31 @@ export function summarizeWorkflowTools(calls: readonly ToolCall[]): {
     groups: [...new Set(calls.map((call) => toolGroup(call.name)))],
   };
 }
+
+export function workflowPreview(value: string | undefined, limit = 160): string {
+  if (!value) return "";
+  const text = value
+    .slice(0, limit * 4)
+    .replace(/[\r\n\t]+/g, " ")
+    .split("")
+    .filter((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)
+    .join("")
+    .trim();
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+export function summarizeWorkflowFailures(
+  calls: readonly {
+    call: ToolCall;
+    details: { isError?: boolean | undefined; output?: string | undefined } | undefined;
+  }[],
+): { count: number; latest: { name: string; reason: string } | null } {
+  let count = 0;
+  let latest: { name: string; reason: string } | null = null;
+  for (const { call, details } of calls) {
+    if (!details?.isError && call.status !== "failed" && call.status !== "denied") continue;
+    count += 1;
+    latest = { name: workflowPreview(call.name, 80), reason: workflowPreview(details?.output) };
+  }
+  return { count, latest };
+}

@@ -1,0 +1,913 @@
+/* ==========================================================================
+   MingshenHarness 1.3.9 Lattice Signal: chat layer
+   Composer command surface, message chrome, execution timeline, empty state.
+
+   Performance contract (VirtualConversation remounts rows on scroll):
+   - no entrance animation on message rows; only .message--streaming moves,
+     transform-only, opacity stays 1;
+   - no backdrop-filter / filter / large shadows inside scrolling content;
+   - no padding / margin / line-height changes on rows (colour and edges only);
+   - the composer ring moves only during a run; keyboard focus is static.
+   Selectors are rooted at :root[data-theme] / :root[data-interface-style] so
+   they outrank legacy layers by specificity and load order, no !important.
+   ========================================================================== */
+
+/* ---------- Local tokens ---------- */
+:root {
+  --v9c-on-signal: #04181c;
+  --v9c-signal-hover: color-mix(in oklab, var(--v9-signal) 84%, #ffffff);
+  --v9c-code-ground: color-mix(in oklab, var(--v9-ground) 55%, var(--v9-float));
+  --v9c-code-head: color-mix(in oklab, var(--text) 4%, var(--v9c-code-ground));
+}
+
+:root[data-theme="day"] {
+  --v9c-on-signal: #ffffff;
+  --v9c-signal-hover: color-mix(in oklab, var(--v9-signal) 86%, #000000);
+  --v9c-code-ground: color-mix(in oklab, var(--v9-ground) 45%, var(--v9-float));
+}
+
+:root[data-interface-style="orbit"] {
+  --v9c-on-signal: #03261f;
+}
+
+:root[data-interface-style="orbit"][data-theme="day"] {
+  --v9c-on-signal: #f4fffb;
+}
+
+/* ==========================================================================
+   Composer · command surface
+   ========================================================================== */
+:root[data-theme] .chat-view .composer-wrap .composer {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-2);
+  transition: none;
+}
+
+:root[data-theme] .chat-view .composer-wrap .composer:focus-within {
+  border-color: color-mix(in oklab, var(--v9-signal) 42%, var(--v9-edge-strong));
+  box-shadow: var(--v9-elev-2);
+}
+
+:root[data-theme] .chat-view[data-run-state="approval"] .composer-wrap .composer {
+  border-color: color-mix(in oklab, var(--warning) 55%, var(--v9-edge-strong));
+}
+
+:root[data-theme] .chat-view[data-run-state="question"] .composer-wrap .composer {
+  border-color: color-mix(in oklab, var(--v9-signal-2) 50%, var(--v9-edge-strong));
+}
+
+/* ::before = conic sweep ring, masked down to the 1px border band. */
+:root[data-theme] .chat-view .composer-wrap .composer::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  width: auto;
+  height: auto;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--v9-angle),
+    transparent 0turn,
+    transparent 0.56turn,
+    color-mix(in oklab, var(--v9-signal-2) 60%, transparent) 0.76turn,
+    var(--v9-signal) 0.93turn,
+    transparent 1turn
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  transform: none;
+  animation: none;
+  transition: opacity var(--v9-slow) var(--v9-ease-standard);
+}
+
+/* ::after = soft focus halo, revealed with opacity only. */
+:root[data-theme] .chat-view .composer-wrap .composer::after {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: -1px;
+  width: auto;
+  height: auto;
+  border-radius: inherit;
+  pointer-events: none;
+  background: none;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 13%, transparent);
+  opacity: 0;
+  transition: opacity var(--v9-base) var(--v9-ease-standard);
+}
+
+:root[data-theme] .chat-view .composer-wrap .composer:focus-within::before {
+  opacity: 0.9;
+}
+
+:root[data-theme] .chat-view .composer-wrap .composer:focus-within::after {
+  opacity: 1;
+}
+
+:root[data-theme] .chat-view[data-run-state="running"] .composer-wrap .composer::before {
+  opacity: 1;
+}
+
+.composer-star-border { display: none; }
+
+/* React Bits StarBorder, adapted for one short acknowledgement at run start. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme]:not([data-motion="off"]):not([data-page-visible="false"]) .composer-star-border {
+    position: absolute;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .composer-star-border > i {
+    position: absolute;
+    width: 100%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent 10%, var(--v9-signal), transparent 90%);
+    animation: composer-star-forward 760ms var(--v9-ease-out) both;
+  }
+
+  .composer-star-border > i:first-child { top: 0; left: 0; }
+  .composer-star-border > i:last-child { bottom: 0; right: 0; animation-name: composer-star-backward; }
+}
+
+@keyframes composer-star-forward {
+  from { transform: translateX(-100%); opacity: 1; }
+  to { transform: translateX(100%); opacity: 0; }
+}
+
+@keyframes composer-star-backward {
+  from { transform: translateX(100%); opacity: 1; }
+  to { transform: translateX(-100%); opacity: 0; }
+}
+
+:root[data-interface-style="orbit"] .chat-view .composer__context {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .chat-view .composer__footer {
+  border-top-color: var(--v9-edge);
+}
+
+:root[data-theme] .chat-view .composer textarea::placeholder {
+  color: var(--muted);
+}
+
+/* ---------- Toolbar chips: never wrap per character ---------- */
+:root[data-theme] .chat-view .composer :is(
+    .compact-control,
+    .compact-control > span,
+    .permission-details > summary,
+    .effort-control,
+    .metric-strip,
+    .extension-trigger,
+    .queue-next-button,
+    .chat-network-control button,
+    .composer-agent,
+    .workspace-button
+  ) {
+  white-space: nowrap;
+}
+
+:root[data-theme] .chat-view .composer .compact-control {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+:root[data-theme] .chat-view .composer .compact-control > span,
+:root[data-theme] .chat-view .composer .compact-control > svg {
+  flex: 0 0 auto;
+}
+
+:root[data-theme] .chat-view .composer .compact-control select {
+  min-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-theme] .chat-view .composer .permission-details {
+  flex: 0 0 auto;
+}
+
+:root[data-theme] .chat-view .composer .permission-details > summary {
+  border-radius: var(--radius-md);
+}
+
+:root[data-theme] .chat-view .composer .permission-details > summary:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+:root[data-theme] .chat-view .composer .permission-details > summary > svg {
+  flex: 0 0 auto;
+}
+
+:root[data-theme] .chat-view .composer .orbit-composer-permissions {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+:root[data-theme] .chat-view .composer .metric-strip {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Send button: solid signal; disabled stays solid but muted ---------- */
+:root[data-theme] .chat-view .composer .send-button {
+  color: var(--v9c-on-signal);
+  background: var(--v9-signal);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 4px 14px -6px var(--v9-glow);
+  transition: transform var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-theme] .chat-view .composer .send-button:hover:not(:disabled) {
+  background: var(--v9c-signal-hover);
+}
+
+:root[data-theme] .chat-view .composer .send-button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+:root[data-theme] .chat-view .composer .send-button:disabled {
+  opacity: 1;
+  color: color-mix(in oklab, var(--v9-signal-text) 52%, var(--v9-float));
+  background: color-mix(in oklab, var(--v9-signal) 16%, var(--v9-float));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+}
+
+:root[data-theme] .chat-view .composer .send-button:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--v9-signal) 80%, transparent);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Messages (virtualized rows: colour / edge only)
+   ========================================================================== */
+
+/* User bubble: Simple draws the article, Orbit draws the content box. */
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .message--user {
+  border-color: var(--v9-edge-strong);
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--v9-signal) 7%, transparent), transparent 85%),
+    var(--v9-deck);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 5%, transparent);
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .message--user .message__content {
+  background: transparent;
+}
+
+:root[data-interface-style="orbit"] .chat-view .message--user .message__content {
+  border-color: var(--v9-edge-strong);
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--v9-signal) 8%, transparent), transparent 85%),
+    var(--v9-deck);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 5%, transparent);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-user-avatar {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9-deck);
+}
+
+/* Assistant meta: signal dot + fading hairline. */
+:root[data-theme] .chat-view :is(.message--assistant, .workflow-transcript-group)
+  > .message__meta:not(.orbit-message-meta)::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--v9-signal);
+  box-shadow: 0 0 0 3px var(--v9-signal-soft);
+}
+
+:root[data-theme] .chat-view .message--assistant .message__meta span:first-child,
+:root[data-theme] .chat-view .workflow-transcript-group > .message__meta span:first-child {
+  color: var(--v9-signal-text);
+  letter-spacing: 0;
+}
+
+:root[data-theme] .chat-view .message--assistant .message__meta::after {
+  background: linear-gradient(90deg, var(--v9-edge-strong), transparent);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-message-meta .orbit-agent-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-message-meta .orbit-agent-role::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--v9-signal);
+  box-shadow: 0 0 0 2px var(--v9-signal-soft);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-message-generating {
+  color: var(--v9-signal-text);
+}
+
+/* Streaming: the only row allowed to move (transform only, opacity stays 1). */
+:root[data-theme] .chat-view .message--streaming .stream-caret {
+  border-radius: 1px;
+  background: var(--v9-signal);
+  box-shadow: 0 0 8px var(--v9-glow);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme]:not([data-motion="off"]) .chat-view .message--streaming {
+    animation: v9-chat-stream-settle var(--v9-slow) var(--v9-ease-out) both;
+  }
+
+  :root[data-theme]:not([data-motion="off"]) .chat-view .message--streaming
+    > .message__meta:not(.orbit-message-meta)::before,
+  :root[data-theme]:not([data-motion="off"]) .chat-view .message--streaming
+    .orbit-agent-role::before {
+    animation: v9-chat-dot-pulse 1.4s var(--v9-ease-standard) infinite;
+  }
+}
+
+@keyframes v9-chat-stream-settle {
+  from {
+    transform: translateY(4px);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes v9-chat-dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(0.55);
+  }
+}
+
+/* Thinking: quiet, recessive. */
+:root[data-theme] .chat-view .reasoning-block {
+  border-left-color: var(--v9-edge);
+  color: color-mix(in oklab, var(--muted) 82%, transparent);
+}
+
+:root[data-theme] .chat-view .reasoning-block > summary {
+  color: var(--faint);
+  letter-spacing: 0;
+}
+
+:root[data-theme] .chat-view .reasoning-block > summary:hover,
+:root[data-theme] .chat-view .reasoning-block[open] > summary {
+  color: var(--muted);
+}
+
+:root[data-theme] .chat-view .reasoning-block > p {
+  color: color-mix(in oklab, var(--muted) 86%, transparent);
+}
+
+/* ---------- Markdown: code blocks, inline code, quotes ---------- */
+:root[data-theme] .chat-view .markdown-code-block {
+  border-color: var(--v9-edge);
+  background: var(--v9c-code-ground);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 4%, transparent);
+}
+
+:root[data-theme] .chat-view .markdown-code-toolbar {
+  border-bottom-color: var(--v9-edge);
+  color: var(--faint);
+  background: var(--v9c-code-head);
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-theme] .chat-view .markdown-code-toolbar > span:first-child {
+  letter-spacing: 0;
+  text-transform: lowercase;
+}
+
+:root[data-theme] .chat-view .markdown-code-toolbar > span:first-child::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 1px;
+  vertical-align: 1px;
+  background: var(--v9-signal);
+  box-shadow: 0 0 0 2px var(--v9-signal-soft);
+}
+
+:root[data-theme] .chat-view .markdown-body pre {
+  border-color: var(--v9-edge);
+  background: var(--v9c-code-ground);
+}
+
+:root[data-theme] .chat-view .markdown-body .markdown-code-block > pre {
+  background: transparent;
+}
+
+:root[data-theme] .chat-view .markdown-body pre code {
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-theme] .chat-view .markdown-body :not(pre) > code {
+  border-color: color-mix(in oklab, var(--v9-signal) 20%, transparent);
+  color: var(--v9-signal-text);
+  background: color-mix(in oklab, var(--v9-signal) 9%, transparent);
+}
+
+:root[data-theme] .chat-view .markdown-body blockquote {
+  border-left-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+}
+
+/* ==========================================================================
+   Execution timeline · workflow records, tool calls, live activity trail
+   ========================================================================== */
+:root[data-theme] .chat-view .workflow-records {
+  border-block-color: var(--v9-edge);
+}
+
+:root[data-theme] .chat-view .workflow-records > summary > svg:first-child {
+  flex: 0 0 auto;
+  color: var(--v9-signal);
+}
+
+:root[data-theme] .chat-view .workflow-records > summary:hover {
+  color: var(--text);
+}
+
+:root[data-theme] .chat-view .workflow-records__list {
+  border-left-color: var(--v9-edge-strong);
+}
+
+/* Simple: nodes sit on the list's left rail (border at x=0, content at x=16). */
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list .tool-call {
+  border-color: var(--v9-edge);
+  background: var(--v9-deck);
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list .tool-call[open] {
+  border-color: var(--v9-edge-strong);
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list .tool-call--error {
+  border-color: color-mix(in oklab, var(--danger) 55%, var(--v9-edge));
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list
+  :is(.tool-call, .reasoning-block)
+  > summary {
+  position: relative;
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list
+  :is(.tool-call, .reasoning-block)
+  > summary::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -20px;
+  width: 7px;
+  height: 7px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--v9-signal);
+  box-shadow:
+    0 0 0 2px var(--v9-ground),
+    0 0 0 3px color-mix(in oklab, var(--v9-signal) 30%, transparent);
+  pointer-events: none;
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list
+  .reasoning-block
+  > summary::before {
+  top: 0.75em;
+  left: -34px;
+  border: 1px solid var(--v9-edge-strong);
+  background: var(--v9-ground);
+  box-shadow: 0 0 0 2px var(--v9-ground);
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .workflow-records__list
+  .tool-call--error
+  > summary::before {
+  background: var(--danger);
+  box-shadow:
+    0 0 0 2px var(--v9-ground),
+    0 0 0 3px color-mix(in oklab, var(--danger) 30%, transparent);
+}
+
+:root[data-theme]:not([data-interface-style="orbit"]) .chat-view .tool-call > summary > svg:first-child {
+  flex: 0 0 auto;
+  color: var(--v9-signal);
+}
+
+:root[data-theme] .chat-view .tool-call__body {
+  border-top-color: var(--v9-edge);
+  background: var(--v9-edge);
+}
+
+:root[data-theme] .chat-view .tool-call__body section {
+  background: var(--v9c-code-ground);
+}
+
+/* Orbit timeline: same rail language on the existing step / node markup. */
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-records {
+  border-block-color: var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-step:not(:last-child)::before {
+  background: linear-gradient(180deg, var(--v9-edge-strong), var(--v9-lattice));
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-node {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9-float);
+}
+
+:root[data-interface-style="orbit"] .chat-view [data-status="completed"] > summary .orbit-execution-node,
+:root[data-interface-style="orbit"] .chat-view [data-status="completed"] > .activity-row .orbit-execution-node {
+  border-color: color-mix(in oklab, var(--success) 35%, transparent);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-records .activity-row--running .orbit-execution-node,
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-step[data-status="running"] .orbit-execution-node {
+  border-color: var(--v9-signal);
+  color: var(--v9-signal);
+  box-shadow: 0 0 0 3px var(--v9-signal-soft);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-step > .tool-call__body {
+  border-color: var(--v9-edge);
+}
+
+:root[data-interface-style="orbit"] .chat-view .orbit-execution-count {
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+/* Simple live activity trail (outside the virtual list): rail behind icons. */
+:root[data-theme] .chat-view .activity-trail:not(.orbit-execution-records) .activity-file-group {
+  position: relative;
+}
+
+:root[data-theme] .chat-view .activity-trail:not(.orbit-execution-records) .activity-file-group:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 24px;
+  bottom: -2px;
+  left: 8px;
+  width: 1px;
+  background: linear-gradient(180deg, var(--v9-edge-strong), var(--v9-lattice));
+  pointer-events: none;
+}
+
+:root[data-theme] .chat-view .activity-row--running .activity-row__icon,
+:root[data-theme] .chat-view .activity-trail__current-main:hover strong {
+  color: var(--v9-signal);
+}
+
+.activity-trail__parallel,
+.activity-trail__failure {
+  min-width: 0;
+  padding: 2px 8px 5px 25px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.activity-trail__parallel-row,
+.activity-trail__failure {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.activity-trail__parallel-row > svg { flex: none; color: var(--brand); }
+.activity-trail__parallel-row > strong,
+.activity-trail__failure > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-trail__parallel-row > span,
+.activity-trail__failure > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-trail__failure { color: var(--danger); }
+.activity-trail__failure > svg { flex: none; }
+
+:root[data-theme] .chat-view .run-summary {
+  border-color: var(--v9-edge);
+}
+
+/* ---------- Floating "jump to latest" ---------- */
+:root[data-theme] .chat-view .chat-scroll-controls button {
+  border-color: var(--v9-edge-strong);
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-2);
+}
+
+:root[data-theme] .chat-view .chat-scroll-controls button:hover {
+  color: var(--v9-signal-text);
+  background: var(--v9-float);
+}
+
+/* ==========================================================================
+   Empty state · starter cards + orbit mark
+   ========================================================================== */
+:root[data-theme] .chat-view .conversation-empty h1 {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+
+:root[data-theme] .chat-view .conversation-empty__identity {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 78px;
+  height: 78px;
+  margin: 0 0 22px;
+  isolation: isolate;
+}
+
+:root[data-theme] .chat-view .conversation-empty__orbit {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 50%;
+  transform: rotate(-30deg);
+}
+
+:root[data-theme] .chat-view .conversation-empty__orbit::before {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border: 1px solid var(--v9-edge);
+  border-radius: 50%;
+}
+
+:root[data-theme] .chat-view .conversation-empty__orbit::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--v9-signal);
+}
+
+:root[data-theme] .chat-view .conversation-empty__mark {
+  position: relative;
+  overflow: visible;
+  margin: 0;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 8px;
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-2);
+}
+
+:root[data-theme] .chat-view .conversation-empty__mark img {
+  border-radius: inherit;
+}
+
+:root[data-theme] .chat-view .conversation-empty__mark::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+  padding: 1px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--v9-angle),
+    transparent 0turn,
+    transparent 0.5turn,
+    color-mix(in oklab, var(--v9-signal-2) 55%, transparent) 0.78turn,
+    var(--v9-signal) 0.95turn,
+    transparent 1turn
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) .chat-view .conversation-empty__mark::before {
+    animation: v9-chat-mark-orbit 1600ms var(--v9-ease-out) 160ms both;
+  }
+
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) .chat-view .conversation-empty__orbit {
+    animation: v9-command-orbit 1100ms var(--v9-ease-out) both;
+  }
+}
+
+@keyframes v9-command-orbit {
+  from { transform: rotate(-140deg); }
+  to { transform: rotate(-30deg); }
+}
+
+@keyframes v9-chat-mark-orbit {
+  0% {
+    --v9-angle: 0deg;
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  20% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.9;
+  }
+  100% {
+    --v9-angle: 540deg;
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+:root[data-theme] .chat-view:not(.chat-view--quick) .conversation-empty__starters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  max-width: 540px;
+  min-width: 0;
+  min-inline-size: 0;
+  border: 0;
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters > button {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 12px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  background: transparent;
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  transition: color var(--v9-fast) var(--v9-ease-standard), background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters > button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* React Bits GlareHover adapted to a bounded transform layer, never background-position. */
+:root[data-interface-style="orbit"] .chat-view .conversation-empty__starters > button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, color-mix(in oklab, var(--v9-signal) 10%, transparent) 50%, transparent 70%);
+  transform: translateX(-120%);
+  opacity: 0;
+  transition: none;
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters > button:hover:not(:disabled) {
+  padding-left: 14px;
+  color: var(--text);
+  background: var(--v9-float);
+  border-color: var(--v9-edge-strong);
+  transform: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) .chat-view .conversation-empty__starters > button:is(:hover, :focus-visible):not(:disabled)::before {
+    opacity: 1;
+    transform: translateX(120%);
+    transition: transform 650ms var(--v9-ease-out);
+  }
+}
+
+:root[data-theme] .chat-view .conversation-empty__starter-icon {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--muted);
+}
+
+:root[data-theme] .chat-view .conversation-empty__starter-label { flex: 1; min-width: 0; }
+
+:root[data-theme] .chat-view .conversation-empty__starters > button:is(:hover, :focus-visible) .conversation-empty__starter-icon { color: var(--v9-signal-text); }
+
+:root[data-theme] .chat-view .conversation-empty__starters > button:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters:disabled > button::after {
+  display: none;
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters .orbit-work-starter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters .orbit-work-starter-label > svg {
+  flex: 0 0 auto;
+  color: var(--v9-signal);
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters .orbit-starter-arrow {
+  display: block;
+  flex: 0 0 auto;
+  color: var(--faint);
+  transition: transform var(--v9-base) var(--v9-ease-out);
+}
+
+:root[data-theme] .chat-view .conversation-empty__starters > button:hover:not(:disabled) .orbit-starter-arrow {
+  color: var(--v9-signal);
+  transform: translate(2px, -2px);
+}
+
+@media (max-width: 720px) {
+  :root[data-theme] .chat-view:not(.chat-view--quick) .conversation-empty__starters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root[data-theme] .chat-view .conversation-empty h1 { font-size: 24px; }
+}
+
+:root[data-interface-style] .chat-view .composer { container: composer / inline-size; }
+:root[data-interface-style] .chat-view .composer .composer__context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+:root[data-interface-style] .chat-view .composer .chat-model-picker {
+  width: auto;
+  max-width: min(100%, 360px);
+  min-width: 32px;
+  flex: 0 1 auto;
+}
+:root[data-interface-style] .chat-view .composer .composer-options-toggle { margin-inline-start: auto; flex: none; }
+:root[data-interface-style] .composer-options-toggle[aria-expanded="true"] { background: var(--v9-signal-soft); color: var(--v9-signal-text); }
+:root[data-interface-style] .composer-options:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 4px;
+  border: 0;
+  border-block-end: 1px solid var(--v9-edge);
+}
+:root[data-interface-style] .composer-options[hidden] { display: none; }
+:root[data-interface-style] .composer-options > * { min-width: 0; max-width: 100%; }
+:root[data-interface-style] .composer-options .workspace-button { margin-inline: 0; width: auto; max-width: min(100%, 180px); }
+:root[data-interface-style] .composer-options .workspace-button span { overflow: hidden; text-overflow: ellipsis; }
+:root[data-interface-style] .chat-view .composer .composer-run-state[data-attention="true"] {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--warning);
+  font-size: 12px;
+}
+:root[data-interface-style] .chat-view[data-run-state="error"] .composer .composer-run-state[data-attention="true"] {
+  color: var(--danger);
+}
+:root[data-interface-style] .chat-view:is([data-run-state="blocked"], [data-run-state="interrupted"]) .composer .composer-run-state[data-attention="true"] {
+  color: var(--warning);
+}
+:root[data-interface-style] .chat-view .composer .composer__footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+:root[data-interface-style] .chat-view .composer .composer__footer-right { width: auto; margin: 0; }
+:root[data-interface-style] .chat-view .composer .composer__footer-left { min-width: 0; width: auto; align-items: center; flex-wrap: wrap; }
+:root[data-interface-style] .chat-view .composer .metric-strip { flex-basis: auto; padding-inline: 0; }
+@container composer (max-width: 600px) {
+  .composer .model-picker__inline-provider, .composer .metric-strip > span { display: none; }
+}
+@container composer (max-width: 420px) {
+  .composer .extension-trigger > span { display: none; }
+  :root[data-interface-style] .chat-view .composer .chat-model-picker { max-width: 42%; }
+  :root[data-interface-style] .chat-view .composer .chat-network-control button { font-size: 0; width: 28px; padding-inline: 0; justify-content: center; }
+}

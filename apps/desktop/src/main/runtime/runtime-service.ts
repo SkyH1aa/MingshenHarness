@@ -18,6 +18,7 @@ import {
 } from "../../shared/runtime";
 import { recordRuntimeError } from "../diagnostics/runtime-log";
 import type { Repository } from "../storage/repository";
+import { DATABASE_SCHEMA_VERSION } from "../storage/schema-version";
 
 type RuntimeDatabaseRow = Record<string, unknown>;
 
@@ -216,6 +217,9 @@ function deriveEventIdentity(event: ChatStreamEvent): DerivedEventIdentity {
       sessionId: event.activity.sessionId,
       runId: event.activity.runId,
     };
+  }
+  if (event.type === "run_steering_updated") {
+    return { sessionId: event.sessionId, runId: event.state?.runId ?? null };
   }
   if (event.type === "session_updated") {
     return { sessionId: event.session.id, runId: null };
@@ -471,7 +475,7 @@ export class RuntimeService {
       Math.floor(options.eventRetentionBytes ?? DEFAULT_EVENT_RETENTION_BYTES),
     );
     this.now = options.now ?? (() => new Date());
-    this.ensureCurrentV11Schema();
+    this.ensureRuntimeSchema();
     this.cleanup();
   }
 
@@ -722,7 +726,76 @@ export class RuntimeService {
     return rows.map((row) => this.runFromRow(row));
   }
 
-  snapshot(sessionId: string): RuntimeSessionSnapshot {
+  listRunsPage(
+    sessionId: string,
+    options: { cursor?: string; limit?: number } = {},
+  ): { runs: RuntimeRunView[]; nextCursor: string | null; hasMore: boolean } {
+    if (!this.repository.getSession(sessionId)) throw new RuntimeNotFoundError("Session");
+    const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 100)));
+    let updatedAt: string | undefined;
+    let id: string | undefined;
+    if (options.cursor !== undefined) {
+      try {
+        if (options.cursor.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(options.cursor))
+          throw new Error();
+        const parsed: unknown = JSON.parse(
+          Buffer.from(options.cursor, "base64url").toString("utf8"),
+        );
+        if (
+          !Array.isArray(parsed) ||
+          parsed.length !== 2 ||
+          typeof parsed[0] !== "string" ||
+          typeof parsed[1] !== "string" ||
+          !parsed[0] ||
+          !parsed[1] ||
+          parsed[0].length > 100 ||
+          parsed[1].length > 200
+        )
+          throw new Error();
+        [updatedAt, id] = parsed as [string, string];
+      } catch {
+        throw new RuntimeValidationError("Invalid run page cursor.");
+      }
+    }
+    const rows = (
+      updatedAt && id
+        ? this.database
+            .prepare(
+              `select * from runtime_runs where session_id = ?
+             and (updated_at < ? or (updated_at = ? and id < ?))
+             order by updated_at desc, id desc limit ?`,
+            )
+            .all(sessionId, updatedAt, updatedAt, id, limit + 1)
+        : this.database
+            .prepare(
+              `select * from runtime_runs where session_id = ?
+             order by updated_at desc, id desc limit ?`,
+            )
+            .all(sessionId, limit + 1)
+    ) as RuntimeDatabaseRow[];
+    const hasMore = rows.length > limit;
+    const selected = rows.slice(0, limit);
+    const last = selected.at(-1);
+    return {
+      runs: selected.map((row) => this.runFromRow(row)),
+      hasMore,
+      nextCursor:
+        hasMore && last
+          ? Buffer.from(JSON.stringify([last.updated_at, last.id])).toString("base64url")
+          : null,
+    };
+  }
+
+  snapshot(
+    sessionId: string,
+    messageOptions: {
+      limit?: number;
+      beforeSeq?: number;
+      afterSeq?: number;
+      runCursor?: string;
+      runLimit?: number;
+    } = {},
+  ): RuntimeSessionSnapshot {
     const session = this.repository.getSession(sessionId);
     if (!session) throw new RuntimeNotFoundError("Session");
     const cursor = this.latestCursor();
@@ -734,11 +807,19 @@ export class RuntimeService {
          limit 100`,
       )
       .all(sessionId) as RuntimeDatabaseRow[];
+    const page = this.repository.messagePage({ sessionId, ...messageOptions });
+    const { messages, ...messagePage } = page;
+    const runsPage = this.listRunsPage(sessionId, {
+      ...(messageOptions.runCursor ? { cursor: messageOptions.runCursor } : {}),
+      ...(messageOptions.runLimit === undefined ? {} : { limit: messageOptions.runLimit }),
+    });
     return {
       session,
-      messages: this.repository.getMessages(sessionId),
+      messages,
+      messagePage,
       todos: this.repository.listSessionTodos(sessionId),
-      runs: this.listRuns(sessionId),
+      runs: runsPage.runs,
+      runsPage: { nextCursor: runsPage.nextCursor, hasMore: runsPage.hasMore },
       acceptances: turns.map((row) => {
         const accepted = this.acceptanceFromRow(row, false);
         const { duplicate: _duplicate, ...view } = accepted;
@@ -756,6 +837,8 @@ export class RuntimeService {
       sessionId?: string | null;
       runId?: string | null;
       limit?: number;
+      /** Maximum stored payload bytes per page. An individual oversized event is returned alone. */
+      maxBytes?: number;
     } = {},
   ): RuntimeEventPage {
     const after = Math.max(0, Math.floor(input.after ?? 0));
@@ -775,16 +858,41 @@ export class RuntimeService {
       values.push(input.runId);
     }
     values.push(limit + 1);
-    const rows = this.database
-      .prepare(
-        `select * from runtime_events
-         where ${conditions.join(" and ")}
-         order by event_id asc
-         limit ?`,
-      )
-      .all(...values) as RuntimeDatabaseRow[];
-    const hasMore = rows.length > limit;
-    const selected = hasMore ? rows.slice(0, limit) : rows;
+    let selected: RuntimeDatabaseRow[];
+    let hasMore: boolean;
+    if (input.maxBytes !== undefined) {
+      const maxBytes = Math.max(1, Math.floor(input.maxBytes));
+      const candidates = this.database
+        .prepare(
+          `select event_id, byte_size from runtime_events
+           where ${conditions.join(" and ")}
+           order by event_id asc
+           limit ?`,
+        )
+        .all(...values) as RuntimeDatabaseRow[];
+      const ids: number[] = [];
+      let bytes = 0;
+      for (const row of candidates) {
+        const size = Number(row.byte_size);
+        if (ids.length >= limit || (ids.length > 0 && bytes + size > maxBytes)) break;
+        ids.push(Number(row.event_id));
+        bytes += size;
+      }
+      hasMore = candidates.length > ids.length;
+      const byId = this.database.prepare("select * from runtime_events where event_id = ?");
+      selected = ids.map((id) => byId.get(id) as RuntimeDatabaseRow);
+    } else {
+      const rows = this.database
+        .prepare(
+          `select * from runtime_events
+           where ${conditions.join(" and ")}
+           order by event_id asc
+           limit ?`,
+        )
+        .all(...values) as RuntimeDatabaseRow[];
+      hasMore = rows.length > limit;
+      selected = hasMore ? rows.slice(0, limit) : rows;
+    }
     const events = selected.map((row) => this.envelopeFromRow(row));
     return {
       events,
@@ -851,6 +959,9 @@ export class RuntimeService {
       officeReceipts: this.capabilityOverrides.officeReceipts ?? false,
       eventRetentionDays: this.eventRetentionDays,
       eventRetentionBytes: this.eventRetentionBytes,
+      boundedMessagePages: true,
+      boundedRunPages: true,
+      eventBackpressure: true,
     };
   }
 
@@ -890,13 +1001,15 @@ export class RuntimeService {
     }
   }
 
-  private ensureCurrentV11Schema(): void {
+  private ensureRuntimeSchema(): void {
     const version = asNumber(
       (this.database.prepare("pragma user_version").get() as RuntimeDatabaseRow | undefined)
         ?.user_version,
     );
-    if (version !== 11) {
-      throw new Error(`RuntimeService requires database schema 11; received ${version}.`);
+    if (version < 11 || version > DATABASE_SCHEMA_VERSION) {
+      throw new Error(
+        `RuntimeService supports database schemas 11 through ${DATABASE_SCHEMA_VERSION}; received ${version}.`,
+      );
     }
     const table = this.database
       .prepare("select name from sqlite_master where type = 'table' and name = 'runtime_runs'")

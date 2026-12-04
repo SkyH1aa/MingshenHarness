@@ -68,10 +68,10 @@ const checks = String.raw`
 
   if (${orbit}) {
     stage = "sidebar-orbit-agents";
-    await click(desktop, 'document.querySelector("[data-orbit-action=agents]")');
+    await click(desktop, 'document.querySelector(".orbit-workspace-header [data-layout=agents]")');
     await until(desktop, 'document.querySelector(".workspace-panel")?.dataset.workspaceTab === "tasks"');
     await until(desktop, 'document.querySelector(".task-workbench")?.dataset.taskView === "agents"');
-    pass("The collaboration shortcut opens the Agents task view.");
+    pass("The collaboration layout opens the Agents task view.");
     await click(desktop, 'document.querySelector("[data-task-tab=plan]")');
     await until(desktop, 'document.querySelector(".task-workbench")?.innerText.includes("检查项目与验证结果")');
     await screenshot('orbit-task-plan-zh');
@@ -96,7 +96,9 @@ const checks = String.raw`
   await desktop.evaluate("(()=>{const step=document.querySelector('.plan-step');const body=step.querySelector('.plan-step__content');body.querySelector('strong').textContent='增量接入1201，补齐安全适配、缓存版本和离线回归';const status=body.querySelector('.plan-step__status');status.textContent='执行中';const owner=document.createElement('span');owner.className='plan-step__owner';owner.textContent='fcca843a-934d-45b3-96e3-cae23257470c';status.append(owner);const dependency=document.createElement('small');dependency.textContent='依赖步骤 1';body.append(dependency);return true})()");
   for (const width of [180, 340]) {
     await desktop.evaluate('document.querySelector(".plan-steps").style.width=' + quote(width + 'px'));
-    await desktop.evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
+    // An occluded Chromium window may suspend animation frames. The subsequent
+    // bounding-box reads force layout even when the timeout wins this race.
+    await desktop.evaluate('Promise.race([new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))),new Promise(done=>setTimeout(done,250))])');
     const layout = await desktop.evaluate("(()=>{const step=document.querySelector('.plan-step'),content=step.querySelector('.plan-step__content');const title=content.querySelector('strong'),owner=content.querySelector('.plan-step__owner');const bounds=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};return {step:bounds(step),content:bounds(content),title:bounds(title),owner:bounds(owner),text:content.innerText,controls:[...step.querySelectorAll('button')].map(e=>({label:e.getAttribute('aria-label'),rect:bounds(e)}))}})()");
     observations.push({stage,width,layout});
     assert.ok(layout.content.width >= width - 90, 'Task title must retain available row width');
@@ -113,7 +115,7 @@ const checks = String.raw`
   stage = "sidebar-layout";
   for (const [width, height] of [[1440, 900], [1024, 768], [800, 600]]) {
     await desktop.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-    await desktop.evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
+    await desktop.evaluate('Promise.race([new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))),new Promise(done=>setTimeout(done,250))])');
     const measurement = await desktop.evaluate('(()=>{const s=["[data-testid=project-select]","[data-testid=session-view-toggle]",".workspace-panel__header"];return s.map(selector=>{const e=document.querySelector(selector),r=e?.getBoundingClientRect();return {selector,rect:r?{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewport:{width:innerWidth,height:innerHeight}}})})()');
     observations.push({ stage, width, height, measurement });
     await screenshot('sidebars-' + width);

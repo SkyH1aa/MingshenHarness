@@ -21,6 +21,7 @@ interface ConfirmOptions {
 
 interface DialogContextValue {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
+  isOpen: boolean;
 }
 
 const DialogContext = createContext<DialogContextValue | null>(null);
@@ -60,7 +61,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
   }, [dialog, settle]);
 
   return (
-    <DialogContext.Provider value={{ confirm }}>
+    <DialogContext.Provider value={{ confirm, isOpen: dialog !== null }}>
       {children}
       {dialog
         ? createPortal(

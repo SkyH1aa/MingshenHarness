@@ -1,0 +1,48 @@
+/* Tree trunk, curved branches, trace and fold adapted from NxUI BranchedMenu
+   cdcade414e86e6ce71783f9fda19d31410570cbb (MIT), itself ported from React Bits.
+   See THIRD_PARTY_NOTICES.md for both source and license boundaries. */
+.git-branched-menu { min-width: 0; }
+.git-branched-menu__trigger { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface-raised, var(--surface)); font: inherit; text-align: left; }
+.git-branched-menu__trigger span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-branched-menu__trigger svg { flex: none; }
+.git-branched-menu__trigger:disabled { opacity: 0.5; cursor: not-allowed; }
+.git-branched-menu__panel { --bm-accent: var(--brand); --bm-line: var(--line-strong, var(--line)); --bm-ease: cubic-bezier(0.23, 1, 0.32, 1); z-index: 1200; display: flex; flex-direction: column; min-height: 0; overflow: hidden; border: 1px solid var(--line-strong, var(--line)); border-radius: 8px; color: var(--text); background: var(--surface-raised, var(--surface)); box-shadow: 0 12px 32px #0003; font-size: 12px; }
+.git-branched-menu__search { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.git-branched-menu__search input { width: 100%; min-width: 0; padding: 4px 0; border: 0; color: var(--text); background: transparent; font: inherit; }
+.git-branched-menu__search button, .git-branched-menu__paging button { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 4px; color: var(--muted); background: transparent; }
+.git-branched-menu__nav { position: relative; min-height: 0; overflow: auto; padding: 4px 8px 4px 18px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.git-branched-menu__nav::before { content: ""; position: absolute; inset: 12px auto 12px 8px; width: 1px; background: var(--bm-line); }
+.git-branched-menu__head { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 4px 0; border: 0; color: var(--text); background: transparent; font: inherit; font-weight: 600; text-align: left; }
+.git-branched-menu__head > span:last-child { margin-inline-start: auto; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.git-branched-menu__head svg { transition: transform 220ms var(--bm-ease); }
+.git-branched-menu__section[data-open] > .git-branched-menu__head svg { transform: rotate(90deg); }
+.git-branched-menu__body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 240ms var(--bm-ease); }
+.git-branched-menu__section[data-open] > .git-branched-menu__body { grid-template-rows: 1fr; }
+.git-branched-menu__fold { min-height: 0; overflow: hidden; }
+.git-branched-menu__scroll { max-height: 248px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.git-branched-menu__tree { position: relative; padding: 6px 0; box-sizing: border-box; }
+.git-branched-menu__lines { position: absolute; inset: 0 auto auto 0; overflow: visible; pointer-events: none; }
+.git-branched-menu__base, .git-branched-menu__reach { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.git-branched-menu__base { stroke: var(--bm-line); }
+.git-branched-menu__reach { stroke: var(--bm-accent); stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 320ms var(--bm-ease); }
+.git-branched-menu__reach[data-active] { stroke-dashoffset: 0; }
+.git-branched-menu__item { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; height: 36px; margin: 0; padding: 0 6px 0 40px; border: 0; border-radius: 4px; box-sizing: border-box; color: var(--muted); background: transparent; font: inherit; text-align: left; }
+.git-branched-menu__item > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-branched-menu__item svg { flex: none; }
+.git-branched-menu__item[aria-pressed="true"] { color: var(--bm-accent); background: color-mix(in srgb, var(--bm-accent) 8%, transparent); }
+.git-branched-menu__panel button:hover:not(:disabled), .git-branched-menu__trigger:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }
+.git-branched-menu__panel button:disabled { opacity: 0.4; cursor: not-allowed; }
+.git-branched-menu__panel :is(button, input):focus-visible, .git-branched-menu__trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.git-branched-menu__paging { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; padding: 4px 8px; border-top: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; }
+.git-branched-menu__note, .git-branched-menu__empty { margin: 0; padding: 8px 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.git-branched-menu__note { flex: 0 0 auto; border-top: 1px solid var(--line); }
+:root[data-interface-style="orbit"] .git-branched-menu__panel { --bm-accent: var(--v9-signal); background: var(--om-float, var(--surface-raised)); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent), 0 12px 32px #070c1f33; }
+:root[data-interface-style] button.git-branch--compare { width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; text-align: left; cursor: pointer; }
+:root[data-interface-style] button.git-branch--compare span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root[data-interface-style] button.git-branch--compare svg:last-child { margin-inline-start: auto; flex: none; }
+:root[data-interface-style] button.git-branch--compare:disabled { cursor: not-allowed; opacity: 0.5; }
+:root[data-interface-style] button.git-branch--compare:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root[data-motion="off"] .git-branched-menu__panel * { transition: none; }
+@media (prefers-reduced-motion: reduce) { .git-branched-menu__panel * { transition: none; } }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) { :root[data-interface-style] .git-branched-menu__panel { background: var(--surface); box-shadow: none; } }
+@media (forced-colors: active) { :root[data-interface-style] .git-branched-menu__panel { --bm-accent: Highlight; --bm-line: CanvasText; color: CanvasText; background: Canvas; box-shadow: none; } .git-branched-menu__item[aria-pressed="true"] { color: Highlight; background: Canvas; } }

@@ -35,6 +35,8 @@ or Office checks.
 const accepted = await client.createTurn(sessionId, "Inspect the current project.");
 const run = await client.run(accepted.runId);
 const snapshot = await client.snapshot(sessionId);
+const steering = await client.steerRun(accepted.runId, "Keep the existing format.");
+const activity = await client.runActivity(accepted.runId);
 
 for await (const envelope of client.runtimeEvents({
   after: snapshot.eventCursor,
@@ -59,6 +61,28 @@ recovery references. Use the snapshot transcript instead of reconstructing a
 completed turn from transient deltas. An exact-run cancellation returns HTTP 202
 when the stop request is accepted, not when the run is stopped; keep observing
 that run until it reaches a terminal state.
+
+`snapshot(sessionId)` requests at most 60 recent messages by default. Use
+`snapshot(sessionId, { messageLimit, beforeSeq, afterSeq, runLimit, runCursor })`
+to page through a session: `messageLimit` is at most 100, `beforeSeq` and
+`afterSeq` select opposite directions and cannot be combined. The message-page
+content budget is 2 MiB. Read its `messagePage.firstSeq`, `lastSeq` and
+`truncatedMessageIds` to find earlier pages and oversized messages. Runs have
+their own `runsPage.nextCursor`; pass it as `runCursor` for the next run page.
+`messageTextPage(sessionId, messageId, offset)` retrieves an oversized message's
+stored parts JSON in Unicode-character segments, returning `text`, `offset`,
+`nextOffset` and `totalCharacters`. These bounds apply to the versioned snapshot;
+the legacy raw HTTP request without pagination parameters keeps its full-snapshot
+behavior. `runtimeEvents({ follow: false })` ends after the current replay.
+
+`steerRun(runId, text, requestId)` targets the exact run. Reuse the request ID
+only for retrying the same text: the SDK sends it in both the idempotency header
+and body. An accepted receipt means the host received the instruction, not that
+the model has followed it. `runActivity(runId)` reports steering as `pending`,
+`delivered` or `unapplied`; `delivered` means it was added to the context for a
+subsequent model request. It does not confirm network delivery or that the model
+adopted it. Active subagent diagnostics are in-memory and are not reconstructed
+after a restart.
 
 `GET /v1/capabilities` and `GET /v1/policy/effective` expose the available host
 services and the effective non-secret policy. Task claims and office receipt
@@ -129,15 +153,22 @@ $env:MINGSHEN_SERVER_URL="http://127.0.0.1:4096"
 $env:MINGSHEN_SERVER_TOKEN="<current token from Settings>"
 node "<Mingshen install directory>\resources\sdk\mingshen-cli.mjs" capabilities
 node "...\mingshen-cli.mjs" prompt <session-id> "Inspect the project"
+node "...\mingshen-cli.mjs" steer <run-id> "Keep the existing format" --key <unique-request-id>
+node "...\mingshen-cli.mjs" activity <run-id>
+node "...\mingshen-cli.mjs" snapshot <session-id> --message-limit 60 --before-seq 120 --json
+node "...\mingshen-cli.mjs" message-text <session-id> <message-id> --offset 0 --json
 node "...\mingshen-cli.mjs" watch <run-id> --events
 ```
 
-`mingshen-cli health|capabilities|sessions|session|snapshot|new|prompt|run|watch|cancel|policy|claims|claim|heartbeat|settle|recover|receipts|receipt`
+`mingshen-cli health|capabilities|sessions|session|snapshot|message-text|new|prompt|run|activity|steer|watch|cancel|policy|claims|claim|heartbeat|settle|recover|receipts|receipt`
 prints readable text by default. Add `--json` for a JSON document or `--ndjson`
 for newline-delimited event/result output. The CLI requires Node.js 24 or newer,
 the same major runtime version used by the project. If the desktop process is not
 running or the token is stale, it fails explicitly rather than launching another
 service.
+`snapshot` also accepts `--after-seq`, `--run-limit` and `--run-cursor`; its
+default is the SDK's bounded 60-message page. `prompt` and `steer` accept `-`
+in place of the text to read it from standard input.
 
 The packaged SDK and CLI have been exercised against a real temporary
 HeadlessServerService/Runtime/SQLite loopback process: capabilities, two admitted
@@ -177,13 +208,18 @@ reasoning, tool and completion events into ACP `session/update` notifications.
 It resumes `/v1/events` with the persisted `after` query cursor (the server also
 supports `Last-Event-ID` for other clients), queries the exact run after a
 prompt response, and fetches a fresh snapshot when the server reports an expired
-cursor. The bridge advances its cursor for every persisted global event before
+cursor using a bounded snapshot and the exact active run. Live token chunks lost
+while disconnected are not reconstructed; use the host's persisted history for
+the authoritative transcript. The bridge advances its cursor for every persisted global event before
 filtering it to sessions created by that ACP process; irrelevant session events
 therefore still move the restart position, while nondurable deltas do not.
 `session_added` handling is ownership-bounded and cannot adopt an external
 session ID. Each session accepts one active prompt. `session/cancel` targets the
 exact run id, with a bounded timeout of 10 seconds by default;
 `MINGSHEN_ABORT_TIMEOUT_MS` may set an override from 50 to 60000 milliseconds.
+For a v1 run, a missing exact-run endpoint is reported as an error and never
+falls back to stopping whichever run is currently in the session. A legacy host
+without `/v1/capabilities` retains its older session-level cancellation path.
 An HTTP error, network failure or timeout rejects the active prompt with an
 explicit "remote stop is not confirmed" error. The bridge advertises only the
 permission modes returned by `/v1/capabilities`; it never promotes a session to

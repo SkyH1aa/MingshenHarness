@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { openDatabase } from "../storage/database";
+import { DATABASE_SCHEMA_VERSION, openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ProjectDisplayService } from "./project-display-service";
 
@@ -61,7 +61,9 @@ describe("software-only project display names", () => {
         messagesBefore,
       );
       expect(scan).not.toHaveBeenCalled();
-      expect(f.database.prepare("pragma user_version").get()?.user_version).toBe(11);
+      expect(f.database.prepare("pragma user_version").get()?.user_version).toBe(
+        DATABASE_SCHEMA_VERSION,
+      );
     } finally {
       f.database.close();
     }

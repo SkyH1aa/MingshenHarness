@@ -19,6 +19,7 @@ import {
   GuardedWritePreconditionError,
   inspectGuardedPaths,
   listGuardedDirectory,
+  listGuardedDirectoryPage,
   listGuardedWorkspaceFiles,
   readGuardedFile,
   statGuardedPath,
@@ -45,6 +46,53 @@ afterEach(async () => {
 });
 
 describe("guarded workspace IO", () => {
+  it.skipIf(process.platform !== "win32")(
+    "enumerates bounded native pages without traversing junctions",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-pages-"));
+      temporaryRoots.push(root);
+      const target = join(root, "target");
+      const outside = join(root, "outside");
+      await mkdir(target);
+      await mkdir(outside);
+      await Promise.all(
+        Array.from({ length: 137 }, (_, index) =>
+          writeFile(join(target, `file-${String(index).padStart(3, "0")}.txt`), String(index)),
+        ),
+      );
+      await writeFile(join(outside, "secret.txt"), "outside");
+      await symlink(outside, join(target, "link"), "junction");
+      const names: string[] = [];
+      let offset = 0;
+      let pages = 0;
+      for (;;) {
+        const page = await listGuardedDirectoryPage(target, "", { offset, limit: 17 });
+        expect(page.entries.length).toBeLessThanOrEqual(17);
+        expect(page.nextOffset).toBeGreaterThanOrEqual(offset);
+        names.push(...page.entries.map((entry) => entry.name));
+        if (page.entries.some((entry) => entry.name === "link"))
+          expect(page.entries.find((entry) => entry.name === "link")?.reparse).toBe(true);
+        offset = page.nextOffset;
+        pages += 1;
+        expect(pages).toBeLessThan(20);
+        if (!page.hasMore) break;
+      }
+      expect(names).toHaveLength(138);
+      expect(new Set(names).size).toBe(138);
+      expect(names).not.toContain("secret.txt");
+      await expect(
+        listGuardedDirectoryPage(target, "link", { offset: 0, limit: 17 }),
+      ).rejects.toThrow();
+      await expect(listGuardedDirectoryPage(target, "", { offset: -1, limit: 17 })).rejects.toThrow(
+        "分页参数",
+      );
+      await expect(listGuardedDirectoryPage(target, "", { offset: 0, limit: 513 })).rejects.toThrow(
+        "分页参数",
+      );
+    },
+    20_000,
+  );
+
   it.skipIf(process.platform !== "win32")(
     "pins file handles for copy, delete, inspection and reads",
     async () => {

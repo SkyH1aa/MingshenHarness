@@ -2,25 +2,36 @@ import { ArrowUpRight, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { SessionView } from "../../../shared/domain";
 import type { SubagentOutputPreview } from "../../../shared/workbench";
-import { tr } from "../i18n";
+import { tr, useLocale } from "../i18n";
 import { runtimeText } from "../i18n/runtime";
-import type { LiveRun } from "../lib/chat-types";
+import { type LivePreviewStore, useLivePreview } from "../lib/live-preview-store";
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningHeader,
+  Subagent,
+  SubagentContent,
+  SubagentHeader,
+} from "./ai-elements";
 import { ExpandableText } from "./ExpandableText";
 import { MarkdownLite } from "./MarkdownLite";
+import "./SubagentOutput.css";
 
 export function SubagentOutput({
   parentId,
   session,
-  live,
+  liveStore,
   onOpenFile,
   onOpenSession,
 }: {
   parentId: string;
   session: SessionView;
-  live: LiveRun | null;
+  liveStore: LivePreviewStore;
   onOpenFile(path: string): void;
   onOpenSession(): void;
 }) {
+  const en = useLocale() === "en";
+  const live = useLivePreview(liveStore, session.id);
   const [preview, setPreview] = useState<SubagentOutputPreview | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -103,6 +114,13 @@ export function SubagentOutput({
     };
   }, [parentId, session.id]);
   const active = ["running", "waiting_approval"].includes(session.status);
+  const statusLabel = {
+    idle: en ? "Idle" : "空闲",
+    running: en ? "Running" : "运行中",
+    waiting_approval: en ? "Waiting for approval" : "等待审批",
+    interrupted: en ? "Interrupted" : "已中断",
+    error: en ? "Error" : "错误",
+  }[session.status];
   const openFile = (path: string) => {
     const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(path);
     onOpenFile(
@@ -114,106 +132,141 @@ export function SubagentOutput({
   const text = active ? (live?.text.slice(-12000) ?? "") : "";
   const reasoning = active ? (live?.reasoning.slice(-12000) ?? "") : "";
   const reasoningPart = (id: string, value: string) => (
-    <details key={id} className="subagent-output__reasoning">
-      <summary>{tr("思考摘要")}</summary>
-      <MarkdownLite
-        text={value}
-        workspacePath={session.workspacePath}
-        onOpenFile={openFile}
-        onOpenError={setError}
-      />
-    </details>
+    <Reasoning key={id} className="subagent-output__reasoning">
+      <ReasoningHeader>{tr("思考摘要")}</ReasoningHeader>
+      <ReasoningContent>
+        <MarkdownLite
+          streaming={id === "live-reasoning"}
+          text={value}
+          workspacePath={session.workspacePath}
+          onOpenFile={openFile}
+          onOpenError={setError}
+        />
+      </ReasoningContent>
+    </Reasoning>
   );
   return (
-    <section className="subagent-output" aria-label={tr("子 Agent 输出：{0}", [session.title])}>
-      <header className="subagent-output__header">
-        <span>{tr("最近输出")}</span>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label={tr("刷新输出")}
-          title={tr("刷新输出")}
-          onClick={() => refresh.current()}
-        >
-          <RefreshCw size={13} />
-        </button>
-      </header>
-      <section
-        className="subagent-output__body"
-        ref={body}
-        onClickCapture={(event) => {
-          if ((event.target as Element).closest("summary")) following.current = false;
-        }}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          following.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
-        }}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: This independently scrollable output region needs keyboard scrolling.
-        tabIndex={0}
-        aria-label={tr("子 Agent 输出内容")}
-      >
-        {loading ? (
-          <p className="subagent-output__empty">
-            <LoaderCircle className="spin" size={13} />
-            {tr("正在加载输出")}
-          </p>
-        ) : null}
-        {preview?.parts.map((part) =>
-          part.kind === "reasoning" ? (
-            reasoningPart(part.id, part.text)
-          ) : part.kind === "tool" ? (
-            <details key={part.id} className="subagent-output__tool">
-              <summary>{part.toolName || tr(part.isError ? "工具执行失败" : "工具输出")}</summary>
-              {part.text ? <pre>{part.text}</pre> : null}
-            </details>
-          ) : (
-            <div key={part.id} className={part.isError ? "form-error" : "subagent-output__message"}>
-              <MarkdownLite
-                text={part.text}
-                workspacePath={session.workspacePath}
-                onOpenFile={openFile}
-                onOpenError={setError}
-              />
-            </div>
-          ),
-        )}
-        {reasoning ? reasoningPart("live-reasoning", reasoning) : null}
-        {text ? (
-          <div className="subagent-output__message subagent-output__live">
-            <MarkdownLite
-              text={text}
-              workspacePath={session.workspacePath}
-              onOpenFile={openFile}
-              onOpenError={setError}
-            />
-          </div>
-        ) : null}
-        {!loading && !error && !preview?.parts.length && !text && !reasoning ? (
-          <p className="subagent-output__empty">
-            {tr(active ? "正在等待子 Agent 输出" : "暂无输出记录")}
-          </p>
-        ) : null}
-        {preview?.truncated ||
-        (live && (live.text.length > 12000 || live.reasoning.length > 12000)) ? (
-          <p className="subagent-output__empty">
-            {tr("仅展示最近输出，点击 Agent 名称查看完整会话。")}
+    <section
+      className="subagent-output"
+      data-session-id={session.id}
+      data-parent-session-id={parentId}
+      data-status={session.status}
+      aria-label={tr("子 Agent 输出：{0}", [session.title])}
+    >
+      <Subagent defaultOpen>
+        <SubagentHeader>
+          <span className="subagent-output__identity">
+            <strong>{session.title}</strong>
+            <small>{statusLabel}</small>
+          </span>
+        </SubagentHeader>
+        <SubagentContent>
+          <header className="subagent-output__header">
             <button
               type="button"
               className="icon-button"
+              data-testid="open-subagent-session"
               aria-label={tr("打开会话：{0}", [session.title])}
               title={tr("打开会话：{0}", [session.title])}
               onClick={onOpenSession}
             >
               <ArrowUpRight size={13} />
             </button>
-          </p>
-        ) : null}
-        {error ? (
-          <div role="alert">
-            <ExpandableText text={runtimeText(error)} className="form-error" tone="error" />
-          </div>
-        ) : null}
-      </section>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={tr("刷新输出")}
+              title={tr("刷新输出")}
+              onClick={() => refresh.current()}
+            >
+              <RefreshCw size={13} />
+            </button>
+          </header>
+          <section
+            className="subagent-output__body"
+            ref={body}
+            onClickCapture={(event) => {
+              if ((event.target as Element).closest("summary")) following.current = false;
+            }}
+            onScroll={(event) => {
+              const element = event.currentTarget;
+              following.current =
+                element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
+            }}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: This independently scrollable output region needs keyboard scrolling.
+            tabIndex={0}
+            aria-label={tr("子 Agent 输出内容")}
+          >
+            {loading ? (
+              <p className="subagent-output__empty">
+                <LoaderCircle className="spin" size={13} />
+                {tr("正在加载输出")}
+              </p>
+            ) : null}
+            {preview?.parts.map((part) =>
+              part.kind === "reasoning" ? (
+                reasoningPart(part.id, part.text)
+              ) : part.kind === "tool" ? (
+                <details key={part.id} className="subagent-output__tool">
+                  <summary>
+                    {part.toolName || tr(part.isError ? "工具执行失败" : "工具输出")}
+                  </summary>
+                  {part.text ? <pre>{part.text}</pre> : null}
+                </details>
+              ) : (
+                <div
+                  key={part.id}
+                  className={part.isError ? "form-error" : "subagent-output__message"}
+                >
+                  <MarkdownLite
+                    text={part.text}
+                    workspacePath={session.workspacePath}
+                    onOpenFile={openFile}
+                    onOpenError={setError}
+                  />
+                </div>
+              ),
+            )}
+            {reasoning ? reasoningPart("live-reasoning", reasoning) : null}
+            {text ? (
+              <div className="subagent-output__message subagent-output__live">
+                <MarkdownLite
+                  streaming
+                  text={text}
+                  workspacePath={session.workspacePath}
+                  onOpenFile={openFile}
+                  onOpenError={setError}
+                />
+              </div>
+            ) : null}
+            {!loading && !error && !preview?.parts.length && !text && !reasoning ? (
+              <p className="subagent-output__empty">
+                {tr(active ? "正在等待子 Agent 输出" : "暂无输出记录")}
+              </p>
+            ) : null}
+            {preview?.truncated ||
+            (live && (live.text.length > 12000 || live.reasoning.length > 12000)) ? (
+              <p className="subagent-output__empty">
+                {tr("仅展示最近输出，点击 Agent 名称查看完整会话。")}
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={tr("打开会话：{0}", [session.title])}
+                  title={tr("打开会话：{0}", [session.title])}
+                  onClick={onOpenSession}
+                >
+                  <ArrowUpRight size={13} />
+                </button>
+              </p>
+            ) : null}
+            {error ? (
+              <div role="alert">
+                <ExpandableText text={runtimeText(error)} className="form-error" tone="error" />
+              </div>
+            ) : null}
+          </section>
+        </SubagentContent>
+      </Subagent>
     </section>
   );
 }

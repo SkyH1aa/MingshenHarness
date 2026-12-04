@@ -11,6 +11,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -61,10 +62,13 @@ import { flushComposerDrafts } from "./desktop/composer-draft-flush";
 import { DesktopController } from "./desktop/desktop-controller";
 import { DesktopShortcuts } from "./desktop/desktop-shortcuts";
 import { reloadInterfaceWindow } from "./desktop/interface-reload";
+import { initialMainWindowBounds } from "./desktop/main-window-bounds";
 import { QuestionNotifications } from "./desktop/question-notifications";
 import { QuickChatController } from "./desktop/quick-chat-controller";
 import { lockQuickChatTransition, withQuickChatTransition } from "./desktop/quick-chat-transition";
+import { MainRendererRecovery } from "./desktop/renderer-recovery";
 import { RuntimeDependencies } from "./desktop/runtime-dependencies";
+import { ScenePowerMonitor } from "./desktop/scene-power";
 import {
   StartupPresentationController,
   type StartupPresentationSurface,
@@ -92,6 +96,7 @@ import { resolveRuntimeResourcePaths } from "./resource-paths";
 import { createSessionBatchGuard } from "./sessions/session-batch-guard";
 import { completeSessionUpdate, prepareSessionArchive } from "./sessions/session-update-completion";
 import { scheduleStartupIndexWarmup } from "./storage/startup-index-warmup";
+import { workspacePreviewService } from "./workspace/workspace-preview-service";
 
 const APP_ID = "com.mingshen.harness";
 // The old experimental ID was also registered on Electron.lnk by native toasts.
@@ -116,6 +121,14 @@ const commandDataDirectory = process.argv
   ?.slice("--mingshen-user-data=".length);
 
 let mainWindow: BrowserWindow | null = null;
+let startupWindow: BrowserWindow | null = null;
+const scenePower = new ScenePowerMonitor((state) => {
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send(IPC_CHANNELS.scenePowerEvent, scenePower.snapshot("main"));
+  if (startupWindow && !startupWindow.isDestroyed())
+    startupWindow.webContents.send(IPC_CHANNELS.scenePowerEvent, state);
+});
+let stopScenePowerMonitor: (() => void) | null = null;
 let quickChatWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
 let companion: CompanionController | null = null;
@@ -221,6 +234,10 @@ function createStartupSurface(): StartupPresentationSurface {
       spellcheck: false,
     },
   });
+  startupWindow = window;
+  window.once("closed", () => {
+    if (startupWindow === window) startupWindow = null;
+  });
   window.setAlwaysOnTop(true, "screen-saver");
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -246,7 +263,12 @@ function createStartupSurface(): StartupPresentationSurface {
     },
     sendStage: (stage, locale) => {
       if (!window.isDestroyed())
-        window.webContents.send(STARTUP_PRESENTATION_CHANNELS.stage, stage, locale);
+        window.webContents.send(
+          STARTUP_PRESENTATION_CHANNELS.stage,
+          stage,
+          locale,
+          scenePower.snapshot(),
+        );
     },
     onClosed: (listener) => {
       window.on("closed", listener);
@@ -345,6 +367,12 @@ function emitRuntimeEvent(event: ChatStreamEvent): void {
   } catch (cause) {
     recordRuntimeError("companion.task-state", cause);
   }
+  let quickPreviewRevision: number | undefined;
+  try {
+    quickPreviewRevision = quickChat?.observeRuntimeEvent(event);
+  } catch (cause) {
+    recordRuntimeError("quick-chat.preview", cause);
+  }
   if (mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event);
   if (
@@ -353,7 +381,10 @@ function emitRuntimeEvent(event: ChatStreamEvent): void {
     !quickChatWindow.webContents.isCrashed() &&
     quickChat?.permitsRuntimeEvent(event)
   )
-    quickChatWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event);
+    quickChatWindow.webContents.send(
+      IPC_CHANNELS.runtimeEvent,
+      quickPreviewRevision === undefined ? event : { ...event, quickPreviewRevision },
+    );
 }
 
 function emitComposerDraftChanged(
@@ -613,10 +644,7 @@ function createMainWindow(): BrowserWindow {
     ? join(process.resourcesPath, "icon.ico")
     : join(app.getAppPath(), "build", "icon.ico");
   const window = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 800,
-    minHeight: 600,
+    ...initialMainWindowBounds(screen.getPrimaryDisplay().workArea),
     show: false,
     backgroundColor: "#09090b",
     autoHideMenuBar: true,
@@ -634,6 +662,7 @@ function createMainWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
+  scenePower.observeMainWindow(window);
   const revealGate = new StartupRevealGate();
   let presentationFinished = false;
   const canReveal = () =>
@@ -714,6 +743,16 @@ function createMainWindow(): BrowserWindow {
 
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.on("blur", () => shortcuts?.setCallbacksSuppressed(false));
+  const rendererRecovery = new MainRendererRecovery({
+    window,
+    isCurrent: () => mainWindow === window,
+    isPresented: () => presentationFinished,
+    isQuitting: () => disposed || disposal !== null,
+    documentRevision: () => mainWindowDocumentRevision,
+    readLocale: () => services?.repository.getSetting("desktop.locale"),
+    showDialog: (options) => dialog.showMessageBox(window, options),
+    onFailure: (cause) => recordRuntimeError("renderer.recovery", cause),
+  });
   window.webContents.on("did-start-loading", () => {
     mainWindowDocumentRevision++;
     cancelMainWindowReveal();
@@ -726,6 +765,7 @@ function createMainWindow(): BrowserWindow {
     recordRuntimeError("renderer.process", `Renderer process exited: ${details.reason}`, {
       code: String(details.exitCode),
     });
+    void rendererRecovery.handle(details);
   });
   window.webContents.on("did-fail-load", (_event, code, description, _url, mainFrame) => {
     if (mainFrame) {
@@ -1135,6 +1175,15 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.uiPreferencesGet, () =>
     normalizeUiPreferences(requireServices().repository.getSetting("ui.preferences")),
   );
+  ipcMain.handle(IPC_CHANNELS.scenePowerGet, (event) => {
+    if (
+      isRendererFrame(event, "startup.html") &&
+      startupPresentation?.isTrustedSender(event.sender.id)
+    )
+      return scenePower.snapshot();
+    requireMainWindowSender(event);
+    return scenePower.snapshot("main");
+  });
   ipcMain.handle(IPC_CHANNELS.projectMemoryGet, (_event, sessionId: unknown) => {
     if (typeof sessionId !== "string" || sessionId.length > 200)
       throw new Error("Invalid session ID.");
@@ -1215,7 +1264,7 @@ function registerIpcHandlers(): void {
     const current = normalizeUiPreferences(repository.getSetting("ui.preferences"));
     repository.setSetting(
       "ui.preferences",
-      normalizeUiPreferences(input, current.interfaceStyle, current.composerRichPaste),
+      normalizeUiPreferences(input, current.interfaceStyle, current.composerRichPaste, current),
     );
   });
   ipcMain.handle(IPC_CHANNELS.uiReloadInterface, async () => {
@@ -2091,7 +2140,7 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(IPC_CHANNELS.questionAnswer, (_event, input) => {
-    requireServices().questionBroker.answer(input);
+    requireServices().questionBroker.answer(input, "desktop");
   });
 
   ipcMain.handle(IPC_CHANNELS.questionState, () => requireServices().questionBroker.state());
@@ -2099,6 +2148,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.workspaceList, (_event, root: string, relativePath: string) => {
     return requireServices().workspaceService.list(root, relativePath);
   });
+  ipcMain.handle(
+    IPC_CHANNELS.workspaceListPage,
+    (_event, root: string, relativePath: string, offset?: number) => {
+      return requireServices().workspaceService.listPage(root, relativePath, offset);
+    },
+  );
   ipcMain.handle(
     IPC_CHANNELS.workspaceSearchFiles,
     (_event, input: import("../shared/project-navigation").WorkspaceFileSearchInput) => {
@@ -2122,6 +2177,17 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.workspaceRead, (_event, root: string, relativePath: string) => {
     return requireServices().workspaceService.readFile(root, relativePath);
   });
+  ipcMain.handle(
+    IPC_CHANNELS.workspacePreview,
+    (
+      _event,
+      root: string,
+      relativePath: string,
+      options?: import("../shared/workspace-preview").WorkspaceFilePreviewOptions,
+    ) => {
+      return workspacePreviewService.readFile(root, relativePath, options);
+    },
+  );
 
   ipcMain.handle(IPC_CHANNELS.workspaceReadAbsolute, (_event, path: string) => {
     return requireServices().workspaceService.readAbsoluteFile(path);
@@ -2157,11 +2223,36 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.workspaceRunCommand, (_event, root: string, command: string) => {
     return requireServices().workspaceService.runCommand(root, command);
   });
+  const reviewRequests = new Map<string, AbortController>();
   ipcMain.handle(
     IPC_CHANNELS.localReviewGet,
-    (_event, input: import("../shared/local-review").LocalReviewRequest) =>
-      requireServices().localReviewService.get(input),
+    async (event, input: import("../shared/local-review").LocalReviewRequest) => {
+      const owner = requireMainWindowSender(event);
+      if (input?.requestId === undefined) return requireServices().localReviewService.get(input);
+      if (typeof input.requestId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(input.requestId))
+        throw new Error("无效的审阅请求标识。");
+      const key = `${owner}:${input.requestId}`;
+      if (reviewRequests.has(key)) throw new Error("审阅请求标识已在使用。");
+      if ([...reviewRequests.keys()].filter((item) => item.startsWith(`${owner}:`)).length >= 4)
+        throw new Error("审阅请求过多，请稍后重试。");
+      const controller = new AbortController();
+      reviewRequests.set(key, controller);
+      const destroyed = () => controller.abort(new Error("审阅窗口已关闭。"));
+      event.sender.once("destroyed", destroyed);
+      try {
+        return await requireServices().localReviewService.get(input, controller.signal);
+      } finally {
+        reviewRequests.delete(key);
+        event.sender.off("destroyed", destroyed);
+      }
+    },
   );
+  ipcMain.handle(IPC_CHANNELS.localReviewCancel, (event, requestId: unknown) => {
+    const owner = requireMainWindowSender(event);
+    if (typeof requestId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(requestId))
+      throw new Error("无效的审阅请求标识。");
+    reviewRequests.get(`${owner}:${requestId}`)?.abort(new Error("审阅已取消。"));
+  });
   ipcMain.handle(
     IPC_CHANNELS.localReviewSubmit,
     (_event, input: import("../shared/local-review").LocalReviewCommentsInput) =>
@@ -2698,6 +2789,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.tokenSaverGet, (_event, id: unknown) =>
     requireServices().chatService.tokenSaver.snapshot(saverSessionId(id)),
   );
+  ipcMain.handle(IPC_CHANNELS.usageDashboardGet, (_event, input: unknown) =>
+    requireServices().repository.usageDashboard.snapshotAsync(input),
+  );
   ipcMain.handle(IPC_CHANNELS.tokenSaverSet, (_event, settings: unknown) =>
     requireServices().chatService.tokenSaver.configure(settings),
   );
@@ -3006,6 +3100,31 @@ if (!isExperimental && !app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
+      const onBattery = () => scenePower.setBattery(true);
+      const onAc = () => scenePower.setBattery(false);
+      const onSpeed = (details: Electron.Event<Electron.PowerMonitorSpeedLimitChangeEventParams>) =>
+        scenePower.setSpeedLimit(details.limit);
+      const onThermal = (
+        details: Electron.Event<Electron.PowerMonitorThermalStateChangeEventParams>,
+      ) => scenePower.setThermalState(details.state);
+      powerMonitor.on("on-battery", onBattery);
+      powerMonitor.on("on-ac", onAc);
+      powerMonitor.on("speed-limit-change", onSpeed);
+      powerMonitor.on("thermal-state-change", onThermal);
+      stopScenePowerMonitor = () => {
+        powerMonitor.removeListener("on-battery", onBattery);
+        powerMonitor.removeListener("on-ac", onAc);
+        powerMonitor.removeListener("speed-limit-change", onSpeed);
+        powerMonitor.removeListener("thermal-state-change", onThermal);
+      };
+      try {
+        scenePower.setBattery(powerMonitor.isOnBatteryPower());
+        if (process.platform === "darwin")
+          scenePower.setThermalState(powerMonitor.getCurrentThermalState());
+      } catch (cause) {
+        scenePower.setBattery(null);
+        recordRuntimeError("desktop.scene-power", cause);
+      }
       if (
         process.platform === "win32" &&
         isDevelopment &&
@@ -3080,10 +3199,6 @@ if (!isExperimental && !app.requestSingleInstanceLock()) {
           requireServices().repository.getSetting(STARTUP_PRESENTATION_SETTING_KEY),
         readLocale: () => requireServices().repository.getSetting("desktop.locale"),
         createSurface: createStartupSurface,
-        onLatePresentation: () => {
-          const window = mainWindow;
-          if (!disposed && !disposal && window && !window.isDestroyed()) window.showInactive();
-        },
         onPresentationShown: () => {
           scheduleStartupIndexWarmup({
             shouldRun: () =>
@@ -3341,5 +3456,8 @@ if (!isExperimental && !app.requestSingleInstanceLock()) {
       }
     })();
   });
-  app.on("will-quit", () => shortcuts?.stop());
+  app.on("will-quit", () => {
+    stopScenePowerMonitor?.();
+    shortcuts?.stop();
+  });
 }

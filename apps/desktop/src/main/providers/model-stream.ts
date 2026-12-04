@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   ModelConfig,
   ProviderNativeState,
@@ -2096,6 +2097,8 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
       attempt.controller.abort(error);
     });
     const measured: RequestUsage = {
+      requestId: randomUUID(),
+      wireStarted: false,
       inputTokens: null,
       outputTokens: null,
       totalTokens: null,
@@ -2134,6 +2137,8 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
           input.model.contextWindow - estimatedInputTokens - 256,
         ),
         onWireRequestStarted: () => {
+          measured.wireStarted = true;
+          measured.startedAt ??= new Date().toISOString();
           watchdog.start();
           input.onWireRequestStarted?.();
         },

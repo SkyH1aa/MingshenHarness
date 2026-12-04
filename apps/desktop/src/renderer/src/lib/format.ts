@@ -49,30 +49,93 @@ export function failedRuntimeRunStatus(status: RuntimeRunStatus | null | undefin
 
 type ToolOutcomeView = Omit<ToolOutcome, "output" | "isError">;
 
-function toolOutcomeCandidates(
+interface ToolOutcomeCandidate {
+  createdAt: number;
+  seq: number;
+  outcome: ToolOutcomeView;
+}
+
+interface ToolOutcomeUserBoundary {
+  createdAt: number;
+  latestCreatedAt: number;
+  seq: number;
+}
+
+interface SessionToolOutcomeIndex {
+  users: ToolOutcomeUserBoundary[];
+  calls: Map<string, ToolOutcomeCandidate[]>;
+}
+
+// History pages replace their message arrays on commit/page changes. A weak key
+// keeps this linear index within that reference's lifetime, not a global history.
+const toolOutcomeIndexes = new WeakMap<SessionMessage[], Map<string, SessionToolOutcomeIndex>>();
+const noToolOutcomeCandidates: ToolOutcomeCandidate[] = [];
+
+function sessionToolOutcomeIndex(
   messages: SessionMessage[],
   sessionId: string,
-  callId: string,
-): Array<{ createdAt: number; seq: number; outcome: ToolOutcomeView }> {
-  return [...messages]
-    .filter((message) => message.sessionId === sessionId)
-    .sort((left, right) => left.seq - right.seq)
-    .flatMap((message) =>
-      message.parts.flatMap((part) => {
-        if (part.type !== "tool_result" || part.callId !== callId || !part.outcome) return [];
-        return [
-          {
-            createdAt: Date.parse(message.createdAt),
-            seq: message.seq,
-            outcome: part.outcome,
-          },
-        ];
-      }),
-    );
+): SessionToolOutcomeIndex | undefined {
+  let sessions = toolOutcomeIndexes.get(messages);
+  if (!sessions) {
+    sessions = new Map();
+    const ordered = [...messages].sort((left, right) => left.seq - right.seq);
+    for (const message of ordered) {
+      let session = sessions.get(message.sessionId);
+      if (!session) {
+        session = { users: [], calls: new Map() };
+        sessions.set(message.sessionId, session);
+      }
+      const createdAt = Date.parse(message.createdAt);
+      if (message.role === "user") {
+        session.users.push({
+          createdAt,
+          latestCreatedAt: Math.max(
+            session.users.at(-1)?.latestCreatedAt ?? Number.NEGATIVE_INFINITY,
+            Number.isFinite(createdAt) ? createdAt : Number.NEGATIVE_INFINITY,
+          ),
+          seq: message.seq,
+        });
+      }
+      for (const part of message.parts) {
+        if (part.type !== "tool_result" || !part.outcome) continue;
+        let candidates = session.calls.get(part.callId);
+        if (!candidates) {
+          candidates = [];
+          session.calls.set(part.callId, candidates);
+        }
+        candidates.push({ createdAt, seq: message.seq, outcome: part.outcome });
+      }
+    }
+    toolOutcomeIndexes.set(messages, sessions);
+  }
+  return sessions.get(sessionId);
+}
+
+function nextToolOutcomeUserAt(
+  users: ToolOutcomeUserBoundary[] | undefined,
+  after: number,
+  byTime: boolean,
+): number {
+  if (!users || (byTime ? !Number.isFinite(after) : Number.isNaN(after))) {
+    return Number.POSITIVE_INFINITY;
+  }
+  let low = 0;
+  let high = users.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    const boundary = users[middle];
+    if (!boundary) break;
+    // Prefix maxima preserve the first sequence-ordered match even when clocks
+    // are skewed; binary-searching raw timestamps would change turn attribution.
+    const value = byTime ? boundary.latestCreatedAt : boundary.seq;
+    if (value > after) high = middle;
+    else low = middle + 1;
+  }
+  return users[low]?.createdAt ?? Number.POSITIVE_INFINITY;
 }
 
 function boundedToolOutcome(
-  candidates: Array<{ createdAt: number; seq: number; outcome: ToolOutcomeView }>,
+  candidates: ToolOutcomeCandidate[],
   startedAt: number,
   nextUserAt: number,
 ): ToolOutcomeView | undefined {
@@ -175,18 +238,11 @@ export function toolOutcomeForActivity(
 ): ToolOutcomeView | undefined {
   const prefix = `${activity.runId}:`;
   const callId = activity.id.startsWith(prefix) ? activity.id.slice(prefix.length) : activity.id;
-  const ordered = [...messages]
-    .filter((message) => message.sessionId === activity.sessionId)
-    .sort((left, right) => left.seq - right.seq);
+  const session = sessionToolOutcomeIndex(messages, activity.sessionId);
   const startedAt = Date.parse(activity.startedAt);
-  const nextUser = Number.isFinite(startedAt)
-    ? ordered.find(
-        (message) => message.role === "user" && Date.parse(message.createdAt) > startedAt,
-      )
-    : undefined;
-  const nextUserAt = nextUser ? Date.parse(nextUser.createdAt) : Number.POSITIVE_INFINITY;
+  const nextUserAt = nextToolOutcomeUserAt(session?.users, startedAt, true);
   return boundedToolOutcome(
-    toolOutcomeCandidates(messages, activity.sessionId, callId),
+    session?.calls.get(callId) ?? noToolOutcomeCandidates,
     startedAt,
     nextUserAt,
   );
@@ -197,16 +253,11 @@ export function toolOutcomeForToolCall(
   callMessage: SessionMessage,
   callId: string,
 ): ToolOutcomeView | undefined {
-  const ordered = [...messages]
-    .filter((message) => message.sessionId === callMessage.sessionId)
-    .sort((left, right) => left.seq - right.seq);
+  const session = sessionToolOutcomeIndex(messages, callMessage.sessionId);
   const startedAt = Date.parse(callMessage.createdAt);
-  const nextUser = ordered.find(
-    (message) => message.role === "user" && message.seq > callMessage.seq,
-  );
-  const nextUserAt = nextUser ? Date.parse(nextUser.createdAt) : Number.POSITIVE_INFINITY;
+  const nextUserAt = nextToolOutcomeUserAt(session?.users, callMessage.seq, false);
   return boundedToolOutcome(
-    toolOutcomeCandidates(messages, callMessage.sessionId, callId).filter(
+    (session?.calls.get(callId) ?? noToolOutcomeCandidates).filter(
       (candidate) => candidate.seq >= callMessage.seq,
     ),
     startedAt,

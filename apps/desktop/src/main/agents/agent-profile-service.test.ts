@@ -1,22 +1,93 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
-import { stopGuardedWorkspaceIo } from "../workspace/guarded-workspace-io";
+import { readGuardedFile, stopGuardedWorkspaceIo } from "../workspace/guarded-workspace-io";
 import { AgentProfileService } from "./agent-profile-service";
 
+// Discovery must not read the developer's real user configuration.
+const sandbox = vi.hoisted(() => ({ home: "" }));
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  homedir: () => sandbox.home,
+}));
+
 const temporaryDirectories: string[] = [];
+let guardRoot = "";
+
+// Measure real native worker startup separately from each operation's unchanged test budget.
+beforeAll(async () => {
+  await stopGuardedWorkspaceIo();
+  guardRoot = await mkdtemp(join(tmpdir(), "mingshen-agent-guard-"));
+  await writeFile(join(guardRoot, "warmup.txt"), "agent-profile-guard-warmup", "utf8");
+  const startedAt = Date.now();
+  const result = await readGuardedFile(guardRoot, "warmup.txt", 1024, { timeoutMs: 20_000 });
+  expect(result.buffer.toString("utf8")).toBe("agent-profile-guard-warmup");
+  console.info("AgentProfileService guarded IO cold start", {
+    durationMs: Date.now() - startedAt,
+  });
+}, 30_000);
+
+beforeEach(async () => {
+  sandbox.home = await mkdtemp(join(tmpdir(), "mingshen-agent-home-"));
+  temporaryDirectories.push(sandbox.home);
+});
 
 afterEach(async () => {
-  await stopGuardedWorkspaceIo();
   for (const root of temporaryDirectories.splice(0)) {
     await rm(root, { recursive: true, force: true });
   }
 });
 
+afterAll(async () => {
+  try {
+    await stopGuardedWorkspaceIo();
+  } finally {
+    if (guardRoot) await rm(guardRoot, { recursive: true, force: true });
+  }
+});
+
 describe("AgentProfileService", () => {
+  it("loads user agents and prompt files only from the isolated home fixture", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-agent-user-sources-"));
+    temporaryDirectories.push(root);
+    const agents = join(sandbox.home, ".mingshen", "agents");
+    const configRoot = join(sandbox.home, ".config", "opencode");
+    await mkdir(agents, { recursive: true });
+    await mkdir(configRoot, { recursive: true });
+    const markdownPath = join(agents, "isolated-user.md");
+    const configPath = join(configRoot, "opencode.jsonc");
+    await writeFile(markdownPath, "Review from the isolated user home.", "utf8");
+    await writeFile(join(configRoot, "prompt.txt"), "Use the isolated user prompt.", "utf8");
+    await writeFile(
+      configPath,
+      JSON.stringify({ agent: { isolatedConfig: { prompt: "{file:./prompt.txt}" } } }),
+      "utf8",
+    );
+    const database = openDatabase(":memory:");
+    try {
+      const service = new AgentProfileService(new Repository(database));
+      await service.syncWorkspace(root);
+      expect(service.list().find((profile) => profile.name === "isolated-user")).toMatchObject({
+        instructions: "Review from the isolated user home.",
+        sourcePath: markdownPath,
+      });
+      expect(service.list().find((profile) => profile.name === "isolatedConfig")).toMatchObject({
+        instructions: "Use the isolated user prompt.",
+        sourcePath: `${configPath}#agent:isolatedConfig`,
+      });
+      expect(
+        service
+          .list()
+          .every((profile) => !profile.sourcePath || profile.sourcePath.startsWith(sandbox.home)),
+      ).toBe(true);
+    } finally {
+      database.close();
+    }
+  });
+
   it("imports Markdown agents with permissions and model parameters", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-agent-"));
     temporaryDirectories.push(root);

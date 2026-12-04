@@ -53,4 +53,47 @@ describe("ApprovalBroker", () => {
       decision: "allow_once",
     });
   });
+
+  it("records decisions before releasing pending work and does not record duplicates", async () => {
+    const record = vi.fn();
+    const broker = new ApprovalBroker(undefined, record);
+    const controller = new AbortController();
+    const result = broker.request(request, controller.signal);
+    record.mockImplementation(() => expect(broker.get(request.id)).toEqual(request));
+    broker.decide(
+      { approvalId: request.id, decision: "allow_once" },
+      { source: "local_control", requestedDecision: "allow_similar" },
+    );
+    broker.decide({ approvalId: request.id, decision: "allow_once" });
+    expect(record).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledWith(
+      request,
+      expect.objectContaining({
+        approvalId: request.id,
+        toolCallId: request.toolCallId,
+        decision: "allow_once",
+        requestedDecision: "allow_similar",
+        source: "local_control",
+        stage: "decision_recorded",
+      }),
+    );
+    await expect(result).resolves.toMatchObject({ decision: "allow_once" });
+  });
+
+  it("keeps the operation pending if the decision cannot be persisted", async () => {
+    const record = vi.fn().mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    const broker = new ApprovalBroker(undefined, record);
+    const controller = new AbortController();
+    const result = broker.request(request, controller.signal);
+    expect(() => broker.decide({ approvalId: request.id, decision: "allow_once" })).toThrow(
+      "disk full",
+    );
+    expect(broker.get(request.id)).toEqual(request);
+    const cancelled = expect(result).rejects.toThrow("取消");
+    controller.abort();
+    await cancelled;
+    expect(record).toHaveBeenCalledOnce();
+  });
 });

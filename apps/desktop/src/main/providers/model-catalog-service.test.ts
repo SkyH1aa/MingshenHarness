@@ -8,7 +8,7 @@ import {
   type MoveCatalogProviderInput,
   type SetCatalogModelStarInput,
 } from "../../shared/model-catalog";
-import { openDatabase } from "../storage/database";
+import { DATABASE_SCHEMA_VERSION, openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ModelCatalogService } from "./model-catalog-service";
 
@@ -263,7 +263,9 @@ describe("model catalog preferences", () => {
         .prepare("select * from app_settings where key != ? order by key")
         .all(MODEL_CATALOG_PREFERENCES_KEY),
     ).toEqual(settings);
-    expect(database.prepare("pragma user_version").get()?.user_version).toBe(11);
+    expect(database.prepare("pragma user_version").get()?.user_version).toBe(
+      DATABASE_SCHEMA_VERSION,
+    );
     expect(database.prepare("pragma integrity_check").get()?.integrity_check).toBe("ok");
   });
 
@@ -347,7 +349,9 @@ describe("model catalog preferences", () => {
         preferences = new ModelCatalogService(repo);
         expect(preferences.getPreferences()).toEqual(expected);
         expect(repo.listProviders()).toEqual(catalog);
-        expect(disk.prepare("pragma user_version").get()?.user_version).toBe(11);
+        expect(disk.prepare("pragma user_version").get()?.user_version).toBe(
+          DATABASE_SCHEMA_VERSION,
+        );
         expect(disk.prepare("pragma integrity_check").get()?.integrity_check).toBe("ok");
       }
     } finally {

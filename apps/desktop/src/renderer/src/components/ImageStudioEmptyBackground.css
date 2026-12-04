@@ -1,0 +1,94 @@
+.image-studio-scene {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout paint;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--surface) 93%, var(--brand));
+}
+
+.image-studio-scene__gallery,
+.image-studio-scene__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.image-studio-scene__canvas {
+  display: block;
+}
+
+.image-studio-scene--dither .image-studio-scene__canvas {
+  image-rendering: pixelated;
+  opacity: 0.88;
+}
+
+.image-studio-scene__art {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 168px;
+  height: 126px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--surface-raised) 65%, transparent);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px #10132029;
+  backface-visibility: hidden;
+}
+
+.image-studio-scene--orbit-images .image-studio-scene__art {
+  width: 132px;
+  height: 100px;
+}
+
+.image-studio-scene__art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.image-studio-scene[data-background-renderer="webgl"] .image-studio-scene__gallery {
+  visibility: hidden;
+}
+
+.image-studio-scene--spiral-3d:not([data-background-renderer="webgl"]) .image-studio-scene__canvas {
+  visibility: hidden;
+}
+
+.image-studio-scene__veil {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--surface) 52%, transparent), transparent 76%);
+}
+
+:root[data-interface-style="simple"] .image-studio-scene__gallery,
+:root[data-interface-style="simple"] .image-studio-scene--spiral-3d .image-studio-scene__canvas {
+  opacity: 0.82;
+  filter: saturate(0.72);
+}
+
+:root[data-interface-style="orbit"] .image-studio-scene__art {
+  border-color: color-mix(in srgb, var(--v9-signal) 55%, var(--surface-raised));
+  box-shadow: 0 8px 24px #10132033, inset 0 1px #ffffff70;
+}
+
+:root[data-interface-style="orbit"][data-theme="night"] .image-studio-scene {
+  background: color-mix(in srgb, var(--surface) 85%, #6454b0);
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .image-studio-scene__veil {
+    background: color-mix(in srgb, var(--surface) 65%, transparent);
+  }
+
+  :root .image-studio-scene__gallery,
+  :root .image-studio-scene__canvas {
+    filter: none;
+  }
+}

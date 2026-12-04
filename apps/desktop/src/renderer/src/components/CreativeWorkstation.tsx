@@ -51,10 +51,13 @@ import { useLocale } from "../i18n";
 import { openCreativeDraftStorage } from "../lib/creative-draft-persistence";
 import { indexCreativeTemplates, searchCreativeTemplates } from "../lib/creative-template-search";
 import { CopyButton } from "./CopyButton";
+import { CreativeWorkstationReveal } from "./CreativeWorkstationReveal";
 import { useDialog } from "./DialogProvider";
+import { WorkbenchField } from "./WorkbenchField";
 import "../creative-workstation.css";
 
 export interface CreativeWorkstationProps {
+  ambientStyle?: "simple" | "orbit" | undefined;
   onUseTemplate(prompt: string): Promise<void> | void;
   workspacePath: string | null;
 }
@@ -187,7 +190,11 @@ function PreviewList({
   );
 }
 
-export function CreativeWorkstation({ onUseTemplate, workspacePath }: CreativeWorkstationProps) {
+export function CreativeWorkstation({
+  onUseTemplate,
+  workspacePath,
+  ambientStyle,
+}: CreativeWorkstationProps) {
   const locale = useLocale();
   const { confirm } = useDialog();
   const en = locale === "en";
@@ -675,11 +682,12 @@ export function CreativeWorkstation({ onUseTemplate, workspacePath }: CreativeWo
       aria-label={tx("Mingshen 创作工作站", "Mingshen creative workstation")}
     >
       <header className="creative-workstation__header">
+        {ambientStyle === "simple" ? <WorkbenchField kind="simple" /> : null}
         <div className="creative-workstation__identity">
           <span className="creative-workstation__mark" aria-hidden="true">
             <Sparkles size={16} />
           </span>
-          <span>
+          <CreativeWorkstationReveal enabled={Boolean(ambientStyle)}>
             <strong>{tx("创作工作站", "Creative workstation")}</strong>
             <small>
               {tx(
@@ -687,13 +695,14 @@ export function CreativeWorkstation({ onUseTemplate, workspacePath }: CreativeWo
                 `${CREATIVE_TEMPLATES.length} templates · local draft`,
               )}
             </small>
-          </span>
+          </CreativeWorkstationReveal>
         </div>
         <div className="creative-workstation__actions">
           <button
             className="creative-icon-button"
             type="button"
             data-testid="creative-library-toggle"
+            data-prism-shell=""
             aria-label={tx("显示或收起模板目录", "Show or hide template library")}
             title={tx("模板目录", "Template library")}
             aria-pressed={libraryOpen}
@@ -705,6 +714,7 @@ export function CreativeWorkstation({ onUseTemplate, workspacePath }: CreativeWo
             className="creative-icon-button"
             type="button"
             data-testid="creative-preview-toggle"
+            data-prism-shell=""
             aria-label={tx("显示或收起模板预览", "Show or hide template preview")}
             title={tx("模板预览", "Template preview")}
             aria-pressed={previewOpen}
@@ -933,6 +943,7 @@ export function CreativeWorkstation({ onUseTemplate, workspacePath }: CreativeWo
                   className="creative-template"
                   data-testid="creative-template-item"
                   data-template-id={template.id}
+                  data-prism-shell={selected ? "" : undefined}
                   aria-pressed={selected}
                   onClick={() => void selectTemplate(template)}
                 >

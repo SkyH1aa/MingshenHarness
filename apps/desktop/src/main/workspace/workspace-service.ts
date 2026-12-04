@@ -1,8 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, opendir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   UserCommandResult,
+  WorkspaceDirectoryPage,
   WorkspaceEntry,
   WorkspaceFile,
   WorkspaceGitStatus,
@@ -10,6 +12,7 @@ import type {
 import { isDangerousCommand } from "../tools/tool-registry";
 
 const MAX_FILE_BYTES = 2_000_000;
+const DIRECTORY_PAGE_SIZE = 128;
 const MAX_OUTPUT = 100_000;
 const DEFAULT_TIMEOUT = 120_000;
 const WINDOWS_POWERSHELL = process.env.SystemRoot
@@ -176,7 +179,82 @@ function runProcess(
   });
 }
 
+function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
+  return a.directory === b.directory ? a.name.localeCompare(b.name) : a.directory ? -1 : 1;
+}
+
+async function workspaceEntry(
+  root: string,
+  parent: string,
+  entry: Dirent,
+): Promise<WorkspaceEntry> {
+  const path = join(parent, entry.name);
+  const size = entry.isFile()
+    ? await stat(path).then(
+        (value) => value.size,
+        () => 0,
+      )
+    : 0;
+  return {
+    name: entry.name,
+    path,
+    relativePath: relative(root, path),
+    directory: entry.isDirectory(),
+    size,
+  };
+}
+
 export class WorkspaceService {
+  async listPage(root: string, relativePath: string, offset = 0): Promise<WorkspaceDirectoryPage> {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("目录页位置无效。");
+    const target = resolve(root, relativePath || ".");
+    ensureInside(root, target);
+    const [physicalRoot, physicalPath] = await Promise.all([
+      realpath(root),
+      realpath(target),
+    ]).catch((error: unknown) => throwPathError(error, target));
+    ensureInside(physicalRoot, physicalPath);
+    const metadata = await statPath(target);
+    if (metadata.isFile()) {
+      const entries =
+        offset === 0
+          ? [
+              {
+                name: basename(target),
+                path: target,
+                relativePath: relative(root, target),
+                directory: false,
+                size: metadata.size,
+              },
+            ]
+          : [];
+      return { entries, nextOffset: null };
+    }
+    const directory = await opendir(target).catch((error: unknown) =>
+      throwPathError(error, target),
+    );
+    let visited = 0;
+    let nextOffset: number | null = null;
+    const page: Dirent[] = [];
+    for await (const entry of directory) {
+      if (visited++ < offset) continue;
+      if (page.length === DIRECTORY_PAGE_SIZE) {
+        nextOffset = offset + page.length;
+        break;
+      }
+      page.push(entry);
+    }
+    const entries: WorkspaceEntry[] = [];
+    for (let index = 0; index < page.length; index += 8) {
+      entries.push(
+        ...(await Promise.all(
+          page.slice(index, index + 8).map((entry) => workspaceEntry(root, target, entry)),
+        )),
+      );
+    }
+    return { entries: entries.sort(compareEntries), nextOffset };
+  }
+
   async list(root: string, relativePath: string): Promise<WorkspaceEntry[]> {
     const target = resolve(root, relativePath || ".");
     ensureInside(root, target);
@@ -198,30 +276,8 @@ export class WorkspaceService {
     const entries = await readdir(target, { withFileTypes: true }).catch((error: unknown) =>
       throwPathError(error, target),
     );
-    const results = await Promise.all(
-      entries.map(async (entry) => {
-        const path = join(target, entry.name);
-        let size = 0;
-        if (entry.isFile()) {
-          try {
-            size = (await stat(path)).size;
-          } catch {
-            size = 0;
-          }
-        }
-        return {
-          name: entry.name,
-          path,
-          relativePath: relative(root, path),
-          directory: entry.isDirectory(),
-          size,
-        } satisfies WorkspaceEntry;
-      }),
-    );
-
-    return results.sort((a, b) =>
-      a.directory === b.directory ? a.name.localeCompare(b.name) : a.directory ? -1 : 1,
-    );
+    const results = await Promise.all(entries.map((entry) => workspaceEntry(root, target, entry)));
+    return results.sort(compareEntries);
   }
 
   async readFile(root: string, relativePath: string): Promise<WorkspaceFile> {

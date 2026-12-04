@@ -1,20 +1,37 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { resolve, sep } from 'node:path';
+import { isAbsolute, parse, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { experimentalExecutable } from './experimental-executable.mjs';
+import { acceptPolicies, assertFixtureAppPath, freePort, isolatedEnvironment, verifyIdentity } from './desktop-smoke-fixture.mjs';
 
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
 const temporary = await mkdtemp(resolve(tmpdir(), 'mingshen-chat-scroll-'));
-const screenshots = resolve('.impeccable/review');
+const screenshots = resolve('.impeccable/review', `v1391-chat-scroll-${Date.now()}`);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const passed = [];
 const errors = [];
+const cleanupErrors = [];
+const execFileAsync = promisify(execFile);
+const requireBase = JSON.stringify(resolve('apps/desktop/package.json'));
+const profile = resolve(temporary, 'profile');
+const processIdentityExpression = `(()=>{const {app}=process.getBuiltinModule('module').createRequire(${requireBase})('electron');
+  return{pid:process.pid,executable:process.execPath,cwd:process.cwd(),argv:process.argv,appPath:app.getAppPath(),userData:app.getPath('userData')}})()`;
 let responseStream;
 let child;
 let renderer;
 let main;
+let childExited;
+let identity;
+let outcome;
+let failure;
+let completed = false;
+let ownedMain = false, startupVerified = false, mainPaused = false, networkGuardInstalled = false;
+let startupIdentity = null, pausedFrameId = null, temporaryRemoved = false;
 let line = 0;
 const text = count => Array.from({ length: count }, () => `Output ${++line}: Inspect the earlier reasoning while later content continues to arrive.\n\n`).join('');
 const event = value => {
@@ -30,49 +47,235 @@ const server = createServer(async (request, response) => {
   append(36);
 });
 
-async function connect(port) {
-  let target;
-  for (let index = 0; index < 100; index++) {
-    try { target = (await fetch(`http://127.0.0.1:${port}/json`).then(result => result.json())).find(item => item.webSocketDebuggerUrl); if (target) break; } catch {}
+function assertStartupIdentity(actual, executable, phase = 'application') {
+  assert.equal(actual?.pid, child.pid, 'The inspector must belong to the owned process');
+  assert.equal(resolve(actual.executable).toLowerCase(), resolve(executable).toLowerCase());
+  assert.equal(resolve(actual.cwd).toLowerCase(), resolve('apps/desktop').toLowerCase());
+  assert.ok(actual.argv.includes(`--mingshen-user-data=${profile}`), 'The app profile argument differs');
+  assert.ok(actual.argv.includes(`--user-data-dir=${profile}`), 'The Chromium profile argument differs');
+  assertFixtureAppPath(actual.appPath, executable, resolve('apps/desktop'), phase);
+  const local = relative(temporary, resolve(actual.userData));
+  assert.ok(local && !local.startsWith('..') && !isAbsolute(local), 'Startup userData must remain under the isolated temporary root');
+}
+
+async function assertOwnedListener(port, wait = false) {
+  assert.equal(process.platform, 'win32', 'This fixture requires Windows listener ownership verification');
+  const deadline = Date.now() + (wait ? 45_000 : 0);
+  for (;;) {
+    const { stdout } = await execFileAsync('netstat.exe', ['-ano', '-p', 'tcp'], {
+      windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    });
+    const owners = stdout.split(/\r?\n/).flatMap(line => {
+      const fields = line.trim().split(/\s+/);
+      return fields[0]?.toUpperCase() === 'TCP' && fields[1]?.endsWith(`:${port}`)
+        && fields[2]?.endsWith(':0') && /^\d+$/.test(fields.at(-1) || '') ? [Number(fields.at(-1))] : [];
+    });
+    if (owners.length) {
+      assert.ok(owners.every(pid => pid === child.pid), `Port ${port} does not belong exclusively to the owned process`);
+      return;
+    }
+    if (Date.now() >= deadline || child.exitCode !== null || child.signalCode !== null) throw new Error(`Owned inspector port ${port} is not listening`);
     await sleep(100);
   }
-  assert.ok(target, `No debugger on ${port}`);
+}
+
+async function attachTarget(target, kind = 'renderer') {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((done, reject) => { socket.addEventListener('open', done, { once: true }); socket.addEventListener('error', reject, { once: true }); });
-  let next = 0;
-  const pending = new Map();
+  const pending = new Map(), events = new Map();
+  let sequence = 0;
+  await new Promise((done, reject) => {
+    const timer = setTimeout(() => { socket.close(); reject(new Error(`${kind} inspector handshake timed out`)); }, 15_000);
+    socket.addEventListener('open', () => { clearTimeout(timer); done(); }, { once: true });
+    socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error(`${kind} inspector handshake failed`)); }, { once: true });
+    socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error(`${kind} inspector closed during handshake`)); }, { once: true });
+  });
   socket.addEventListener('message', event => {
     const message = JSON.parse(String(event.data));
+    events.get(message.method)?.(message.params);
     if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
-    const handler = pending.get(message.id);
-    if (handler) { pending.delete(message.id); clearTimeout(handler.timer); message.error ? handler.reject(new Error(message.error.message)) : handler.resolve(message.result); }
+    if (message.method === 'Inspector.targetCrashed') errors.push(`${kind} target crashed`);
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    clearTimeout(waiter.timer);
+    message.error ? waiter.reject(new Error(message.error.message)) : waiter.done(message.result);
   });
-  const send = (method, params = {}) => new Promise((done, reject) => {
-    const id = ++next;
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Timeout: ${method}`)); }, 20000);
-    pending.set(id, { resolve: done, reject, timer });
-    socket.send(JSON.stringify({ id, method, params }));
+  socket.addEventListener('close', () => {
+    for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error(`${kind} inspector closed`)); }
+    pending.clear();
+    for (const waiter of events.values()) waiter.closed();
+    events.clear();
   });
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(`${expression.slice(0, 180)}: ${result.exceptionDetails.exception?.description || result.exceptionDetails.text}`);
-    return result.result.value;
+  return {
+    send(method, params = {}) {
+      return new Promise((done, reject) => {
+        if (socket.readyState !== WebSocket.OPEN) return reject(new Error(`${kind} inspector closed`));
+        const id = ++sequence;
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 30_000);
+        pending.set(id, { done, reject, timer });
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+    },
+    async evaluate(expression) {
+      const result = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+      return result.result.value;
+    },
+    waitEvent(method) {
+      return new Promise((done, reject) => {
+        const timer = setTimeout(() => { events.delete(method); reject(new Error(`${kind} event timeout: ${method}`)); }, 30_000);
+        const finish = value => { clearTimeout(timer); events.delete(method); done(value); };
+        finish.closed = () => { clearTimeout(timer); reject(new Error(`${kind} inspector closed before ${method}`)); };
+        events.set(method, finish);
+      });
+    },
+    close() { socket.close(); },
   };
-  return { send, evaluate, close: () => socket.close() };
+}
+
+async function connectOwnedMain(port) {
+  await assertOwnedListener(port, true);
+  const deadline = Date.now() + 45_000;
+  let target;
+  while (Date.now() < deadline && !target) {
+    const targets = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) })
+      .then(response => response.json()).catch(() => []);
+    target = targets.find(item => item.type === 'node' && item.webSocketDebuggerUrl);
+    if (!target) await sleep(100);
+  }
+  assert.ok(target, 'Missing owned main debugger target');
+  const client = await attachTarget(target, 'main');
+  try { await assertOwnedListener(port); } catch (error) { client.close(); throw error; }
+  return client;
+}
+
+async function connectOwnedPage(port, oldDocumentMarker = null) {
+  assert.ok(ownedMain, 'Verify the complete main identity before selecting a renderer');
+  await assertOwnedListener(port, true);
+  const nonce = randomUUID();
+  const code = `(()=>{if(${JSON.stringify(oldDocumentMarker)}!==null&&globalThis.__scrollFixtureOldDocument===${JSON.stringify(oldDocumentMarker)})return false;globalThis.__scrollFixtureNonce=${JSON.stringify(nonce)};return true})()`;
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    try {
+      const injected = await main.evaluate(`(async()=>{
+        const {BrowserWindow}=process.getBuiltinModule('module').createRequire(${requireBase})('electron');
+        const windows=BrowserWindow.getAllWindows().filter(window=>{
+          if(window.isDestroyed()||window.webContents.isLoading())return false;
+          const raw=window.webContents.getURL();if(!raw)return false;const url=new URL(raw);
+          return url.pathname.endsWith('/renderer/index.html')&&(url.searchParams.get('surface')||'main')==='main';
+        });
+        if(windows.length!==1)return false;
+        return await windows[0].webContents.executeJavaScript(${JSON.stringify(code)});
+      })()`);
+      if (!injected) { await sleep(100); continue; }
+      const targets = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) }).then(response => response.json());
+      for (const target of targets) {
+        if (target.type !== 'page' || !target.webSocketDebuggerUrl) continue;
+        let client;
+        try {
+          client = await attachTarget(target);
+          await assertOwnedListener(port);
+          const actual = await client.evaluate('({nonce:globalThis.__scrollFixtureNonce,surface:new URL(location.href).searchParams.get("surface")||"main"})');
+          if (actual?.nonce !== nonce || actual.surface !== 'main') { client.close(); continue; }
+          await client.send('Runtime.enable');
+          await client.send('Page.enable');
+          return client;
+        } catch { client?.close(); }
+      }
+    } catch {}
+    await sleep(100);
+  }
+  throw new Error('Could not bind the main renderer to the owned Electron process');
+}
+
+async function reloadOwnedRenderer(port) {
+  const marker = randomUUID();
+  await renderer.evaluate(`globalThis.__scrollFixtureOldDocument=${JSON.stringify(marker)};true`);
+  await renderer.send('Page.reload');
+  renderer.close();
+  renderer = undefined;
+  renderer = await connectOwnedPage(port, marker);
 }
 
 try {
   await mkdir(screenshots, { recursive: true });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
-  execFileSync(process.execPath, [resolve('scripts/prepare-experimental-runtime.cjs')], { windowsHide: true, stdio: 'pipe' });
-  const env = { ...process.env, MSH_EXPERIMENTAL: '1', MSH_USER_DATA_DIR: resolve(temporary, 'profile'), MSH_DISABLE_AUTO_DEPENDENCIES: '1', MSH_NOTIFICATION_FIXTURE: '1' };
-  delete env.ELECTRON_RUN_AS_NODE;
-  child = spawn(resolve('apps/desktop/node_modules/electron/dist/MingshenHarnessExperimental.exe'), ['--inspect=9346', '.', '--remote-debugging-port=9340'], { cwd: resolve('apps/desktop'), env, windowsHide: true, stdio: 'ignore' });
-  main = await connect(9346);
-  await main.evaluate('globalThis.__fetch = fetch; globalThis.fetch = (url,options) => String(url).includes("/rest/v1/rpc/") ? Promise.resolve(Response.json([])) : globalThis.__fetch(url,options); true');
-  renderer = await connect(9340);
-  const { send, evaluate } = renderer;
-  await send('Runtime.enable');
+  const isolated = await isolatedEnvironment(temporary), mainPort = await freePort();
+  const allowed = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'SYSTEMDRIVE', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_ARCHITEW6432', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ALLUSERSPROFILE', 'TEMP', 'TMP', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'WORKBUDDY_CONFIG_DIR', 'ZCODE_HOME', 'CODEX_PLUS_STATE_DIR', 'DSH_HOME', 'QODER_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'MSH_EXPERIMENTAL', 'MSH_USER_DATA_DIR', 'MSH_DISABLE_AUTO_DEPENDENCIES', 'MSH_NOTIFICATION_FIXTURE']);
+  const env = Object.fromEntries(Object.entries(isolated).filter(([key]) => allowed.has(key.toUpperCase())));
+  const home = resolve(temporary, 'home');
+  env.HOMEDRIVE = parse(home).root.replace(/[\\/]$/, '');
+  env.HOMEPATH = home.slice(env.HOMEDRIVE.length);
+  let rendererPort = await freePort(); while (rendererPort === mainPort) rendererPort = await freePort();
+  const executable = experimentalExecutable();
+  child = spawn(executable, [`--inspect-brk=${mainPort}`, '.', `--remote-debugging-port=${rendererPort}`,
+    `--mingshen-user-data=${profile}`, `--user-data-dir=${profile}`, '--disable-background-networking', '--disable-sync',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', '--proxy-server=http://127.0.0.1:1', '--proxy-bypass-list=127.0.0.1'],
+  { cwd: resolve('apps/desktop'), env, windowsHide: true, stdio: 'ignore' });
+  childExited = new Promise(done => { child.once('error', error => done({ error: String(error) })); child.once('exit', (code, signal) => done({ code, signal })); });
+  main = await connectOwnedMain(mainPort);
+  const paused = main.waitEvent('Debugger.paused');
+  void paused.catch(() => {});
+  await main.send('Debugger.enable');
+  await main.send('Runtime.runIfWaitingForDebugger');
+  pausedFrameId = (await paused).callFrames[0].callFrameId;
+  mainPaused = true;
+  const startup = await main.send('Debugger.evaluateOnCallFrame', { callFrameId: pausedFrameId, returnByValue: true, expression: processIdentityExpression });
+  assert.ok(!startup.exceptionDetails, 'Could not read the paused startup identity');
+  startupIdentity = startup.result.value;
+  assertStartupIdentity(startupIdentity, executable, 'paused-loader');
+  startupVerified = true;
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const guard = await main.send('Debugger.evaluateOnCallFrame', { callFrameId: pausedFrameId, returnByValue: true, expression: `(()=>{
+    if(process.pid!==${child.pid})throw new Error('Startup inspector ownership changed');
+    const builtin=process.getBuiltinModule.bind(process),electron=builtin('module').createRequire(${requireBase})('electron');
+    const origin=${JSON.stringify(origin)};
+    const allowed=value=>{try{return new URL(typeof value==='string'?value:value.url).origin===origin}catch{return false}};
+    globalThis.__scrollOriginalFetch=fetch;globalThis.__scrollBlockedFetches=0;
+    globalThis.fetch=(input,options)=>{
+      if(allowed(input))return globalThis.__scrollOriginalFetch(input,options);
+      const url=new URL(input instanceof Request?input.url:String(input));
+      if(url.pathname.includes('/rest/v1/rpc/'))return Promise.resolve(Response.json([]));
+      globalThis.__scrollBlockedFetches++;return Promise.reject(new Error('Scroll fixture blocked a non-local fetch'));
+    };
+    const net=builtin('net'),connect=net.Socket.prototype.connect;
+    net.Socket.prototype.connect=function(...input){
+      const args=Array.isArray(input[0])?input[0]:input,raw=args[0];
+      const options=typeof raw==='object'&&raw!==null?raw:{port:raw,host:args[1]};
+      if(String(options.host||options.hostname)!=='127.0.0.1'||Number(options.port)!==${server.address().port})
+        throw new Error('Scroll fixture blocks non-local sockets');
+      return connect.apply(this,input);
+    };
+    const deny=()=>{throw new Error('Scroll fixture blocks non-local network')};
+    builtin('tls').connect=deny;
+    for(const name of ['dns','dns/promises']){const value=builtin(name);for(const key of Object.keys(value))
+      if(/^(lookup|resolve|reverse)/.test(key)&&typeof value[key]==='function')value[key]=deny}
+    builtin('module').syncBuiltinESMExports();
+    electron.app.on('session-created',session=>session.webRequest.onBeforeRequest(
+      {urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(details,callback)=>callback({cancel:!allowed(details.url)})));
+    return true;
+  })()` });
+  assert.ok(!guard.exceptionDetails && guard.result.value, 'Could not install the verified startup network guard');
+  networkGuardInstalled = true;
+  await main.send('Debugger.resume');
+  mainPaused = false;
+  pausedFrameId = null;
+  await main.send('Debugger.disable');
+  await assertOwnedListener(rendererPort, true);
+  const identityDeadline = Date.now() + 60_000;
+  for (;;) {
+    const actual = await main.evaluate(processIdentityExpression);
+    assertStartupIdentity(actual, executable);
+    if (resolve(actual.userData).toLowerCase() === profile.toLowerCase()) { identity = actual; break; }
+    assert.ok(Date.now() < identityDeadline, 'Timed out waiting for the owned main isolated profile');
+    await sleep(80);
+  }
+  ownedMain = true;
+  renderer = await connectOwnedPage(rendererPort);
+  const send = (...args) => renderer.send(...args);
+  const evaluate = expression => renderer.evaluate(expression);
+  identity = await verifyIdentity(main, renderer, child, executable, temporary, version);
+  await send('Page.bringToFront');
   const until = async (expression, timeout = 15000) => {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) { if (await evaluate(expression)) return; await sleep(60); }
@@ -102,13 +305,7 @@ try {
     assert.ok(after.gap > 100, `${label}: unexpectedly returned to bottom`);
     passed.push(label);
   };
-  await until("Boolean(document.querySelector('.policy-consents'))");
-  await evaluate("document.querySelectorAll('.policy-consents input').forEach(el=>el.click());true");
-  await until("[...document.querySelectorAll('.policy-dialog button')].some(el=>el.textContent.trim()==='同意并继续'&&!el.disabled)");
-  await evaluate("[...document.querySelectorAll('.policy-dialog button')].find(el=>el.textContent.trim()==='同意并继续').click();true");
-  await until("[...document.querySelectorAll('.policy-dialog button')].some(el=>el.textContent.trim()==='开始使用'&&!el.disabled)");
-  await evaluate("[...document.querySelectorAll('.policy-dialog button')].find(el=>el.textContent.trim()==='开始使用').click();true");
-  await until("!document.querySelector('.policy-dialog')");
+  await acceptPolicies(renderer);
   const sessions = await evaluate(`(async () => {
     const p=await window.mingshen.createProvider({name:'Scroll fixture',baseUrl:'http://127.0.0.1:${server.address().port}/v1',protocol:'openai_responses',authMode:'bearer',apiKey:'local-dummy',keyLabel:'Fixture',neverReveal:true});
     const model=await window.mingshen.createModel({providerId:p.id,modelId:'scroll-fixture',displayName:'Scroll fixture',contextWindow:128000,maxOutputTokens:16000,inputModalities:['text'],toolCalls:false,parallelToolCalls:false,reasoningLevels:['low'],anthropicNoneBehavior:'disabled'});
@@ -118,7 +315,7 @@ try {
     for(const mcp of await window.mingshen.listMcpServers()) if(mcp.enabled) await window.mingshen.setMcpServerEnabled(mcp.id,false);
     return {active,other};
   })()`);
-  await send('Page.reload');
+  await reloadOwnedRenderer(rendererPort);
   await until("document.querySelectorAll('.session-row').length===2");
   assert.equal(await evaluate("Boolean(document.querySelector('.chat-scroll-controls'))"), false);
   await evaluate("document.querySelector('.conversation-scroll').dispatchEvent(new WheelEvent('wheel',{deltaY:-80,bubbles:true}));true");
@@ -269,20 +466,92 @@ try {
   assert.ok((await evaluate("window.mingshen.readPolicy('changelog','en')")).includes('single down-arrow'));
   assert.ok((await evaluate("window.mingshen.readPolicy('changelog','en')")).includes('Fixed forced scrolling'));
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed, outputParagraphs: line, screenshots }, null, 2));
+  completed = true;
 } catch (error) {
+  failure = String(error.stack || error);
   console.error(JSON.stringify({ passed, errors, ui: await renderer?.evaluate("({selected:document.querySelector('.session-row--selected')?.innerText,empty:Boolean(document.querySelector('.conversation-empty')),messages:document.querySelectorAll('.message').length,controls:document.querySelector('.chat-scroll-controls')?.outerHTML,top:document.querySelector('.conversation-scroll')?.scrollTop,height:document.querySelector('.conversation-scroll')?.scrollHeight,client:document.querySelector('.conversation-scroll')?.clientHeight})").catch(() => null) }, null, 2));
-  throw error;
+  if (renderer) { const image = await renderer.send('Page.captureScreenshot', { format: 'png' }).catch(() => null); if (image) await writeFile(resolve(screenshots, 'failure.png'), Buffer.from(image.data, 'base64')); }
+  console.error(error);process.exitCode = 1;
 } finally {
-  if (renderer) await renderer.evaluate('setTimeout(()=>{void window.mingshen.desktopAction("quit")},100);true').catch(() => {});
-  renderer?.close();
-  main?.close();
-  if (child && child.exitCode === null) {
-    await Promise.race([new Promise(done => child.once('exit', done)), sleep(5000)]);
-    if (child.exitCode === null) { child.kill(); await new Promise(done => child.once('exit', done)); }
+  const cleanupFailure = error => {
+    const detail = String(error.stack || error);
+    cleanupErrors.push(detail);
+    failure ??= detail;
+    process.exitCode = 1;
+  };
+  if (child && child.exitCode === null && child.signalCode === null && startupVerified) {
+    let requested = false;
+    if (mainPaused && pausedFrameId) {
+      try {
+        const current = await main.send('Debugger.evaluateOnCallFrame', { callFrameId: pausedFrameId, returnByValue: true, expression: processIdentityExpression });
+        assert.ok(!current.exceptionDetails, 'Could not recheck paused ownership before normal quit');
+        assertStartupIdentity(current.result.value, experimentalExecutable(), 'paused-loader');
+        const quit = await main.send('Debugger.evaluateOnCallFrame', { callFrameId: pausedFrameId, returnByValue: true, expression: `(()=>{
+          if(process.pid!==${child.pid})throw new Error('Startup ownership changed before quit');
+          const builtin=process.getBuiltinModule.bind(process),electron=builtin('module').createRequire(${requireBase})('electron');
+          if(!${networkGuardInstalled}){
+            const deny=()=>{throw new Error('Scroll fixture blocks network during shutdown')};
+            globalThis.fetch=()=>Promise.reject(new Error('Scroll fixture blocks network during shutdown'));
+            builtin('net').Socket.prototype.connect=deny;builtin('tls').connect=deny;builtin('module').syncBuiltinESMExports();
+            electron.app.on('session-created',session=>session.webRequest.onBeforeRequest(
+              {urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_,callback)=>callback({cancel:true})));
+          }
+          setTimeout(()=>electron.app.quit(),100);return true;
+        })()` });
+        assert.ok(!quit.exceptionDetails && quit.result.value, 'Could not schedule paused normal quit');
+        await main.send('Debugger.resume');
+        mainPaused = false;
+        pausedFrameId = null;
+        requested = true;
+      } catch (error) { cleanupFailure(error); }
+    }
+    if (!requested && !mainPaused) {
+      try {
+        const current = await main.evaluate(processIdentityExpression);
+        assertStartupIdentity(current, experimentalExecutable());
+        if (ownedMain) assert.equal(resolve(current.userData).toLowerCase(), profile.toLowerCase());
+        await main.evaluate(`(()=>{
+          if(process.pid!==${child.pid})throw new Error('Main ownership changed before quit');
+          setTimeout(()=>process.getBuiltinModule('module').createRequire(${requireBase})('electron').app.quit(),100);return true;
+        })()`);
+        requested = true;
+      } catch (error) { cleanupFailure(error); }
+    }
+    if (!requested) cleanupFailure(new Error('No verified application was available for normal quit; the process and fixture remain untouched'));
   }
-  server.closeAllConnections();
-  await new Promise(done => server.close(done));
-  if (!temporary.startsWith(resolve(tmpdir()) + sep)) throw new Error('Invalid temporary cleanup path');
-  await rm(temporary, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  for (const client of [renderer, main]) {
+    try { client?.close(); } catch (error) { cleanupFailure(error); }
+  }
+  if (child) {
+    outcome = await new Promise(done => {
+      const timer = setTimeout(() => done(null), 40_000);
+      childExited.then(result => { clearTimeout(timer); done(result); });
+    });
+    if (!outcome) {
+      child.unref();
+      cleanupFailure(new Error(`Owned Electron did not exit naturally; retained profile at ${temporary} (PID ${child.pid})`));
+    } else if (outcome.code !== 0 || outcome.signal || outcome.error) {
+      cleanupFailure(new Error(`Owned Electron did not exit normally: ${JSON.stringify(outcome)}`));
+    }
+  }
+  try {
+    server.closeAllConnections();
+    if (server.listening) await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
+  } catch (error) { cleanupFailure(error); }
+  if (errors.length && !failure) cleanupFailure(new Error(`Fixture errors: ${errors.join('; ')}`));
+  if (completed && !failure && outcome?.code === 0 && !outcome.signal && !outcome.error) {
+    try {
+      const local = relative(resolve(tmpdir()), temporary);
+      assert.ok(local && !local.startsWith('..') && !isAbsolute(local), 'Invalid temporary cleanup path');
+      await rm(temporary, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      temporaryRemoved = true;
+    } catch (error) { cleanupFailure(error); }
+  }
+  await writeFile(resolve(screenshots, 'result.json'), JSON.stringify({
+    success: completed && !failure, version, identity, startupIdentity, startupVerified, ownedMain, networkGuardInstalled,
+    outcome, passed, outputParagraphs: line, errors, cleanupErrors, failure, temporaryRemoved,
+    retainedTemporary: temporaryRemoved ? null : temporary,
+    boundary: 'Synthetic loopback Responses stream and isolated temporary profile; no real provider, account or user database. Scroll behavior assertions run only on the nonce-bound owned renderer.',
+  }, null, 2));
+  console.log(`Evidence: ${resolve(screenshots, 'result.json')}`);
 }

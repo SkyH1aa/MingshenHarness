@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { removeOwnedSmokeDirectory } from "./cleanup-desktop-smoke.mjs";
 import { experimentalExecutable } from "./experimental-executable.mjs";
+import { captureNativeSmokeScreenshot, resizeOwnedSmokeViewport } from "./native-smoke-viewport.mjs";
+import { createOwnedWorkerDebugger } from "./owned-worker-debugger.mjs";
+import { acceptPolicies as acceptPoliciesWithPointer, assertFixtureAppPath, verifyIdentity, waitFor as waitForTarget } from "./desktop-smoke-fixture.mjs";
 
+const keepFixture = process.argv.includes("--keep-fixture");
 const temporary = await mkdtemp(join(tmpdir(), "mingshen-v138-selection-"));
 const home = join(temporary, "home");
 const profile = join(temporary, "profile");
@@ -18,16 +23,37 @@ const syntheticSecret = `v138-synthetic-${randomUUID()}`;
 const passes = [];
 const screenshots = [];
 const measurements = [];
+const nativeViewports = [];
 const requests = [];
 const exceptions = [];
 const fixtureErrors = [];
+const identities = [];
+const launches = [];
+const exits = [];
+const { version } = JSON.parse(await readFile(resolve("package.json"), "utf8"));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const quote = JSON.stringify;
+const requireBase = quote(resolve("apps/desktop/package.json"));
+const processIdentityExpression = `(()=>{const {app}=process.getBuiltinModule('module').createRequire(${requireBase})('electron');
+  return {pid:process.pid,executable:process.execPath,cwd:process.cwd(),argv:process.argv,appPath:app.getAppPath(),userData:app.getPath('userData')}})()`;
 let child;
+let childExit;
 let main;
 let renderer;
 let origin;
 let heldResponse;
+let launchedExecutable;
+let startupVerified = false;
+let mainVerified = false;
+let rendererVerified = false;
+let mainPaused = false;
+let pausedFrameId = null;
+let networkGuardInstalled = false;
+let workers;
+let launchState;
+let complete = false;
+let failure;
+let cleanup = "retained";
 
 const fixtureMarkdown = [
   "V138_SELECTION_START alpha **bold** and `inline` V138_SELECTION_END.",
@@ -108,11 +134,46 @@ async function freePort() {
   return port;
 }
 
-async function connect(port, kind) {
+function assertStartupIdentity(actual, phase = "application") {
+  assert.equal(actual?.pid, child.pid, "The startup inspector must belong to the owned process");
+  assert.equal(resolve(actual.executable).toLowerCase(), resolve(launchedExecutable).toLowerCase());
+  assert.equal(resolve(actual.cwd).toLowerCase(), resolve("apps/desktop").toLowerCase());
+  assert.ok(actual.argv.includes("."), "The source application argument differs");
+  assert.ok(actual.argv.includes(`--mingshen-user-data=${profile}`), "The app profile argument differs");
+  assert.ok(actual.argv.includes(`--user-data-dir=${profile}`), "The Chromium profile argument differs");
+  assertFixtureAppPath(actual.appPath, launchedExecutable, resolve("apps/desktop"), phase);
+  const local = relative(temporary, resolve(actual.userData));
+  assert.ok(local && !local.startsWith("..") && !isAbsolute(local), "Startup userData must remain under the isolated temporary root");
+}
+
+async function assertOwnedListener(port, wait = false) {
+  assert.equal(process.platform, "win32", "This fixture verifies debugger listener ownership on Windows");
+  const deadline = Date.now() + (wait ? 45_000 : 0);
+  for (;;) {
+    const text = execFileSync("netstat.exe", ["-ano", "-p", "tcp"], {
+      encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
+    });
+    const owners = text.split(/\r?\n/).flatMap((line) => {
+      const fields = line.trim().split(/\s+/);
+      return fields[0]?.toUpperCase() === "TCP" && fields[1]?.endsWith(`:${port}`)
+        && fields[2]?.endsWith(":0") && /^\d+$/.test(fields.at(-1) || "") ? [Number(fields.at(-1))] : [];
+    });
+    if (owners.length) {
+      assert.ok(owners.every((pid) => pid === child.pid), `Debugger port ${port} belongs to another process`);
+      return;
+    }
+    if (Date.now() >= deadline || child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`No owned debugger listener at port ${port}`);
+    await sleep(100);
+  }
+}
+
+async function connect(port, kind, onClosed = () => {}) {
+  await assertOwnedListener(port, true);
   let target;
   for (let attempt = 0; attempt < 240 && !target; attempt++) {
     try {
-      const targets = await fetch(`http://127.0.0.1:${port}/json`).then((response) => response.json());
+      const targets = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) }).then((response) => response.json());
       target = targets.find((item) => item.webSocketDebuggerUrl && (kind === "main"
         ? item.type === "node"
         : item.type === "page" && /\/renderer\/index\.html(?:[?#]|$)/.test(item.url)));
@@ -122,13 +183,20 @@ async function connect(port, kind) {
   assert.ok(target, `Missing ${kind} debugger target`);
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   const pending = new Map();
+  const events = new Map();
+  const listeners = new Map();
+  let resolveClosed;
+  const closed = new Promise(done => { resolveClosed = done; });
   let sequence = 0;
   await new Promise((done, reject) => {
     socket.addEventListener("open", done, { once: true });
     socket.addEventListener("error", reject, { once: true });
   });
+  try { await assertOwnedListener(port); } catch (error) { socket.close(); throw error; }
   socket.addEventListener("message", (event) => {
     const message = JSON.parse(String(event.data));
+    events.get(message.method)?.(message.params);
+    for (const listener of listeners.get(message.method) ?? []) listener(message.params);
     if (message.method === "Runtime.exceptionThrown")
       exceptions.push({ kind, text: message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text });
     if (message.method === "Inspector.targetCrashed") exceptions.push({ kind, text: "target crashed" });
@@ -138,7 +206,15 @@ async function connect(port, kind) {
     clearTimeout(waiter.timer);
     message.error ? waiter.reject(new Error(message.error.message)) : waiter.done(message.result);
   });
+  const rejectWaiters = () => {
+    for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error(`${kind} inspector closed`)); }
+    pending.clear();
+    for (const waiter of events.values()) waiter.closed();
+    events.clear();
+  };
+  socket.addEventListener("close", () => { onClosed(); rejectWaiters(); resolveClosed(); });
   const send = (method, params = {}) => new Promise((done, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) return reject(new Error(`${kind} inspector closed`));
     const id = ++sequence;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 60_000);
     pending.set(id, { done, reject, timer });
@@ -146,18 +222,72 @@ async function connect(port, kind) {
   });
   return {
     send,
+    closed,
+    onEvent(method, listener) {
+      const active = listeners.get(method) ?? new Set();
+      active.add(listener);
+      listeners.set(method, active);
+      return () => {
+        active.delete(listener);
+        if (!active.size) listeners.delete(method);
+      };
+    },
     async evaluate(expression) {
       const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
       return result.result.value;
     },
-    close() { for (const waiter of pending.values()) clearTimeout(waiter.timer); socket.close(); },
+    waitEvent(method) {
+      return new Promise((done, reject) => {
+        const timer = setTimeout(() => { events.delete(method); reject(new Error(`${kind} event timeout: ${method}`)); }, 30_000);
+        const finish = (value) => { clearTimeout(timer); events.delete(method); done(value); };
+        finish.closed = () => { clearTimeout(timer); reject(new Error(`${kind} inspector closed before ${method}`)); };
+        events.set(method, finish);
+      });
+    },
+    close() { rejectWaiters(); socket.close(); },
   };
+}
+
+async function bindRendererNonce() {
+  assert.ok(mainVerified, "Verify the full main identity before binding a renderer");
+  rendererVerified = false;
+  const nonce = randomUUID();
+  const script = `globalThis.__selectionFixtureNonce=${quote(nonce)};true`;
+  const deadline = Date.now() + 60_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const injected = await main.evaluate(`(async()=>{
+        if(process.pid!==${child.pid})throw new Error('Main process identity changed');
+        const {BrowserWindow}=process.getBuiltinModule('module').createRequire(${requireBase})('electron');
+        const windows=BrowserWindow.getAllWindows().filter(window=>{
+          if(window.isDestroyed()||window.webContents.isLoading())return false;
+          const raw=window.webContents.getURL();if(!raw)return false;
+          const url=new URL(raw);
+          return url.pathname.endsWith('/renderer/index.html')&&(url.searchParams.get('surface')||'main')==='main';
+        });
+        if(windows.length!==1)return false;
+        await windows[0].webContents.executeJavaScript(${quote(script)});return true;
+      })()`);
+      if (injected && await renderer.evaluate("globalThis.__selectionFixtureNonce") === nonce) {
+        rendererVerified = true;
+        launchState.rendererVerified = true;
+        return;
+      }
+    } catch (error) {
+      if (!/context|navigat|destroyed|reload/i.test(String(error))) throw error;
+      lastError = error;
+    }
+    await sleep(100);
+  }
+  throw new Error(`Could not bind the main renderer to its verified owner${lastError ? `: ${String(lastError)}` : ""}`);
 }
 
 async function until(expression, timeout = 45_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
+    await workers?.assertHealthy();
     try { if (await renderer.evaluate(expression)) return; }
     catch (error) { if (!/context|navigat|destroyed|reload/i.test(String(error))) throw error; }
     await sleep(80);
@@ -168,6 +298,7 @@ async function until(expression, timeout = 45_000) {
 async function untilHost(predicate, description, timeout = 45_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
+    await workers?.assertHealthy();
     if (predicate()) return;
     await sleep(80);
   }
@@ -176,13 +307,20 @@ async function untilHost(predicate, description, timeout = 45_000) {
 
 const api = (name, ...args) => renderer.evaluate(`window.mingshen.${name}(${args.map(quote).join(",")})`);
 
-async function click(selector, index = 0) {
+async function click(selector, index = 0, block = "nearest") {
   const target = `document.querySelectorAll(${quote(selector)})[${index}]`;
   await until(`Boolean(${target}?.getClientRects().length&&!${target}.disabled)`);
-  const point = await renderer.evaluate(`(()=>{const element=${target};
-    element.scrollIntoView({block:'nearest',inline:'nearest'});const rect=element.getBoundingClientRect();
-    const x=rect.left+rect.width/2,y=rect.top+rect.height/2,hit=document.elementFromPoint(x,y);
-    return {x,y,reachable:Boolean(hit&&(hit===element||element.contains(hit)))};})()`);
+  let point;
+  const deadline = Date.now() + 10_000;
+  do {
+    await renderer.evaluate(`(()=>{${target}.scrollIntoView({block:${quote(block)},inline:'nearest'});return true})()`);
+    await renderer.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))");
+    point = await renderer.evaluate(`(()=>{const element=${target};
+      const rect=element.getBoundingClientRect();
+      const x=rect.left+rect.width/2,y=rect.top+rect.height/2,hit=document.elementFromPoint(x,y);
+      return {x,y,reachable:Boolean(hit&&(hit===element||element.contains(hit)))};})()`);
+    if (!point.reachable) await sleep(80);
+  } while (!point.reachable && Date.now() < deadline);
   assert.equal(point.reachable, true, `Control is not pointer-reachable: ${selector}`);
   await renderer.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", buttons: 0 });
   await renderer.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", buttons: 1, clickCount: 1 });
@@ -230,7 +368,7 @@ async function capture(name, selector) {
   assert.ok(geometry.documentWidth <= geometry.width + 1 && geometry.bodyWidth <= geometry.width + 1, `${name}: horizontal overflow`);
   assert.deepEqual(geometry.overlaps, [], `${name}: visible controls overlap`);
   measurements.push(geometry);
-  const image = await renderer.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  const image = await captureNativeSmokeScreenshot(renderer);
   const path = join(evidence, `${name}.png`);
   await writeFile(path, Buffer.from(image.data, "base64"));
   screenshots.push(path);
@@ -298,30 +436,37 @@ async function selectMessageText(selector) {
 }
 
 async function setAttachment(path) {
-  await click("[data-testid=capability-picker-trigger]");
-  await until('Boolean(document.querySelector("[data-testid=capability-picker-panel] input[type=file]"))');
-  const document = await renderer.send("DOM.getDocument");
-  const target = await renderer.send("DOM.querySelector", { nodeId: document.root.nodeId,
-    selector: "[data-testid=capability-picker-panel] input[type=file]" });
-  assert.ok(target.nodeId, "Missing real attachment input");
-  await renderer.send("DOM.setFileInputFiles", { nodeId: target.nodeId, files: [path] });
-  await until(`document.querySelector('.draft-attachment')?.textContent.includes(${quote(basename(path))})`);
+  await renderer.send("Page.setInterceptFileChooserDialog", { enabled: true });
+  try {
+    const pending = renderer.waitEvent("Page.fileChooserOpened");
+    void pending.catch(() => {});
+    await click('[data-testid="composer-file-upload"]');
+    const chooser = await pending;
+    assert.equal(chooser.mode, "selectMultiple");
+    assert.ok(Number.isInteger(chooser.backendNodeId) && chooser.backendNodeId > 0);
+    await renderer.send("DOM.setFileInputFiles", { backendNodeId: chooser.backendNodeId, files: [path] });
+    await until(`document.querySelector('.draft-attachment')?.textContent.includes(${quote(basename(path))})`);
+  } finally {
+    await renderer.send("Page.setInterceptFileChooserDialog", { enabled: false });
+  }
 }
 
 async function acceptPolicies() {
-  await until('Boolean(document.querySelector(".policy-consents"))');
-  await renderer.evaluate('Promise.resolve(window.mingshen.readPolicy("terms","zh-CN")).catch(()=>null)');
-  await sleep(5_200);
-  await renderer.evaluate('document.querySelectorAll(".policy-consents input").forEach(input=>input.click());true');
-  for (const label of ["同意并继续", "开始使用"]) {
-    const match = `[...document.querySelectorAll('.policy-dialog button')].find(el=>!el.disabled&&el.textContent.trim()===${quote(label)})`;
-    await until(`Boolean(${match})`);
-    await renderer.evaluate(`${match}.click();true`);
-  }
-  await until('!document.querySelector(".policy-dialog")');
+  await acceptPoliciesWithPointer(renderer);
 }
 
 async function launch() {
+  assert.ok(!child, "Do not replace an owned process before it exits naturally");
+  startupVerified = false;
+  mainVerified = false;
+  rendererVerified = false;
+  mainPaused = false;
+  pausedFrameId = null;
+  networkGuardInstalled = false;
+  workers = undefined;
+  launchState = { index: launches.length + 1, startupVerified: false, mainVerified: false, rendererVerified: false, networkGuardInstalled: false,
+    workerDebugger: { enabled: false, resumed: [] } };
+  launches.push(launchState);
   const mainPort = await freePort();
   let rendererPort = await freePort();
   while (rendererPort === mainPort) rendererPort = await freePort();
@@ -332,7 +477,7 @@ async function launch() {
   await Promise.all([appData, localAppData, programData, childTemp].map((path) => mkdir(path, { recursive: true })));
   const environment = { ...process.env };
   const overrides = { HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData,
-    ProgramData: programData, TEMP: childTemp, TMP: childTemp, CODEX_HOME: join(home, ".codex"),
+    ProgramData: programData, ALLUSERSPROFILE: programData, TEMP: childTemp, TMP: childTemp, CODEX_HOME: join(home, ".codex"),
     CLAUDE_CONFIG_DIR: join(home, ".claude"), WORKBUDDY_CONFIG_DIR: join(home, ".workbuddy"),
     ZCODE_HOME: join(home, ".zcode"), CODEX_PLUS_STATE_DIR: join(home, ".codex-plus"),
     DSH_HOME: join(home, ".dsh"), XDG_CONFIG_HOME: join(home, ".config"),
@@ -343,25 +488,107 @@ async function launch() {
     environment[name] = value;
   }
   for (const key of Object.keys(environment))
-    if (["ELECTRON_RUN_AS_NODE", "ZCODE_DATA_BASE_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_DB",
+    if (["ELECTRON_RUN_AS_NODE", "ELECTRON_RENDERER_URL", "MSH_DEBUG_PORT", "ZCODE_DATA_BASE_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_DB",
       "QODER_PROJECTS_DIR", "QODERCN_CONFIG_DIR", "NODE_PATH", "NODE_OPTIONS"].includes(key.toUpperCase())) delete environment[key];
-  child = spawn(experimentalExecutable(), [`--inspect=${mainPort}`, ".", `--remote-debugging-port=${rendererPort}`,
-    `--mingshen-user-data=${profile}`, `--user-data-dir=${profile}`],
+  for (const key of Object.keys(environment))
+    if (["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"].includes(key.toUpperCase())) delete environment[key];
+  Object.assign(environment, { HTTP_PROXY: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1",
+    ALL_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1,localhost", NODE_USE_ENV_PROXY: "1" });
+  launchedExecutable = experimentalExecutable();
+  child = spawn(launchedExecutable, [`--inspect-brk=${mainPort}`, ".", `--remote-debugging-port=${rendererPort}`, "--force-device-scale-factor=1",
+    `--mingshen-user-data=${profile}`, `--user-data-dir=${profile}`, "--disable-background-networking", "--disable-sync",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+    "--proxy-server=http://127.0.0.1:1", "--proxy-bypass-list=127.0.0.1;localhost"],
   { cwd: resolve("apps/desktop"), env: environment, windowsHide: true, stdio: "ignore" });
-  main = await connect(mainPort, "main");
-  await main.send("Runtime.enable");
-  await main.evaluate(`(()=>{globalThis.__selectionOriginalFetch=globalThis.fetch;globalThis.__selectionBlockedNetwork=[];
-    globalThis.fetch=(input,options)=>{const target=new URL(String(input&&typeof input==='object'&&'url' in input?input.url:input));
-      if(target.origin===${quote(origin)})return globalThis.__selectionOriginalFetch(input,options);
-      if(target.pathname.includes('/rest/v1/rpc/'))return Promise.resolve(Response.json([]));
-      globalThis.__selectionBlockedNetwork.push(target.origin+target.pathname);return Promise.reject(new Error('Selection smoke blocked non-fixture network request'))};return true})()`);
+  launchState.pid = child.pid;
+  childExit = new Promise((done) => {
+    child.once("error", (error) => done({ error: String(error) }));
+    child.once("exit", (code, signal) => done({ code, signal }));
+  });
+  let ownedWorkers;
+  main = await connect(mainPort, "main", () => ownedWorkers?.connectionClosed());
+  const paused = main.waitEvent("Debugger.paused");
+  void paused.catch(() => {});
+  await main.send("Debugger.enable");
+  await main.send("Runtime.runIfWaitingForDebugger");
+  pausedFrameId = (await paused).callFrames[0].callFrameId;
+  mainPaused = true;
+  const startup = await main.send("Debugger.evaluateOnCallFrame", {
+    callFrameId: pausedFrameId, returnByValue: true, expression: processIdentityExpression,
+  });
+  assert.ok(!startup.exceptionDetails, "Could not read the paused startup identity");
+  assertStartupIdentity(startup.result.value, "paused-loader");
+  startupVerified = true;
+  launchState.startupVerified = true;
+  launchState.startupIdentity = startup.result.value;
+  const guard = await main.send("Debugger.evaluateOnCallFrame", {
+    callFrameId: pausedFrameId, returnByValue: true, expression: `(()=>{
+      if(process.pid!==${child.pid})throw new Error('Startup inspector ownership changed');
+      const builtin=process.getBuiltinModule.bind(process),electron=builtin('module').createRequire(${requireBase})('electron');
+      const origin=${quote(origin)},urlOf=value=>new URL(value instanceof Request?value.url:String(value));
+      const allowed=value=>{try{return urlOf(value).origin===origin}catch{return false}};
+      globalThis.__selectionOriginalFetch=fetch;globalThis.__selectionBlockedNetwork=[];
+      globalThis.fetch=(input,options)=>{
+        if(allowed(input))return globalThis.__selectionOriginalFetch(input,options);
+        const target=urlOf(input);
+        if(target.pathname.includes('/rest/v1/rpc/'))return Promise.resolve(Response.json([]));
+        globalThis.__selectionBlockedNetwork.push(target.origin+target.pathname);
+        return Promise.reject(new Error('Selection smoke blocked non-fixture network request'));
+      };
+      const net=builtin('net'),connect=net.Socket.prototype.connect;
+      net.Socket.prototype.connect=function(...input){
+        const args=Array.isArray(input[0])?input[0]:input,raw=args[0];
+        const options=typeof raw==='object'&&raw!==null?raw:{port:raw,host:args[1]};
+        if(String(options.host||options.hostname)!=='127.0.0.1'||Number(options.port)!==${server.address().port})
+          throw new Error('Selection fixture blocked non-loopback socket');
+        return connect.apply(this,input);
+      };
+      const deny=()=>{throw new Error('Selection fixture blocked non-loopback network')};
+      builtin('tls').connect=deny;
+      for(const name of ['dns','dns/promises']){const value=builtin(name);for(const key of Object.keys(value))
+        if(/^(lookup|resolve|reverse)/.test(key)&&typeof value[key]==='function')value[key]=deny}
+      builtin('module').syncBuiltinESMExports();
+      electron.app.on('session-created',session=>session.webRequest.onBeforeRequest(
+        {urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(details,callback)=>callback({cancel:!allowed(details.url)})));
+      return true;
+    })()`,
+  });
+  assert.ok(!guard.exceptionDetails && guard.result.value, "Could not install the verified startup network guard");
+  networkGuardInstalled = true;
+  launchState.networkGuardInstalled = true;
+  const workerLaunch = launchState;
+  workers = ownedWorkers = createOwnedWorkerDebugger({
+    client: main,
+    verify: () => {
+      assert.ok(workerLaunch.startupVerified && workerLaunch.networkGuardInstalled,
+        "Worker debugger requires verified isolated startup");
+      assertStartupIdentity(workerLaunch.startupIdentity, "paused-loader");
+    },
+    receipt: workerLaunch.workerDebugger,
+    onFailure: error => exceptions.push({ kind: "main", text: `Owned Worker debugger: ${String(error)}` }),
+  });
+  await workers.enable();
+  await main.send("Debugger.resume");
+  mainPaused = false;
+  pausedFrameId = null;
+  await main.send("Debugger.disable");
+  await assertOwnedListener(rendererPort, true);
+  await waitForTarget(main, `process.getBuiltinModule('module').createRequire(${requireBase})('electron').app.isReady()`);
+  const mainIdentity = await main.evaluate(processIdentityExpression);
+  assertStartupIdentity(mainIdentity, "application");
+  assert.equal(resolve(mainIdentity.userData).toLowerCase(), resolve(profile).toLowerCase());
+  mainVerified = true;
+  launchState.mainVerified = true;
   renderer = await connect(rendererPort, "renderer");
+  await bindRendererNonce();
+  await main.send("Runtime.enable");
   await renderer.send("Runtime.enable");
   await renderer.send("Inspector.enable");
   await renderer.send("Page.enable");
   await renderer.send("Page.bringToFront");
-  await renderer.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  await renderer.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await renderer.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  nativeViewports.push(await resizeOwnedSmokeViewport({main,renderer,pid:child.pid,nonceExpression:'globalThis.__selectionFixtureNonce',width:1440,height:900}));
+  identities.push(await verifyIdentity(main, renderer, child, launchedExecutable, temporary, version));
   await until('Boolean(document.querySelector(".policy-consents")||document.querySelector(".app-shell"))');
   if (await renderer.evaluate('Boolean(document.querySelector(".policy-consents"))')) await acceptPolicies();
 }
@@ -369,26 +596,99 @@ async function launch() {
 async function stop() {
   if (!child) return;
   const current = child;
-  const ended = current.exitCode !== null || current.signalCode !== null
-    ? Promise.resolve() : new Promise((done) => current.once("exit", done));
-  await Promise.race([renderer?.evaluate('setTimeout(()=>void window.mingshen.desktopAction("quit"),50);true').catch(() => undefined), sleep(2_000)]);
-  await Promise.race([ended, sleep(8_000)]);
-  renderer?.close();
-  main?.close();
-  if (current.exitCode === null && current.signalCode === null) {
-    current.kill();
-    await Promise.race([ended, sleep(5_000)]);
+  const ended = childExit;
+  const started = Date.now();
+  let stopError;
+  let requested = false;
+  const currentWorkers = workers;
+  try { await currentWorkers?.assertHealthy(); } catch (error) { stopError ??= error; }
+  if (current.exitCode === null && current.signalCode === null && startupVerified) {
+    if (mainVerified && rendererVerified) {
+      try { await renderer.evaluate('setTimeout(()=>void window.mingshen.desktopAction("quit"),100);true'); requested = true; } catch {}
+    }
+    if (!requested && mainPaused && pausedFrameId) {
+      try {
+        const identity = await main.send("Debugger.evaluateOnCallFrame", {
+          callFrameId: pausedFrameId, returnByValue: true, expression: processIdentityExpression,
+        });
+        assert.ok(!identity.exceptionDetails, "Could not recheck paused ownership before normal quit");
+        assertStartupIdentity(identity.result.value, "paused-loader");
+        const quit = await main.send("Debugger.evaluateOnCallFrame", {
+          callFrameId: pausedFrameId, returnByValue: true, expression: `(()=>{
+            if(process.pid!==${current.pid})throw new Error('Startup ownership changed before quit');
+            const builtin=process.getBuiltinModule.bind(process),electron=builtin('module').createRequire(${requireBase})('electron');
+            if(!${networkGuardInstalled}){
+              const deny=()=>{throw new Error('Selection fixture blocks network during shutdown')};
+              globalThis.fetch=()=>Promise.reject(new Error('Selection fixture blocks network during shutdown'));
+              builtin('net').Socket.prototype.connect=deny;builtin('tls').connect=deny;
+              for(const name of ['dns','dns/promises']){const value=builtin(name);for(const key of Object.keys(value))
+                if(/^(lookup|resolve|reverse)/.test(key)&&typeof value[key]==='function')value[key]=deny}
+              builtin('module').syncBuiltinESMExports();
+              electron.app.on('session-created',session=>session.webRequest.onBeforeRequest(
+                {urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(_,callback)=>callback({cancel:true})));
+            }
+            setTimeout(()=>electron.app.quit(),100);return true;
+          })()`,
+        });
+        assert.ok(!quit.exceptionDetails && quit.result.value, "Could not schedule paused normal quit");
+        await main.send("Debugger.resume");
+        mainPaused = false;
+        pausedFrameId = null;
+        requested = true;
+      } catch (error) { stopError ??= error; }
+    }
+    if (!requested && !mainPaused) {
+      try {
+        const identity = await main.evaluate(processIdentityExpression);
+        assertStartupIdentity(identity, "application");
+        if (mainVerified) assert.equal(resolve(identity.userData).toLowerCase(), resolve(profile).toLowerCase());
+        await main.evaluate(`(()=>{if(process.pid!==${current.pid})throw new Error('Main ownership changed before quit');
+          setTimeout(()=>process.getBuiltinModule('module').createRequire(${requireBase})('electron').app.quit(),100);return true})()`);
+        requested = true;
+      } catch (error) { stopError ??= error; }
+    }
   }
-  assert.ok(current.exitCode !== null || current.signalCode !== null, "Owned Electron did not exit");
-  child = null;
+  if (current.exitCode === null && current.signalCode === null && !requested)
+    stopError ??= new Error("No verified application was available for normal quit; the isolated profile was retained");
+  const clients = [renderer, main];
+  const shutdownDeadline = Date.now() + 40_000;
+  for (const client of clients) {
+    try { client?.close(); } catch (error) { stopError ??= error; }
+  }
   renderer = undefined;
   main = undefined;
+  rendererVerified = false;
+  mainVerified = false;
+  const actualExit = await new Promise((done) => {
+    const timer = setTimeout(() => done(null), Math.max(0, shutdownDeadline - Date.now()));
+    ended.then((value) => { clearTimeout(timer); done(value); });
+  });
+  const outcome = { pid: current.pid, ...(actualExit ?? { code: null, signal: null }), forced: false,
+    naturalExit: Boolean(actualExit), quitRequested: requested, durationMs: Date.now() - started };
+  launchState.outcome = outcome;
+  exits.push(outcome);
+  if (!actualExit) { current.unref(); stopError ??= new Error(`Owned Electron did not exit naturally; retained profile at ${temporary} (PID ${current.pid})`); }
+  if (outcome.code !== 0 || outcome.signal || outcome.error) stopError ??= new Error(`Owned Electron did not exit normally: ${quote(outcome)}`);
+  for (const client of clients) {
+    if (!client) continue;
+    const closed = await new Promise(done => {
+      const timer = setTimeout(() => done(false), Math.max(0, shutdownDeadline - Date.now()));
+      client.closed.then(() => { clearTimeout(timer); done(true); });
+    });
+    if (!closed) stopError ??= new Error("Owned inspector did not close within the application shutdown deadline");
+  }
+  try { await currentWorkers?.assertHealthy(); } catch (error) { stopError ??= error; }
+  workers = undefined;
+  child = null;
+  childExit = null;
+  if (stopError) throw stopError;
 }
 
 async function result(success, error) {
   await mkdir(evidence, { recursive: true });
   const path = join(evidence, success ? "result.json" : "failure.json");
-  const content = quote({ success, passes, screenshots, measurements, requests, exceptions, fixtureErrors,
+  const content = quote({ success, version, identities, launches, exits, passes, screenshots, measurements, nativeViewports, requests, exceptions, fixtureErrors,
+    cleanup, keepFixture, retainedTemporary: cleanup === "removed" ? null : temporary,
     failure: error ? String(error.stack || error).replaceAll(syntheticSecret, "[redacted]") : null,
     boundaries: ["Temporary synthetic home, profile and workspace; no real user data or keys.",
       "The Responses provider is a loopback fixture; application sessions, tools, IPC and UI run production code.",
@@ -404,9 +704,13 @@ async function waitRun(sessionId, runId, expected) {
 }
 
 async function reload() {
-  await renderer.evaluate('globalThis.__selectionReload="old";true');
+  assert.ok(rendererVerified, "Only a verified renderer may reload");
+  const marker = randomUUID();
+  await renderer.evaluate(`globalThis.__selectionReload=${quote(marker)};true`);
   await renderer.send("Page.reload");
-  await until('globalThis.__selectionReload===undefined&&Boolean(window.mingshen&&document.querySelector(".session-sidebar"))');
+  rendererVerified = false;
+  await until(`globalThis.__selectionReload!==${quote(marker)}&&Boolean(window.mingshen&&document.querySelector(".session-sidebar"))`);
+  await bindRendererNonce();
 }
 
 async function selectSession(id) {
@@ -425,11 +729,12 @@ async function setPresentation(style, locale, theme, width, height) {
   await renderer.evaluate(`(async()=>{await window.mingshen.desktopAction('locale',${quote(locale)});
     localStorage.setItem('mingshen.locale',${quote(locale)});localStorage.setItem('mingshen.theme',${quote(theme)});
     await window.mingshen.saveUiPreferences({...await window.mingshen.getUiPreferences(),interfaceStyle:${quote(style)}})})()`);
-  await renderer.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  const native = await resizeOwnedSmokeViewport({main,renderer,pid:child.pid,nonceExpression:'globalThis.__selectionFixtureNonce',width,height});
+  nativeViewports.push({style,locale,theme,...native});
   await reload();
   await until(`document.documentElement.dataset.interfaceStyle===${quote(style)}`);
   await renderer.evaluate('window.dispatchEvent(new Event("resize"));true');
-  if (width <= 680) {
+  if (native.viewport.width <= 800) {
     const visible = (selector) => `(()=>{const element=document.querySelector(${quote(selector)});if(!element)return false;
       const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
       return Boolean(element.getClientRects().length&&rect.width>0&&rect.height>0&&rect.right>0&&rect.left<innerWidth&&
@@ -447,11 +752,14 @@ async function setPresentation(style, locale, theme, width, height) {
   }
 }
 
-async function inspectWorkflow(name) {
+async function inspectWorkflow(name, otherSessionId) {
   const group = '[data-testid=workflow-records][data-count="2"]';
   await until(`Boolean(document.querySelector(${quote(group)}))`);
-  assert.equal(await renderer.evaluate(`document.querySelector(${quote(group)}).open`), false, `${name}: workflow should default to collapsed`);
+  assert.equal(await renderer.evaluate(`document.querySelector(${quote(group)}).dataset.defaultExpanded`), "true", `${name}: the current workflow must be marked visible by default`);
+  assert.equal(await renderer.evaluate(`document.querySelector(${quote(group)}).open`), true, `${name}: current workflow steps should be visible by default`);
   const storedBefore = await api("getSessionMessages", primarySessionId);
+  await click(`${group} > summary`);
+  await until(`document.querySelector(${quote(group)}).open===false`);
   await click(`${group} > summary`);
   await until(`document.querySelector(${quote(group)}).open&&document.querySelectorAll(${quote(`${group} .tool-call`)}).length===2`);
   const details = await renderer.evaluate(`(()=>{const group=document.querySelector(${quote(group)});
@@ -460,20 +768,39 @@ async function inspectWorkflow(name) {
   assert.equal(details.count, "2");
   assert.ok(details.toolNames.every((name) => name.includes("read_file")), `${name}: missing actual tool calls`);
   assert.equal(details.hasReasoning, true, `${name}: reasoning must be grouped with execution`);
-  await click(`${group} .reasoning-block > summary`);
+  assert.equal(await renderer.evaluate(`document.querySelectorAll(${quote(`${group} .workflow-raw`)}).length`), 2, `${name}: both tools must retain full-output disclosures`);
+  assert.equal(await renderer.evaluate(`[...document.querySelectorAll(${quote(`${group} .workflow-raw`)})].every(item=>!item.open)`), true, `${name}: raw inputs and outputs must start collapsed`);
+  if (!await renderer.evaluate(`document.querySelector(${quote(`${group} .reasoning-block`)})?.open`))
+    await click(`${group} .reasoning-block > summary`);
   await until(`document.querySelector(${quote(`${group} .reasoning-block`)})?.open&&document.querySelector(${quote(`${group} .reasoning-block`)})?.textContent.includes('V138_WORKFLOW_REASONING')`);
-  await click(`${group} .tool-call > summary`, 0);
-  await until(`document.querySelectorAll(${quote(`${group} .tool-call`)})[0]?.open&&document.querySelectorAll(${quote(`${group} .tool-call`)})[0]?.textContent.includes('V138_FILE_ONE')`);
-  await click(`${group} .tool-call > summary`, 1);
-  await until(`document.querySelectorAll(${quote(`${group} .tool-call`)})[1]?.open&&document.querySelectorAll(${quote(`${group} .tool-call`)})[1]?.textContent.includes('V138_FILE_TWO')`);
+  const revealFileResults = async () => {
+    for (const [index, marker] of [[0, "V138_FILE_ONE"], [1, "V138_FILE_TWO"]]) {
+      if (!await renderer.evaluate(`document.querySelectorAll(${quote(`${group} .tool-call`)})[${index}]?.open`))
+        await click(`${group} .tool-call > summary`, index);
+      if (!await renderer.evaluate(`document.querySelectorAll(${quote(`${group} .workflow-raw`)})[${index}]?.open`))
+        await click(`${group} .workflow-raw > summary`, index);
+      await until(`document.querySelectorAll(${quote(`${group} .tool-call`)})[${index}]?.open&&document.querySelectorAll(${quote(`${group} .workflow-raw`)})[${index}]?.open&&document.querySelectorAll(${quote(`${group} .tool-call`)})[${index}]?.textContent.includes(${quote(marker)})`);
+    }
+  };
+  await revealFileResults();
   await until(`document.querySelector(${quote(group)})?.textContent.includes('V138_FILE_ONE')&&document.querySelector(${quote(group)})?.textContent.includes('V138_FILE_TWO')`);
   assert.ok(await renderer.evaluate(`document.querySelector(${quote(group)})?.textContent.includes('V138_WORKFLOW_REASONING')`));
   await capture(name, group);
   await click(`${group} > summary`);
   assert.equal(await renderer.evaluate(`document.querySelector(${quote(group)}).open`), false);
-  await click(`${group} > summary`);
+  await click(`${group} > summary`, 0, "center");
+  await until(`document.querySelector(${quote(group)}).open&&document.querySelectorAll(${quote(`${group} .tool-call`)}).length===2`);
+  assert.equal(await renderer.evaluate(`[...document.querySelectorAll(${quote(`${group} .workflow-raw`)})].every(item=>!item.open)`), true, `${name}: remounted raw output remains on demand`);
+  await revealFileResults();
   await until(`document.querySelector(${quote(group)})?.textContent.includes('V138_FILE_ONE')&&document.querySelector(${quote(group)})?.textContent.includes('V138_FILE_TWO')`);
   assert.deepEqual(await api("getSessionMessages", primarySessionId), storedBefore, `${name}: folding must not mutate stored messages`);
+  if (otherSessionId) {
+    await selectSession(otherSessionId);
+    await selectSession(primarySessionId);
+    await until(`document.querySelector(${quote(group)})?.dataset.defaultExpanded==='true'&&document.querySelector(${quote(group)}).open`);
+    assert.equal(await renderer.evaluate(`document.querySelectorAll(${quote(`${group} .tool-call`)}).length`), 2, `${name}: returning to the current turn must retain both tool steps`);
+    assert.deepEqual(await api("getSessionMessages", primarySessionId), storedBefore, `${name}: returning from another conversation must not mutate stored messages`);
+  }
 }
 
 let primarySessionId;
@@ -650,8 +977,8 @@ try {
   heldResponse = null;
   await waitRun(config.primaryId, holding.runId, "completed");
   await until('document.querySelector(".conversation-scroll")?.textContent.includes("V138_MAIN_FINISHED")');
-  await inspectWorkflow("simple-zh-1440-workflow");
-  record("Simple theme groups two real completed file reads and reasoning; details survive repeated folding and the stored messages remain unchanged.");
+  await inspectWorkflow("simple-zh-1440-workflow", config.otherId);
+  record("Simple theme exposes the current workflow by default, groups two real completed file reads and reasoning, permits repeated folding and restores the current steps after returning from another conversation without changing stored messages.");
 
   assert.deepEqual(await main.evaluate("globalThis.__selectionBlockedNetwork"), []);
   await stop();
@@ -745,28 +1072,54 @@ try {
   assert.equal(last, "v138-side-history-0680");
   record("A restarted isolated side chat loads 680 synthetic messages at the scroll edges without history buttons, preserves the first visible anchor on prepend, and returns to the newest messages after bounded-window eviction.");
 
+  await workers.assertHealthy();
   assert.deepEqual(exceptions, []);
   assert.deepEqual(fixtureErrors, []);
   assert.deepEqual(await main.evaluate("globalThis.__selectionBlockedNetwork"), []);
-  console.log(`Evidence: ${await result(true)}`);
+  await stop();
+  assert.deepEqual(exceptions, []);
+  assert.deepEqual(fixtureErrors, []);
+  complete = true;
 } catch (error) {
-  if (renderer) {
+  failure = error;
+  if (rendererVerified && renderer) {
     try {
-      const image = await renderer.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      const image = await captureNativeSmokeScreenshot(renderer);
       const path = join(evidence, "failure-ui.png");
       await writeFile(path, Buffer.from(image.data, "base64"));
       screenshots.push(path);
     } catch {}
   }
-  console.error(`Evidence: ${await result(false, error).catch(() => "unable to write failure evidence")}`);
   console.error(error);
   process.exitCode = 1;
 } finally {
   heldResponse?.destroy();
-  await stop();
-  server.closeAllConnections();
-  if (server.listening) await new Promise((done) => server.close(done));
-  const normalized = resolve(temporary);
-  assert.ok(normalized.startsWith(resolve(tmpdir()) + sep) && basename(normalized).startsWith("mingshen-v138-selection-"), "Unsafe temporary cleanup path");
-  await rm(normalized, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  try { await stop(); } catch (error) { failure ??= error; }
+  try {
+    server.closeAllConnections();
+    if (server.listening) await new Promise((done, reject) => server.close((error) => error ? reject(error) : done()));
+  } catch (error) { failure ??= error; }
+  try {
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(fixtureErrors, []);
+  } catch (error) { failure ??= error; }
+  if (complete && !failure) {
+    try {
+      assert.equal(launches.length, 3, "The selection workflow must retain all three actual launches");
+      assert.equal(passes.length, 11, "The selection workflow must retain all eleven acceptance assertions");
+      assert.ok(exits.length === 3 && exits.every((exit) => exit.naturalExit && exit.code === 0 && !exit.signal && !exit.error),
+        "Only a fully successful natural-exit run may remove the isolated profile");
+      if (keepFixture) cleanup = "retained-requested";
+      else {
+        await removeOwnedSmokeDirectory(temporary, "mingshen-v138-selection-");
+        cleanup = "removed";
+      }
+    } catch (error) { failure ??= error; }
+  }
+  if (failure) process.exitCode = 1;
+  console.log(`Evidence: ${await result(complete && !failure, failure).catch((error) => {
+    process.exitCode = 1;
+    console.error(error);
+    return "unable to write final evidence";
+  })}`);
 }

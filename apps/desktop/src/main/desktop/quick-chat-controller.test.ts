@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatStreamEvent, SessionMessage } from "../../shared/domain";
+import type { ChatStreamEvent, SessionMessage, SessionRunState } from "../../shared/domain";
 import { IPC_CHANNELS } from "../../shared/ipc";
 import { QUICK_CHAT_TTL_MS } from "../../shared/quick-chat";
 import { SessionService } from "../sessions/session-service";
@@ -158,6 +158,262 @@ describe("Quick chat ten minute sliding session", () => {
     expect(state.messages).toEqual([]);
     expect(legacyRead).not.toHaveBeenCalled();
     expect(repository.messagePage({ sessionId: active.session.id }).messages).toHaveLength(1);
+  });
+
+  it("restores a bounded live preview without accepting stale runs or other leases", async () => {
+    const quick = controller();
+    const session = (await quick.activate()).session;
+    if (!session) throw new Error("Missing quick chat session.");
+    const runs = new Map<string, SessionRunState>();
+    vi.spyOn(repository, "latestSessionRun").mockImplementation((id) => runs.get(id) ?? null);
+    const running = (runId: string): SessionRunState => ({
+      sessionId: session.id,
+      runId,
+      startedAt: new Date(START).toISOString(),
+      completedAt: null,
+      status: "running",
+    });
+    runs.set(session.id, running("first"));
+    expect(
+      quick.observeRuntimeEvent({ type: "run_started", sessionId: session.id, runId: "first" }),
+    ).toBe(1);
+    expect(
+      quick.observeRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: "other",
+        runId: "first",
+        text: "secret",
+      }),
+    ).toBeUndefined();
+    expect(
+      quick.observeRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: session.id,
+        runId: "first",
+        text: "Hello ",
+      }),
+    ).toBe(2);
+    expect(
+      quick.observeRuntimeEvent({
+        type: "reasoning_delta",
+        sessionId: session.id,
+        runId: "first",
+        text: "Thinking",
+      }),
+    ).toBe(3);
+    const before = await quick.state();
+    expect(before.previewRevision).toBe(3);
+    expect(before.livePreview).toMatchObject({
+      runId: "first",
+      text: "Hello ",
+      reasoning: "Thinking",
+    });
+
+    quick.observeRuntimeEvent({
+      type: "assistant_delta",
+      sessionId: session.id,
+      runId: "first",
+      text: "again",
+    });
+    expect(before.livePreview?.text).toBe("Hello ");
+    expect((await quick.state()).livePreview?.text).toBe("Hello again");
+    quick.observeRuntimeEvent({
+      type: "model_attempt_reset",
+      sessionId: session.id,
+      runId: "first",
+    });
+    quick.observeRuntimeEvent({
+      type: "assistant_message",
+      sessionId: session.id,
+      runId: "first",
+      message: {
+        id: "stale",
+        sessionId: session.id,
+        seq: 1,
+        role: "assistant",
+        parts: [{ type: "text", text: "old result" }],
+        createdAt: new Date(START).toISOString(),
+      },
+    });
+    expect((await quick.state()).livePreview).toMatchObject({ text: "", reasoning: "" });
+
+    quick.observeRuntimeEvent({
+      type: "assistant_delta",
+      sessionId: session.id,
+      runId: "first",
+      text: `${"x".repeat(32767)}\ud83d`,
+    });
+    quick.observeRuntimeEvent({
+      type: "assistant_delta",
+      sessionId: session.id,
+      runId: "first",
+      text: "\ude00extra",
+    });
+    quick.observeRuntimeEvent({
+      type: "reasoning_delta",
+      sessionId: session.id,
+      runId: "first",
+      text: "r".repeat(50000),
+    });
+    const bounded = (await quick.state()).livePreview;
+    expect(bounded).toMatchObject({
+      text: "x".repeat(32767),
+      textTruncated: true,
+      reasoning: "r".repeat(32768),
+      reasoningTruncated: true,
+    });
+
+    const terminalRevision = quick.observeRuntimeEvent({
+      type: "run_completed",
+      sessionId: session.id,
+      runId: "first",
+    });
+    expect(terminalRevision).toEqual(expect.any(Number));
+    expect(
+      quick.observeRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: session.id,
+        runId: "first",
+        text: "late",
+      }),
+    ).toBeUndefined();
+    expect(
+      quick.observeRuntimeEvent({ type: "run_started", sessionId: session.id, runId: "first" }),
+    ).toBeUndefined();
+    expect((await quick.state()).previewRevision).toBe(terminalRevision);
+    expect((await quick.state()).livePreview).toBeNull();
+    runs.set(session.id, running("second"));
+    quick.observeRuntimeEvent({ type: "run_started", sessionId: session.id, runId: "second" });
+    quick.observeRuntimeEvent({
+      type: "assistant_delta",
+      sessionId: session.id,
+      runId: "second",
+      text: "New",
+    });
+    const activeRevision = (await quick.state()).previewRevision;
+    const staleRun = {
+      sessionId: session.id,
+      runId: "first",
+      status: "running" as const,
+      source: "fixture",
+      createdAt: new Date(START).toISOString(),
+      startedAt: new Date(START).toISOString(),
+      updatedAt: new Date(START).toISOString(),
+      completedAt: null,
+      terminalReason: null,
+      policyRevision: "fixture",
+      delegatedRunId: null,
+      lastEventId: 0,
+    };
+    const staleEvents: ChatStreamEvent[] = [
+      { type: "run_started", sessionId: session.id, runId: "first" },
+      { type: "run_started", sessionId: session.id, runId: "older" },
+      { type: "run_started", sessionId: session.id, runId: "first", kind: "compaction" },
+      { type: "assistant_delta", sessionId: session.id, runId: "first", text: "old" },
+      { type: "reasoning_delta", sessionId: session.id, runId: "first", text: "old" },
+      { type: "model_attempt_reset", sessionId: session.id, runId: "first" },
+      {
+        type: "assistant_message",
+        sessionId: session.id,
+        runId: "first",
+        message: {
+          id: "late-message",
+          sessionId: session.id,
+          seq: 2,
+          role: "assistant",
+          parts: [{ type: "text", text: "old result" }],
+          createdAt: new Date(START).toISOString(),
+        },
+      },
+      { type: "runtime_run_updated", sessionId: session.id, runId: "first", run: staleRun },
+      {
+        type: "runtime_run_updated",
+        sessionId: session.id,
+        runId: "first",
+        run: { ...staleRun, status: "completed" },
+      },
+      { type: "run_completed", sessionId: session.id, runId: "first" },
+      { type: "run_interrupted", sessionId: session.id, runId: "first" },
+      { type: "run_failed", sessionId: session.id, runId: "first", error: "old" },
+    ];
+    for (const event of staleEvents) {
+      expect(quick.permitsRuntimeEvent(event)).toBe(true);
+      expect(quick.observeRuntimeEvent(event)).toBeUndefined();
+    }
+    expect((await quick.state()).previewRevision).toBe(activeRevision);
+    expect((await quick.state()).livePreview).toMatchObject({ runId: "second", text: "New" });
+    expect(
+      quick.observeRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: session.id,
+        runId: "second",
+        text: " current",
+      }),
+    ).toBe(activeRevision + 1);
+    expect((await quick.state()).livePreview?.text).toBe("New current");
+
+    const next = await quick.activate(true);
+    expect(next.session?.id).not.toBe(session.id);
+    expect(next.livePreview).toBeNull();
+    expect(
+      quick.observeRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: session.id,
+        runId: "second",
+        text: "old lease",
+      }),
+    ).toBeUndefined();
+    expect((await quick.state()).livePreview).toBeNull();
+  });
+
+  it("snapshots the revision after a delayed context read and clears on committed messages", async () => {
+    let resolveContext: (value: null) => void = () => undefined;
+    let delay = false;
+    const quick = controller({
+      context: () =>
+        delay
+          ? new Promise((resolve) => {
+              resolveContext = resolve;
+            })
+          : null,
+    });
+    const session = (await quick.activate()).session;
+    if (!session) throw new Error("Missing quick chat session.");
+    vi.spyOn(repository, "latestSessionRun").mockReturnValue({
+      sessionId: session.id,
+      runId: "run",
+      startedAt: new Date(START).toISOString(),
+      completedAt: null,
+      status: "running",
+    });
+    quick.observeRuntimeEvent({ type: "run_started", sessionId: session.id, runId: "run" });
+    delay = true;
+    const pending = quick.state();
+    const revision = quick.observeRuntimeEvent({
+      type: "assistant_delta",
+      sessionId: session.id,
+      runId: "run",
+      text: "during context",
+    });
+    resolveContext(null);
+    const state = await pending;
+    expect(state.previewRevision).toBe(revision);
+    expect(state.livePreview?.text).toBe("during context");
+
+    const message = repository.appendMessage({
+      sessionId: session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "persisted" }],
+    });
+    quick.observeRuntimeEvent({
+      type: "assistant_message",
+      sessionId: session.id,
+      runId: "run",
+      message,
+    });
+    delay = false;
+    expect((await quick.state()).livePreview).toMatchObject({ text: "", reasoning: "" });
+    expect(repository.messagePage({ sessionId: session.id }).messages).toContainEqual(message);
   });
 
   it("shares concurrent activation while queuing force-new instead of swallowing it", async () => {

@@ -1,5 +1,7 @@
 import {
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
@@ -9,7 +11,7 @@ import {
   Send,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { FileDiff, FileDiffLine } from "../../../shared/domain";
 import type {
   LocalReviewCommentDraft,
@@ -21,18 +23,25 @@ import type {
 } from "../../../shared/local-review";
 import { useLocale } from "../i18n";
 import { formatCount } from "../lib/format";
+import type { DiffPresentation } from "../lib/review-diff";
+import { presentReviewDiff, ReviewPresentationCache } from "../lib/review-presentation";
 import { CopyButton } from "./CopyButton";
+import { GitBranchedMenu } from "./GitBranchedMenu";
+import { ReviewDiffLines } from "./ReviewDiffLines";
+import { ReviewFileTree } from "./ReviewFileTree";
 import "../local-review.css";
 
 interface LocalReviewProps {
   sessionId: string | null;
   root: string | null;
   active?: boolean;
+  branchMenuRequest?: number;
   onOpenFile: (path: string) => void;
   onComment: (text: string) => Promise<void> | void;
 }
 
 interface LineSelection {
+  version: string;
   anchor: number;
   focus: number;
   side: "old" | "new";
@@ -47,6 +56,7 @@ interface SelectionInfo {
 }
 
 interface PendingComment {
+  scopeKey: string;
   key: string;
   label: string;
   preview: string;
@@ -54,6 +64,118 @@ interface PendingComment {
 }
 
 const MAX_PENDING_COMMENT_CHARACTERS = 20_000;
+
+interface ReviewDetailStatus {
+  error: string | null;
+  failedPath: string | null;
+  attempt: number;
+}
+
+type ReviewDetailAction =
+  | { type: "failed"; path: string; error: string }
+  | { type: "selected"; path: string }
+  | { type: "retry" }
+  | { type: "clear" };
+
+export function reviewDetailStatusReducer(
+  state: ReviewDetailStatus,
+  action: ReviewDetailAction,
+): ReviewDetailStatus {
+  switch (action.type) {
+    case "failed":
+      return { ...state, error: action.error, failedPath: action.path };
+    case "selected":
+      return action.path === state.failedPath || !state.error
+        ? state
+        : { ...state, error: null, failedPath: null };
+    case "retry":
+      return state.error ? { error: null, failedPath: null, attempt: state.attempt + 1 } : state;
+    case "clear":
+      return state.error ? { ...state, error: null, failedPath: null } : state;
+  }
+}
+
+export function ReviewDetailError({
+  message,
+  en,
+  onRetry,
+}: {
+  message: string;
+  en: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="local-review__error" role="alert">
+      <AlertTriangle aria-hidden="true" size={14} />
+      <span>{message}</span>
+      <button className="btn btn--secondary" type="button" onClick={onRetry}>
+        <RefreshCw aria-hidden="true" size={14} />
+        {en ? "Retry" : "重试"}
+      </button>
+    </div>
+  );
+}
+
+export function ReviewPageNav({
+  en,
+  kind,
+  offset,
+  size,
+  total,
+  nextOffset,
+  onChange,
+}: {
+  en: boolean;
+  kind: "files" | "diff";
+  offset: number;
+  size: number;
+  total: number;
+  nextOffset: number | null;
+  onChange: (offset: number) => void;
+}) {
+  if (total <= size && offset === 0) return null;
+  const label = kind === "files" ? (en ? "Files" : "文件") : en ? "Diff lines" : "差异行";
+  const previous = en ? `Previous ${label} page` : `${label}上一页`;
+  const next = en ? `Next ${label} page` : `${label}下一页`;
+  return (
+    <nav className="local-review__pagination" aria-label={label} data-review-pagination={kind}>
+      <button
+        className="local-review__icon-button"
+        type="button"
+        aria-label={previous}
+        title={previous}
+        disabled={offset === 0}
+        onClick={() => onChange(Math.max(0, offset - size))}
+      >
+        <ChevronLeft aria-hidden="true" size={14} />
+      </button>
+      <span>
+        {label} {Math.min(offset + 1, total)}–{Math.min(offset + size, total)} / {total}
+      </span>
+      <button
+        className="local-review__icon-button"
+        type="button"
+        aria-label={next}
+        title={next}
+        disabled={nextOffset === null}
+        onClick={() => {
+          if (nextOffset !== null) onChange(nextOffset);
+        }}
+      >
+        <ChevronRight aria-hidden="true" size={14} />
+      </button>
+    </nav>
+  );
+}
+
+export function retainSelectedReviewDetail(
+  files: LocalReviewFile[],
+  selectedPath: string | null,
+): LocalReviewFile[] {
+  return files.map((file) =>
+    file.path === selectedPath || !file.diff ? file : { ...file, diff: null, detailPending: true },
+  );
+}
 
 export function reviewCountsUnavailable(
   file: Pick<LocalReviewFile, "diff" | "additions" | "deletions" | "countsAvailable">,
@@ -88,6 +210,7 @@ function resolveSelection(diff: FileDiff, selection: LineSelection): SelectionIn
     const number = line ? lineNumber(line, selection.side) : null;
     if (line === undefined || number === null) continue;
     indexes.push(index);
+    if (indexes.length > 500) return null;
     numbers.push(number);
     quote.push(line.text);
   }
@@ -126,6 +249,7 @@ export function LocalReview({
   sessionId,
   root,
   active = true,
+  branchMenuRequest = 0,
   onOpenFile,
   onComment,
 }: LocalReviewProps) {
@@ -133,16 +257,60 @@ export function LocalReview({
   const scopes = useMemo(() => scopeOptions(en), [en]);
   const [scope, setScope] = useState<LocalReviewScope>("git");
   const [baseRef, setBaseRef] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<LocalReviewSnapshot | null>(null);
+  const scopeKey = JSON.stringify([sessionId, root, scope, scope === "branch" ? baseRef : null]);
+  const [snapshotState, setSnapshot] = useState<LocalReviewSnapshot | null>(null);
+  const snapshotScope = useRef(scopeKey);
+  const snapshot = snapshotScope.current === scopeKey ? snapshotState : null;
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [filePageState, setFilePageState] = useState({ scopeKey, offset: 0 });
+  const fileOffset = filePageState.scopeKey === scopeKey ? filePageState.offset : 0;
+  const [diffOffset, setDiffOffset] = useState(0);
   const [selection, setSelection] = useState<LineSelection | null>(null);
   const [commentText, setCommentText] = useState("");
-  const [pending, setPending] = useState<PendingComment[]>([]);
+  const [pendingBranchMenuRequest, setPendingBranchMenuRequest] = useState(0);
+  const handledBranchMenuRequest = useRef(0);
+  useEffect(() => {
+    if (!branchMenuRequest || branchMenuRequest === handledBranchMenuRequest.current) return;
+    handledBranchMenuRequest.current = branchMenuRequest;
+    setPendingBranchMenuRequest(branchMenuRequest);
+    setScope("branch");
+    setSelection(null);
+    setCommentText("");
+  }, [branchMenuRequest]);
+  const [allPending, setPending] = useState<PendingComment[]>([]);
+  const pending = useMemo(
+    () => allPending.filter((item) => item.scopeKey === scopeKey),
+    [allPending, scopeKey],
+  );
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const currentScope = useRef(scopeKey);
+  const scopeEpoch = useRef(0);
+  if (currentScope.current !== scopeKey) {
+    currentScope.current = scopeKey;
+    scopeEpoch.current += 1;
+  }
+  const selectedPathRef = useRef(selectedPath);
+  selectedPathRef.current = selectedPath;
   const [staleFiles, setStaleFiles] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [indexChanged, setIndexChanged] = useState(false);
+  const comparison = useRef<{ scopeKey: string; revision: string | undefined } | null>(null);
+  const [detailStatus, dispatchDetailStatus] = useReducer(reviewDetailStatusReducer, {
+    error: null,
+    failedPath: null,
+    attempt: 0,
+  });
+  const detailError = detailStatus.error;
+  const [presentation, setPresentation] = useState<{
+    version: string;
+    value: DiffPresentation;
+  } | null>(null);
+  const viewCache = useRef(new ReviewPresentationCache());
   const loadVersion = useRef(0);
+  const loadRequest = useRef<string | null>(null);
   const mounted = useRef(false);
   const submitInFlight = useRef<object | null>(null);
   const isActive = useRef(active);
@@ -155,8 +323,21 @@ export function LocalReview({
     return () => {
       mounted.current = false;
       loadVersion.current += 1;
+      if (loadRequest.current)
+        void window.mingshen.cancelLocalReview(loadRequest.current).catch(() => undefined);
     };
   }, []);
+
+  useEffect(() => {
+    submitInFlight.current = null;
+    setSubmitting(false);
+    setFilePageState({ scopeKey, offset: 0 });
+    setDiffOffset(0);
+    setSelectedPath(null);
+    setSelection(null);
+    setCommentText("");
+    setIndexChanged(false);
+  }, [scopeKey]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: A different session or root owns separate review state.
   useEffect(() => {
@@ -165,15 +346,21 @@ export function LocalReview({
     setPending([]);
     setStaleFiles([]);
     setSelection(null);
+    setDiffOffset(0);
     setCommentText("");
     setSnapshot(null);
+    viewCache.current = new ReviewPresentationCache();
   }, [sessionId, root]);
 
   const load = useCallback(async () => {
+    if (loadRequest.current)
+      void window.mingshen.cancelLocalReview(loadRequest.current).catch(() => undefined);
+    loadRequest.current = null;
     const requestVersion = ++loadVersion.current;
     const isCurrentLoad = () =>
       mounted.current &&
       isActive.current &&
+      currentScope.current === scopeKey &&
       requestVersion === loadVersion.current &&
       currentSession.current.sessionId === sessionId &&
       currentSession.current.root === root;
@@ -185,58 +372,248 @@ export function LocalReview({
     }
     setLoading(true);
     setError(null);
+    dispatchDetailStatus({ type: "clear" });
+    setSnapshot(null);
+    setSelection(null);
+    setDiffOffset(0);
+    const requestId = crypto.randomUUID();
+    loadRequest.current = requestId;
     try {
       const request: LocalReviewRequest = {
         sessionId,
         scope,
         baseRef: scope === "branch" ? baseRef : null,
+        detailPaths: [...new Set(pendingRef.current.map((item) => item.draft.path))],
+        fileOffset,
+        diffOffset: 0,
+        requestId,
       };
       const next = await window.mingshen.getLocalReview(request);
-      if (isCurrentLoad()) setSnapshot(next);
+      if (isCurrentLoad()) {
+        const previousComparison = comparison.current;
+        comparison.current = { scopeKey, revision: next.comparisonRevision };
+        if (
+          fileOffset > 0 &&
+          previousComparison?.scopeKey === scopeKey &&
+          previousComparison.revision !== next.comparisonRevision
+        ) {
+          setIndexChanged(true);
+          setSelectedPath(null);
+          setFilePageState({ scopeKey, offset: 0 });
+          return;
+        }
+        if (next.filePage && fileOffset >= next.filePage.total && fileOffset > 0) {
+          setFilePageState({
+            scopeKey,
+            offset:
+              Math.max(0, Math.ceil(next.filePage.total / next.filePage.size) - 1) *
+              next.filePage.size,
+          });
+          return;
+        }
+        const keep = next.files.some((file) => file.path === selectedPathRef.current)
+          ? selectedPathRef.current
+          : (next.files[0]?.path ?? null);
+        snapshotScope.current = scopeKey;
+        setSnapshot({ ...next, files: retainSelectedReviewDetail(next.files, keep) });
+      }
     } catch (cause) {
       if (isCurrentLoad()) {
         setError(errorText(cause));
         setSnapshot(null);
       }
     } finally {
+      if (loadRequest.current === requestId) loadRequest.current = null;
       if (isCurrentLoad()) setLoading(false);
     }
-  }, [baseRef, root, scope, sessionId]);
+  }, [baseRef, fileOffset, root, scope, scopeKey, sessionId]);
 
   useEffect(() => {
     if (active) {
       void load();
     } else {
       loadVersion.current += 1;
+      if (loadRequest.current)
+        void window.mingshen.cancelLocalReview(loadRequest.current).catch(() => undefined);
+      loadRequest.current = null;
       setLoading(false);
     }
   }, [active, load]);
 
   useEffect(() => {
-    if (!snapshot) {
-      setSelectedPath(null);
-      return;
-    }
+    if (!snapshot) return;
     const current = snapshot.files.find((file) => file.path === selectedPath);
-    if (!current) setSelectedPath(snapshot.files[0]?.path ?? null);
+    if (!current) {
+      setSelectedPath(snapshot.files[0]?.path ?? null);
+      setDiffOffset(0);
+      setSelection(null);
+      setCommentText("");
+    }
   }, [selectedPath, snapshot]);
 
   useEffect(() => {
     if (!snapshot) return;
-    const versions = new Map(snapshot.files.map((file) => [file.path, file.version]));
-    setStaleFiles(
-      [
-        ...new Set(
-          pending
-            .filter((item) => versions.get(item.draft.path) !== item.draft.version)
-            .map((item) => item.draft.path),
-        ),
-      ].filter(Boolean),
+    const versions = new Map(
+      snapshot.files.filter((file) => !file.detailPending).map((file) => [file.path, file.version]),
     );
+    setStaleFiles((previous) => [
+      ...new Set([
+        ...previous.filter(
+          (path) => !versions.has(path) && pending.some((item) => item.draft.path === path),
+        ),
+        ...pending
+          .filter(
+            (item) =>
+              versions.has(item.draft.path) && versions.get(item.draft.path) !== item.draft.version,
+          )
+          .map((item) => item.draft.path),
+      ]),
+    ]);
   }, [pending, snapshot]);
 
   const selectedFile =
     snapshot?.files.find((file) => file.path === selectedPath) ?? snapshot?.files[0] ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: An explicit retry restarts the same file request.
+  useEffect(() => {
+    if (
+      !active ||
+      loading ||
+      !sessionId ||
+      !snapshot ||
+      !selectedFile ||
+      (!selectedFile.detailPending && (selectedFile.diffPage?.offset ?? 0) === diffOffset)
+    )
+      return;
+    let current = true;
+    const revision = loadVersion.current;
+    const path = selectedFile.path;
+    const requestId = crypto.randomUUID();
+    const valid = () =>
+      current &&
+      isActive.current &&
+      currentScope.current === scopeKey &&
+      loadVersion.current === revision;
+    dispatchDetailStatus({ type: "clear" });
+    void window.mingshen
+      .getLocalReview({
+        sessionId,
+        scope,
+        baseRef,
+        detailPaths: [path],
+        fileOffset,
+        diffOffset,
+        requestId,
+      })
+      .then((next) => {
+        if (!valid()) return;
+        if (
+          next.comparisonRevision !== snapshot.comparisonRevision ||
+          next.files.length !== snapshot.files.length ||
+          next.files.some(
+            (file, i) =>
+              file.path !== snapshot.files[i]?.path ||
+              file.changeType !== snapshot.files[i]?.changeType,
+          )
+        ) {
+          setSnapshot({ ...next, files: retainSelectedReviewDetail(next.files, path) });
+          return;
+        }
+        const file = next.files.find((item) => item.path === path);
+        if (!file || file.detailPending)
+          throw new Error(en ? "File detail is unavailable." : "文件详情不可用。");
+        if (diffOffset > 0 && (!file.diffPage || diffOffset >= file.diffPage.totalLines)) {
+          setDiffOffset(
+            file.diffPage
+              ? Math.max(0, Math.ceil(file.diffPage.totalLines / 1_000) - 1) * 1_000
+              : 0,
+          );
+          setSelection(null);
+          setCommentText("");
+          return;
+        }
+        setSnapshot((previous) =>
+          previous !== snapshot
+            ? previous
+            : {
+                ...previous,
+                files: retainSelectedReviewDetail(
+                  previous.files.map((item) => (item.path === path ? file : item)),
+                  path,
+                ),
+                warnings: [...new Set([...previous.warnings, ...next.warnings])],
+              },
+        );
+      })
+      .catch((cause) => {
+        if (valid()) dispatchDetailStatus({ type: "failed", path, error: errorText(cause) });
+      });
+    return () => {
+      current = false;
+      void window.mingshen.cancelLocalReview(requestId).catch(() => undefined);
+    };
+  }, [
+    active,
+    baseRef,
+    detailStatus.attempt,
+    diffOffset,
+    en,
+    fileOffset,
+    loading,
+    scope,
+    scopeKey,
+    selectedFile,
+    sessionId,
+    snapshot,
+  ]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry also restarts failed diff preparation.
+  useEffect(() => {
+    setPresentation(null);
+    if (!active || !selectedFile?.diff || (selectedFile.diffPage?.offset ?? 0) !== diffOffset)
+      return;
+    const { diff } = selectedFile;
+    const version = `${selectedFile.version}:${diffOffset}`;
+    const cache = viewCache.current;
+    const cached = cache.get(version);
+    if (cached) {
+      setPresentation({ version, value: cached });
+      return;
+    }
+    const controller = new AbortController();
+    void presentReviewDiff(diff, controller.signal)
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        cache.add(version, value);
+        setPresentation({ version, value });
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted)
+          dispatchDetailStatus({
+            type: "failed",
+            path: selectedFile.path,
+            error: errorText(cause),
+          });
+      });
+    return () => controller.abort();
+  }, [active, detailStatus.attempt, diffOffset, selectedFile]);
+  const prepared =
+    presentation?.version === `${selectedFile?.version}:${diffOffset}`
+      ? presentation?.value
+      : undefined;
+  const counts = useMemo(() => {
+    const files = snapshot?.files ?? [];
+    return {
+      added:
+        snapshot?.filePage?.counts.created ??
+        files.filter((f) => f.changeType === "created").length,
+      modified:
+        snapshot?.filePage?.counts.modified ??
+        files.filter((f) => f.changeType === "modified").length,
+      deleted:
+        snapshot?.filePage?.counts.deleted ??
+        files.filter((f) => f.changeType === "deleted").length,
+    };
+  }, [snapshot]);
   const { fileWarnings, generalWarnings } = useMemo(() => {
     const byPath = new Map<string, string[]>();
     const general: string[] = [];
@@ -251,8 +628,15 @@ export function LocalReview({
     return { fileWarnings: byPath, generalWarnings: general };
   }, [snapshot]);
   const selectedWarnings = selectedFile ? (fileWarnings.get(selectedFile.path) ?? []) : [];
-  const selectionInfo =
-    selectedFile?.diff && selection ? resolveSelection(selectedFile.diff, selection) : null;
+  const selectionInfo = useMemo(
+    () =>
+      selectedFile?.diff &&
+      (selectedFile.diffPage?.offset ?? 0) === diffOffset &&
+      selection?.version === `${selectedFile.version}:${diffOffset}`
+        ? resolveSelection(selectedFile.diff, selection)
+        : null,
+    [diffOffset, selectedFile, selection],
+  );
   const selectedIndexes = useMemo(
     () => new Set(selectionInfo?.indexes ?? []),
     [selectionInfo?.indexes],
@@ -280,16 +664,18 @@ export function LocalReview({
     index: number,
     line: FileDiffLine,
   ) => {
+    if (!selectedFile) return;
     const lineSide = line.type === "removed" ? "old" : "new";
-    if (!event.shiftKey || !selection) {
-      setSelection({ anchor: index, focus: index, side: lineSide });
+    const version = `${selectedFile.version}:${diffOffset}`;
+    if (!event.shiftKey || selection?.version !== version) {
+      setSelection({ version, anchor: index, focus: index, side: lineSide });
       return;
     }
     setSelection({ ...selection, focus: index });
   };
 
   const addComment = () => {
-    if (!selectedFile || !selectionInfo || !commentText.trim()) return;
+    if (!canAdd || !selectedFile || !selectionInfo || !commentText.trim()) return;
     const label = `${
       selectionInfo.side === "old" ? (en ? "Old" : "旧") : en ? "New" : "新"
     } ${selectionInfo.startLine}-${selectionInfo.endLine}`;
@@ -297,6 +683,7 @@ export function LocalReview({
       ...current,
       {
         key: crypto.randomUUID(),
+        scopeKey,
         label,
         preview: selectionInfo.preview,
         draft: {
@@ -306,6 +693,7 @@ export function LocalReview({
           startLine: selectionInfo.startLine,
           endLine: selectionInfo.endLine,
           text: commentText.trim(),
+          diffOffset,
         },
       },
     ]);
@@ -317,17 +705,21 @@ export function LocalReview({
   const sendComments = async () => {
     if (!sessionId || !root || !snapshot || !canSend || submitInFlight.current) return;
     const attempt = {};
+    const attemptEpoch = scopeEpoch.current;
     const isCurrentSession = () =>
       mounted.current &&
       submitInFlight.current === attempt &&
+      scopeEpoch.current === attemptEpoch &&
+      currentScope.current === scopeKey &&
       currentSession.current.sessionId === sessionId &&
       currentSession.current.root === root;
     const sentKeys = new Set(pending.map((item) => item.key));
     const stale = pending
-      .filter(
-        (item) =>
-          snapshot.files.find((file) => file.path === item.draft.path)?.version !==
-          item.draft.version,
+      .filter((item) =>
+        (() => {
+          const file = snapshot.files.find((candidate) => candidate.path === item.draft.path);
+          return Boolean(file && !file.detailPending && file.version !== item.draft.version);
+        })(),
       )
       .map((item) => item.draft.path);
     if (stale.length) {
@@ -370,9 +762,8 @@ export function LocalReview({
       if (isCurrentSession()) setError(errorText(cause));
     } finally {
       if (submitInFlight.current === attempt) {
-        const current = isCurrentSession();
         submitInFlight.current = null;
-        if (current) setSubmitting(false);
+        if (mounted.current) setSubmitting(false);
       }
     }
   };
@@ -423,7 +814,10 @@ export function LocalReview({
           type="button"
           aria-label={en ? "Refresh review" : "刷新审阅"}
           title={en ? "Refresh review" : "刷新审阅"}
-          onClick={() => void load()}
+          onClick={() => {
+            setIndexChanged(false);
+            void load();
+          }}
           disabled={loading}
         >
           <RefreshCw className={loading ? "spin" : undefined} aria-hidden="true" size={14} />
@@ -431,21 +825,19 @@ export function LocalReview({
       </div>
 
       {scope === "branch" ? (
-        <label className="local-review__base">
+        <div className="local-review__base">
           <span>{en ? "Compare with" : "比较基准"}</span>
-          <select
+          <GitBranchedMenu
+            focusContextKey={JSON.stringify([sessionId, root, active])}
             value={baseRef ?? snapshot?.baseRef ?? ""}
-            onChange={(event) => setBaseRef(event.target.value || null)}
-            disabled={loading || !snapshot?.branches.length}
-          >
-            <option value="">{en ? "Default branch" : "默认分支"}</option>
-            {(snapshot?.branches ?? []).map((branch) => (
-              <option key={branch} value={branch}>
-                {branch}
-              </option>
-            ))}
-          </select>
-        </label>
+            branches={snapshot?.branches ?? []}
+            en={en}
+            openRequest={pendingBranchMenuRequest}
+            onOpenRequestHandled={() => setPendingBranchMenuRequest(0)}
+            onChange={setBaseRef}
+            disabled={!active || loading || !snapshot?.branches.length}
+          />
+        </div>
       ) : null}
 
       {error ? (
@@ -453,6 +845,20 @@ export function LocalReview({
           <AlertTriangle aria-hidden="true" size={14} />
           <span>{error}</span>
         </div>
+      ) : null}
+      {indexChanged ? (
+        <p className="local-review__warnings" role="status">
+          {en
+            ? "The comparison changed while paging. The file list restarted; pending comments are preserved and will be rechecked before sending."
+            : "翻页期间比较内容已变化，已返回文件首页；待发送意见仍保留，发送前会重新校验。"}
+        </p>
+      ) : null}
+      {detailError ? (
+        <ReviewDetailError
+          message={detailError}
+          en={en}
+          onRetry={() => dispatchDetailStatus({ type: "retry" })}
+        />
       ) : null}
       {generalWarnings.length ? (
         <div className="local-review__warnings">
@@ -491,8 +897,12 @@ export function LocalReview({
                   : "非 Git 仓库"}
           </span>
           <span>
-            {snapshot.files.length}{" "}
-            {en ? (snapshot.files.length === 1 ? "file" : "files") : "个文件"}
+            {snapshot.filePage?.total ?? snapshot.files.length}{" "}
+            {en
+              ? (snapshot.filePage?.total ?? snapshot.files.length) === 1
+                ? "file"
+                : "files"
+              : "个文件"}
           </span>
           {snapshot?.runId ? <code>{snapshot.runId.slice(0, 8)}</code> : null}
         </div>
@@ -510,80 +920,118 @@ export function LocalReview({
         </div>
       ) : snapshot ? (
         <div className="local-review__workspace">
+          <section
+            className="local-review__counts"
+            aria-label={en ? "File changes" : "文件变更统计"}
+          >
+            <span className="is-added">
+              {en ? "Added" : "新增"} <b>{counts.added}</b>
+            </span>
+            <span>
+              {en ? "Modified" : "修改"} <b>{counts.modified}</b>
+            </span>
+            <span className="is-deleted">
+              {en ? "Deleted" : "删除"} <b>{counts.deleted}</b>
+            </span>
+          </section>
           <fieldset className="local-review__files" aria-label={en ? "Changed files" : "变更文件"}>
-            {snapshot.files.map((file) => {
-              const stale = staleFiles.includes(file.path);
-              const warnings = fileWarnings.get(file.path) ?? [];
-              const countUnavailable = reviewCountsUnavailable(file, warnings);
-              return (
-                <div
-                  key={file.path}
-                  className={[
-                    "local-review__file",
-                    file.path === selectedFile?.path ? "is-selected" : "",
-                    stale ? "is-stale" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  data-review-file={file.path}
-                  data-review-stale={stale ? "true" : "false"}
-                >
-                  <button
-                    className="local-review__file-main"
-                    type="button"
-                    title={file.path}
-                    onClick={() => {
-                      setSelectedPath(file.path);
-                      setSelection(null);
-                      setCommentText("");
-                    }}
+            <ReviewFileTree
+              key={scopeKey}
+              files={snapshot.files}
+              renderFile={(file) => {
+                const stale = staleFiles.includes(file.path);
+                const warnings = fileWarnings.get(file.path) ?? [];
+                const countUnavailable = reviewCountsUnavailable(file, warnings);
+                return (
+                  <div
+                    key={file.path}
+                    className={[
+                      "local-review__file",
+                      file.path === selectedFile?.path ? "is-selected" : "",
+                      stale ? "is-stale" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    data-review-file={file.path}
+                    data-review-stale={stale ? "true" : "false"}
                   >
-                    <span
-                      className={`local-review__status local-review__status--${file.changeType}`}
-                    >
-                      {file.changeType === "created"
-                        ? "A"
-                        : file.changeType === "deleted"
-                          ? "D"
-                          : "M"}
-                    </span>
-                    <span>{file.path}</span>
-                    <small
-                      title={
-                        warnings.join("\n") ||
-                        (countUnavailable
-                          ? en
-                            ? "Line counts unavailable"
-                            : "行数统计不可用"
-                          : undefined)
-                      }
-                    >
-                      {warnings.length || countUnavailable ? (
-                        <AlertTriangle
-                          aria-label={en ? "File has review warnings" : "文件有审阅警告"}
-                          size={12}
-                        />
-                      ) : null}
-                      {countUnavailable
-                        ? "—"
-                        : `+${formatCount(file.additions)} -${formatCount(file.deletions)}`}
-                    </small>
-                  </button>
-                  {file.changeType !== "deleted" ? (
                     <button
-                      className="local-review__open-file"
+                      className="local-review__file-main"
                       type="button"
-                      title={en ? "Open file" : "打开文件"}
-                      aria-label={en ? `Open ${file.path}` : `打开 ${file.path}`}
-                      onClick={() => onOpenFile(file.absolutePath)}
+                      title={file.path}
+                      onClick={() => {
+                        setSelectedPath(file.path);
+                        setDiffOffset(0);
+                        dispatchDetailStatus({ type: "selected", path: file.path });
+                        setSelection(null);
+                        setCommentText("");
+                      }}
                     >
-                      <ExternalLink aria-hidden="true" size={13} />
+                      <span
+                        className={`local-review__status local-review__status--${file.changeType}`}
+                      >
+                        {file.changeType === "created"
+                          ? "A"
+                          : file.changeType === "deleted"
+                            ? "D"
+                            : "M"}
+                      </span>
+                      <span>{file.path.split("/").at(-1)}</span>
+                      <small
+                        title={
+                          warnings.join("\n") ||
+                          (countUnavailable
+                            ? en
+                              ? "Line counts unavailable"
+                              : "行数统计不可用"
+                            : undefined)
+                        }
+                      >
+                        {warnings.length || (countUnavailable && !file.detailPending) ? (
+                          <AlertTriangle
+                            aria-label={en ? "File has review warnings" : "文件有审阅警告"}
+                            size={12}
+                          />
+                        ) : null}
+                        {file.detailPending && countUnavailable
+                          ? ""
+                          : countUnavailable
+                            ? "—"
+                            : `+${formatCount(file.additions)} -${formatCount(file.deletions)}`}
+                      </small>
                     </button>
-                  ) : null}
-                </div>
-              );
-            })}
+                    {file.changeType !== "deleted" ? (
+                      <button
+                        className="local-review__open-file"
+                        type="button"
+                        title={en ? "Open file" : "打开文件"}
+                        aria-label={en ? `Open ${file.path}` : `打开 ${file.path}`}
+                        onClick={() => onOpenFile(file.absolutePath)}
+                      >
+                        <ExternalLink aria-hidden="true" size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              }}
+            />
           </fieldset>
+          {snapshot.filePage ? (
+            <ReviewPageNav
+              en={en}
+              kind="files"
+              {...snapshot.filePage}
+              onChange={(offset) => {
+                setSnapshot(null);
+                setLoading(true);
+                setSelectedPath(null);
+                setSelection(null);
+                setCommentText("");
+                setDiffOffset(0);
+                setFilePageState({ scopeKey, offset });
+              }}
+            />
+          ) : null}
 
           {selectedFile ? (
             <section className="local-review__diff">
@@ -591,22 +1039,19 @@ export function LocalReview({
                 <div>
                   <code title={selectedFile.path}>{selectedFile.path}</code>
                   <span>
-                    {reviewCountsUnavailable(selectedFile, selectedWarnings)
-                      ? en
-                        ? "Line counts unavailable"
-                        : "行数统计不可用"
-                      : `+${selectedFile.additions} -${selectedFile.deletions}`}
+                    {selectedFile.detailPending
+                      ? ""
+                      : reviewCountsUnavailable(selectedFile, selectedWarnings)
+                        ? en
+                          ? "Line counts unavailable"
+                          : "行数统计不可用"
+                        : `+${selectedFile.additions} -${selectedFile.deletions}`}
                   </span>
                 </div>
-                {selectedFile.diff ? (
+                {prepared ? (
                   <CopyButton
                     className="local-review__icon-button"
-                    text={selectedFile.diff.lines
-                      .map(
-                        (line) =>
-                          `${line.type === "added" ? "+" : line.type === "removed" ? "-" : " "}${line.text}`,
-                      )
-                      .join("\n")}
+                    text={prepared.copyText}
                     label={en ? "Copy diff" : "复制 diff"}
                   />
                 ) : null}
@@ -623,46 +1068,31 @@ export function LocalReview({
                 </div>
               ) : null}
 
-              {selectedFile.diff ? (
+              {selectedFile.diff && prepared ? (
                 <>
-                  <fieldset
-                    className="local-review__code"
-                    aria-label={en ? "Selectable diff lines" : "可选择 diff 行"}
-                  >
-                    {selectedFile.diff.lines.map((line, index) => {
-                      const selected = selectedIndexes.has(index);
-                      return (
-                        <button
-                          type="button"
-                          aria-pressed={selected}
-                          aria-label={`${line.oldLine ?? ""} ${line.newLine ?? ""} ${line.text}`}
-                          data-review-old-line={line.oldLine ?? ""}
-                          data-review-new-line={line.newLine ?? ""}
-                          title={
-                            en
-                              ? "Click to select a line; Shift-click to extend"
-                              : "点击选择行，Shift 点击扩展选择"
-                          }
-                          className={[
-                            "local-review__line",
-                            `local-review__line--${line.type}`,
-                            selected ? "is-selected" : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" ")}
-                          key={`${line.type}:${line.oldLine ?? "x"}:${line.newLine ?? "x"}:${line.text}`}
-                          onClick={(event) => chooseLine(event, index, line)}
-                        >
-                          <span>{line.oldLine ?? ""}</span>
-                          <span>{line.newLine ?? ""}</span>
-                          <code>
-                            {line.type === "added" ? "+" : line.type === "removed" ? "-" : " "}
-                            {line.text || " "}
-                          </code>
-                        </button>
-                      );
-                    })}
-                  </fieldset>
+                  <ReviewDiffLines
+                    key={`${selectedFile.version}:${diffOffset}`}
+                    diff={selectedFile.diff}
+                    presentation={prepared}
+                    selected={selectedIndexes}
+                    onChoose={chooseLine}
+                    en={en}
+                  />
+                  {selectedFile.diffPage ? (
+                    <ReviewPageNav
+                      en={en}
+                      kind="diff"
+                      offset={selectedFile.diffPage.offset}
+                      size={1_000}
+                      total={selectedFile.diffPage.totalLines}
+                      nextOffset={selectedFile.diffPage.nextOffset}
+                      onChange={(offset) => {
+                        setDiffOffset(offset);
+                        setSelection(null);
+                        setCommentText("");
+                      }}
+                    />
+                  ) : null}
                   {selectedFile.diff.truncated ? (
                     <p className="local-review__truncated">
                       {en ? "Large diff truncated." : "变更较大，diff 已截断。"}
@@ -708,6 +1138,10 @@ export function LocalReview({
                     </button>
                   </div>
                 </>
+              ) : detailError ? null : selectedFile.detailPending || selectedFile.diff ? (
+                <p className="local-review__no-diff" role="status">
+                  {en ? "Loading diff…" : "正在加载差异…"}
+                </p>
               ) : (
                 <p className="local-review__no-diff">
                   {en
@@ -724,7 +1158,12 @@ export function LocalReview({
         <section className="local-review__pending" data-testid="local-review-pending">
           <header>
             <strong>
-              {en ? "Pending comments" : "待送入意见"} · {pending.length}
+              {en ? "Pending comments" : "待送入意见"} · {pending.length}{" "}
+              <small>
+                {en
+                  ? `${new Set(pending.map((item) => item.draft.path)).size} file(s)`
+                  : `${new Set(pending.map((item) => item.draft.path)).size} 个文件`}
+              </small>
             </strong>
             <button
               className="btn btn--secondary"

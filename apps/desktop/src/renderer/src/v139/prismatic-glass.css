@@ -1,0 +1,129 @@
+/* Home action materials share Orbit's titanium/enamel ladder.
+   Existing action-effect adapters keep these compatibility aliases, but no
+   independent icy palette, glass blur, lens rings or composer layer remains. */
+:root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] {
+  --glass-blue: var(--orbit-accent);
+  --glass-periwinkle: color-mix(in srgb, var(--orbit-accent) 76%, var(--orbit-accent-secondary));
+  --glass-violet: var(--orbit-accent-secondary);
+  --glass-lilac: color-mix(in srgb, var(--orbit-accent-secondary) 58%, var(--text));
+  --glass-ice: var(--orbit-reflector);
+  --glass-face: var(--orbit-surface-raised);
+  --glass-ink: var(--orbit-ink);
+  --glass-shadow: var(--om-shadow);
+  --glass-highlight: var(--om-highlight);
+  --glass-hot-edge: var(--om-reflection-edge);
+  --glass-edge: var(--line-strong);
+  --glass-interface: var(--om-recess);
+  --glass-icon-ink: var(--orbit-accent);
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass] {
+  --lens-a: var(--orbit-accent);
+  --lens-b: var(--orbit-accent-secondary);
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--om-card-material);
+  box-shadow: var(--om-rim), 0 8px 18px -12px var(--om-shadow);
+  backdrop-filter: none;
+  text-shadow: none;
+  transition: border-color 160ms var(--v9-ease-out), box-shadow 200ms var(--v9-ease-out);
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]:nth-child(2) {
+  --lens-a: color-mix(in srgb, var(--orbit-accent) 70%, var(--orbit-accent-secondary));
+  --lens-b: var(--orbit-accent-secondary);
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]:nth-child(3) {
+  --lens-a: var(--orbit-accent-secondary);
+  --lens-b: var(--orbit-accent);
+}
+
+/* A straight specular shoulder gives the card its material at rest. It is not
+   a glowing outline and it does not animate when the workbench is idle. */
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: auto;
+  height: auto;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(125deg, var(--om-highlight), transparent 28%, transparent 72%, color-mix(in srgb, var(--lens-b) 24%, transparent));
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(118deg, transparent 20%, color-mix(in srgb, var(--orbit-reflector) 56%, transparent) 40%, transparent 58%) var(--prism-x, 50%) 0 / 220% 100%,
+    radial-gradient(ellipse 180px 110px at var(--prism-x, 50%) var(--prism-y, 50%), var(--orbit-reflector), transparent 78%);
+  opacity: 0;
+  transform: none;
+  animation: none;
+  transition: opacity 160ms var(--v9-ease-out);
+}
+
+/* Legacy starter sweeps cannot compete with the pointer-owned reflection. */
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] .conversation-empty__starters > button[data-prism-glass]:is(:hover, :focus-visible)::before {
+  opacity: 0;
+  transform: none;
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]:focus-visible {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] .workspace-home__title {
+  text-shadow: none;
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] :is(.conversation-empty__starter-icon, .workspace-launch-action__icon) {
+  color: var(--lens-a, var(--orbit-accent));
+}
+
+:root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] .orbit-starter-arrow {
+  color: var(--muted);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"][data-theme]:not([data-motion="off"]):not([data-page-visible="false"]) .chat-view[data-workspace-home="true"] button[data-prism-glass][data-prism-lit]:not([data-run-state="running"] *):not(:disabled)::before {
+    opacity: 1;
+  }
+
+  :root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--lens-a) 54%, var(--line-strong));
+    box-shadow: var(--om-rim), 0 12px 22px -14px var(--om-shadow);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass],
+  :root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]:is(:hover, :focus-visible) {
+    border: 1px solid currentColor;
+    color: var(--text);
+    background: var(--v9-float);
+    box-shadow: none;
+  }
+
+  :root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]::before,
+  :root[data-interface-style="orbit"][data-theme] .chat-view[data-workspace-home="true"] button[data-prism-glass]::after {
+    display: none;
+  }
+}

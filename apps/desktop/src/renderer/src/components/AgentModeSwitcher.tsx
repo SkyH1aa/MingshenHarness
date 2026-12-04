@@ -1,12 +1,16 @@
 import { Braces, BriefcaseBusiness, MessageCircle } from "lucide-react";
+import type { CSSProperties } from "react";
 import type { AgentMode } from "../../../shared/domain";
 import { useLocale } from "../i18n";
+import { AgentModeGooeyEffect } from "./AgentModeGooeyEffect";
+import "./AgentModeSwitcher.css";
 
 interface AgentModeSwitcherProps {
   value: AgentMode;
   running?: boolean;
   managingSessions?: boolean;
   onChange: (mode: AgentMode) => void;
+  onReselect?: (() => void) | undefined;
 }
 
 const MODES = [
@@ -38,6 +42,7 @@ export function AgentModeSwitcher({
   running = false,
   managingSessions = false,
   onChange,
+  onReselect,
 }: AgentModeSwitcherProps) {
   const en = useLocale() === "en";
   return (
@@ -45,7 +50,19 @@ export function AgentModeSwitcher({
       className="agent-mode-switcher"
       aria-label={en ? "Agent mode" : "Agent 模式"}
       data-testid="agent-mode-switcher"
+      data-gooey-nav="react-bits"
+      data-gooey-active={value}
+      data-gooey-locked={running || managingSessions ? "true" : undefined}
+      style={
+        {
+          "--agent-gooey-index": Math.max(
+            0,
+            MODES.findIndex((mode) => mode.value === value),
+          ),
+        } as CSSProperties
+      }
     >
+      <AgentModeGooeyEffect value={value} locked={running || managingSessions} />
       {MODES.map((mode) => {
         const Icon = mode.icon;
         const selected = value === mode.value;
@@ -55,6 +72,7 @@ export function AgentModeSwitcher({
             type="button"
             key={mode.value}
             className="agent-mode-switcher__mode"
+            data-prism-shell=""
             aria-pressed={selected}
             aria-label={en ? mode.en : mode.zh}
             title={
@@ -74,11 +92,15 @@ export function AgentModeSwitcher({
             data-testid={`agent-mode-${mode.value}`}
             disabled={locked}
             onClick={() => {
-              if (!selected) onChange(mode.value);
+              if (locked) return;
+              if (selected) onReselect?.();
+              else onChange(mode.value);
             }}
           >
-            <Icon size={15} aria-hidden="true" />
-            <span>{en ? mode.short : mode.zh}</span>
+            <span className="agent-mode-switcher__face" aria-hidden="true">
+              <Icon size={15} />
+              <span className="agent-mode-switcher__label">{en ? mode.short : mode.zh}</span>
+            </span>
           </button>
         );
       })}

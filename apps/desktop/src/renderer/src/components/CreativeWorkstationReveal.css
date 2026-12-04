@@ -1,0 +1,19 @@
+.creative-workstation-reveal[data-reveal-state="running"] > * {
+  will-change: filter, opacity, transform;
+}
+
+:root[data-motion="off"] .creative-workstation-reveal > *,
+:root[data-page-visible="false"] .creative-workstation-reveal > *,
+:root[data-interface-style="orbit"][data-orbit-background="static"] .creative-workstation-reveal > * {
+  filter: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .creative-workstation-reveal > * {
+    filter: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}

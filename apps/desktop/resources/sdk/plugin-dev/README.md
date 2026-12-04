@@ -1,6 +1,6 @@
 # Mingshen Local Plugin SDK
 
-Version 1.3.7.
+Version 1.3.91.
 
 `mingshen-plugin.mjs` is a dependency-free scaffolding and preflight helper for
 Mingshen's native local-plugin format.

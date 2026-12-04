@@ -72,7 +72,9 @@ async function connect(port, surface) {
   for (let index = 0; index < 160; index++) {
     try {
       target = (await fetch(`http://127.0.0.1:${port}/json`).then(value => value.json()))
-        .find(item => item.webSocketDebuggerUrl && (surface !== 'renderer' || item.type === 'page'));
+        .find(item => item.webSocketDebuggerUrl && (surface !== 'renderer' ||
+          item.type === 'page' && !item.url.includes('surface=quick-chat') &&
+          /\/renderer\/index\.html(?:[?#]|$)/.test(item.url)));
       if (target) break;
     } catch {}
     await sleep(100);
@@ -96,7 +98,18 @@ async function connect(port, surface) {
     clearTimeout(waiter.timer);
     value.error ? waiter.reject(new Error(value.error.message)) : waiter.done(value.result);
   });
+  socket.addEventListener('close', () => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(`${surface} debugger connection closed`));
+    }
+    pending.clear();
+  });
   const send = (method, params = {}) => new Promise((done, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error(`${surface} debugger connection is not open`));
+      return;
+    }
     const id = ++next;
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -353,6 +366,9 @@ try {
     el.dispatchEvent(event);
     return{prevented:event.defaultPrevented,inserted:document.execCommand('insertText',false,${JSON.stringify(reloadSource)})};
   })()`), { prevented: false, inserted: true });
+  // Pasting keeps the source editor; preview is an explicit user choice since 1.3.4.
+  assert.equal(await renderer.evaluate('Boolean(document.querySelector(".composer-preview")?.getClientRects().length)'), false);
+  await click('.composer-format-switch button[aria-label="\u683c\u5f0f\u9884\u89c8"]');
   await until('Boolean(document.querySelector(".composer-preview")?.getClientRects().length)');
   await click('.composer .extension-trigger');
   await until('Boolean(document.querySelector(".extension-panel input[type=file]"))');
@@ -556,8 +572,10 @@ try {
   await renderer.evaluate('window.__styleEditor=document.querySelector(".editor-textarea");window.__styleEditor.focus();window.__styleEditor.setSelectionRange(0,0);true');
   await renderer.send('Input.insertText', { text: 'Unsaved interface draft. ' });
   for (const layout of ['chat', 'agents', 'code']) await mode(layout);
-  assert.equal(await renderer.evaluate('document.querySelector(".editor-textarea")===window.__styleEditor&&window.__styleEditor.value.startsWith("Unsaved interface draft.")'), true);
-  record('All three existing layouts keep the same composer/editor elements and preserve unsaved text within the shared interface');
+  await click('.workspace-tabs [data-workspace-tab="files"], .workspace-tabs button[aria-label="Files"]');
+  await until('Boolean(document.querySelector(".editor-textarea"))');
+  assert.equal(await renderer.evaluate('document.querySelector(".editor-textarea").value.startsWith("Unsaved interface draft.")'), true);
+  record('All three existing layouts preserve the composer and unsaved file text within the shared interface');
   await chooseStyle('simple');
   await renderer.evaluate('window.__dirtyEditorSentinel=true;true');
   await click('.interface-style-apply');

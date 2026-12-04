@@ -5,9 +5,6 @@ import type {
 } from "../../shared/startup-presentation";
 import {
   STARTUP_PRESENTATION_MAX_LIFETIME_MS,
-  STARTUP_PRESENTATION_MIN_VISIBLE_MS,
-  STARTUP_PRESENTATION_READY_DELAY_MS,
-  STARTUP_PRESENTATION_READY_GRACE_MS,
   StartupPresentationController,
   type StartupPresentationSurface,
 } from "./startup-presentation";
@@ -203,10 +200,8 @@ describe("StartupPresentationController", () => {
     expect(controller.handleSkip(surface.senderId)).toBe(false);
   });
 
-  it("resolves ready once after the bounded exit transition", async () => {
+  it("immediately closes a shown presentation when the client is ready", async () => {
     vi.useFakeTimers();
-    expect(STARTUP_PRESENTATION_MIN_VISIBLE_MS).toBe(4_680);
-    expect(STARTUP_PRESENTATION_READY_DELAY_MS).toBe(320);
     const surface = new FakeSurface();
     const controller = createController(surface);
     controller.start();
@@ -216,71 +211,50 @@ describe("StartupPresentationController", () => {
     const first = controller.ready();
     const second = controller.ready();
     expect(second).toBe(first);
-    expect(surface.stages.at(-1)).toBe("preparing");
-    expect(surface.closed).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(4_679);
-    expect(surface.stages.at(-1)).toBe("preparing");
-    await vi.advanceTimersByTimeAsync(1);
     expect(surface.stages.at(-1)).toBe("ready");
-    await vi.advanceTimersByTimeAsync(319);
-    expect(surface.closed).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(first).resolves.toBeUndefined();
     expect(surface.closed).toBe(true);
+    expect(controller.isPresenting()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(first).resolves.toBeUndefined();
+    controller.setStage("services");
+    expect(surface.stages.at(-1)).toBe("ready");
   });
 
-  it("allows a promptly loading surface to show when the main window is already ready", async () => {
+  it("never creates a late presentation after the client becomes ready", async () => {
     vi.useFakeTimers();
     let releasePreference: ((enabled: boolean) => void) | undefined;
-    let releaseLoad: (() => void) | undefined;
     const surface = new FakeSurface();
-    surface.loadPromise = new Promise<void>((resolve) => (releaseLoad = resolve));
-    const onLatePresentation = vi.fn();
+    const createSurface = vi.fn(() => surface);
+    const onPresentationShown = vi.fn();
     const controller = new StartupPresentationController({
       readEnabled: () => new Promise<boolean>((resolve) => (releasePreference = resolve)),
-      createSurface: () => surface,
-      onLatePresentation,
+      createSurface,
+      onPresentationShown,
     });
 
     controller.setStage("window");
     expect(controller.isPresenting()).toBe(false);
     controller.start();
     const ready = controller.ready();
-    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.isPresenting()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(ready).resolves.toBeUndefined();
     releasePreference?.(true);
     await flushSurfaceLoad();
-    releaseLoad?.();
-    await flushSurfaceLoad();
-    expect(surface.shown).toBe(true);
-    expect(controller.isPresenting()).toBe(true);
-    expect(onLatePresentation).toHaveBeenCalledOnce();
-    expect(surface.stages).toEqual(["window"]);
-
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_MIN_VISIBLE_MS);
-    expect(surface.stages.at(-1)).toBe("ready");
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_READY_DELAY_MS);
-    await expect(ready).resolves.toBeUndefined();
-    expect(surface.closed).toBe(true);
-    expect(controller.isPresenting()).toBe(false);
+    expect(createSurface).not.toHaveBeenCalled();
+    expect(onPresentationShown).not.toHaveBeenCalled();
+    expect(surface.shown).toBe(false);
   });
 
-  it("does not hold a ready main window for a pending preference read beyond its grace period", async () => {
+  it("does not hold a ready client for a preference read that never settles", async () => {
     vi.useFakeTimers();
-    let releasePreference: ((enabled: boolean) => void) | undefined;
     const surface = new FakeSurface();
-    const controller = createController(
-      surface,
-      () => new Promise<boolean>((resolve) => (releasePreference = resolve)),
-    );
+    const controller = createController(surface, () => new Promise<boolean>(() => undefined));
 
     controller.start();
     const ready = controller.ready();
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_READY_GRACE_MS);
     await expect(ready).resolves.toBeUndefined();
-
-    releasePreference?.(true);
-    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
     expect(surface.shown).toBe(false);
     expect(surface.closed).toBe(false);
   });
@@ -300,7 +274,7 @@ describe("StartupPresentationController", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("closes a slow loading surface after the grace period and never reopens it", async () => {
+  it("immediately closes a slow loading surface and never reopens it", async () => {
     vi.useFakeTimers();
     let releaseLoad: (() => void) | undefined;
     const surface = new FakeSurface();
@@ -310,7 +284,8 @@ describe("StartupPresentationController", () => {
     await flushSurfaceLoad();
 
     const ready = controller.ready();
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_READY_GRACE_MS);
+    expect(surface.closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
     await expect(ready).resolves.toBeUndefined();
     expect(surface.closed).toBe(true);
     releaseLoad?.();
@@ -326,50 +301,66 @@ describe("StartupPresentationController", () => {
     const controller = createController(surface);
     controller.start();
     await flushSurfaceLoad();
-    const ready = controller.ready();
 
     expect(controller.handleSkip(surface.senderId)).toBe(true);
-    await expect(ready).resolves.toBeUndefined();
+    await expect(controller.ready()).resolves.toBeUndefined();
     releaseLoad?.();
     await flushSurfaceLoad();
     expect(surface.shown).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("releases startup when preparing the late presentation underlay fails", async () => {
+  it("does not create a late presentation after a pending locale read", async () => {
     vi.useFakeTimers();
-    let releaseLoad: (() => void) | undefined;
+    let releaseLocale: ((locale: string) => void) | undefined;
     const surface = new FakeSurface();
-    surface.loadPromise = new Promise<void>((resolve) => (releaseLoad = resolve));
+    const createSurface = vi.fn(() => surface);
     const controller = new StartupPresentationController({
       readEnabled: () => true,
-      createSurface: () => surface,
-      onLatePresentation: () => {
-        throw new Error("main window is unavailable");
-      },
+      readLocale: () => new Promise<string>((resolve) => (releaseLocale = resolve)),
+      createSurface,
     });
     controller.start();
     await flushSurfaceLoad();
     const ready = controller.ready();
-    releaseLoad?.();
     await expect(ready).resolves.toBeUndefined();
-    expect(surface.closed).toBe(true);
+    releaseLocale?.("en");
+    await flushSurfaceLoad();
+    expect(createSurface).not.toHaveBeenCalled();
+    expect(surface.shown).toBe(false);
     expect(controller.isPresenting()).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("begins exit immediately when the minimum display time has already elapsed", async () => {
+  it("keeps real slow-start stages visible but adds no delay after readiness", async () => {
     vi.useFakeTimers();
     const surface = new FakeSurface();
     const controller = createController(surface);
     controller.start();
     await flushSurfaceLoad();
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_MIN_VISIBLE_MS);
+    await vi.advanceTimersByTimeAsync(2_000);
+    controller.setStage("services");
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.setStage("window");
+    expect(surface.closed).toBe(false);
+    expect(surface.stages).toEqual(["preparing", "services", "window"]);
 
     const ready = controller.ready();
     expect(surface.stages.at(-1)).toBe("ready");
-    await vi.advanceTimersByTimeAsync(STARTUP_PRESENTATION_READY_DELAY_MS);
+    expect(surface.closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
     await expect(ready).resolves.toBeUndefined();
+  });
+
+  it("ready before start cannot reopen the presentation", async () => {
+    vi.useFakeTimers();
+    const surface = new FakeSurface();
+    const controller = createController(surface);
+    await expect(controller.ready()).resolves.toBeUndefined();
+    controller.start();
+    await flushSurfaceLoad();
+    expect(surface.shown).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("closes a splash at the global bound even before the main window is ready", async () => {
@@ -390,7 +381,7 @@ describe("StartupPresentationController", () => {
     expect(surface.closed).toBe(true);
   });
 
-  it("stop settles an outstanding ready transition and closes its surface", async () => {
+  it("stop settles startup and remains safe after readiness", async () => {
     vi.useFakeTimers();
     const surface = new FakeSurface();
     const controller = createController(surface);

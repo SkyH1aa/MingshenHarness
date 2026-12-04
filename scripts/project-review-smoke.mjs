@@ -77,7 +77,7 @@ async function connect(number, kind) {
   for (let attempt = 0; attempt < 200 && !target; attempt++) {
     try {
       const targets = await fetch(`http://127.0.0.1:${number}/json`).then((result) => result.json());
-      target = targets.find((item) => item.webSocketDebuggerUrl && (kind !== "renderer" || item.type === "page"));
+      target = targets.find((item) => item.webSocketDebuggerUrl && (kind !== "renderer" || (item.type === "page" && /\/renderer\/index\.html(?:[?#]|$)/.test(item.url))));
     } catch {}
     if (!target) await sleep(100);
   }

@@ -2275,10 +2275,13 @@ async function verifyLateStartupPresentation() {
         if(!/[\\\\/]startup\\.html$/i.test(String(path)))return original.loadFile.call(this,path,...args);
         fixture.startupId=this.id;
         record("startup-load-requested",this);
+        this.once("closed",()=>record("startup-closed",this));
         return new Promise((resolve,reject)=>{
           fixture.release=()=>{
+            record("startup-load-released",this);
+            if(this.isDestroyed()){record("startup-load-discarded",this);resolve();return}
             record("startup-load-started",this);
-            original.loadFile.call(this,path,...args).then(value=>{record("startup-load-resolved",this);resolve(value)},reject);
+            Promise.resolve().then(()=>original.loadFile.call(this,path,...args)).then(value=>{record("startup-load-resolved",this);resolve(value)},reject);
           };
           if(fixture.ready)release();
         });
@@ -2295,6 +2298,7 @@ async function verifyLateStartupPresentation() {
             fixture.mainId=window.id;
             record("main-ready",window);
             const result=listener.apply(window,args);
+            record("main-ready-returned",window);
             fixture.ready=true;
             release();
             return result;
@@ -2307,7 +2311,6 @@ async function verifyLateStartupPresentation() {
           record(method+"-before",this);
           const result=original[method].apply(this,args);
           record(method+"-after",this);
-          if(method==="moveTop"&&this.id===fixture.startupId)setTimeout(()=>record("startup-focus-after-move",this),60);
           return result;
         };
       }
@@ -2329,60 +2332,44 @@ async function verifyLateStartupPresentation() {
   });
   assert.equal(injected.result?.value, true, `Could not install late-startup fixture: ${JSON.stringify(injected.exceptionDetails)}`);
   await mainInspector.send("Debugger.resume");
-  startup = await connect(await waitForTarget(debugPort, (item) => item.type === "page" && /startup\.html/i.test(item.url)), "startup");
-  await until(startup, 'Boolean(document.querySelector(".startup-presentation__mark"))');
   await until(mainInspector, `(()=>{
     const fixture=globalThis.__desktopSmokeLate;
-    return fixture?.events.some(event=>event.name==="showInactive-after"&&event.id===fixture.mainId)&&fixture.events.some(event=>event.name==="startup-focus-after-move");
+    return fixture?.events.some(event=>event.name==="startup-load-released")&&fixture.events.some(event=>event.name==="show-after"&&event.id===fixture.mainId);
   })()`);
   const snapshot = await mainInspector.evaluate(`(()=>{
     const electron=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");
     const fixture=globalThis.__desktopSmokeLate;
     const main=electron.BrowserWindow.fromId(fixture.mainId);
     const startup=electron.BrowserWindow.fromId(fixture.startupId);
-    return {events:fixture.events,sentinelId:fixture.sentinelId,mainId:fixture.mainId,startupId:fixture.startupId,mainVisible:main?.isVisible(),startupVisible:startup?.isVisible(),startupTop:startup?.isAlwaysOnTop()};
+    return {events:fixture.events,sentinelId:fixture.sentinelId,mainId:fixture.mainId,startupId:fixture.startupId,mainVisible:main?.isVisible(),startupExists:Boolean(startup)};
   })()`);
   const findEvent = (name, id) => snapshot.events.find((item) => item.name === name && (id === undefined || item.id === id));
   const requested = findEvent("startup-load-requested", snapshot.startupId);
   const ready = findEvent("main-ready", snapshot.mainId);
-  const started = findEvent("startup-load-started", snapshot.startupId);
-  const resolved = findEvent("startup-load-resolved", snapshot.startupId);
-  const shown = findEvent("showInactive-after", snapshot.startupId);
-  const underlay = findEvent("showInactive-after", snapshot.mainId);
-  assert.ok(requested && ready && started && resolved && shown && underlay, `Missing late-startup observations: ${JSON.stringify(snapshot)}`);
-  assert.ok(requested.at <= ready.at && ready.at <= started.at && started.at <= resolved.at && resolved.at <= shown.at && shown.at <= underlay.at, "The intended late-load ordering did not occur");
-  assert.ok(shown.at - ready.at < 500, `Startup loaded after its 500ms grace period: ${shown.at - ready.at}ms`);
-  assert.equal(snapshot.mainVisible, true, "The late startup surface did not have a visible main-window underlay");
-  assert.equal(snapshot.startupVisible, true, "The late startup surface was not visible");
-  assert.equal(snapshot.startupTop, true, "The late startup surface was not topmost");
+  const returned = findEvent("main-ready-returned", snapshot.mainId);
+  const closed = findEvent("startup-closed", snapshot.startupId);
+  const released = findEvent("startup-load-released", snapshot.startupId);
+  const discarded = findEvent("startup-load-discarded", snapshot.startupId);
+  const mainShown = findEvent("show-after", snapshot.mainId);
+  assert.ok(requested && ready && returned && closed && released && discarded && mainShown, `Missing late-startup observations: ${JSON.stringify(snapshot)}`);
+  assert.ok(requested.at <= ready.at && ready.at <= closed.at && closed.at <= returned.at && returned.at <= released.at,
+    `A deferred splash was not closed synchronously with client readiness: ${JSON.stringify(snapshot)}`);
+  assert.equal(snapshot.events.some((entry) => entry.id === snapshot.startupId && /^(show|showInactive|moveTop)-/.test(entry.name)), false,
+    `A late startup surface was shown or raised after readiness: ${JSON.stringify(snapshot)}`);
+  assert.equal(snapshot.events.some((entry) => entry.name === "startup-load-started"), false, "A destroyed late surface attempted to start loading");
+  assert.equal(snapshot.mainVisible, true, "The ready main window did not open");
+  assert.equal(snapshot.startupExists, false, "The deferred startup surface survived client readiness");
   const focusEstablished = Number.isInteger(snapshot.sentinelId) && ready.focused === snapshot.sentinelId;
-  if (focusEstablished) {
-    for (const observed of [shown, findEvent("moveTop-after", snapshot.startupId), underlay, findEvent("startup-focus-after-move", snapshot.startupId)]) {
-      assert.equal(observed?.focused, snapshot.sentinelId, `A showInactive/moveTop operation changed the fixture's focused window: ${JSON.stringify(observed)}`);
-    }
-  }
-  geometry.push({ name: "startup-late-load", loadAfterReadyMs: started.at - ready.at, shownAfterReadyMs: shown.at - ready.at, focusEstablished, snapshot });
-  await screenshot(startup, "startup-late-underlay");
-  await until(startup, 'document.querySelector(".startup-presentation")?.dataset.stage==="ready"');
-  const firstOpacity = Number(await startup.evaluate('getComputedStyle(document.querySelector(".startup-presentation")).opacity'));
-  await sleep(100);
-  const secondOpacity = Number(await startup.evaluate('getComputedStyle(document.querySelector(".startup-presentation")).opacity'));
-  assert.ok(secondOpacity < firstOpacity, `Startup ready transition did not fade: ${firstOpacity} -> ${secondOpacity}`);
-  await until(mainInspector, `(()=>{
-    const electron=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");
-    const fixture=globalThis.__desktopSmokeLate;
-    return !electron.BrowserWindow.fromId(fixture.startupId)&&electron.BrowserWindow.fromId(fixture.mainId)?.isVisible()&&fixture.events.some(event=>event.name==="show-after"&&event.id===fixture.mainId);
-  })()`);
-  startup.close();
-  startup = null;
+  geometry.push({ name: "startup-late-load-discarded", releaseAfterReadyMs: released.at - ready.at, closeAfterReadyMs: closed.at - ready.at, focusEstablished, snapshot });
   renderer = await connectMain();
   await until(renderer, 'Boolean(document.querySelector(".app-shell"))');
+  await screenshot(renderer, "startup-late-discarded-main");
   await mainInspector.evaluate('globalThis.__desktopSmokeLate.restore();true');
-  passed.push(`A debugger-controlled late startup load occurred after main ready and within the 500ms grace period; both real windows were visible, the surface faded and closed, and the main window opened. ${focusEstablished ? "A focused same-process sentinel retained focus through showInactive and moveTop." : "The sentinel could not establish focus, so focus preservation was inconclusive."}`);
+  passed.push("A debugger-controlled splash load was released after real client readiness; its already-closed surface never loaded, showed or raised, and the real main window opened without an animation wait.");
   await quitOwnedElectron();
 }
 
-async function verifyNormalStartupAndIndexWarmup() {
+async function verifyNormalStartupAndIndexWarmup({ deferReady = false } = {}) {
   child = spawn(executable, ["--inspect-brk=" + inspectPort, ".", `--remote-debugging-port=${debugPort}`], {
     cwd: desktop,
     env: environment,
@@ -2401,16 +2388,28 @@ async function verifyNormalStartupAndIndexWarmup() {
       const require=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json");
       const {BrowserWindow,ipcMain}=require("electron");
       const {DatabaseSync}=require("node:sqlite");
-      const original={loadFile:BrowserWindow.prototype.loadFile,showInactive:BrowserWindow.prototype.showInactive,prepare:DatabaseSync.prototype.prepare,handle:ipcMain.handle};
-      const fixture=globalThis.__desktopSmokeNormal={events:[],startupId:null};
+      const original={loadFile:BrowserWindow.prototype.loadFile,once:BrowserWindow.prototype.once,showInactive:BrowserWindow.prototype.showInactive,prepare:DatabaseSync.prototype.prepare,handle:ipcMain.handle,setTimeout:globalThis.setTimeout};
+      const fixture=globalThis.__desktopSmokeNormal={events:[],startupId:null,releaseReady:null,activeDeadline:null,nextDeadlineId:0,deferReady:${JSON.stringify(deferReady)}};
       const statements=new WeakMap();
       let statementPrototype=null;
       let originalAll=null;
       const visible=()=>{const window=fixture.startupId===null?null:BrowserWindow.fromId(fixture.startupId);return Boolean(window&&!window.isDestroyed()&&window.isVisible())};
-      const record=(name,details={})=>fixture.events.push({name,at:performance.now(),splashVisible:visible(),...details});
+      const record=(name,details={})=>fixture.events.push({name,at:performance.now(),splashVisible:visible(),deadline:fixture.activeDeadline,...details});
+      globalThis.setTimeout=function(callback,delay,...args){
+        if(delay!==8000||typeof callback!=="function")return original.setTimeout.call(this,callback,delay,...args);
+        const scheduledAt=performance.now();
+        const timerId=++fixture.nextDeadlineId;
+        return original.setTimeout.call(this,function(...values){
+          const previous=fixture.activeDeadline;
+          fixture.activeDeadline={timerId,scheduledAt,firedAt:performance.now()};
+          record("eight-second-timer-fired");
+          try{return callback.apply(this,values)}finally{fixture.activeDeadline=previous}
+        },delay,...args);
+      };
       BrowserWindow.prototype.loadFile=function(path,...args){
         if(/[\\\\/]startup\\.html$/i.test(String(path))){
           fixture.startupId=this.id;
+          record("startup-load");
           this.once("closed",()=>record("startup-closed"));
           const send=this.webContents.send;
           this.webContents.send=function(channel,...values){
@@ -2419,6 +2418,17 @@ async function verifyNormalStartupAndIndexWarmup() {
           };
         }
         return original.loadFile.call(this,path,...args);
+      };
+      BrowserWindow.prototype.once=function(name,listener){
+        if(name!=="ready-to-show")return original.once.call(this,name,listener);
+        return original.once.call(this,name,function(...args){
+          if(!/index\\.html/i.test(this.webContents.getURL()))return listener.apply(this,args);
+          record("main-native-ready");
+          const invoke=()=>{record("main-ready");const result=listener.apply(this,args);record("main-ready-returned");return result};
+          if(!fixture.deferReady)return invoke();
+          record("main-ready-held");
+          fixture.releaseReady=()=>{fixture.releaseReady=null;return invoke()};
+        });
       };
       BrowserWindow.prototype.showInactive=function(...args){
         const result=original.showInactive.apply(this,args);
@@ -2455,9 +2465,11 @@ async function verifyNormalStartupAndIndexWarmup() {
       fixture.restore=()=>{
         BrowserWindow.prototype.loadFile=original.loadFile;
         BrowserWindow.prototype.showInactive=original.showInactive;
+        BrowserWindow.prototype.once=original.once;
         DatabaseSync.prototype.prepare=original.prepare;
         if(statementPrototype&&originalAll)statementPrototype.all=originalAll;
         ipcMain.handle=original.handle;
+        globalThis.setTimeout=original.setTimeout;
       };
       return true;
     })()`,
@@ -2465,39 +2477,73 @@ async function verifyNormalStartupAndIndexWarmup() {
   });
   assert.equal(injected.result?.value, true, `Could not install startup observations: ${JSON.stringify(injected.exceptionDetails)}`);
   await mainInspector.send("Debugger.resume");
-  startup = await connect(await waitForTarget(debugPort, (item) => item.type === "page" && /startup\.html/i.test(item.url)), "startup");
-  await until(mainInspector, 'globalThis.__desktopSmokeNormal.events.some(event=>event.name==="startup-shown")');
-  await screenshot(startup, "startup-normal-preparing");
-  await until(mainInspector, 'globalThis.__desktopSmokeNormal.events.some(event=>event.name==="startup-closed")', 12_000);
+  if (deferReady) {
+    startup = await connect(await waitForTarget(debugPort, (item) => item.type === "page" && /startup\.html/i.test(item.url)), "startup");
+    await until(mainInspector, 'globalThis.__desktopSmokeNormal.events.some(event=>event.name==="startup-shown")');
+    await until(mainInspector, `(()=>{
+      const events=globalThis.__desktopSmokeNormal.events;
+      return events.some(event=>event.name==="main-ready-held")&&["workspace","chat"].every(index=>events.some(event=>event.name==="sqlite-index-returned"&&event.index===index));
+    })()`);
+    assert.equal(await mainInspector.evaluate('globalThis.__desktopSmokeNormal.events.some(event=>event.name==="startup-closed")'), false,
+      "The controlled smoke exhausted the 8s watchdog before its startup screenshot; retry on an uncontended desktop");
+    await screenshot(startup, "startup-controlled-slow-preparing");
+    assert.equal(await mainInspector.evaluate('(()=>{const release=globalThis.__desktopSmokeNormal.releaseReady;if(!release)return false;release();return true})()'), true,
+      "The controlled warmup fixture did not release real client readiness");
+  }
+  await until(mainInspector, 'globalThis.__desktopSmokeNormal.events.some(event=>event.name==="main-ready-returned")', 12_000);
   await until(mainInspector, 'globalThis.__desktopSmokeNormal.events.some(event=>event.name==="bootstrap-completed")', 20_000);
   const observed = await mainInspector.evaluate('globalThis.__desktopSmokeNormal.events');
   const shown = observed.find((entry) => entry.name === "startup-shown");
-  const ready = observed.find((entry) => entry.name === "stage" && entry.stage === "ready");
+  const ready = observed.find((entry) => entry.name === "main-ready");
+  const returned = observed.find((entry) => entry.name === "main-ready-returned");
   const closed = observed.find((entry) => entry.name === "startup-closed");
-  assert.ok(shown?.splashVisible && ready?.splashVisible && closed, `Normal startup events are incomplete: ${JSON.stringify(observed)}`);
-  const beforeExitMs = ready.at - shown.at;
-  const totalMs = closed.at - shown.at;
-  assert.ok(beforeExitMs >= 4_600 && beforeExitMs <= 6_500, `Normal startup did not remain visible for roughly 4.68s before exit: ${beforeExitMs}ms`);
-  assert.ok(totalMs >= 4_900 && totalMs <= 7_500, `Normal startup did not last roughly 5s: ${totalMs}ms`);
-  assert.ok(closed.at - ready.at >= 250 && closed.at - ready.at <= 1_500,
-    `Normal startup exit transition timing is unexpected: ${closed.at - ready.at}ms`);
+  let closeReason = "not-created";
+  assert.ok(ready && returned && returned.at >= ready.at, `Real startup readiness was not observed: ${JSON.stringify(observed)}`);
+  const loaded = observed.find((entry) => entry.name === "startup-load");
+  if (loaded) {
+    assert.ok(closed, `The startup surface never closed: ${JSON.stringify(observed)}`);
+    if (closed.at < ready.at) {
+      const deadline = closed.deadline;
+      const fired = observed.find((entry) => entry.name === "eight-second-timer-fired" && entry.deadline?.timerId === deadline?.timerId);
+      assert.ok(deadline && fired && deadline.scheduledAt <= loaded.at && loaded.at <= deadline.firedAt && deadline.firedAt - deadline.scheduledAt >= 7_900 && closed.at >= deadline.firedAt,
+        `Startup closed before readiness without an observed 8s watchdog callback: ${JSON.stringify(observed)}`);
+      closeReason = "watchdog";
+    } else {
+      assert.ok(closed.at <= returned.at,
+        `The splash did not close synchronously with real client readiness: ${JSON.stringify(observed)}`);
+      closeReason = "ready";
+    }
+  }
+  if (shown && closeReason === "ready") {
+    const readyStage = observed.find((entry) => entry.name === "stage" && entry.stage === "ready");
+    assert.ok(shown.splashVisible && readyStage && closed && shown.at <= readyStage.at && readyStage.at <= closed.at,
+      `The visible splash did not finish at readiness: ${JSON.stringify(observed)}`);
+  }
+  const warmups = [];
   for (const index of ["workspace", "chat"]) {
     const start = observed.find((entry) => entry.name === "sqlite-index-started" && entry.index === index);
     const end = observed.find((entry) => entry.name === "sqlite-index-returned" && entry.index === index);
-    assert.ok(start?.splashVisible && end?.splashVisible && start.at >= shown.at && end.at >= start.at && end.at < closed.at,
-      `SQLite ${index} index did not successfully execute while splash was visible: ${JSON.stringify(observed)}`);
-    if (index === "workspace") assert.ok(end.rows > 0, `The fixture workspace index did not return a row: ${JSON.stringify(end)}`);
+    if (deferReady || start || end) {
+      assert.ok(start?.splashVisible && end?.splashVisible && shown && closed && start.at >= shown.at && end.at >= start.at && end.at <= closed.at,
+        `SQLite ${index} optional warmup was incomplete or ran outside its eligible splash: ${JSON.stringify(observed)}`);
+      if (index === "workspace") assert.ok(end.rows > 0, `The fixture workspace index did not return a row: ${JSON.stringify(end)}`);
+      warmups.push(index);
+    }
   }
-  const bootstrap = observed.find((entry) => entry.name === "bootstrap-completed" && entry.splashVisible);
+  const bootstrap = observed.find((entry) => entry.name === "bootstrap-completed");
   assert.ok(bootstrap && bootstrap.sessions > 0 && bootstrap.providers > 0,
-    `The existing fixture profile was not bootstrapped while splash was visible: ${JSON.stringify(observed)}`);
-  geometry.push({ name: "startup-normal-and-index-warmup", beforeExitMs, totalMs, events: observed });
-  startup.close();
-  startup = null;
+    `The existing fixture profile did not bootstrap its real data: ${JSON.stringify(observed)}`);
+  geometry.push({ name: deferReady ? "startup-controlled-slow-index-warmup" : "startup-normal-instant-ready", deferredReady: deferReady, closeReason, visibleMs: shown && closed ? closed.at - shown.at : 0, closeAfterReadyMs: closed ? closed.at - ready.at : 0, warmups, events: observed });
+  if (startup) {
+    startup.close();
+    startup = null;
+  }
   renderer = await connectMain();
   await until(renderer, 'Boolean(document.querySelector(".app-shell"))');
   await mainInspector.evaluate('globalThis.__desktopSmokeNormal.restore();true');
-  passed.push(`Normal accepted-profile startup stayed visible ${Math.round(totalMs)}ms; both real SQLite index reads and a fixture-data bootstrap completed while it was visible.`);
+  passed.push(deferReady
+    ? `A controlled real-readiness handshake exposed both real SQLite index warmups; startup closed via ${closeReason} and fixture data bootstrapped.`
+    : `Normal accepted-profile startup closed via ${closeReason}, without a minimum animation duration; real fixture data bootstrapped and optional eligible warmups were checked when present.`);
   await quitOwnedElectron();
 }
 
@@ -2533,8 +2579,8 @@ async function verifyInitialPolicyTiming(mode) {
     expression: `(()=>{
       const require=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json");
       const {BrowserWindow,ipcMain}=require("electron");
-      const original={loadFile:BrowserWindow.prototype.loadFile,show:BrowserWindow.prototype.show,showInactive:BrowserWindow.prototype.showInactive,handle:ipcMain.handle};
-      const fixture=globalThis.__desktopSmokePolicy={events:[],startupId:null,mainId:null};
+      const original={loadFile:BrowserWindow.prototype.loadFile,once:BrowserWindow.prototype.once,show:BrowserWindow.prototype.show,showInactive:BrowserWindow.prototype.showInactive,handle:ipcMain.handle};
+      const fixture=globalThis.__desktopSmokePolicy={events:[],startupId:null,mainId:null,releaseReady:null,holdReady:${JSON.stringify(mode !== "disabled")}};
       const visible=id=>{const window=id===null?null:BrowserWindow.fromId(id);return Boolean(window&&!window.isDestroyed()&&window.isVisible())};
       const windows=()=>BrowserWindow.getAllWindows().map(window=>({id:window.id,webContentsId:window.webContents.id,url:window.webContents.getURL(),visible:window.isVisible(),focused:window.isFocused()}));
       const record=(name,extra={})=>fixture.events.push({name,at:performance.now(),startupId:fixture.startupId,mainId:fixture.mainId,splashVisible:visible(fixture.startupId),mainVisible:visible(fixture.mainId),windows:windows(),...extra});
@@ -2548,6 +2594,16 @@ async function verifyInitialPolicyTiming(mode) {
           record("main-load");
         }
         return original.loadFile.call(this,path,...args);
+      };
+      BrowserWindow.prototype.once=function(name,listener){
+        if(name!=="ready-to-show")return original.once.call(this,name,listener);
+        return original.once.call(this,name,function(...args){
+          if(!/index\\.html/i.test(this.webContents.getURL()))return listener.apply(this,args);
+          const invoke=()=>{record("main-ready");const result=listener.apply(this,args);record("main-ready-returned");return result};
+          if(!fixture.holdReady)return invoke();
+          record("main-ready-held");
+          fixture.releaseReady=()=>{fixture.releaseReady=null;return invoke()};
+        });
       };
       for(const name of ["show","showInactive"]){
         BrowserWindow.prototype[name]=function(...args){
@@ -2578,6 +2634,7 @@ async function verifyInitialPolicyTiming(mode) {
       };
       fixture.restore=()=>{
         BrowserWindow.prototype.loadFile=original.loadFile;
+        BrowserWindow.prototype.once=original.once;
         BrowserWindow.prototype.show=original.show;
         BrowserWindow.prototype.showInactive=original.showInactive;
         ipcMain.handle=original.handle;
@@ -2602,22 +2659,24 @@ async function verifyInitialPolicyTiming(mode) {
     catch(cause){return {accepted:false,message:String(cause)}}
   })()`);
 
-  if (mode === "normal") {
-    await until(mainInspector, `(()=>{
-      const events=globalThis.__desktopSmokePolicy.events;
-      const shown=events.find(event=>event.name==="startup-shown");
-      const electron=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");
-      const window=electron.BrowserWindow.fromId(globalThis.__desktopSmokePolicy.startupId);
-      return Boolean(shown&&performance.now()-shown.at>=3000&&window&&!window.isDestroyed()&&window.isVisible());
-    })()`, 6_000);
+  if (mode !== "disabled") {
+    await until(mainInspector, 'globalThis.__desktopSmokePolicy.events.some(event=>event.name==="main-ready-held")');
     const whileCovered = await mainInspector.evaluate('globalThis.__desktopSmokePolicy.events');
     assert.ok(!whileCovered.some((entry) => entry.name === "policy-read-completed"),
       `Initial policy content was acknowledged while startup still covered it: ${JSON.stringify(whileCovered)}`);
+    assert.equal(whileCovered.some((entry) => entry.name === "main-show"), false,
+      `The controlled ready fixture showed the main window too early: ${JSON.stringify(whileCovered)}`);
     const beforeVisible = await earlyAccept();
     assert.equal(beforeVisible.accepted, false, `The backend accepted the policy while it was covered: ${JSON.stringify(beforeVisible)}`);
     assert.match(beforeVisible.message, /Please read the policies for at least five seconds/i);
-  } else if (mode === "skip") {
-    await clickStartupSkip("initial-policy");
+    if (mode === "skip") {
+      await clickStartupSkip("initial-policy");
+      await until(mainInspector, 'globalThis.__desktopSmokePolicy.events.some(event=>event.name==="startup-closed")');
+      assert.equal(await mainInspector.evaluate('globalThis.__desktopSmokePolicy.events.some(event=>event.name==="policy-read-completed")'), false,
+        "Skipping an animation released the separate real-readiness policy gate");
+    }
+    assert.equal(await mainInspector.evaluate('(()=>{const release=globalThis.__desktopSmokePolicy.releaseReady;if(!release)return false;release();return true})()'), true,
+      `The ${mode} policy fixture did not release real client readiness`);
   }
 
   await until(mainInspector, 'globalThis.__desktopSmokePolicy.events.some(event=>event.name==="policy-read-completed")', 15_000);
@@ -3321,13 +3380,39 @@ async function assertAnimationFrames(firstPath, secondPath, name, { expectedChan
 try {
   await mkdir(evidence, { recursive: true });
   const fixturePort = await startFixtureServer();
-  child = spawn(executable, ["--inspect=" + inspectPort, ".", `--remote-debugging-port=${debugPort}`], {
+  child = spawn(executable, ["--inspect-brk=" + inspectPort, ".", `--remote-debugging-port=${debugPort}`], {
     cwd: desktop,
     env: environment,
     windowsHide: true,
     stdio: "ignore",
   });
   mainInspector = await connectMainInspector();
+  const initialPaused = mainInspector.waitEvent("Debugger.paused");
+  await mainInspector.send("Debugger.enable");
+  await mainInspector.send("Runtime.runIfWaitingForDebugger");
+  const initialEvent = await initialPaused;
+  assert.ok(initialEvent.callFrames?.length, "The isolated first launch did not pause for native startup checks");
+  const initialInjected = await mainInspector.send("Debugger.evaluateOnCallFrame", {
+    callFrameId: initialEvent.callFrames[0].callFrameId,
+    expression: `(()=>{
+      const {BrowserWindow}=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");
+      const original=BrowserWindow.prototype.once;
+      const fixture=globalThis.__desktopSmokeFirst={releaseReady:null,heldAt:null,releasedAt:null};
+      BrowserWindow.prototype.once=function(name,listener){
+        if(name!=="ready-to-show")return original.call(this,name,listener);
+        return original.call(this,name,function(...args){
+          if(!/index\\.html/i.test(this.webContents.getURL()))return listener.apply(this,args);
+          fixture.heldAt=performance.now();
+          fixture.releaseReady=()=>{fixture.releaseReady=null;fixture.releasedAt=performance.now();return listener.apply(this,args)};
+        });
+      };
+      fixture.restore=()=>{BrowserWindow.prototype.once=original};
+      return true;
+    })()`,
+    returnByValue: true,
+  });
+  assert.equal(initialInjected.result?.value, true, `Could not install first-launch native observations: ${JSON.stringify(initialInjected.exceptionDetails)}`);
+  await mainInspector.send("Debugger.resume");
   await waitForTarget(debugPort, (item) => item.type === "page");
   startup = await connect(await waitForTarget(debugPort, (item) => item.type === "page" && /startup\.html/i.test(item.url)), "startup");
   await until(startup, 'Boolean(document.querySelector(".startup-presentation__mark"))');
@@ -3349,11 +3434,21 @@ try {
     `Startup presentation must cover the primary display to within one DIP of Windows scaling rounding: ${JSON.stringify(startupWindow)}`);
   assert.equal(startupWindow.top, true, "Startup presentation must be topmost");
   geometry.push({ name: "startup-native", ...startupWindow });
+  await until(mainInspector, 'typeof globalThis.__desktopSmokeFirst.releaseReady==="function"');
   await screenshot(startup, "startup-before-skip");
   await clickStartupSkip("first-launch");
   await until(mainInspector, `(()=>{const electron=process.getBuiltinModule("module").createRequire(process.cwd()+"/package.json")("electron");return !electron.BrowserWindow.getAllWindows().some(window=>window.webContents.getURL().includes("startup.html"))})()`);
   startup.close();
   startup = null;
+  const initialReadiness = await mainInspector.evaluate(`(()=>{
+    const fixture=globalThis.__desktopSmokeFirst;
+    if(!fixture.releaseReady)return null;
+    fixture.restore();
+    fixture.releaseReady();
+    return {heldAt:fixture.heldAt,releasedAt:fixture.releasedAt};
+  })()`);
+  assert.ok(initialReadiness?.releasedAt >= initialReadiness?.heldAt, "The native startup fixture did not release real client readiness after skip");
+  geometry.push({ name: "startup-first-launch-controlled-readiness", ...initialReadiness });
   renderer = await connectMain();
 
   await until(renderer, 'Boolean(document.querySelector(".desktop-shell"))');
@@ -3385,7 +3480,7 @@ try {
   await renderer.send("Page.reload");
   await until(renderer, 'Boolean(document.querySelector(".desktop-shell"))');
   await until(renderer, 'Boolean(document.querySelector(".app-shell"))');
-  passed.push("Startup uses primary-display bounds and a topmost window; the real skip control closes it and the main workspace opens.");
+  passed.push("A controlled first-launch readiness fixture verifies primary-display bounds and a topmost startup window; the real skip control closes it and releasing real readiness opens the main workspace.");
   assert.equal(await renderer.evaluate('window.mingshen.getStartupAnimationEnabled()'), true);
 
   if (startupOnly) {
@@ -3397,6 +3492,7 @@ try {
     })()`);
     await quitOwnedElectron();
     await verifyNormalStartupAndIndexWarmup();
+    await verifyNormalStartupAndIndexWarmup({ deferReady: true });
     for (const mode of ["normal", "skip", "disabled"]) await verifyInitialPolicyTiming(mode);
     await verifyStartupHardDeadline();
     await verifyLateStartupPresentation();
@@ -3786,6 +3882,7 @@ try {
   await screenshot(renderer, "main-after-restart");
   await quitOwnedElectron();
   await verifyNormalStartupAndIndexWarmup();
+  await verifyNormalStartupAndIndexWarmup({ deferReady: true });
   for (const mode of ["normal", "skip", "disabled"]) await verifyInitialPolicyTiming(mode);
   await verifyStartupHardDeadline();
   await verifyLateStartupPresentation();

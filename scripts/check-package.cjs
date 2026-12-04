@@ -10,6 +10,7 @@ const { checkElectronRuntime } = require('./provision-electron-runtime.cjs');
 const { validateNodePty } = require('./package-native-dependencies.cjs');
 const { checkDesktopSurfaceRuntime, checkDesktopSurfaceSources } = require('./package-desktop-surfaces.cjs');
 const { checkInstallerVisuals } = require('./installer-visuals.cjs');
+const { checkReleaseVersion } = require('./check-release-version.cjs');
 const desktop = path.resolve(__dirname, '../apps/desktop');
 const requireDesktop = createRequire(path.resolve(desktop, 'package.json'));
 const YAML = requireDesktop('yaml');
@@ -720,6 +721,8 @@ const bundledSkills = skillResourceFiles(path.join(desktop, 'resources/prompts/s
 const required = [...new Set([
   ...TENCENT_MEMORY_RESOURCES.map(file => `tencentdb-memory/${file}`),
   'documents/document-worker.cjs',
+  'documents/workspace-preview.cjs',
+  'documents/legacy-ppt-preview.cjs',
   'documents/office-com-verify.ps1',
   ...['worker.cjs', 'staging.cjs', 'safe-io.cjs', 'tool-history-reader.cjs', 'workbuddy.cjs', 'zcode.cjs', 'codex-claude.cjs', 'commandcode.cjs', 'deepseek_harness.cjs', 'opencode.cjs', 'qoder.cjs'].map(file => `history-import/${file}`),
   'prompts/chat.md', 'prompts/work.md',
@@ -798,6 +801,7 @@ function isEmptyPackageResourceAllowed(item) {
 }
 
 function check(root, promptRoot) {
+  checkReleaseVersion(path.resolve(desktop, '../..'));
   if (!root) checkDesktopSurfaceSources(desktop);
   checkInstallerVisuals({ desktopDirectory: desktop });
   const version = require(path.join(desktop, 'package.json')).version;
@@ -896,12 +900,32 @@ function extractAsarDirectory(asar, archive, packageDirectory, destination) {
   return files.sort((left, right) => left.localeCompare(right, 'en'));
 }
 
+function checkReviewDiffRuntime(resolveModule, unpackedRoot) {
+  const entry = fs.realpathSync(resolveModule('diff'));
+  if (unpackedRoot) {
+    const root = fs.realpathSync(path.join(unpackedRoot, 'node_modules', 'diff'));
+    const relative = path.relative(root, entry);
+    assert.ok(relative && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative),
+      'Review diff worker must resolve the unpacked diff dependency, not a developer dependency.');
+  }
+  const runtime = require(entry);
+  assert.equal(typeof runtime.structuredPatch, 'function', 'Missing review structuredPatch runtime');
+  assert.equal(typeof runtime.formatPatch, 'function', 'Missing review formatPatch runtime');
+  const patch = runtime.structuredPatch('file', 'file', 'before\n', 'after\n', undefined, undefined, { context: 3 });
+  assert.ok(patch && runtime.formatPatch(patch).includes('+after'), 'Review diff runtime cannot produce a patch.');
+}
+
 async function afterPack(context) {
   const resources = path.join(context.appOutDir, 'resources');
   const builderEntry = require.resolve('app-builder-lib', { paths: [path.dirname(require.resolve('electron-builder', { paths: [desktop] }))] });
   const asar = require(require.resolve('@electron/asar', { paths: [path.dirname(builderEntry)] }));
   const archive = path.join(resources, 'app.asar');
   assert.ok(fs.existsSync(archive), 'Packaged app.asar is missing.');
+  assert.equal(
+    JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8')).version,
+    require(path.join(desktop, 'package.json')).version,
+    'Packaged application metadata version mismatch',
+  );
   assert.ok(!fs.existsSync(path.join(resources, 'prompts')), 'Prompt resources must be embedded in app.asar, not extracted as extra resources.');
 
   const temporaryPromptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mingshen-packaged-prompts-'));
@@ -945,6 +969,7 @@ async function afterPack(context) {
     expectedCompanionMotions: path.join(desktop, 'src/renderer/companion-assets/motions/manifest.json'),
   });
   checkParsers(name => require.resolve(name, {paths:[unpacked]}), unpacked);
+  checkReviewDiffRuntime(name => require.resolve(name, {paths:[unpacked]}), unpacked);
   checkDocumentRuntime(name => require.resolve(name, {paths:[unpacked]}), unpacked);
   checkTerminalRuntime(name => require.resolve(name, {paths:[unpacked]}), unpacked);
   checkImageRuntime(name => require.resolve(name, {paths:[unpacked]}), unpacked);
@@ -966,6 +991,7 @@ if (require.main === module) {
   for (const dependency of Object.keys(pkg.dependencies))
     assert.ok([desktop, path.resolve(desktop, '../..')].some(root => fs.existsSync(path.join(root, 'node_modules', dependency, 'package.json'))), `Missing dependency: ${dependency}`);
   checkParsers(name => require.resolve(name, {paths:[desktop]}));
+  checkReviewDiffRuntime(name => require.resolve(name, {paths:[desktop]}));
   checkDocumentRuntime(name => require.resolve(name, {paths:[desktop]}));
   checkTerminalRuntime(name => require.resolve(name, {paths:[desktop]}));
   checkImageRuntime(name => require.resolve(name, {paths:[desktop]}));
@@ -987,3 +1013,4 @@ module.exports.inventoryWorkSkills = inventoryWorkSkills;
 module.exports.isEmptyPackageResourceAllowed = isEmptyPackageResourceAllowed;
 module.exports.extractAsarDirectory = extractAsarDirectory;
 module.exports.listResourceFiles = listResourceFiles;
+module.exports.checkReviewDiffRuntime = checkReviewDiffRuntime;

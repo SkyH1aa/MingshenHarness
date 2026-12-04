@@ -15,6 +15,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const sentRequest = {
+  requestId: expect.stringMatching(
+    /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+  ),
+  startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+  wireStarted: true,
+};
+
 function input(protocol: ProviderProtocol): StreamTurnInput {
   return {
     provider: {
@@ -806,6 +814,7 @@ describe("Model protocol streaming", () => {
       cacheCreationInputTokens: 200,
     });
     expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+      ...sentRequest,
       inputTokens: 308,
       outputTokens: 3,
       totalTokens: 311,
@@ -857,6 +866,7 @@ describe("Model protocol streaming", () => {
       const onRequestUsage = vi.fn();
       await expect(collect({ ...input("openai_responses"), onRequestUsage })).rejects.toThrow();
       expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+        ...sentRequest,
         inputTokens: 100,
         outputTokens: 3,
         totalTokens: 103,
@@ -883,6 +893,7 @@ describe("Model protocol streaming", () => {
       "Fixture failure",
     );
     expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+      ...sentRequest,
       inputTokens: 100,
       outputTokens: 3,
       totalTokens: 103,
@@ -916,6 +927,7 @@ describe("Model protocol streaming", () => {
       "Fixture failure",
     );
     expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+      ...sentRequest,
       inputTokens: 110,
       outputTokens: 3,
       totalTokens: 113,
@@ -948,6 +960,7 @@ describe("Model protocol streaming", () => {
       "HTTP 400",
     );
     expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+      ...sentRequest,
       inputTokens: 100,
       outputTokens: 3,
       totalTokens: 103,
@@ -1112,6 +1125,7 @@ describe("explicit model output limits", () => {
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(onRetry).not.toHaveBeenCalled();
       expect(onRequestUsage).toHaveBeenCalledExactlyOnceWith({
+        ...sentRequest,
         inputTokens: 100,
         outputTokens: 3,
         totalTokens: 103,

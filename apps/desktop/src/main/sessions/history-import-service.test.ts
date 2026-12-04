@@ -229,13 +229,13 @@ describe("HistoryImportService", () => {
   it("keeps completed sessions and permits retry when a later session fails", async () => {
     records = [session(), session({ sourceId: "fixture-2" })];
     const result = await scan();
-    const insert = repository.insertImportedSession.bind(repository);
+    const insert = repository.insertImportedSessionBatched.bind(repository);
     let count = 0;
     const spy = vi
-      .spyOn(repository, "insertImportedSession")
-      .mockImplementation((input, messages) => {
+      .spyOn(repository, "insertImportedSessionBatched")
+      .mockImplementation((input, messages, options) => {
         if (++count === 2) throw new Error("fixture failure");
-        return insert(input, messages);
+        return insert(input, messages, options);
       });
     const first = await service.import(select(result, [0, 1]));
     expect(first).toMatchObject({ imported: 1, failed: 1, skipped: 0 });
@@ -255,14 +255,14 @@ describe("HistoryImportService", () => {
     async (code) => {
       records = [session(), session({ sourceId: "second" }), session({ sourceId: "third" })];
       const result = await scan();
-      const insert = repository.insertImportedSession.bind(repository);
+      const insert = repository.insertImportedSessionBatched.bind(repository);
       let attempts = 0;
       const spy = vi
-        .spyOn(repository, "insertImportedSession")
-        .mockImplementation((input, messages) => {
+        .spyOn(repository, "insertImportedSessionBatched")
+        .mockImplementation((input, messages, options) => {
           if (++attempts === 2)
             throw Object.assign(new Error("synthetic storage failure"), { code });
-          return insert(input, messages);
+          return insert(input, messages, options);
         });
       const progress: Array<{ completed: number; stage: string }> = [];
       const first = await service.import(select(result, [0, 1, 2]), (event) => {
@@ -322,6 +322,40 @@ describe("HistoryImportService", () => {
     const retry = await service.import(select(preview, [1, 2]));
     expect(retry).toMatchObject({ imported: 2, messageCount: 4 });
     expect(repository.listSessions()).toHaveLength(3);
+  });
+
+  it("allows cancellation and unrelated writes during a single long conversation without exposing it", async () => {
+    records = [
+      session({
+        messages: Array.from({ length: 20_000 }, (_, index) => ({
+          role: "user" as const,
+          text: `Message ${index}`,
+        })),
+      }),
+    ];
+    const preview = await scan();
+    const operationId = randomUUID();
+    const resultPromise = service.import({ ...select(preview), operationId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const pending = database.prepare("select session_id from history_import_pending_v1").get();
+    expect(typeof pending?.session_id).toBe("string");
+    expect(repository.getSession(String(pending?.session_id))).toBeNull();
+    expect(repository.listSessions()).toHaveLength(0);
+    expect(repository.sessionPage({ archived: true }).total).toBe(0);
+    repository.setSetting("unrelated.write", { survived: true });
+    const cancelledAt = performance.now();
+    expect(service.cancel(operationId)).toEqual({ cancelled: true });
+    expect(await resultPromise).toMatchObject({ imported: 0, cancelled: true });
+    expect(performance.now() - cancelledAt).toBeLessThan(1000);
+    expect(repository.getSetting("unrelated.write")).toEqual({ survived: true });
+    expect(database.prepare("select count(*) as n from messages").get()?.n).toBe(0);
+    expect(database.prepare("select count(*) as n from history_import_pending_v1").get()?.n).toBe(
+      0,
+    );
+    expect(await service.import(select(preview))).toMatchObject({
+      imported: 1,
+      messageCount: 20_000,
+    });
   });
 
   it("stops when the chosen model changes between sessions and leaves remaining candidates retryable", async () => {

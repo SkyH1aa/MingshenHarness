@@ -8,11 +8,23 @@ import type {
 
 export const QUICK_CHAT_TTL_MS = 10 * 60 * 1000;
 
+export interface QuickChatLivePreview {
+  runId: string;
+  startedAt: number;
+  text: string;
+  reasoning: string;
+  textTruncated?: boolean;
+  reasoningTruncated?: boolean;
+}
+
 export interface QuickChatState {
   session: SessionView | null;
   providers: ProviderView[];
   messages: SessionMessage[];
   runState: SessionRunState | null;
+  /** Snapshot revision is comparable with quickPreviewRevision on quick-chat events. */
+  previewRevision: number;
+  livePreview: QuickChatLivePreview | null;
   context: ContextUsageView | null;
   expiresAt: number | null;
   pinned: boolean;

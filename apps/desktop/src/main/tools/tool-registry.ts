@@ -69,6 +69,7 @@ import {
   readonlyCommand,
   ToolResultCache,
 } from "./tool-result-cache";
+import { retryTransientRead, type SafeReadRetry } from "./transient-read-retry";
 
 const MAX_FILE_BYTES = 2_000_000;
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
@@ -127,6 +128,8 @@ export interface ToolExecutionContext {
   permissions: PermissionStore;
   dockerImage?: string;
   contextEpoch?: string;
+  /** Host-only, per-call permission to retry a direct local read after a transient OS error. */
+  safeReadRetry?: SafeReadRetry;
   forceApproval?: boolean;
   forceReadApprovalPaths?: ReadonlySet<string>;
   forceWriteApprovalPaths?: ReadonlySet<string>;
@@ -2414,10 +2417,24 @@ export class ToolRegistry {
     }
     if (metadata.size > MAX_FILE_BYTES)
       return { output: "文件超过 2 MB，拒绝直接读取。", isError: true };
+    const retry =
+      context.toolName === "read_file" &&
+      context.session.executionMode === "host" &&
+      context.session.permissionMode === "full_access" &&
+      !context.session.parentSessionId
+        ? context.safeReadRetry
+        : undefined;
     const buffer = Buffer.from(
       await this.cache.deduplicate(
-        `read-flight:${context.session.id}:${context.runId}:${context.contextEpoch}:${target}`,
-        async () => (await readFile(target)).toString("base64"),
+        `read-flight:${context.session.id}:${context.runId}:${context.contextEpoch}:${target}${retry ? `:retry:${context.toolCallId}` : ""}`,
+        async () =>
+          (
+            await retryTransientRead(
+              () => (retry ? readFile(target, { signal: context.signal }) : readFile(target)),
+              context.signal,
+              retry,
+            )
+          ).toString("base64"),
         context.signal,
       ),
       "base64",

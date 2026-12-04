@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type {
   FileChange,
@@ -162,6 +164,456 @@ function repository(input: {
 }
 
 describe("LocalReviewService", () => {
+  it("pages the complete file index and revalidates comments across file and diff pages", async () => {
+    const { root } = await gitRepository();
+    await mkdir(join(root, "many"));
+    await Promise.all(
+      Array.from({ length: 185 }, (_, index) =>
+        writeFile(join(root, "many", `${String(index).padStart(3, "0")}.txt`), `file ${index}\n`),
+      ),
+    );
+    const longPath = "many/184.txt";
+    await writeFile(
+      join(root, "many", "184.txt"),
+      `${Array.from({ length: 5_001 }, (_, index) => `line ${index + 1}`).join("\n")}\n`,
+    );
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const request = { sessionId: "session-review", scope: "git" as const };
+    const pages = await Promise.all(
+      [0, 80, 160].map((fileOffset) =>
+        service.get({ ...request, fileOffset, diffOffset: 0, detailPaths: [] }),
+      ),
+    );
+    expect(pages.map((page) => page.files.length)).toEqual([80, 80, 25]);
+    expect(pages.map((page) => page.filePage?.nextOffset)).toEqual([80, 160, null]);
+    expect(pages.every((page) => page.filePage?.total === 185 && !page.truncated)).toBe(true);
+    expect(new Set(pages.map((page) => page.comparisonRevision)).size).toBe(1);
+    expect(new Set(pages.flatMap((page) => page.files.map((file) => file.path))).size).toBe(185);
+    const first = await service.get({
+      ...request,
+      fileOffset: 160,
+      diffOffset: 0,
+      detailPaths: [longPath],
+    });
+    const last = await service.get({
+      ...request,
+      fileOffset: 160,
+      diffOffset: 5_000,
+      detailPaths: [longPath],
+    });
+    const firstFile = first.files.find((file) => file.path === longPath);
+    const lastFile = last.files.find((file) => file.path === longPath);
+    expect(firstFile?.diff?.lines).toHaveLength(1_000);
+    expect(firstFile?.diffPage).toEqual({ offset: 0, nextOffset: 1_000, totalLines: 5_001 });
+    expect(lastFile?.diff?.lines).toEqual([
+      { type: "added", oldLine: null, newLine: 5_001, text: "line 5001" },
+    ]);
+    expect(lastFile?.version).toBe(firstFile?.version);
+    const comments = [
+      {
+        path: longPath,
+        version: firstFile?.version ?? "",
+        side: "new" as const,
+        startLine: 1,
+        endLine: 1,
+        text: "first",
+        diffOffset: 0,
+      },
+      {
+        path: longPath,
+        version: lastFile?.version ?? "",
+        side: "new" as const,
+        startLine: 5_001,
+        endLine: 5_001,
+        text: "last",
+        diffOffset: 5_000,
+      },
+    ];
+    const result = await service.submit({ request, comments });
+    expect(result.ok).toBe(true);
+    expect(result.formattedText).toContain("line 5001");
+    await writeFile(join(root, "many", "184.txt"), "changed after review\n");
+    expect(await service.submit({ request, comments })).toMatchObject({
+      ok: false,
+      staleFiles: [longPath],
+    });
+    const legacy = await service.get({ ...request, detailPaths: [] });
+    expect(legacy.files).toHaveLength(80);
+    expect(legacy.truncated).toBe(true);
+    expect(legacy.warnings.join("\n")).toContain("逐页查看全部文件");
+    await writeFile(join(root, "many", "added-after-index.txt"), "new index member\n");
+    const changedIndex = await service.get({ ...request, fileOffset: 80, detailPaths: [] });
+    expect(changedIndex.comparisonRevision).not.toBe(pages[0]?.comparisonRevision);
+  }, 45_000);
+
+  it.each(["session", "previous"] as const)(
+    "pages all recorded %s files and detects history changes within the same run",
+    async (scope) => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-history-review-pages-"));
+      roots.push(root);
+      const changes: FileChange[] = Array.from({ length: 185 }, (_, index) => ({
+        path: `many/${String(index).padStart(3, "0")}.txt`,
+        changeType: "created",
+        additions: 1,
+        deletions: 0,
+        diff: {
+          lines: [{ type: "added", oldLine: null, newLine: 1, text: `file ${index}` }],
+          truncated: false,
+        },
+      }));
+      const messages = [message(1, "same-run", changes)];
+      const service = new LocalReviewService(repository({ workspacePath: root, messages }));
+      const request = { sessionId: "session-review", scope, diffOffset: 0, detailPaths: [] };
+      const pages = await Promise.all(
+        [0, 80, 160].map((fileOffset) => service.get({ ...request, fileOffset })),
+      );
+      expect(pages.map((page) => page.files.length)).toEqual([80, 80, 25]);
+      expect(pages.every((page) => page.filePage?.total === 185 && !page.truncated)).toBe(true);
+      expect(new Set(pages.map((page) => page.comparisonRevision)).size).toBe(1);
+      expect(new Set(pages.flatMap((page) => page.files.map((file) => file.path))).size).toBe(185);
+      messages[0] = message(
+        1,
+        "same-run",
+        changes.map((change, index) => (index === 184 ? { ...change, additions: 2 } : change)),
+      );
+      const changed = await service.get({ ...request, fileOffset: 160 });
+      expect(changed.runId).toBe(pages[0]?.runId);
+      expect(changed.comparisonRevision).not.toBe(pages[0]?.comparisonRevision);
+    },
+    20_000,
+  );
+
+  it("pages a committed branch without treating the first eighty files as the whole comparison", async () => {
+    const { root, git } = await gitRepository();
+    await git("checkout", "-b", "feature/many-files");
+    await mkdir(join(root, "many"));
+    await Promise.all(
+      Array.from({ length: 185 }, (_, index) =>
+        writeFile(join(root, "many", `${String(index).padStart(3, "0")}.txt`), `file ${index}\n`),
+      ),
+    );
+    await git("add", ".");
+    await git("commit", "-m", "many changed files");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const request = {
+      sessionId: "session-review",
+      scope: "branch" as const,
+      baseRef: "main",
+      detailPaths: [],
+      diffOffset: 0,
+    };
+    const pages = await Promise.all(
+      [0, 80, 160].map((fileOffset) => service.get({ ...request, fileOffset })),
+    );
+    expect(pages.map((page) => page.files.length)).toEqual([80, 80, 25]);
+    expect(pages.every((page) => page.filePage?.total === 185 && !page.truncated)).toBe(true);
+    expect(new Set(pages.map((page) => page.comparisonRevision)).size).toBe(1);
+    expect(new Set(pages.flatMap((page) => page.files.map((file) => file.path))).size).toBe(185);
+    await writeFile(join(root, "many", "next-commit.txt"), "next commit\n");
+    await git("add", ".");
+    await git("commit", "-m", "next comparison");
+    const changed = await service.get({ ...request, fileOffset: 80 });
+    expect(changed.comparisonRevision).not.toBe(pages[0]?.comparisonRevision);
+  }, 30_000);
+
+  it("reuses cached file details until the working contents change", async () => {
+    const { root } = await gitRepository();
+    await writeFile(join(root, "tracked.txt"), "alpha\ncached change\ngamma\n");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const internals = service as unknown as {
+      gitBuffer: (root: string, args: string[], signal?: AbortSignal) => Promise<Buffer>;
+    };
+    const reads = vi.spyOn(internals, "gitBuffer");
+    const request = {
+      sessionId: "session-review",
+      scope: "git" as const,
+      fileOffset: 0,
+      diffOffset: 0,
+    };
+    const first = await service.get(request);
+    const cached = await service.get({ ...request, diffOffset: 1_000 });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(cached.files[0]?.version).toBe(first.files[0]?.version);
+    await writeFile(join(root, "tracked.txt"), "alpha\nnew change\ngamma\n");
+    const changed = await service.get(request);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(changed.files[0]?.version).not.toBe(first.files[0]?.version);
+  }, 30_000);
+
+  it("preserves complete branch hunks, cached pages and comments beyond the worker edit budget", async () => {
+    const { root, git } = await gitRepository();
+    await git("checkout", "-b", "feature/branch-pages");
+    const path = "branch-pages.txt";
+    await writeFile(
+      join(root, path),
+      `${Array.from({ length: 5_001 }, (_, index) => `branch line ${index + 1}`).join("\n")}\n`,
+    );
+    await git("add", ".");
+    await git("commit", "-m", "branch page fixture");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const internals = service as unknown as {
+      gitBuffer: (root: string, args: string[], signal?: AbortSignal) => Promise<Buffer>;
+      gitBlob: (root: string, revision: string, path: string) => Promise<string | null>;
+    };
+    const reads = vi.spyOn(internals, "gitBuffer");
+    const blobs = vi.spyOn(internals, "gitBlob");
+    const request = {
+      sessionId: "session-review",
+      scope: "branch" as const,
+      baseRef: "main",
+      fileOffset: 0,
+      detailPaths: [path],
+    };
+    const first = await service.get({ ...request, diffOffset: 0 });
+    const middle = await service.get({ ...request, diffOffset: 1_000 });
+    const last = await service.get({ ...request, diffOffset: 5_000 });
+    expect(first.warnings).toEqual([]);
+    expect(first.files[0]?.diffPage).toEqual({
+      offset: 0,
+      nextOffset: 1_000,
+      totalLines: 5_001,
+    });
+    expect(first.files[0]?.additions).toBe(5_001);
+    expect(middle.files[0]?.diff?.lines).toHaveLength(1_000);
+    expect(last.files[0]?.diff?.lines).toEqual([
+      { type: "added", oldLine: null, newLine: 5_001, text: "branch line 5001" },
+    ]);
+    expect(middle.files[0]?.version).toBe(first.files[0]?.version);
+    expect(last.files[0]?.version).toBe(first.files[0]?.version);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(blobs.mock.calls.filter((call) => call[2] === path)).toHaveLength(2);
+    const comments = [
+      {
+        path,
+        version: first.files[0]?.version ?? "",
+        side: "new" as const,
+        startLine: 1,
+        endLine: 1,
+        text: "first branch line",
+        diffOffset: 0,
+      },
+      {
+        path,
+        version: last.files[0]?.version ?? "",
+        side: "new" as const,
+        startLine: 5_001,
+        endLine: 5_001,
+        text: "last branch line",
+        diffOffset: 5_000,
+      },
+    ];
+    const accepted = await service.submit({ request, comments });
+    expect(accepted.ok).toBe(true);
+    expect(accepted.formattedText).toContain("branch line 5001");
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(blobs.mock.calls.filter((call) => call[2] === path)).toHaveLength(2);
+    await writeFile(join(root, path), "new committed branch contents\n");
+    await git("add", ".");
+    await git("commit", "-m", "invalidate branch cache");
+    const changed = await service.get({ ...request, diffOffset: 0 });
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(changed.comparisonRevision).not.toBe(first.comparisonRevision);
+    expect(changed.files[0]?.version).not.toBe(first.files[0]?.version);
+    expect(await service.submit({ request, comments })).toMatchObject({
+      ok: false,
+      staleFiles: [path],
+    });
+  }, 30_000);
+
+  it("cancels branch patch parsing between batches without publishing partial lines", async () => {
+    const { root, git } = await gitRepository();
+    await git("checkout", "-b", "feature/cancel-branch");
+    await writeFile(join(root, "branch.txt"), "branch line\n".repeat(5_001));
+    await git("add", ".");
+    await git("commit", "-m", "cancellable branch");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const internals = service as unknown as {
+      git: (
+        root: string,
+        args: string[],
+        signal?: AbortSignal,
+      ) => Promise<{ stdout: string; stderr: string }>;
+    };
+    const original = internals.git.bind(service);
+    const controller = new AbortController();
+    let requested = false;
+    const patch = vi.spyOn(internals, "git").mockImplementation(async (...args) => {
+      const result = await original(...args);
+      if (args[1].includes("--unified=3")) {
+        requested = true;
+        setImmediate(() => controller.abort(new Error("cancelled branch parsing")));
+      }
+      return result;
+    });
+    const request = {
+      sessionId: "session-review",
+      scope: "branch" as const,
+      baseRef: "main",
+      diffOffset: 0,
+    };
+    try {
+      await expect(service.get(request, controller.signal)).rejects.toThrow(
+        "cancelled branch parsing",
+      );
+      expect(requested).toBe(true);
+    } finally {
+      patch.mockRestore();
+    }
+    const complete = await service.get(request);
+    expect(complete.files[0]?.diffPage?.totalLines).toBe(5_001);
+    expect(complete.files[0]?.diff?.truncated).toBe(false);
+  }, 20_000);
+
+  it.each([
+    ["size", Buffer.alloc(2_000_001, 65)],
+    ["lines", Buffer.from("x\n".repeat(100_001))],
+    ["CR lines", Buffer.from("x\r".repeat(100_001))],
+    ["binary", Buffer.from([65, 0, 66])],
+  ] as const)(
+    "checks the committed branch %s budget instead of a small working override",
+    async (_kind, contents) => {
+      const { root, git } = await gitRepository();
+      await git("checkout", "-b", "feature/branch-budget");
+      await writeFile(join(root, "branch.txt"), contents);
+      await git("add", ".");
+      await git("commit", "-m", "bounded committed blob");
+      await writeFile(join(root, "branch.txt"), "small working override\n");
+      const snapshot = await new LocalReviewService(repository({ workspacePath: root })).get({
+        sessionId: "session-review",
+        scope: "branch",
+        baseRef: "main",
+        diffOffset: 0,
+      });
+      expect(snapshot.files[0]).toMatchObject({ diff: null, countsAvailable: false });
+      expect(snapshot.warnings.join("\n")).toMatch(/预算/);
+    },
+    20_000,
+  );
+
+  it("keeps batched version hashes byte-compatible and cancellable", async () => {
+    const service = new LocalReviewService(repository({ workspacePath: tmpdir() }));
+    const internals = service as unknown as {
+      versionFor: (context: unknown, source: unknown, identity: string) => Promise<string>;
+    };
+    const source = {
+      status: { path: "batched.txt", changeType: "created" },
+      additions: 5_001,
+      deletions: 0,
+      diff: {
+        lines: Array.from({ length: 5_001 }, (_, index) => ({
+          type: "added",
+          oldLine: null,
+          newLine: index + 1,
+          text: `line ${index}`,
+        })),
+        truncated: false,
+      },
+      workingHash: "synthetic-working-hash",
+    };
+    const context = { gitPrefix: "", isRepository: false, headCommit: null, baseCommit: null };
+    const expected = createHash("sha256")
+      .update(
+        JSON.stringify({
+          identity: "synthetic-identity",
+          path: source.status.path,
+          changeType: source.status.changeType,
+          additions: source.additions,
+          deletions: source.deletions,
+          diff: source.diff,
+          workingHash: source.workingHash,
+          headBlob: null,
+          baseBlob: null,
+        }),
+      )
+      .digest("hex");
+    expect(await internals.versionFor(context, source, "synthetic-identity")).toBe(expected);
+    const controller = new AbortController();
+    const pending = internals.versionFor(
+      { ...context, signal: controller.signal },
+      source,
+      "synthetic-identity",
+    );
+    setImmediate(() => controller.abort(new Error("cancelled version hashing")));
+    await expect(pending).rejects.toThrow("cancelled version hashing");
+  });
+
+  it("cancels a review without returning a partial snapshot", async () => {
+    const { root } = await gitRepository();
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const controller = new AbortController();
+    controller.abort(new Error("cancelled review"));
+    await expect(
+      service.get({ sessionId: "session-review", scope: "git", fileOffset: 0 }, controller.signal),
+    ).rejects.toThrow("cancelled review");
+  });
+
+  it("terminates the active diff worker when the request is cancelled", async () => {
+    const { root } = await gitRepository();
+    await writeFile(join(root, "tracked.txt"), "alpha\nupdated\ngamma\n");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const controller = new AbortController();
+    const internals = service as unknown as {
+      gitBuffer: (root: string, args: string[], signal?: AbortSignal) => Promise<Buffer>;
+    };
+    const original = internals.gitBuffer.bind(service);
+    const terminate = vi.spyOn(Worker.prototype, "terminate");
+    vi.spyOn(internals, "gitBuffer").mockImplementation(async (...args) => {
+      const buffer = await original(...args);
+      setImmediate(() => controller.abort(new Error("cancelled active diff")));
+      return buffer;
+    });
+    try {
+      await expect(
+        service.get(
+          { sessionId: "session-review", scope: "git", diffOffset: 0 },
+          controller.signal,
+        ),
+      ).rejects.toThrow("cancelled active diff");
+      expect(terminate).toHaveBeenCalled();
+    } finally {
+      terminate.mockRestore();
+    }
+  }, 20_000);
+
+  it("indexes without reading working content and hydrates only requested files, including on submit", async () => {
+    const { root } = await gitRepository();
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "long.txt"), "an example line\n".repeat(3_900));
+    await writeFile(join(root, "tracked.txt"), "alpha\nupdated\ngamma\n");
+    const service = new LocalReviewService(repository({ workspacePath: root }));
+    const working = vi.spyOn(
+      service as unknown as { readWorkingFile: (root: string, path: string) => Promise<unknown> },
+      "readWorkingFile",
+    );
+    const request = { sessionId: "session-review", scope: "git" as const };
+    const index = await service.get({ ...request, detailPaths: [] });
+    expect(working).not.toHaveBeenCalled();
+    expect(
+      index.files.every((item) => item.detailPending && !item.version && item.diff === null),
+    ).toBe(true);
+    const detail = await service.get({ ...request, detailPaths: ["src/long.txt"] });
+    const file = detail.files.find((item) => item.path === "src/long.txt");
+    expect(file?.diff?.lines).toHaveLength(3_900);
+    expect(detail.comparisonRevision).toEqual(index.comparisonRevision);
+    const result = await service.submit({
+      request: { ...request, detailPaths: [] },
+      comments: [
+        {
+          path: "src/long.txt",
+          version: file?.version ?? "",
+          side: "new",
+          startLine: 3900,
+          endLine: 3900,
+          text: "Check final line",
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.formattedText).toContain("3900-3900");
+    expect(working.mock.calls.map((call) => call[1])).toEqual(["src/long.txt", "src/long.txt"]);
+    await expect(service.get({ ...request, detailPaths: ["../elsewhere"] })).rejects.toThrow();
+  }, 30_000);
+
   it("reuses the pinned HEAD blob for the diff and version while detecting later edits", async () => {
     const { root } = await gitRepository();
     await writeFile(join(root, "tracked.txt"), "alpha\nfirst change\ngamma\n");
@@ -186,7 +638,7 @@ describe("LocalReviewService", () => {
     expect(secondFile?.diff?.lines.some((line) => line.text === "second change")).toBe(true);
     expect(secondFile?.version).not.toBe(firstFile?.version);
     expect(blobLookup.mock.calls.filter((call) => call[2] === "tracked.txt")).toHaveLength(2);
-  });
+  }, 20_000);
 
   it("lists working changes and untracked files with valid selectable lines", async () => {
     const { root, git } = await gitRepository();

@@ -1,6 +1,16 @@
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, externalizeDepsPlugin } from "electron-vite";
+
+const experimentalReceiptPlugins =
+  process.env.MSH_EXPERIMENTAL_BUILD_ID || process.env.MSH_EXPERIMENTAL_BUILD_PATH
+    ? [
+        createRequire(import.meta.url)(
+          resolve(__dirname, "../../scripts/build-experimental-runtime.cjs"),
+        ).experimentalBuildReceiptPlugin(resolve(__dirname, "../..")),
+      ]
+    : [];
 
 export default defineConfig({
   main: {
@@ -26,7 +36,7 @@ export default defineConfig({
   },
   renderer: {
     resolve: { dedupe: ["react", "react-dom"] },
-    plugins: [react()],
+    plugins: [react(), ...experimentalReceiptPlugins],
     build: {
       rolldownOptions: {
         input: {

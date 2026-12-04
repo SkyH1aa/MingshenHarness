@@ -41,6 +41,8 @@ function summarize(event: ChatStreamEvent): string {
       return `${event.activity.title} · ${event.activity.status}`;
     case "approval_required":
       return `等待批准：${event.approval.summary}`;
+    case "approval_decided":
+      return `审批决定：${event.record.decision} · ${event.record.toolName}`;
     case "question_required":
       return `询问用户：${event.question.question}`;
     case "browser_open_requested":

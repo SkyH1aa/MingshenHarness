@@ -44,7 +44,7 @@ export function commandPaletteCommandAvailable(
   commandId: string,
   session: SessionView | null,
 ): boolean {
-  if (commandId === "settings") return true;
+  if (["settings", "dashboard", "changelog"].includes(commandId)) return true;
   if (commandId === "new-session") return !session?.parentSessionId;
   if (commandId.startsWith("custom:"))
     return Boolean(

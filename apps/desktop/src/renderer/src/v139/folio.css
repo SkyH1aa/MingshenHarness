@@ -1,0 +1,371 @@
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] {
+  --folio-ground: #111113;
+  --folio-paper: #1e1e20;
+  --folio-raised: #262628;
+  --folio-ink: #f3f2ef;
+  --folio-muted: #b8b6b1;
+  --folio-rule: #3b3b3e;
+  --folio-cut: #edece7;
+  --folio-reverse: #181819;
+  --folio-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  --folio-art-fold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 144'%3E%3Cdefs%3E%3Cpattern id='h' width='9' height='9' patternUnits='userSpaceOnUse'%3E%3Cpath d='M-2 7 7-2M5 11 11 5' stroke='%23000' stroke-width='1.2'/%3E%3C/pattern%3E%3C/defs%3E%3Cpath d='M-24 112C18 62 77 32 126 44S220 127 342 64V166H-24Z' fill='%23000' opacity='.2'/%3E%3Cpath d='M203-18C264-1 235 36 283 58S341 110 312 151H118C113 113 145 93 164 72S158 9 203-18Z' fill='%23000' opacity='.58'/%3E%3Cpath d='M23 18H242V109H23Z' fill='url(%23h)' opacity='.64'/%3E%3C/svg%3E");
+  --folio-art-study: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 144'%3E%3Cdefs%3E%3Cpattern id='d' width='8' height='8' patternUnits='userSpaceOnUse'%3E%3Ccircle cx='2' cy='2' r='1' fill='%23000'/%3E%3C/pattern%3E%3C/defs%3E%3Cpath d='M-24 96C39 147 74 105 112 86S203 73 249 20 307-9 339 12V158H-24Z' fill='%23000' opacity='.13'/%3E%3Cpath d='M30 7H273V123H30Z' fill='url(%23d)' opacity='.78'/%3E%3Cpath d='M210 78C229 58 258 72 269 95S269 136 248 146H189C180 119 189 98 210 78Z' fill='%23000' opacity='.72'/%3E%3C/svg%3E");
+  --folio-art-layers: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 144'%3E%3Cdefs%3E%3Cpattern id='d' width='7' height='7' patternUnits='userSpaceOnUse'%3E%3Ccircle cx='2' cy='2' r='.8' fill='%23000'/%3E%3C/pattern%3E%3C/defs%3E%3Cpath d='M-18 25C55 25 61 85 130 82S222 16 337 56V157H-18Z' fill='%23000' opacity='.12'/%3E%3Cpath d='M-16 98C49 114 86 66 138 61S224 103 336 82V156H-16Z' fill='%23000' opacity='.64'/%3E%3Cpath d='M28 11H244V111H28Z' fill='url(%23d)' opacity='.75'/%3E%3Cpath d='M177 133C217 110 261 117 333 136V156H177Z' fill='%23000' opacity='.26'/%3E%3C/svg%3E");
+  --text: var(--folio-ink);
+  --muted: var(--folio-muted);
+  --home-card-padding: 20px;
+  background: var(--folio-ground);
+}
+
+:root[data-interface-style="simple"][data-theme="day"] .chat-view[data-workspace-home="true"] {
+  --folio-ground: #f8f8f5;
+  --folio-paper: #ffffff;
+  --folio-raised: #f0f0eb;
+  --folio-ink: #20201e;
+  --folio-muted: #62625d;
+  --folio-rule: #dcdcd5;
+  --folio-cut: #252523;
+  --folio-reverse: #fdfdfa;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__header {
+  gap: 24px;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__signature {
+  max-width: 100%;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__wordmark {
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--folio-ink);
+  font: 600 18px/1.4 var(--v9-font-ui);
+  overflow-wrap: anywhere;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__mode {
+  padding-inline-start: 8px;
+  border-color: var(--folio-rule);
+  color: var(--folio-muted);
+  font-family: var(--v9-font-ui);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__title {
+  max-width: 22em;
+  color: var(--folio-ink);
+  font: 600 36px/1.35 var(--folio-serif);
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .conversation-empty__orbit {
+  border-color: var(--folio-rule);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .conversation-empty__orbit::before {
+  border-color: var(--folio-rule);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .conversation-empty__mark {
+  border-color: var(--folio-rule);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__context {
+  color: var(--folio-muted);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.conversation-empty__starters, .workspace-launchpad__actions) {
+  gap: 12px;
+  margin-top: 32px;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button) {
+  --folio-tile-face: var(--folio-paper);
+  --folio-tile-ink: var(--folio-ink);
+  --folio-tile-art: var(--folio-art-fold);
+  grid-template-rows: minmax(100px, 1fr) auto;
+  gap: 16px 8px;
+  min-height: 192px;
+  padding: var(--home-card-padding);
+  border: 1px solid var(--folio-rule);
+  border-radius: 8px;
+  color: var(--folio-tile-ink);
+  background: var(--folio-tile-face);
+  box-shadow: none;
+  transition: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):first-child {
+  --folio-tile-face: var(--folio-cut);
+  --folio-tile-ink: var(--folio-reverse);
+  border-color: var(--folio-cut);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):nth-child(2) {
+  --folio-tile-art: var(--folio-art-study);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .conversation-empty__starters > button:nth-child(3) {
+  --folio-tile-art: var(--folio-art-layers);
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button)::before {
+  content: "";
+  position: relative;
+  inset: auto;
+  z-index: -1;
+  display: block;
+  grid-area: 1 / 1 / 2 / -1;
+  align-self: stretch;
+  width: calc(100% + 2 * var(--home-card-padding));
+  height: calc(100% + var(--home-card-padding));
+  min-height: 100px;
+  margin: calc(-1 * var(--home-card-padding)) calc(-1 * var(--home-card-padding)) 0;
+  border-radius: 0;
+  background: var(--folio-tile-ink);
+  mask: var(--folio-tile-art) center / cover no-repeat;
+  opacity: 1;
+  transform: none;
+  pointer-events: none;
+  animation: none;
+  transition: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button)::after {
+  display: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action__icon, .conversation-empty__starter-icon) {
+  align-self: start;
+  width: 28px;
+  height: 28px;
+  color: var(--folio-tile-ink);
+  background: var(--folio-tile-face);
+  border-radius: 4px;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action > strong, .conversation-empty__starter-label) {
+  align-self: end;
+  color: var(--folio-tile-ink);
+  font: 600 20px/1.4 var(--folio-serif);
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .orbit-starter-arrow {
+  margin-top: 6px;
+  color: var(--folio-tile-ink);
+  opacity: 0.75;
+  transform: none;
+  transition: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):hover:not(:disabled) {
+  padding-inline-start: var(--home-card-padding);
+  border-color: var(--folio-tile-ink);
+  color: var(--folio-tile-ink);
+  background: var(--folio-tile-face);
+  transform: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):is(:hover, :focus-visible) :is(.conversation-empty__starter-icon, .orbit-starter-arrow) {
+  color: var(--folio-tile-ink);
+  opacity: 1;
+  transform: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):active:not(:disabled) {
+  opacity: 0.88;
+  transform: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):disabled {
+  opacity: 0.55;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .composer-wrap .composer {
+  border-color: var(--folio-rule);
+  background: var(--folio-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .composer-wrap .composer:focus-within {
+  border-color: var(--focus);
+  box-shadow: none;
+}
+
+@container workspace-home (max-width: 520px) {
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__header {
+    gap: 16px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__title {
+    font-size: 30px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.conversation-empty__starters, .workspace-launchpad__actions) {
+    gap: 8px;
+    margin-top: 24px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button) {
+    --home-card-padding: 12px;
+    grid-template-rows: minmax(72px, 1fr) auto;
+    min-height: 160px;
+    row-gap: 12px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button)::before {
+    min-height: 72px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action > strong, .conversation-empty__starter-label) {
+    font-size: 18px;
+  }
+}
+
+@container workspace-home (max-width: 376px) {
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__title {
+    font-size: 24px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home__wordmark {
+    font-size: 16px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button) {
+    grid-template-columns: 28px minmax(0, 1fr) 16px;
+    grid-template-rows: auto;
+    align-items: center;
+    min-height: 60px;
+    gap: 8px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button)::before {
+    display: none;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action__icon, .conversation-empty__starter-icon) {
+    align-self: center;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action > strong, .conversation-empty__starter-label) {
+    grid-area: 1 / 2;
+    align-self: center;
+    font-size: 18px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .orbit-starter-arrow {
+    grid-area: 1 / 3;
+    align-self: center;
+    margin: 0;
+  }
+}
+
+@media (max-height: 660px) {
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__header {
+    gap: 6px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__title {
+    font-size: 26px;
+    line-height: 1.2;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__context {
+    margin-top: 4px;
+    font-size: 11px;
+  }
+
+  :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters {
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  @container workspace-home (min-width: 377px) {
+    :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters > button {
+      grid-template-rows: minmax(42px, 1fr) auto;
+      row-gap: 7px;
+      min-height: 112px;
+      padding: 10px;
+    }
+
+    :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters > button::before {
+      width: calc(100% + 20px);
+      height: calc(100% + 10px);
+      min-height: 42px;
+      margin: -10px -10px 0;
+    }
+
+    :root[data-interface-style="simple"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters > button .conversation-empty__starter-label {
+      font-size: 16px;
+      line-height: 1.3;
+    }
+  }
+
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__header {
+    gap: 6px;
+  }
+
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__title {
+    font-size: 28px;
+    line-height: 1.2;
+  }
+
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] .workspace-home:not(.workspace-launchpad) .workspace-home__context {
+    margin-top: 4px;
+  }
+
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters {
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] > .conversation-empty__starters > button {
+    min-height: 72px;
+    padding: 10px;
+    row-gap: 8px;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-interface-style="simple"][data-theme] .chat-view[data-workspace-home="true"] {
+    --folio-ground: Canvas;
+    --folio-paper: Canvas;
+    --folio-ink: CanvasText;
+    --folio-muted: CanvasText;
+    --folio-rule: ButtonText;
+    --folio-cut: Canvas;
+    --folio-reverse: CanvasText;
+  }
+
+  :root[data-interface-style="simple"][data-theme] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button) {
+    --folio-tile-face: ButtonFace;
+    --folio-tile-ink: ButtonText;
+    border-color: ButtonText;
+    color: ButtonText;
+    background: ButtonFace;
+  }
+
+  :root[data-interface-style="simple"][data-theme] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button)::before {
+    visibility: hidden;
+  }
+
+  :root[data-interface-style="simple"][data-theme] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):focus-visible {
+    outline-color: Highlight;
+  }
+
+  :root[data-interface-style="simple"][data-theme] .chat-view[data-workspace-home="true"] :is(.workspace-launch-action, .conversation-empty__starters > button):disabled {
+    --folio-tile-ink: GrayText;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+}

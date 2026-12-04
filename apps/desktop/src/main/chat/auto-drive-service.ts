@@ -7,12 +7,11 @@ import {
 } from "../../shared/autodrive";
 import type { ModelConfig, ProviderView, SessionView } from "../../shared/domain";
 import { isTextModel } from "../../shared/model-capabilities";
-import type { TokenUsageTotals } from "../../shared/token-saver";
 import type { SessionPlan } from "../../shared/workbench";
 import { type BeforeModelRequestHook, streamModelTurn } from "../providers/model-stream";
 import { redactSecrets } from "../security/redact";
-import type { AutoDriveHistory } from "../storage/repository";
-import type { RequestUsage } from "../token-saver/usage";
+import type { AutoDriveHistory, Repository } from "../storage/repository";
+import { usageRecorder as createUsageRecorder, type RequestUsage } from "../token-saver/usage";
 import { listGuardedWorkspaceFiles, readGuardedFile } from "../workspace/guarded-workspace-io";
 import type { SessionWorkbenchService } from "./session-workbench-service";
 
@@ -53,6 +52,7 @@ const PROJECT_TEXT_EXTENSIONS =
   /\.(?:md|mdx|txt|json|jsonc|ya?ml|toml|xml|csv|ts|tsx|js|jsx|mjs|cjs|css|scss|sass|less|html|vue|svelte|py|go|rs|java|kt|kts|c|cc|cpp|h|hpp|cs|rb|php|swift|sh|ps1|sql)$/i;
 
 interface AutoDriveRepository {
+  usageDashboard?: Repository["usageDashboard"];
   getSession(sessionId: string): SessionView | null;
   getAutoDriveHistory(sessionId: string): AutoDriveHistory;
   hasAtLeastMessages(sessionId: string, count: number): boolean;
@@ -317,47 +317,7 @@ function userPrompt(session: SessionView, context: AutoDriveProjectContext): str
 }
 
 function usageRecorder(repository: AutoDriveRepository, sessionId: string) {
-  return (usage: RequestUsage): void => {
-    if (!repository.getSession(sessionId)) return;
-    const key = `tokenSaver.usage.${sessionId}`;
-    const stored = (repository.getSetting(key) ?? {}) as Partial<Record<"agent", TokenUsageTotals>>;
-    const old = stored.agent;
-    const count = (value: number | null | undefined) =>
-      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-    const valid = (value: number | null | undefined): value is number =>
-      typeof value === "number" && Number.isFinite(value) && value >= 0;
-    const measured =
-      valid(usage.inputTokens) || valid(usage.outputTokens) || valid(usage.totalTokens);
-    const cacheMeasured =
-      valid(usage.inputTokens) &&
-      valid(usage.cachedInputTokens) &&
-      usage.cachedInputTokens <= usage.inputTokens;
-    stored.agent = {
-      requests: count(old?.requests) + 1,
-      inputTokens: count(old?.inputTokens) + count(usage.inputTokens),
-      outputTokens: count(old?.outputTokens) + count(usage.outputTokens),
-      totalTokens:
-        count(old?.totalTokens) +
-        (valid(usage.totalTokens)
-          ? usage.totalTokens
-          : count(usage.inputTokens) + count(usage.outputTokens)),
-      unmeasuredRequests: count(old?.unmeasuredRequests) + (measured ? 0 : 1),
-      partialRequests:
-        count(old?.partialRequests) +
-        (measured && (!valid(usage.inputTokens) || !valid(usage.outputTokens)) ? 1 : 0),
-      failedRequests: count(old?.failedRequests) + (usage.completed ? 0 : 1),
-      cachedInputTokens:
-        count(old?.cachedInputTokens) + (cacheMeasured ? count(usage.cachedInputTokens) : 0),
-      cacheCreationInputTokens:
-        count(old?.cacheCreationInputTokens) + count(usage.cacheCreationInputTokens),
-      cacheMeasuredRequests: count(old?.cacheMeasuredRequests) + (cacheMeasured ? 1 : 0),
-      cacheMeasuredInputTokens:
-        count(old?.cacheMeasuredInputTokens) + (cacheMeasured ? count(usage.inputTokens) : 0),
-      cacheCreationMeasuredRequests:
-        count(old?.cacheCreationMeasuredRequests) + (valid(usage.cacheCreationInputTokens) ? 1 : 0),
-    };
-    repository.setSetting(key, stored);
-  };
+  return createUsageRecorder(repository, sessionId, "agent");
 }
 
 export class AutoDriveService {

@@ -78,6 +78,11 @@ import {
 import { isVisionTextModel } from "../../../shared/model-capabilities";
 import { useLocale } from "../i18n";
 import { encodeGif } from "../lib/gif-encoder";
+import {
+  createStudioBackgroundEntry,
+  enterStudioBackground,
+  type ImageStudioBackground,
+} from "../lib/image-studio-backgrounds";
 import { promoteImageStudioReferenceIds } from "../lib/image-studio-reference";
 import {
   downloadBlob,
@@ -98,12 +103,21 @@ import {
   shouldDispatchImageGeneration,
 } from "../lib/image-studio-workspace";
 import { useDialog } from "./DialogProvider";
+import {
+  ImageStudioCardEffects,
+  ImageStudioCardGlare,
+  ImageStudioTrail,
+} from "./ImageStudioEffects";
+import { ImageStudioEmptyBackground } from "./ImageStudioEmptyBackground";
 import { ModelPicker } from "./ModelPicker";
+import { WorkbenchField } from "./WorkbenchField";
 
 export interface ImageStudioProps {
   active: boolean;
   providers: ProviderView[];
   onOpenProviderSettings?: () => void;
+  ambientStyle?: "simple" | "orbit" | undefined;
+  webglEnabled?: boolean;
 }
 
 function imageGenerationProtocol(
@@ -352,6 +366,7 @@ function AssetThumbnail({
       className={selectedOrder === null ? "image-asset" : "image-asset image-asset--selected"}
       data-testid="image-asset"
       data-asset-id={asset.id}
+      data-inspira-card="asset"
     >
       <button
         type="button"
@@ -423,6 +438,7 @@ function AssetThumbnail({
           <Trash2 aria-hidden="true" size={14} />
         </button>
       </div>
+      <ImageStudioCardGlare />
     </div>
   );
 }
@@ -867,7 +883,13 @@ function RemoteImageDialog({
   );
 }
 
-export function ImageStudio({ active, providers, onOpenProviderSettings }: ImageStudioProps) {
+export function ImageStudio({
+  active,
+  providers,
+  onOpenProviderSettings,
+  ambientStyle,
+  webglEnabled = true,
+}: ImageStudioProps) {
   const en = useLocale() === "en";
   const tx = (zh: string, english: string) => (en ? english : zh);
   const { confirm } = useDialog();
@@ -909,6 +931,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   );
   const [frameDelay, setFrameDelay] = useState(350);
   const [imageDropActive, setImageDropActive] = useState(false);
+  const [canvasInteracting, setCanvasInteracting] = useState(false);
   const [imageCountDraft, setImageCountDraft] = useState("1");
   const [search, setSearch] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -918,6 +941,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   const focusCompatibleSize = useRef(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const studioRef = useRef<HTMLElement>(null);
   const interaction = useRef<LayerInteraction | null>(null);
   const mounted = useRef(false);
   const loadedRef = useRef(false);
@@ -949,6 +973,13 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
 
   const currentDocument =
     workspace.documents.find((document) => document.id === workspace.activeDocumentId) ?? null;
+  const backgroundEntry = useRef(createStudioBackgroundEntry());
+  const [emptyBackground, setEmptyBackground] = useState<ImageStudioBackground>("drift-wall");
+  const emptyStudioEntry = active && loaded && !currentDocument;
+  useEffect(() => {
+    const next = enterStudioBackground(backgroundEntry.current, emptyStudioEntry);
+    setEmptyBackground((previous) => (previous === next ? previous : next));
+  }, [emptyStudioEntry]);
   const selectedLayer =
     currentDocument?.layers.find((layer) => layer.id === selectedLayerId) ?? null;
   const selectedAssets = workspace.selectedAssetIds
@@ -2676,6 +2707,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
       initialHeight: 0,
       layerId: null,
     };
+    setCanvasInteracting(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
@@ -2694,6 +2726,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
       initialHeight: layer.height,
       layerId: layer.id,
     };
+    setCanvasInteracting(true);
     viewportRef.current?.setPointerCapture(event.pointerId);
   };
 
@@ -2720,6 +2753,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
   const endInteraction = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!interaction.current) return;
     interaction.current = null;
+    setCanvasInteracting(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
   };
@@ -2791,14 +2825,32 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
       request.status === "failed" ||
       request.status === "cancelled",
   ).length;
+  const effectsIdle = Boolean(
+    ambientStyle &&
+      active &&
+      busy === null &&
+      activeGenerationCount === 0 &&
+      !imageDropActive &&
+      !canvasInteracting &&
+      !selectedLayer &&
+      !remoteDialogOpen &&
+      !promptPreview &&
+      !renamingCanvasId &&
+      !Object.values(remotePreviews).some((preview) =>
+        ["loading", "saving"].includes(preview.status),
+      ) &&
+      !Object.values(remoteOpenStates).some((state) => state.status === "opening"),
+  );
 
   return (
     <section
+      ref={studioRef}
       className="image-studio"
       aria-label={tx("生图工作台", "Image Studio")}
       data-testid="image-studio"
       data-navigation-busy={active && Boolean(busy)}
       data-navigation-unsaved={active && Boolean(promptPreview)}
+      data-image-effects={effectsIdle ? "idle" : "paused"}
       aria-busy={canvasMutationBusy}
       inert={canvasMutationBusy}
       onDragEnter={onImageDragEnter}
@@ -2806,6 +2858,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
       onDragLeave={onImageDragLeave}
       onDrop={onImageDrop}
     >
+      <ImageStudioCardEffects host={studioRef} enabled={effectsIdle} />
       {imageDropActive && !busy ? (
         <div className="image-studio__drop-overlay" role="status" data-testid="image-drop-overlay">
           <span>
@@ -3012,6 +3065,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   aria-selected={libraryView === "assets"}
                   className={libraryView === "assets" ? "is-active" : ""}
                   data-testid="image-library-assets-tab"
+                  data-prism-shell=""
                   onClick={() => setLibraryView("assets")}
                 >
                   <Images aria-hidden="true" size={13} />
@@ -3024,6 +3078,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                   aria-selected={libraryView === "canvases"}
                   className={libraryView === "canvases" ? "is-active" : ""}
                   data-testid="image-library-canvases-tab"
+                  data-prism-shell=""
                   onClick={() => {
                     setLibraryView("canvases");
                     setError(null);
@@ -3267,6 +3322,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                           className={`image-canvas-project${project.available ? "" : " image-canvas-project--unavailable"}`}
                           data-testid="image-canvas-project"
                           data-canvas-id={project.id}
+                          data-inspira-card="canvas"
                         >
                           <div className="image-canvas-project__main">
                             <Layers3 aria-hidden="true" size={15} />
@@ -3379,6 +3435,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                               <Trash2 aria-hidden="true" size={13} />
                             </button>
                           </div>
+                          <ImageStudioCardGlare />
                         </article>
                       );
                     })}
@@ -3546,6 +3603,17 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
             onPointerUp={endInteraction}
             onPointerCancel={endInteraction}
           >
+            {!currentDocument ? (
+              <ImageStudioEmptyBackground
+                mode={emptyBackground}
+                enabled={effectsIdle}
+                webglEnabled={webglEnabled}
+              />
+            ) : null}
+            {currentDocument && effectsIdle && ambientStyle === "simple" ? (
+              <WorkbenchField kind="simple" />
+            ) : null}
+            {effectsIdle && !currentDocument ? <ImageStudioTrail host={viewportRef} /> : null}
             {currentDocument ? (
               <>
                 <div
@@ -3575,7 +3643,12 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                 </span>
               </>
             ) : (
-              <button type="button" className="image-viewport__empty" onClick={createCanvas}>
+              <button
+                type="button"
+                className="image-viewport__empty"
+                data-inspira-card="empty"
+                onClick={createCanvas}
+              >
                 <Layers3 aria-hidden="true" size={27} />
                 <strong>{tx("创建第一张无限画布", "Create your first infinite canvas")}</strong>
                 <small>
@@ -3584,6 +3657,7 @@ export function ImageStudio({ active, providers, onOpenProviderSettings }: Image
                     "Arrange, scale and combine local or generated images",
                   )}
                 </small>
+                <ImageStudioCardGlare />
               </button>
             )}
           </div>

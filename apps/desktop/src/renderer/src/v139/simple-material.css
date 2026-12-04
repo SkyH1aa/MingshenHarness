@@ -1,0 +1,630 @@
+/* Simple 1.3.91: the Folio paper and graphite materials across the workbench.
+   Keep virtual row dimensions and semantic status colors in their owners. */
+:root[data-interface-style="simple"] {
+  --bg: #111113;
+  --surface: #18181a;
+  --surface-raised: #222224;
+  --surface-hover: #2d2d30;
+  --line: #303032;
+  --line-strong: #4d4d51;
+  --text: #f3f2ef;
+  --muted: #b6b5b1;
+  --faint: #999894;
+  --brand: #e7e6e2;
+  --brand-strong: #ffffff;
+  --brand-soft: rgb(243 242 239 / 0.075);
+  --primary: #efeeea;
+  --primary-hover: #ffffff;
+  --primary-text: #181819;
+  --focus: #8db9ee;
+  --overlay: rgb(8 8 9 / 0.7);
+  --shadow: 0 20px 52px -18px rgb(0 0 0 / 0.65);
+  --simple-paper: var(--surface-raised);
+  --simple-chrome: var(--surface);
+  --simple-recess: var(--bg);
+  --simple-selected: #303032;
+  --simple-selected-edge: inset 1px 0 0 var(--text), inset 0 0 0 1px var(--line-strong);
+  --simple-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "SimSun", serif;
+  --v9-ground: var(--bg);
+  --v9-deck: var(--surface);
+  --v9-float: var(--surface-raised);
+  --v9-signal: var(--brand);
+  --v9-signal-2: var(--muted);
+  --v9-signal-text: var(--text);
+  --v9-signal-soft: var(--brand-soft);
+  --v9-glow: transparent;
+  --v9-edge: var(--line);
+  --v9-edge-strong: var(--line-strong);
+  --v9-lattice: color-mix(in oklab, var(--text) 5%, transparent);
+  --v9-lattice-strong: var(--line);
+  --v9-scrim: var(--overlay);
+  --v9-elev-1: 0 1px 2px rgb(0 0 0 / 0.14);
+  --v9-elev-2: 0 6px 20px -12px rgb(0 0 0 / 0.45);
+  --v9-elev-3: var(--shadow);
+  --v9-side-selected: var(--simple-selected);
+  --v9-side-selected-edge: var(--simple-selected-edge);
+  --v9-side-field: var(--simple-paper);
+  --v9-side-ring: 0 0 0 2px color-mix(in oklab, var(--focus) 25%, transparent);
+  --v9x-on-signal: var(--primary-text);
+  --v9x-signal-hover: var(--primary-hover);
+  --v9x-float-sunken: var(--simple-chrome);
+  --v9s-on-signal: var(--primary-text);
+  --v9s-signal-hover: var(--primary-hover);
+  --v9s-card: var(--simple-paper);
+  --v9s-panel: var(--simple-chrome);
+  --v9s-spot-glow: none;
+}
+
+:root[data-interface-style="simple"][data-theme="day"] {
+  --bg: #f8f8f5;
+  --surface: #fdfdfb;
+  --surface-raised: #ffffff;
+  --surface-hover: #eeeee9;
+  --line: #ddddd7;
+  --line-strong: #bdbdb7;
+  --text: #20201e;
+  --muted: #5f5f5a;
+  --faint: #6b6b65;
+  --brand: #252523;
+  --brand-strong: #111110;
+  --brand-soft: rgb(37 37 35 / 0.06);
+  --primary: #252523;
+  --primary-hover: #090909;
+  --primary-text: #ffffff;
+  --focus: #245c9e;
+  --overlay: rgb(25 25 24 / 0.34);
+  --shadow: 0 20px 52px -18px rgb(25 25 24 / 0.24);
+  --simple-selected: #eeeee9;
+  --v9-elev-1: 0 1px 2px rgb(25 25 24 / 0.035);
+  --v9-elev-2: 0 6px 20px -12px rgb(25 25 24 / 0.13);
+}
+
+:root[data-interface-style="simple"] :focus-visible {
+  outline-color: var(--focus);
+}
+
+:root[data-interface-style="simple"] :is(input, textarea, [contenteditable="true"]) {
+  caret-color: var(--text);
+}
+
+:root[data-interface-style="simple"] ::selection {
+  color: var(--text);
+  background: color-mix(in oklab, var(--focus) 24%, var(--simple-paper));
+}
+
+/* Chrome is a quiet, opaque frame around the reading and editing surfaces. */
+:root[data-interface-style="simple"] :is(.desktop-caption, .app-topbar) {
+  border-color: var(--line);
+  background: var(--simple-chrome);
+  box-shadow: inset 0 -1px 0 var(--line);
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] .desktop-caption::after {
+  background: var(--line);
+  opacity: 1;
+}
+
+:root[data-interface-style="simple"] .desktop-caption::before {
+  display: none;
+}
+
+:root[data-interface-style="simple"] .app-topbar .brand-mark,
+:root[data-interface-style="simple"] .app-topbar .brand:hover .brand-mark {
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+:root[data-interface-style="simple"] .agent-mode-switcher {
+  border-color: var(--line);
+  background: var(--simple-recess);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .agent-mode-switcher__mode[aria-pressed="true"] {
+  border-color: transparent;
+  color: var(--text);
+  background: var(--simple-paper);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+:root[data-interface-style="simple"] .agent-mode-switcher__mode[aria-pressed="true"] > svg {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] .surface-navigation button[aria-pressed="true"] {
+  border-color: transparent;
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .surface-navigation button[aria-pressed="true"] > svg {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] .panel-resize:is(:hover, :focus-visible, :active)::before {
+  background: var(--focus);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] :is(
+  .session-sidebar,
+  .chat-sidebar,
+  .workspace-panel,
+  .workspace-panel__header,
+  .creative-workstation__header,
+  .creative-library,
+  .creative-preview,
+  .creative-editor__footer,
+  .image-studio__header,
+  .image-library,
+  .image-inspector,
+  .image-workspace__toolbar,
+  .task-workbench,
+  .local-review
+) {
+  border-color: var(--line);
+  background: var(--simple-chrome);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.session-sidebar__heading, .chat-sidebar__header, .session-sidebar__footer) {
+  border-color: var(--line);
+  background: transparent;
+}
+
+:root[data-interface-style="simple"] .session-sidebar .session-new-button,
+:root[data-interface-style="simple"] .chat-sidebar .chat-sidebar__new {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .session-sidebar .session-new-button:hover:not(:disabled),
+:root[data-interface-style="simple"] .chat-sidebar .chat-sidebar__new:hover:not(:disabled) {
+  border-color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .session-sidebar .session-new-button > svg:first-child,
+:root[data-interface-style="simple"] .chat-sidebar .chat-sidebar__new > svg {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] .session-sidebar .session-new-button .session-new-button__arrow,
+:root[data-interface-style="simple"] .session-sidebar .session-new-button:hover:not(:disabled) .session-new-button__arrow {
+  color: var(--muted);
+  transform: none;
+}
+
+:root[data-interface-style="simple"] .session-sidebar .session-view-toggle > button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .workspace-panel .workspace-tab--active {
+  color: var(--text);
+  background: var(--simple-selected);
+}
+
+:root[data-interface-style="simple"] .workspace-panel .workspace-tab::after {
+  background: var(--text);
+  transition: opacity var(--v9-fast) ease;
+}
+
+:root[data-interface-style="simple"] .workspace-panel .workspace-tab--active > svg,
+:root[data-interface-style="simple"] .workspace-panel .workspace-tab--active .workspace-tab__count {
+  color: var(--text);
+}
+
+/* Template cards, section editors and image controls share the same paper. */
+:root[data-interface-style="simple"] :is(.creative-workstation, .image-studio, .creative-editor, .image-viewport) {
+  background: var(--simple-recess);
+  background-image: none;
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.creative-workstation__mark, .image-studio__mark) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] :is(.creative-editor__intro h2, .creative-template-options__heading h2, .creative-preview__hero h2) {
+  color: var(--text);
+  font-family: var(--simple-serif);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style="simple"] :is(
+  .creative-template,
+  .creative-section,
+  .creative-preview__hero dl > div,
+  .image-asset,
+  .image-canvas-project,
+  .image-generation-request,
+  .image-reference-preview__item
+) {
+  border-color: var(--line);
+  background: var(--simple-paper);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] .creative-template::after,
+:root[data-interface-style="simple"] .image-asset::after,
+:root[data-interface-style="simple"] .image-canvas-project::after,
+:root[data-interface-style="simple"] [data-v9-spot]::after {
+  display: none;
+}
+
+:root[data-interface-style="simple"] .creative-template:hover,
+:root[data-interface-style="simple"] .image-asset:hover,
+:root[data-interface-style="simple"] .image-canvas-project:is(:hover, :focus-within) {
+  border-color: var(--line-strong);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .creative-template[aria-pressed="true"],
+:root[data-interface-style="simple"] .creative-template[aria-pressed="true"]:hover,
+:root[data-interface-style="simple"] .image-asset--selected,
+:root[data-interface-style="simple"] .image-asset--selected:hover {
+  border-color: var(--text);
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] :is(.creative-template__selected, .creative-kicker, .image-canvas-project__main > svg) {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] .creative-mode-toggle button[aria-pressed="true"],
+:root[data-interface-style="simple"] .creative-icon-button[aria-pressed="true"],
+:root[data-interface-style="simple"] .image-library__tabs > button.is-active,
+:root[data-interface-style="simple"] .image-remote__tabs > button.is-active,
+:root[data-interface-style="simple"] .image-workspace__tab:has(> button.is-active),
+:root[data-interface-style="simple"] .image-choice-grid > button.is-selected,
+:root[data-interface-style="simple"] .image-ratio-grid > button.is-selected,
+:root[data-interface-style="simple"] .image-choice-grid > button.is-selected:hover:not(:disabled),
+:root[data-interface-style="simple"] .image-ratio-grid > button.is-selected:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .image-library__tabs > button.is-active > span {
+  color: var(--text);
+  background: var(--brand-soft);
+}
+
+:root[data-interface-style="simple"] .image-viewport__empty,
+:root[data-interface-style="simple"] .image-viewport__empty:hover {
+  border-color: var(--line-strong);
+  color: var(--muted);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .image-viewport__empty > svg {
+  color: var(--muted);
+}
+
+:root[data-interface-style="simple"] .image-viewport__hint {
+  border-color: var(--line);
+  color: var(--muted);
+  background: var(--simple-chrome);
+}
+
+:root[data-interface-style="simple"][data-theme] .image-canvas-surface {
+  box-shadow: 0 0 0 1px var(--line-strong), 0 12px 30px -16px rgb(0 0 0 / 0.25);
+}
+
+:root[data-interface-style="simple"] .image-generation-request[data-status="running"] {
+  border-color: var(--line-strong);
+  background: var(--simple-paper);
+  box-shadow: inset 1px 0 0 var(--text);
+}
+
+/* Preserve generation failures and unavailable-asset warnings as color. */
+:root[data-interface-style="simple"] .image-canvas-project--unavailable,
+:root[data-interface-style="simple"] .image-canvas-project--unavailable:is(:hover, :focus-within) {
+  border-color: color-mix(in oklab, var(--danger) 45%, var(--line));
+  background: color-mix(in oklab, var(--danger) 4%, var(--simple-paper));
+}
+
+:root[data-interface-style="simple"] .image-canvas-project--unavailable .image-canvas-project__main > svg {
+  color: var(--danger);
+}
+
+:root[data-interface-style="simple"] .image-generation-request[data-status="cancelling"] {
+  border-color: color-mix(in oklab, var(--warning) 55%, var(--line));
+  background: color-mix(in oklab, var(--warning) 6%, var(--simple-paper));
+}
+
+:root[data-interface-style="simple"] .image-generation-request[data-status="failed"] {
+  border-color: color-mix(in oklab, var(--danger) 60%, var(--line));
+}
+
+/* Controls stay crisp; selection and focus are separate visible states. */
+:root[data-interface-style="simple"] :is(
+  .image-prompt,
+  .image-library__search input,
+  .image-dimension-field input,
+  .image-generation-settings__custom-count input,
+  .creative-search input,
+  .creative-category-select select,
+  .creative-field input,
+  .creative-field textarea,
+  .creative-section__content input,
+  .creative-section__content textarea,
+  .desktop-experience-row--select select,
+  .desktop-experience-number input,
+  .local-review__comment-editor textarea,
+  .local-review__base select,
+  .plan-edit-row input,
+  .plan-edit-row select
+):not([aria-invalid="true"]) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] :is(
+  .image-prompt,
+  .image-library__search input,
+  .image-dimension-field input,
+  .creative-search input,
+  .creative-category-select select,
+  .creative-field input,
+  .creative-field textarea,
+  .creative-section__content input,
+  .creative-section__content textarea,
+  .local-review__comment-editor textarea,
+  .plan-edit-row input,
+  .plan-edit-row select
+):focus:not([aria-invalid="true"]) {
+  border-color: var(--focus);
+  outline: 2px solid color-mix(in oklab, var(--focus) 22%, transparent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .creative-workstation .creative-button--primary,
+:root[data-interface-style="simple"] .image-studio .btn--primary {
+  border-color: transparent;
+  color: var(--primary-text);
+  background: var(--primary);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .creative-workstation .creative-button--primary:hover:not(:disabled),
+:root[data-interface-style="simple"] .image-studio .btn--primary:hover:not(:disabled) {
+  color: var(--primary-text);
+  background: var(--primary-hover);
+  box-shadow: none;
+}
+
+/* Task and review chrome use paper; Diff additions/removals keep their color. */
+:root[data-interface-style="simple"] :is(.task-workbench__header, .task-workbench__toolbar, .local-review__toolbar, .local-review__meta, .local-review__counts, .local-review__hunks) {
+  border-color: var(--line);
+  background: var(--simple-chrome);
+}
+
+:root[data-interface-style="simple"] .task-workbench__toolbar > button[aria-selected="true"],
+:root[data-interface-style="simple"] .local-review__scopes button.is-active {
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .task-focus:not([data-blocked="true"]) {
+  border-color: var(--text);
+  background: var(--brand-soft);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .task-focus:not([data-blocked="true"]) > div > strong {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] :is(.local-review__files, .local-review__diff > header, .local-review__pending, .local-review__comment-editor) {
+  border-color: var(--line);
+  background: var(--simple-chrome);
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] .local-review__file.is-selected {
+  border-left-color: var(--text);
+  background: var(--simple-selected);
+}
+
+:root[data-interface-style="simple"] :is(.local-review__code, .local-review__pending-list article) {
+  background: var(--simple-paper);
+}
+
+:root[data-interface-style="simple"] .local-review__selection strong {
+  color: var(--text);
+}
+
+/* Settings remain an unframed page with hairline-separated records. */
+:root[data-interface-style="simple"] :is(.settings-layer, .settings-workspace) {
+  background: var(--simple-recess);
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.settings-nav, .settings-content__header) {
+  border-color: var(--line);
+  background: var(--simple-chrome);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.settings-content, .settings-content__body) {
+  background: var(--simple-paper);
+}
+
+:root[data-interface-style="simple"] :is(.settings-content__header h2, .settings-block__heading h3) {
+  color: var(--text);
+  font-family: var(--simple-serif);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style="simple"] :is(.settings-block, .provider-section, .settings-page) {
+  border-color: var(--line);
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.settings-nav__item--active, .settings-nav__item--active:hover, .provider-master button[aria-current="true"]) {
+  border-color: var(--line);
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 1px 0 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .settings-nav__item--active svg,
+:root[data-interface-style="simple"] .provider-detail-tabs button[aria-selected="true"] {
+  color: var(--text);
+}
+
+:root[data-interface-style="simple"] :is(.theme-card--active, .theme-card--active:hover, .interface-style-option:has(:checked)) {
+  border-color: var(--text);
+  box-shadow: 0 0 0 1px var(--text);
+}
+
+:root[data-interface-style="simple"] .segmented-control__item--active,
+:root[data-interface-style="simple"] .segmented-control button.segmented-control__item--active,
+:root[data-interface-style="simple"] .switch-button--on,
+:root[data-interface-style="simple"] .switch-button--on:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 0 -1px 0 var(--text);
+}
+
+:root[data-interface-style="simple"] :is(.settings-search, .catalog-search, .extension-panel__search) {
+  border-color: var(--line-strong);
+  background: var(--simple-paper);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] :is(.settings-search, .catalog-search, .extension-panel__search):focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus) 18%, transparent);
+}
+
+/* Floating surfaces have an opaque face and one soft shadow. */
+:root[data-interface-style="simple"] :is(
+  .mingshen-dialog,
+  .dialog,
+  .policy-dialog,
+  .close-dialog,
+  .autodrive-dialog,
+  .draft-polish-dialog,
+  .settings-drawer,
+  .command-palette,
+  .session-menu,
+  .model-picker__panel,
+  .extension-panel,
+  .context-details,
+  .composer-assist-popover,
+  .slash-command-menu,
+  .mention-menu,
+  .question-nav__preview,
+  .dependency-notice
+) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-paper);
+  box-shadow: var(--shadow);
+  backdrop-filter: none;
+}
+
+:root[data-interface-style="simple"] :is(.mingshen-dialog, .dialog, .settings-workspace, .settings-drawer) .field :is(input, select, textarea):not([aria-invalid="true"]) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-paper);
+}
+
+:root[data-interface-style="simple"] :is(.mingshen-dialog, .dialog, .settings-workspace, .settings-drawer) .field :is(input, select, textarea):focus:not([aria-invalid="true"]) {
+  border-color: var(--focus);
+  outline-color: color-mix(in oklab, var(--focus) 22%, transparent);
+}
+
+:root[data-interface-style="simple"] :is(.mingshen-dialog, .dialog, .policy-dialog, .close-dialog, .autodrive-dialog, .draft-polish-dialog, .settings-workspace, .settings-drawer) .btn--primary {
+  color: var(--primary-text);
+  background: var(--primary);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] :is(.mingshen-dialog, .dialog, .policy-dialog, .close-dialog, .autodrive-dialog, .draft-polish-dialog, .settings-workspace, .settings-drawer) .btn--primary:hover:not(:disabled) {
+  color: var(--primary-text);
+  background: var(--primary-hover);
+  box-shadow: none;
+}
+
+:root[data-interface-style="simple"] .command-palette__item[data-selected="true"] {
+  color: var(--text);
+  background: var(--simple-selected);
+  box-shadow: inset 1px 0 0 var(--text);
+}
+
+:root[data-interface-style="simple"] .mingshen-dialog__icon:not(.mingshen-dialog__icon--danger) {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--simple-chrome);
+  box-shadow: none;
+}
+
+@media (prefers-contrast: more) {
+  :root[data-interface-style="simple"] {
+    --line: var(--muted);
+    --line-strong: var(--text);
+    --simple-selected: var(--simple-chrome);
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-interface-style="simple"][data-theme] {
+    --bg: Canvas;
+    --surface: Canvas;
+    --surface-raised: Canvas;
+    --surface-hover: ButtonFace;
+    --line: ButtonText;
+    --line-strong: ButtonText;
+    --text: CanvasText;
+    --muted: CanvasText;
+    --faint: CanvasText;
+    --brand: CanvasText;
+    --brand-strong: CanvasText;
+    --brand-soft: ButtonFace;
+    --primary: ButtonFace;
+    --primary-hover: ButtonFace;
+    --primary-text: ButtonText;
+    --focus: Highlight;
+    --simple-selected: ButtonFace;
+    --simple-selected-edge: inset 1px 0 0 Highlight;
+    --shadow: none;
+  }
+
+  :root[data-interface-style="simple"] :is(.creative-template[aria-pressed="true"], .image-asset--selected, .settings-nav__item--active, .theme-card--active, .interface-style-option:has(:checked)) {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  :root[data-interface-style="simple"] :is(.agent-mode-switcher__mode[aria-pressed="true"], .workspace-tab--active, .surface-navigation button[aria-pressed="true"], .local-review__scopes button.is-active) {
+    color: HighlightText;
+    background: Highlight;
+  }
+}

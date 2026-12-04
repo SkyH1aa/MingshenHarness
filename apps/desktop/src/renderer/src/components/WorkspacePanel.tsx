@@ -1,25 +1,26 @@
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ChevronDown,
   ChevronRight,
   File,
   Files,
-  Folder,
   FolderOpen,
   GitBranch,
   Globe2,
   ListTodo,
   LoaderCircle,
   RefreshCw,
-  Save,
   SquareTerminal,
   Undo2,
   X,
 } from "lucide-react";
 import {
   type FormEvent,
+  type KeyboardEvent,
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,9 +33,12 @@ import type {
   SessionRunState,
   UserCommandResult,
   WorkspaceEntry,
-  WorkspaceFile,
   WorkspaceGitStatus,
 } from "../../../shared/domain";
+import {
+  type WorkspaceFilePreview,
+  workspacePreviewFormat,
+} from "../../../shared/workspace-preview";
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { activityDetailsText, collectToolDetails } from "../lib/activity-details";
@@ -44,9 +48,17 @@ import { BrowserDock } from "./BrowserDock";
 import { CopyButton } from "./CopyButton";
 import { useDialog } from "./DialogProvider";
 import { ExpandableText } from "./ExpandableText";
+import {
+  type FileTreeNavigationRow,
+  fileTreeKeyAction,
+  fileTreeReplacementId,
+} from "./FileTreeNavigation";
+import { FolderGlyph } from "./FolderGlyph";
 import { InteractiveTerminal } from "./InteractiveTerminal";
 import { LocalReview } from "./LocalReview";
 import { useUiPreferences } from "./UiPreferences";
+import { WorkspacePreviewPane } from "./WorkspacePreviewPane";
+import "./FileTree.css";
 
 type WorkspaceTab = "files" | "git" | "terminal" | "browser" | "review" | "tasks";
 
@@ -124,13 +136,23 @@ export function WorkspacePanel({
   const { activeStyle, ready: preferencesReady } = useUiPreferences();
   const orbit = activeStyle === "orbit";
   const [tab, setTab] = useState<WorkspaceTab>("files");
+  const [branchReviewRequest, setBranchReviewRequest] = useState<{
+    workspaceKey: string;
+    requestKey: number;
+  } | null>(null);
   useEffect(() => onTabChange?.(tab), [tab, onTabChange]);
   const initializedStyle = useRef(false);
   const handledTabRequest = useRef<number | null>(null);
-  const [selectedFile, setSelectedFile] = useState<WorkspaceFile | null>(null);
+  const [selectedFile, setSelectedFile] = useState<WorkspaceFilePreview | null>(null);
+  const [fileLoadingPath, setFileLoadingPath] = useState<string | null>(null);
+  const [filePreviewError, setFilePreviewError] = useState<string | null>(null);
+  const filePreviewAttempt = useRef<{ path: string; absolute: boolean; page?: number } | null>(
+    null,
+  );
   const [editorValue, setEditorValue] = useState("");
   const [treeVersion, setTreeVersion] = useState(0);
   const [rootEntries, setRootEntries] = useState<WorkspaceEntry[]>([]);
+  const [rootNextOffset, setRootNextOffset] = useState<number | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -138,6 +160,7 @@ export function WorkspacePanel({
   const handledFileRequestRef = useRef(0);
   const rootRequest = useRef(0);
   const fileRequestVersion = useRef(0);
+  const saveRequestVersion = useRef(0);
   const [terminalMode, setTerminalMode] = useState<"shell" | "command">("shell");
   const [checksOpen, setChecksOpen] = useState(false);
   const [visitedTerminal, setVisitedTerminal] = useState<string | null>(null);
@@ -240,36 +263,52 @@ export function WorkspacePanel({
     setTab(tabRequest.tab);
   }, [tabRequest]);
 
-  const loadRoot = useCallback(async () => {
-    const request = ++rootRequest.current;
-    if (!root) {
-      setRootEntries([]);
-      return;
-    }
-    setTreeLoading(true);
-    setTreeError(null);
-    try {
-      const entries = await window.mingshen.listWorkspace(root, ".");
-      if (request === rootRequest.current) setRootEntries(entries);
-    } catch (error) {
-      if (request === rootRequest.current) setTreeError(errorText(error));
-    } finally {
-      if (request === rootRequest.current) setTreeLoading(false);
-    }
-  }, [root]);
+  const loadRoot = useCallback(
+    async (offset = 0) => {
+      const request = ++rootRequest.current;
+      if (!root) {
+        setRootEntries([]);
+        return;
+      }
+      setTreeLoading(true);
+      setTreeError(null);
+      try {
+        const page = await window.mingshen.listWorkspacePage(root, ".", offset);
+        if (request === rootRequest.current) {
+          setRootEntries((current) =>
+            mergeWorkspaceTreeEntries(offset === 0 ? [] : current, page.entries),
+          );
+          setRootNextOffset(page.nextOffset);
+        }
+      } catch (error) {
+        if (request === rootRequest.current) setTreeError(errorText(error));
+      } finally {
+        if (request === rootRequest.current) setTreeLoading(false);
+      }
+    },
+    [root],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: A workspace change resets the file editor and pending requests.
   useEffect(() => {
     fileRequestVersion.current += 1;
+    saveRequestVersion.current += 1;
     setSelectedFile(null);
+    setFileLoadingPath(null);
+    setFilePreviewError(null);
+    setSaving(false);
+    filePreviewAttempt.current = null;
     setEditorValue("");
     setExternalFilePath(null);
     setTreeVersion(0);
+    setRootEntries([]);
+    setRootNextOffset(null);
+    setTreeError(null);
     return () => {
       rootRequest.current += 1;
       fileRequestVersion.current += 1;
     };
-  }, [loadRoot]);
+  }, [loadRoot, sessionId]);
 
   useEffect(() => {
     if (active && tab === "files") void loadRoot();
@@ -285,12 +324,12 @@ export function WorkspacePanel({
   }, [browserRequest]);
 
   const openRelativeFile = useCallback(
-    async (relativePath: string) => {
+    async (relativePath: string, page?: number) => {
       if (!root) {
         return;
       }
       const request = ++fileRequestVersion.current;
-      if (selectedFile && editorValue !== selectedFile.content) {
+      if (selectedFile?.editable && editorValue !== selectedFile.content) {
         const discard = await confirm({
           title: tr("\u653E\u5F03\u672A\u4FDD\u5B58\u4FEE\u6539"),
           description: tr(
@@ -304,8 +343,27 @@ export function WorkspacePanel({
         }
       }
 
+      filePreviewAttempt.current = {
+        path: relativePath,
+        absolute: false,
+        ...(page === undefined ? {} : { page }),
+      };
+      setFileLoadingPath(relativePath);
+      setFilePreviewError(null);
+      saveRequestVersion.current += 1;
+      setSaving(false);
+      setExternalFilePath(null);
+      setTab("files");
+      if (page === undefined) {
+        setSelectedFile(null);
+        setEditorValue("");
+      }
       try {
-        const file = await window.mingshen.readWorkspaceFile(root, relativePath);
+        const file = await window.mingshen.previewWorkspaceFile(
+          root,
+          relativePath,
+          page === undefined ? undefined : { page },
+        );
         if (request !== fileRequestVersion.current) return;
         setSelectedFile(file);
         setEditorValue(file.content);
@@ -313,7 +371,9 @@ export function WorkspacePanel({
         setTab("files");
         setTreeError(null);
       } catch (error) {
-        if (request === fileRequestVersion.current) setTreeError(errorText(error));
+        if (request === fileRequestVersion.current) setFilePreviewError(errorText(error));
+      } finally {
+        if (request === fileRequestVersion.current) setFileLoadingPath(null);
       }
     },
     [confirm, editorValue, root, selectedFile],
@@ -323,7 +383,7 @@ export function WorkspacePanel({
     async (targetPath: string) => {
       const request = ++fileRequestVersion.current;
       if (
-        selectedFile &&
+        selectedFile?.editable &&
         editorValue !== selectedFile.content &&
         !(await confirm({
           title: tr("放弃未保存修改"),
@@ -334,27 +394,49 @@ export function WorkspacePanel({
       )
         return;
       if (request !== fileRequestVersion.current) return;
+      filePreviewAttempt.current = { path: targetPath, absolute: true };
+      setFileLoadingPath(targetPath);
+      setFilePreviewError(null);
+      saveRequestVersion.current += 1;
+      setSaving(false);
+      setSelectedFile(null);
+      setEditorValue("");
+      setExternalFilePath(targetPath);
+      setTab("files");
       try {
         const file = await window.mingshen.readAbsoluteFile(targetPath);
         if (request !== fileRequestVersion.current) return;
-        setSelectedFile(file);
+        const format = workspacePreviewFormat(file.relativePath);
+        setSelectedFile({
+          ...file,
+          kind:
+            format.kind === "markdown" || format.kind === "html" || format.kind === "csv"
+              ? format.kind
+              : "text",
+          editable: true,
+          warnings: [],
+          format: format.extension,
+        });
         setEditorValue(file.content);
         setExternalFilePath(targetPath);
         setTab("files");
         setTreeError(null);
       } catch (error) {
-        if (request === fileRequestVersion.current) setTreeError(errorText(error));
+        if (request === fileRequestVersion.current) setFilePreviewError(errorText(error));
+      } finally {
+        if (request === fileRequestVersion.current) setFileLoadingPath(null);
       }
     },
     [confirm, editorValue, selectedFile],
   );
 
-  const openFile = async (entry: WorkspaceEntry) => {
-    if (!root || entry.directory) {
-      return;
-    }
-    await openRelativeFile(entry.relativePath);
-  };
+  const openFile = useCallback(
+    async (entry: WorkspaceEntry) => {
+      if (!root || entry.directory) return;
+      await openRelativeFile(entry.relativePath);
+    },
+    [root, openRelativeFile],
+  );
 
   useEffect(() => {
     if (!fileRequest || handledFileRequestRef.current === fileRequest.requestKey) {
@@ -372,10 +454,11 @@ export function WorkspacePanel({
   }, [fileRequest, openAbsoluteFile, openRelativeFile, root]);
 
   const saveFile = async () => {
-    if ((!root && !externalFilePath) || !selectedFile) {
+    if ((!root && !externalFilePath) || !selectedFile?.editable) {
       return;
     }
     setSaving(true);
+    const saveRequest = ++saveRequestVersion.current;
     const request = fileRequestVersion.current;
     try {
       if (externalFilePath) {
@@ -384,22 +467,54 @@ export function WorkspacePanel({
         await window.mingshen.writeWorkspaceFile(root, selectedFile.relativePath, editorValue);
       }
       if (request !== fileRequestVersion.current) return;
-      setSelectedFile({ ...selectedFile, content: editorValue, size: editorValue.length });
+      setSelectedFile({
+        ...selectedFile,
+        content: editorValue,
+        size: new TextEncoder().encode(editorValue).length,
+      });
       if (!externalFilePath) {
         setTreeVersion((value) => value + 1);
       }
     } catch (error) {
-      setTreeError(errorText(error));
+      if (request === fileRequestVersion.current) setTreeError(errorText(error));
     } finally {
-      setSaving(false);
+      if (saveRequest === saveRequestVersion.current) setSaving(false);
     }
   };
+  const previewVisible = Boolean(selectedFile || fileLoadingPath || filePreviewError);
+  const previewPane = previewVisible ? (
+    <WorkspacePreviewPane
+      file={selectedFile}
+      root={externalFilePath ? null : root}
+      value={editorValue}
+      loadingPath={fileLoadingPath}
+      error={filePreviewError}
+      saving={saving}
+      en={en}
+      onChange={setEditorValue}
+      onSave={() => void saveFile()}
+      onRetry={() => {
+        const attempt = filePreviewAttempt.current;
+        if (attempt?.absolute) void openAbsoluteFile(attempt.path);
+        else if (attempt) void openRelativeFile(attempt.path, attempt.page);
+      }}
+      onPdfPage={(page) => {
+        if (selectedFile && !externalFilePath)
+          void openRelativeFile(selectedFile.relativePath, page);
+      }}
+      onOpenFile={(path) => {
+        const relativePath = root ? workspaceRelativePath(root, path) : null;
+        if (relativePath) void openRelativeFile(relativePath);
+        else if (/^[A-Za-z]:[\\/]|^\\\\/.test(path)) void openAbsoluteFile(path);
+      }}
+    />
+  ) : null;
 
   return (
     <aside
       className={`workspace-panel${orbit ? " workspace-panel--orbit" : ""}`}
       aria-label={tr("\u5DE5\u4F5C\u533A")}
-      data-unsaved={Boolean(selectedFile && editorValue !== selectedFile.content)}
+      data-unsaved={Boolean(selectedFile?.editable && editorValue !== selectedFile.content)}
       data-workspace-tab={tab}
     >
       <header className="workspace-panel__header">
@@ -526,6 +641,9 @@ export function WorkspacePanel({
           sessionId={sessionId}
           root={root}
           active={active && tab === "review"}
+          branchMenuRequest={
+            branchReviewRequest?.workspaceKey === workspaceKey ? branchReviewRequest.requestKey : 0
+          }
           onOpenFile={(path) => {
             const relative = root ? workspaceRelativePath(root, path) : null;
             if (relative) void openRelativeFile(relative);
@@ -582,7 +700,7 @@ export function WorkspacePanel({
       tab !== "browser" &&
       tab !== "review" &&
       tab !== "tasks" &&
-      !(tab === "files" && externalFilePath && selectedFile) ? (
+      !(tab === "files" && externalFilePath && previewVisible) ? (
         <div className="workspace-empty">
           <p>{tr("\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u5DE5\u4F5C\u76EE\u5F55\u3002")}</p>
           <button className="btn btn--secondary" type="button" onClick={() => void onChooseRoot()}>
@@ -592,41 +710,12 @@ export function WorkspacePanel({
         </div>
       ) : null}
 
-      {!root && tab === "files" && externalFilePath && selectedFile ? (
+      {!root && tab === "files" && externalFilePath && previewVisible ? (
         <div className="workspace-files">
           <div className="workspace-section-heading">
             <code title={externalFilePath}>{externalFilePath}</code>
           </div>
-          <div className="editor-pane">
-            <div className="editor-pane__header">
-              <div>
-                <strong>{selectedFile.relativePath}</strong>
-                {editorValue !== selectedFile.content ? (
-                  <span>{tr("\u672A\u4FDD\u5B58")}</span>
-                ) : null}
-              </div>
-              <button
-                className="btn btn--secondary"
-                type="button"
-                onClick={() => void saveFile()}
-                disabled={saving || editorValue === selectedFile.content}
-              >
-                {saving ? (
-                  <LoaderCircle className="spin" aria-hidden="true" size={14} />
-                ) : (
-                  <Save aria-hidden="true" size={14} />
-                )}
-                {tr("\u4FDD\u5B58")}
-              </button>
-            </div>
-            <textarea
-              className="editor-textarea"
-              value={editorValue}
-              onChange={(event) => setEditorValue(event.target.value)}
-              spellCheck={false}
-              aria-label={tr("\u5916\u90E8\u6587\u4EF6\u7F16\u8F91\u5668")}
-            />
-          </div>
+          {previewPane}
         </div>
       ) : null}
 
@@ -653,62 +742,46 @@ export function WorkspacePanel({
             </button>
           </div>
 
-          <div className={selectedFile ? "file-browser file-browser--with-editor" : "file-browser"}>
-            <section
-              className="file-tree"
-              aria-label={en ? "Workspace files" : "工作区文件"}
-              // biome-ignore lint/a11y/noNoninteractiveTabindex: The independently scrollable file list needs keyboard scrolling.
-              tabIndex={0}
-            >
-              {treeError ? <p className="form-error">{treeError}</p> : null}
-              {rootEntries.map((entry) => (
-                <TreeNode
-                  key={`${entry.path}:${treeVersion}`}
-                  root={root}
-                  entry={entry}
-                  depth={0}
-                  onOpenFile={openFile}
-                />
-              ))}
-            </section>
+          <div
+            className={previewVisible ? "file-browser file-browser--with-editor" : "file-browser"}
+          >
+            <WorkspaceFileTree
+              key={`${sessionId ?? ""}:${root}:${treeVersion}`}
+              root={root}
+              entries={rootEntries}
+              nextOffset={rootNextOffset}
+              loading={treeLoading}
+              error={treeError}
+              selectedPath={externalFilePath ? null : (selectedFile?.path ?? null)}
+              onLoadMore={() => {
+                if (rootNextOffset !== null) void loadRoot(rootNextOffset);
+              }}
+              onRetry={() => void loadRoot(rootNextOffset ?? 0)}
+              onOpenFile={openFile}
+              en={en}
+            />
 
-            {selectedFile ? (
-              <div className="editor-pane">
-                <div className="editor-pane__header">
-                  <div>
-                    <strong>{selectedFile.relativePath.split(/[\\/]/).at(-1)}</strong>
-                    {editorValue !== selectedFile.content ? (
-                      <span>{tr("\u672A\u4FDD\u5B58")}</span>
-                    ) : null}
-                  </div>
-                  <button
-                    className="btn btn--secondary"
-                    type="button"
-                    onClick={() => void saveFile()}
-                    disabled={saving || editorValue === selectedFile.content}
-                  >
-                    {saving ? (
-                      <LoaderCircle className="spin" aria-hidden="true" size={14} />
-                    ) : (
-                      <Save aria-hidden="true" size={14} />
-                    )}
-                    {tr("\u4FDD\u5B58")}
-                  </button>
-                </div>
-                <textarea
-                  className="editor-textarea"
-                  value={editorValue}
-                  onChange={(event) => setEditorValue(event.target.value)}
-                  spellCheck={false}
-                  aria-label={tr("\u6587\u4EF6\u7F16\u8F91\u5668")}
-                />
-              </div>
-            ) : null}
+            {previewPane}
           </div>
         </div>
       ) : null}
 
-      {root && tab === "git" ? <GitPanel root={root} /> : null}
+      {root && tab === "git" ? (
+        <GitPanel
+          root={root}
+          onCompareBranch={
+            sessionId
+              ? () => {
+                  setBranchReviewRequest((previous) => ({
+                    workspaceKey,
+                    requestKey: (previous?.requestKey ?? 0) + 1,
+                  }));
+                  setTab("review");
+                }
+              : undefined
+          }
+        />
+      ) : null}
       {root && sessionId && (visitedTerminal === workspaceKey || (active && tab === "terminal")) ? (
         <div className="workspace-terminal" hidden={tab !== "terminal"}>
           <div className="workspace-terminal__modes">
@@ -768,94 +841,368 @@ export function WorkspacePanel({
   );
 }
 
-function TreeNode({
-  root,
-  entry,
-  depth,
-  onOpenFile,
-}: {
-  root: string;
-  entry: WorkspaceEntry;
-  depth: number;
-  onOpenFile: (entry: WorkspaceEntry) => Promise<void>;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [children, setChildren] = useState<WorkspaceEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const toggle = async () => {
-    if (!entry.directory) {
-      await onOpenFile(entry);
-      return;
-    }
-    if (expanded) {
-      setExpanded(false);
-      return;
-    }
-    setExpanded(true);
-    if (children.length > 0) {
-      return;
-    }
-    setLoading(true);
-    try {
-      setChildren(await window.mingshen.listWorkspace(root, entry.relativePath));
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="tree-node">
-      <button
-        className="tree-row"
-        type="button"
-        style={{ paddingLeft: `${8 + depth * 14}px` }}
-        onClick={() => void toggle()}
-        title={entry.relativePath}
-      >
-        {entry.directory ? (
-          expanded ? (
-            <ChevronDown aria-hidden="true" size={13} />
-          ) : (
-            <ChevronRight aria-hidden="true" size={13} />
-          )
-        ) : (
-          <span className="tree-row__spacer" />
-        )}
-        {entry.directory ? (
-          expanded ? (
-            <FolderOpen aria-hidden="true" size={14} />
-          ) : (
-            <Folder aria-hidden="true" size={14} />
-          )
-        ) : (
-          <File aria-hidden="true" size={14} />
-        )}
-        <span>{entry.name}</span>
-        {!entry.directory && entry.size > 0 ? <code>{formatCount(entry.size)}</code> : null}
-        {loading ? <LoaderCircle className="spin" aria-hidden="true" size={12} /> : null}
-      </button>
-      {error ? <p className="tree-error">{error}</p> : null}
-      {expanded
-        ? children.map((child) => (
-            <TreeNode
-              key={child.path}
-              root={root}
-              entry={child}
-              depth={depth + 1}
-              onOpenFile={onOpenFile}
-            />
-          ))
-        : null}
-    </div>
+export function mergeWorkspaceTreeEntries(
+  current: readonly WorkspaceEntry[],
+  incoming: readonly WorkspaceEntry[],
+): WorkspaceEntry[] {
+  return [...new Map([...current, ...incoming].map((entry) => [entry.path, entry])).values()].sort(
+    (a, b) => (a.directory === b.directory ? a.name.localeCompare(b.name) : a.directory ? -1 : 1),
   );
 }
 
-function GitPanel({ root }: { root: string }) {
+export interface WorkspaceTreeDirectory {
+  entries: WorkspaceEntry[];
+  nextOffset: number | null;
+  loading: boolean;
+  loaded: boolean;
+  error: string | null;
+}
+
+interface WorkspaceTreeRow extends FileTreeNavigationRow {
+  depth: number;
+  entry?: WorkspaceEntry;
+  pagePath?: string;
+  loading?: boolean;
+  error?: string | null;
+}
+
+export function flattenWorkspaceTree(
+  entries: readonly WorkspaceEntry[],
+  expanded: ReadonlySet<string>,
+  directories: ReadonlyMap<string, WorkspaceTreeDirectory>,
+  rootPage?: { nextOffset: number | null; loading: boolean; error: string | null },
+): WorkspaceTreeRow[] {
+  const rows: WorkspaceTreeRow[] = [];
+  const append = (children: readonly WorkspaceEntry[], parentId: string | null, depth: number) => {
+    for (const entry of children) {
+      const open = entry.directory && expanded.has(entry.path);
+      const state = directories.get(entry.path);
+      rows.push({
+        id: entry.path,
+        parentId,
+        depth,
+        directory: entry.directory,
+        expanded: open,
+        entry,
+        loading: state?.loading ?? false,
+      });
+      if (open && state) {
+        append(state.entries, entry.path, depth + 1);
+        if (state.error || state.nextOffset !== null) {
+          rows.push({
+            id: `page:${entry.path}`,
+            parentId: entry.path,
+            depth: depth + 1,
+            directory: false,
+            pagePath: entry.path,
+            loading: state.loading,
+            error: state.error,
+          });
+        }
+      }
+    }
+  };
+  append(entries, null, 0);
+  if (rootPage && (rootPage.error || rootPage.nextOffset !== null)) {
+    rows.push({
+      id: "page:.",
+      parentId: null,
+      depth: 0,
+      directory: false,
+      pagePath: ".",
+      ...rootPage,
+    });
+  }
+  return rows;
+}
+
+const EMPTY_WORKSPACE_DIRECTORY: WorkspaceTreeDirectory = {
+  entries: [],
+  nextOffset: null,
+  loading: false,
+  loaded: false,
+  error: null,
+};
+
+export const WorkspaceFileTree = memo(function WorkspaceFileTree({
+  root,
+  entries,
+  nextOffset,
+  loading,
+  error,
+  selectedPath,
+  onLoadMore,
+  onRetry,
+  onOpenFile,
+  en,
+}: {
+  root: string;
+  entries: WorkspaceEntry[];
+  nextOffset: number | null;
+  loading: boolean;
+  error: string | null;
+  selectedPath: string | null;
+  onLoadMore: () => void;
+  onRetry: () => void;
+  onOpenFile: (entry: WorkspaceEntry) => Promise<void>;
+  en: boolean;
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [directories, setDirectories] = useState<Map<string, WorkspaceTreeDirectory>>(
+    () => new Map(),
+  );
+  const directoryState = useRef(directories);
+  const requests = useRef(new Set<string>());
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const loadDirectory = async (entry: WorkspaceEntry, offset = 0) => {
+    if (requests.current.has(entry.path)) return;
+    requests.current.add(entry.path);
+    const update = (change: (state: WorkspaceTreeDirectory) => WorkspaceTreeDirectory) => {
+      const next = new Map(directoryState.current);
+      next.set(entry.path, change(next.get(entry.path) ?? EMPTY_WORKSPACE_DIRECTORY));
+      directoryState.current = next;
+      setDirectories(next);
+    };
+    update((state) => ({ ...state, loading: true, error: null }));
+    try {
+      const page = await window.mingshen.listWorkspacePage(root, entry.relativePath, offset);
+      if (!alive.current) return;
+      update((state) => ({
+        entries: mergeWorkspaceTreeEntries(offset === 0 ? [] : state.entries, page.entries),
+        nextOffset: page.nextOffset,
+        loading: false,
+        loaded: true,
+        error: null,
+      }));
+    } catch (cause) {
+      if (alive.current) update((state) => ({ ...state, loading: false, error: errorText(cause) }));
+    } finally {
+      requests.current.delete(entry.path);
+    }
+  };
+  const toggle = (entry: WorkspaceEntry, expand?: boolean) => {
+    const open = expand ?? !expanded.has(entry.path);
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(entry.path);
+      else next.delete(entry.path);
+      return next;
+    });
+    if (open && !directoryState.current.get(entry.path)?.loaded) void loadDirectory(entry);
+  };
+  const rows = useMemo(
+    () => flattenWorkspaceTree(entries, expanded, directories, { nextOffset, loading, error }),
+    [entries, expanded, directories, nextOffset, loading, error],
+  );
+  const scroll = useRef<HTMLDivElement>(null);
+  const long = rows.length > 96;
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const previousRows = useRef(rows);
+  const focusWithin = useRef(false);
+  const focusedRowRemoved = focusedId !== null && !rows.some((row) => row.id === focusedId);
+  const activeId = focusedRowRemoved
+    ? fileTreeReplacementId(previousRows.current, rows, focusedId)
+    : rows.some((row) => row.id === focusedId)
+      ? focusedId
+      : rows.some((row) => row.id === selectedPath)
+        ? selectedPath
+        : rows[0]?.id;
+  const activeIndex = rows.findIndex((row) => row.id === activeId);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroll.current,
+    getItemKey: (index) => rows[index]?.id ?? index,
+    estimateSize: () => 30,
+    initialRect: { width: 320, height: 300 },
+    overscan: 8,
+    enabled: long,
+    rangeExtractor: (range) => {
+      const visible = defaultRangeExtractor(range);
+      if (activeIndex >= 0 && !visible.includes(activeIndex)) visible.push(activeIndex);
+      return visible.sort((a, b) => a - b);
+    },
+  });
+  const items = virtual.getVirtualItems();
+  const controls = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    previousRows.current = rows;
+    if (focusedRowRemoved) {
+      setFocusedId(activeId ?? null);
+      if (focusWithin.current && activeId) {
+        pendingFocus.current = activeId;
+        if (long) virtual.scrollToIndex(activeIndex, { align: "auto" });
+      }
+    }
+    if (!pendingFocus.current) return;
+    const control = controls.current.get(pendingFocus.current);
+    if (control) {
+      control.focus({ preventScroll: true });
+      pendingFocus.current = null;
+    }
+  });
+  const focusRow = (id: string) => {
+    const index = rows.findIndex((row) => row.id === id);
+    if (index < 0) return;
+    pendingFocus.current = id;
+    setFocusedId(id);
+    if (long) virtual.scrollToIndex(index, { align: "auto" });
+    const control = controls.current.get(id);
+    if (control) {
+      pendingFocus.current = null;
+      control.focus({ preventScroll: long });
+    }
+  };
+  const activate = (row: WorkspaceTreeRow) => {
+    if (row.entry) {
+      if (row.entry.directory) toggle(row.entry);
+      else void onOpenFile(row.entry);
+    } else if (row.pagePath === ".") {
+      if (!loading) (error ? onRetry : onLoadMore)();
+    } else if (row.pagePath && !row.loading) {
+      const parent = rows.find((item) => item.id === row.pagePath)?.entry;
+      const state = directoryState.current.get(row.pagePath);
+      if (parent) void loadDirectory(parent, state?.nextOffset ?? 0);
+    }
+  };
+  const onKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const action = fileTreeKeyAction(rows, index, event.key);
+    if (!action) return;
+    event.preventDefault();
+    const row = rows.find((item) => item.id === action.id);
+    if (!row) return;
+    if (action.type === "focus") focusRow(row.id);
+    else if (action.type === "activate") activate(row);
+    else if (row.entry) toggle(row.entry, action.type === "expand");
+  };
+  const renderRow = (row: WorkspaceTreeRow, index: number, top?: number) => (
+    <button
+      key={row.id}
+      ref={(control) => {
+        if (control) controls.current.set(row.id, control);
+        else controls.current.delete(row.id);
+      }}
+      className={`tree-row${row.pagePath ? " tree-row--page" : ""}${row.error ? " tree-row--error" : ""}`}
+      type="button"
+      role="treeitem"
+      aria-level={row.depth + 1}
+      aria-expanded={row.directory ? row.expanded : undefined}
+      aria-selected={!row.directory && row.entry ? row.id === selectedPath : undefined}
+      aria-busy={row.loading || undefined}
+      aria-disabled={row.pagePath && row.loading ? true : undefined}
+      tabIndex={row.id === activeId ? 0 : -1}
+      data-tree-id={row.id}
+      data-tree-page={row.pagePath}
+      style={top === undefined ? undefined : { position: "absolute", top, left: 0 }}
+      onFocus={() => {
+        focusWithin.current = true;
+        setFocusedId(row.id);
+      }}
+      onKeyDown={(event) => onKey(event, index)}
+      onClick={() => activate(row)}
+      title={row.error ?? row.entry?.relativePath}
+    >
+      <span
+        className="file-tree__guides"
+        aria-hidden="true"
+        style={{ width: Math.min(row.depth, 12) * 16 }}
+      />
+      {row.directory ? (
+        <ChevronRight
+          style={row.expanded ? { transform: "rotate(90deg)" } : undefined}
+          aria-hidden="true"
+          size={13}
+        />
+      ) : (
+        <span className="tree-row__spacer" />
+      )}
+      {row.loading ? (
+        <LoaderCircle className="spin" aria-hidden="true" size={14} />
+      ) : row.pagePath ? (
+        <RefreshCw aria-hidden="true" size={14} />
+      ) : row.directory ? (
+        <FolderGlyph open={Boolean(row.expanded)} />
+      ) : (
+        <File aria-hidden="true" size={14} />
+      )}
+      <span className="file-tree__name">
+        {row.entry?.name ??
+          (row.loading
+            ? en
+              ? "Loading..."
+              : "正在加载…"
+            : row.error
+              ? en
+                ? "Retry loading files"
+                : "重试加载文件"
+              : en
+                ? "Load more files"
+                : "加载更多文件")}
+      </span>
+      {row.entry && !row.directory && row.entry.size > 0 ? (
+        <code>{formatCount(row.entry.size)}</code>
+      ) : null}
+    </button>
+  );
+  return (
+    <div
+      ref={scroll}
+      className="file-tree file-tree--structured"
+      role="tree"
+      aria-label={en ? "Workspace files" : "工作区文件"}
+      aria-busy={loading || undefined}
+      onBlur={(event) => {
+        focusWithin.current = event.currentTarget.contains(event.relatedTarget as Node | null);
+        if (!focusWithin.current) pendingFocus.current = null;
+      }}
+    >
+      {rows.length ? (
+        <div
+          className="file-tree__canvas"
+          style={long ? { height: virtual.getTotalSize() } : undefined}
+        >
+          {long
+            ? items.map((item) => {
+                const row = rows[item.index];
+                return row ? renderRow(row, item.index, item.start) : null;
+              })
+            : rows.map((row, index) => renderRow(row, index))}
+        </div>
+      ) : (
+        <p className="file-tree__empty">
+          {loading
+            ? en
+              ? "Loading files..."
+              : "正在加载文件…"
+            : en
+              ? "This folder is empty."
+              : "此文件夹为空。"}
+        </p>
+      )}
+      {error ? (
+        <p className="tree-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+});
+
+function GitPanel({
+  root,
+  onCompareBranch,
+}: {
+  root: string;
+  onCompareBranch?: (() => void) | undefined;
+}) {
   const { confirm } = useDialog();
+  const en = useLocale() === "en";
   const [status, setStatus] = useState<WorkspaceGitStatus | null>(null);
   const [paths, setPaths] = useState<string[]>([]);
   const [backupId, setBackupId] = useState<string | null>(null);
@@ -985,10 +1332,23 @@ function GitPanel({ root }: { root: string }) {
       ))}
       {status ? (
         <div className="git-status">
-          <div className="git-branch">
+          <button
+            type="button"
+            className="git-branch git-branch--compare"
+            data-testid="git-current-branch"
+            disabled={loading || !status.isRepository || !onCompareBranch}
+            aria-label={
+              en
+                ? `Compare branches from ${status.branch ?? "HEAD"}`
+                : `从 ${status.branch ?? "HEAD"} 比较分支`
+            }
+            title={en ? "Open read-only branch comparison" : "打开只读分支比较"}
+            onClick={onCompareBranch}
+          >
             <GitBranch aria-hidden="true" size={14} />
-            {status.branch ?? "not a repository"}
-          </div>
+            <span>{status.branch ?? "not a repository"}</span>
+            <ChevronRight aria-hidden="true" size={14} />
+          </button>
           {status.error ? <p className="form-error">{status.error}</p> : null}
           {status.statusText ? (
             <pre>{status.statusText}</pre>

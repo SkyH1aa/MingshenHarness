@@ -1,10 +1,12 @@
 # Mingshen Harness 开发交接与维护记录
 
-最后核对日期：2026-12-01（Asia/Shanghai）。适用工作区版本：1.3.81。
+最后核对日期：2026-12-04（Asia/Shanghai）。适用工作区版本：1.3.91。
 
-README 的 Magpie 安装、连接、模型导入及使用说明见第107节，插件 1.3.8_2 与窗口刷新修复见第116节；QunaAPI 图文接入与赞助信息见第115节。用户最新要求将主程序更新并打包为1.3.81、生成真实新包元数据的发布SQL，交付状态见第117节；第114节的1.3.8旧包不含第115、116节的新内容。
+README 的 Magpie 安装、连接、模型导入及使用说明见第107节，插件 1.3.8_2 与窗口刷新修复见第116节；QunaAPI 图文接入与赞助信息见第115节。1.3.81 安装包及对应发布 SQL 的历史交付见第117节；第114节的1.3.8旧包不含第115、116节的新内容。
 
-**最新工作入口：第117节，主程序1.3.81正式打包与发布SQL。** 第116节记录Magpie修复，第114节为1.3.8客户端历史交付；保留第112、113节的CTX、协作、快照和主页工作流历史验收。旧EXE/ZIP、SQL元数据和测试统计不得用作新构建结果。当前为1.3.81、schema 11、协议 `2026-11-04.3`，插件独立保持1.3.8_2。
+**当前交付为 1.3.91 Windows x64 本地发布制品；安装器、更新 ZIP、Magpie 插件和配套 SQL 的实测身份见第 124 节。** 最新工作流、预览、Dashboard 和常驻背景见第 123 节。源码体验入口仍为 [run-experimental.cmd](run-experimental.cmd)。第 120 节仅记录上一候选；第 119 节为 1.3.90 历史结果。当前 schema 为 12，协议修订号为 `2026-11-04.3`，Magpie 插件版本为 1.3.91。
+
+12 月 4 日根 CMD 实验构建 `b7f425d0`：简约空首页全幅显示方块；有消息的对话无论运行、结束、中断或重开，方块都在两侧活动，向内逐渐淡到正文的纯白／纯黑。渐变静态绘制，末端与纯色层重叠以避免分数缩放的细线。日夜、宽窄共 36 组窗口状态已实测。`5bab8708` 是此前的思考天平与纯色阅读面修订，`2b0f10a3` 是工作流、文件预览、用量首页及光轨的验收构建。各次实测范围、图片和性能数据见[实验版验收记录](docs/VALIDATION_1.3.91.md)。
 
 本文供其他智能体、开发者和新对话接续工作，记录开发经过、已确认约束、实际代码位置、验证边界和打包方法。它不是功能全部完成、无漏洞或安装包已验收的证明。任何接续工作先核对当前源码、用户最新指令和 `git status`，不要直接照搬早期计划。
 
@@ -16,9 +18,9 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 4. 先阅读 [1.3.8验证记录](docs/VALIDATION_1.3.8.md)及[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md)。历史行为参考[1.3.7验证记录](docs/VALIDATION_1.3.7.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)、[1.3.5验证记录](docs/VALIDATION_1.3.5.md)、[1.3.4验证记录](docs/VALIDATION_1.3.4.md)、[1.3.3验证记录](docs/VALIDATION_1.3.3.md)、[1.3.2验证记录](docs/VALIDATION_1.3.2.md)、[1.3.1验证记录](docs/VALIDATION_1.3.1.md)、[1.3.0验证记录](docs/VALIDATION_1.3.0.md)、[1.2.9验证记录](docs/VALIDATION_1.2.9.md)、[1.2.8验证](docs/VALIDATION_1.2.8.md)、[1.2.7验证](docs/VALIDATION_1.2.7.md)、[1.2.6验证](docs/VALIDATION_1.2.6.md)、[1.2.5验证](docs/VALIDATION_1.2.5.md)、[1.2.4验证](docs/VALIDATION_1.2.4.md)、[1.2.3验证](docs/VALIDATION_1.2.3.md)、[1.2.2验证](docs/VALIDATION_1.2.2.md)和[1.2.1全量记录](docs/FULL_VALIDATION_1.2.1.md)，区分历史结果、模拟验证、真实集成和未验证项目。
 5. 完成后记录改了什么、执行了什么、结果及剩余边界；变更协议、打包、数据结构或安全边界时同步本文和对应文档。
 
-**当前交付说明：** 1.3.81检查与正式打包状态见第117节及[1.3.81验证记录](docs/VALIDATION_1.3.81.md)，第114节旧包不含后续修复。保留第107至116节历史交接。1.3.81高于1.3.8，但未发布云端更新记录前不会自动取得新包；未经用户授权不安装、发布或执行SQL。
+**当前交付说明。** 1.3.91 按标准 Windows 发布包交付。[README](README.md) 提供安装说明和独立演示配置的产品实图。[当前 SQL](supabase/publish-release-1.3.91.sql) 对应第 124 节的外层更新 ZIP；第 120 节是未上线的本地候选，不能使用其哈希或大小。
 
-当前工作区版本为 **1.3.81**。本地模型来源已扩至十二类，历史导入覆盖八类，保留只读 SQLite、Magpie 连接插件及诊断，支持划词引用与独立 Chat 侧聊、分支会话分页和 Code/Work 受控网页下载。生图默认 Images，旧值 `provider` 同样恢复 Images，可显式选择 Chat Completions 或 Responses。原子图标、双主题、用户数据、运行治理、三并发生图和 15 MiB 日志保留。真实安装、升级、卸载及真实付费模型请求不属于本轮验收。
+当前工作区版本为 **1.3.91**（界面按第118节与 [DESIGN.md](DESIGN.md) 的 Lattice Signal 规则重做）。本地模型来源已扩至十二类，历史导入覆盖八类，保留只读 SQLite、Magpie 连接插件及诊断，支持划词引用与独立 Chat 侧聊、分支会话分页和 Code/Work 受控网页下载。生图默认 Images，旧值 `provider` 同样恢复 Images，可显式选择 Chat Completions 或 Responses。原子图标、双主题、用户数据、运行治理、三并发生图和 15 MiB 日志保留。最新用户要求包含干净环境安装与启动；目前独立安装环境尚未建立，安装、升级及卸载仍未验证，不得用隔离 profile 启动冒充干净安装。真实付费模型请求仍未验证。
 
 1.3.0 包含内置 DOCX/PPTX/PDF、按 profile 配置子模型、原生 Responses 状态、图片工具、管道命令、分页读取/受控并发、父会话验证转交与 Token Saver 质量默认值；随后补充模型首次预填、K/M 数值输入、供应商连接编辑和 TencentDB 记忆库。最新工作区记忆设置及模型语义提取见第30节，取代历史离线规则摘录；官方提示词逐字对齐与真实请求核验见第31节。第二套“光轨”界面保留默认“简约”，按已确认预览重构为独立工作台，独立结构见第26节，最新材质打磨及主界面模型/供应商标签见第27节；第24节为首次接入历史。选择自动保存、重载或重启生效，共用全部业务功能。运行信息展开/收起、完整诊断与命令详情见第25节，并在独立结构中回归。各轮实际结果和未验证边界见 [1.3.0 验证记录](docs/VALIDATION_1.3.0.md)。主会话窗口15%的压缩输出预算及触顶恢复、TencentDB 本地记忆核心及项目二选一、工具参数流与 UTF-16 读写修复、缓存前缀优化与诊断、供应商缓存配置、同模型压缩复用、提问/修改冲突通知、Token Saver、执行链、项目记忆、自动重试及剪贴板图片附件见 [1.2.9 验证记录](docs/VALIDATION_1.2.9.md)；下方历史版本结果不能替代本轮验证。
 
@@ -51,9 +53,9 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 - 不擅自重建项目、迁移框架、移动模块、创建替代仓库或改变包管理器。
 - 不执行 `git reset --hard`、`git checkout --`、`git clean -fd` 等丢弃现有工作的命令；不把已有未跟踪源码当临时文件删除。
 - 未经明确请求不提交、推送、发布 GitHub Release、不执行云端 SQL、不生成或安装正式安装包。`--dir` 解包验证与正式 NSIS 安装包是两个不同操作。
-- 用户最新指定主程序版本为 **1.3.81**，授权保留此前修复、本地正式打包及生成使用本轮真实产物元数据的发布SQL。Magpie插件保持独立1.3.8_2。下载直链尚待填写，不执行SQL。旧版本产物及SQL保留历史，不得拿旧SHA/大小用于当前版本。尚未安装、验收升级/卸载、上传或发布；执行这些操作仍须用户明确要求。
+- 用户指定主程序和配套 Magpie 插件版本为 **1.3.91**，授权本地正式打包并生成发布 SQL。保留旧版本产物及其历史记录，不得拿旧 SHA 或大小用于新包。本轮只运行带隔离配置的实验版；不启动安装器、已安装程序或此次正式包中的程序。可以静态解包比较内容，但不是干净 Windows 安装、升级或卸载的证据。HKCU 有真实安装，不覆盖，也不改用户数据库。上传、Git 发布、提交、推送与执行 SQL 均不在本轮范围。
 - 保留用户已确定的水青色原子图标。不要替换成旧红色 M 或 Electron 默认图标。
-- 不将真实 API Key、OAuth Secret、Token、Cookie、个人数据库、日志、截图或会话内容加入代码、文档和测试夹具。历史对话中的测试 Key 不得再次使用。
+- 不将真实 API Key、OAuth Secret、Token、Cookie、个人数据库、日志、私人截图或会话内容加入代码、文档和测试夹具。README 的公开产品截图仅使用隔离演示配置，在确认不含隐私后收录；其原始验收收据继续保留在本地忽略目录。历史对话中的测试 Key 不得再次使用。
 - 不通过关闭防护、加白名单、改系统 ACL、删除 DLL、修改官方二进制或跳过哈希校验来“修复”打包与隔离。
 - Windows 删除/移动操作先核对绝对路径和范围，使用 `-LiteralPath`；不要跨 shell 拼接删除命令。不能清空整个 AppData、临时目录、用户数据或 BuildCache。
 - 不编辑 `node_modules`、构建产物、上游运行时来代替修改仓库内脚本和源码。
@@ -65,10 +67,10 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 | 产品名 / Agent 名 | Mingshen Harness / Mingshen |
 | 发布者 / 维护主体 | Ming / 新哲文院算法社 |
 | 平台 | Windows 10/11 x64 桌面 GUI；原生 MXC 需要兼容的较新 Windows 11，旧系统选择 Docker |
-| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.81 |
+| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.3.91 |
 | 协议修订号 | `apps/desktop/src/shared/release.ts` 中的 `2026-11-04.3`，与应用版本分别管理；新增备用审批/压缩供应商的数据发送说明，旧版用户重新同意 |
 | 分发 | 当前用户 x64 NSIS、首版不签名；1.2.6起确认后后台下载/校验ZIP并在会话结束后启动安装器，旧网页链接手动打开 |
-| 语言与外观 | 默认简体中文，支持 English；默认“简约”保留白色日间/近黑石墨夜间，第二风格“光轨”为冰白矿青/深墨青；风格重载或重启生效，日夜即时切换，原子图标保留 |
+| 语言与外观 | 默认简体中文，支持 English；“简约”日白夜黑，有内容时两翼小方块渐隐至正文；“光轨”日间朱红橙、夜间深色青紫。风格重载或重启生效，日夜即时切换，原子图标保留 |
 | 使用对象 | 内部员工；本地优先、自定义供应商，不附赠免费模型或 ChatGPT 订阅 |
 | 供应商示例名 | `Chatgpt Pro`；仅示例名称，不是 OpenAI 官方服务声明 |
 | GitHub | `https://github.com/SkyH1aa/MingshenHarness`；公开 OAuth Client ID 在 `release.ts`，不要添加 Client Secret |
@@ -187,7 +189,7 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 - 受保护工具经 main 的统一执行路径；自定义工具、Shell Hook、Formatter/LSP 与 stdio MCP 的宿主能力不能借其他入口绕过策略。
 - 模型摘要、任务活动、usage、失败信息来自真实事件；不能用定时器伪造工作进度。SSE 提前断流不得当正常完成。
 - 文档解析使用内置依赖。不要让 Agent 以 PowerShell 缺少压缩库、pandoc、pdftotext 为由替代已有 `read_document` 路径。
-- 样式依照 [DESIGN.md](DESIGN.md)，前端任务另读适用设计技能；本交接不授权重做 UI。
+- 样式依照 [DESIGN.md](DESIGN.md)（1.3.9 Lattice Signal，旧规则见 `docs/design-history/DESIGN-1.3.8.md`），前端任务另读适用设计技能。1.3.9 的整体 UI 重做由用户明确授权（第118节），此后的改动遵循新规则，不再整体重做。
 
 ## 5. 开发、启动与本地数据
 
@@ -252,25 +254,25 @@ Set-Location -LiteralPath 'C:\Users\ASUS\Desktop\MingshenHarness'
 | `.\package-win.cmd` | 同上并创建 NSIS 安装包；复制最终发布文件回项目 |
 | `pnpm package:win` | pnpm 已可用时的正式安装包等效入口，同样使用仓库打包包装脚本 |
 
-版本 1.3.81 的预期输出（旧版本发布材料保留；本轮实际构建与核验记录见第117节）：
+版本 1.3.91 的预期输出（本轮构建与核验见第 124 节；第 120 节的同名文件属于旧候选）：
 
 ```text
-apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.exe
-apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.exe.blockmap
-apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip
-apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip.sha256
-apps\desktop\release-artifacts\MingshenHarness-1.3.81-x64.zip.json
-apps\desktop\release-artifacts\MingshenHarness-Magpie-Agent-1.3.8_2.zip
+apps\desktop\release-artifacts\MingshenHarness-1.3.91-x64.exe
+apps\desktop\release-artifacts\MingshenHarness-1.3.91-x64.exe.blockmap
+apps\desktop\release-artifacts\MingshenHarness-1.3.91-x64.zip
+apps\desktop\release-artifacts\MingshenHarness-1.3.91-x64.zip.sha256
+apps\desktop\release-artifacts\MingshenHarness-1.3.91-x64.zip.json
+apps\desktop\release-artifacts\MingshenHarness-Magpie-Agent-1.3.91.zip
 ```
 
 实际构建目录由脚本创建：
 
 ```text
-%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.81-<random>\
+%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.91-<random>\
   electron\                  临时原版运行时，结束后受限清理
   temp\                      构建子进程的 TEMP/TMP
   output\win-unpacked\      完整应用目录
-  output\MingshenHarness-1.3.81-x64.exe
+  output\MingshenHarness-1.3.91-x64.exe
 ```
 
 `--dir` 是可选的解包验证，不是生成安装包前必须单独执行的步骤。它会打印可运行 EXE 的绝对路径；正式打包会打印项目输出及 `Cached installer:`。如果安装包构建成功、只是复制回项目输出目录失败，使用控制台提示的缓存文件。ZIP、SHA256 及 JSON 各自复制失败时会显示 `Update artifact retained in build cache:`，需分别核对实际路径，不能仅凭退出0断定所有文件已复制回项目。构建失败时打印 `Build files retained for diagnostics:`；该目录不一定有成功安装包，先看构建退出码及目标文件，不要再次全盘清理重装。
@@ -1504,7 +1506,7 @@ DOCX/PDF新增`layout`控制对齐、段前/后磅值、倍数行距、英寸缩
 
 定向Vitest最终2文件通过，6项通过/1项真实GitHub集成跳过（3.00秒）。以虚拟readdir清单验证20,000进入后续大小检查、20,001提前拒绝，真实小目录验证复制、忽略目录、入库和去重；市场使用离线缓存验证相同边界且无下载/临时目录/入库。首轮真实20k夹具产生约40k文件，清理Hook超过10秒并使同轮2项既有测试超时，退出1（139.10秒）；已替换为上述有界测试，未把失败记录或模拟扫描称作真实20k全链路性能验收。Node/Web类型检查、Biome331文件（775ms）、生产构建main113/preload3/renderer2237模块及25份TencentDB源哈希均通过。
 
-联网读取Cline、PenguinHarness、Trae Agent、CommandCode及Anthropic/Microsoft官方资料，并对照当前SessionService、Repository、ChatService、App和文档模块，新增[三模式与办公调研记录](docs/AGENT_MODES_RESEARCH_1.3.3.md)。关键增量为渐进技能、确定性办公生成/编辑与重算/渲染验收、连续失败换策略、可恢复工具原文与更细检查点。CommandCode公开仓库未声明许可证，npm为UNLICENSED，不复制实现；本机官方Office技能/运行时不作为产品再分发依赖。
+联网读取Cline、PenguinHarness、Trae Agent、CommandCode及Anthropic/Microsoft官方资料，并对照当前SessionService、Repository、ChatService、App和文档模块，新增三模式与办公调研记录（本地留档 `docs/AGENT_MODES_RESEARCH_1.3.3.md`）。关键增量为渐进技能、确定性办公生成/编辑与重算/渲染验收、连续失败换策略、可恢复工具原文与更细检查点。CommandCode公开仓库未声明许可证，npm为UNLICENSED，不复制实现；本机官方Office技能/运行时不作为产品再分发依赖。
 
 待用户确认Chat附件只读解析、web_search是否包含web_fetch、可选Office COM、运行中Code/Work切换和自定义Profile适用范围。已确定要求继续保留：主界面切换；Code/Work共用目录与会话；Chat独立页面/分组、不选目录、不使用自定义Agent；三模式共用供应商和压缩配置。Chat未来须在工具发现和执行双层强制白名单，并跳过MCP/Skills/Hook等；仅workspacePath=null不构成限制。
 
@@ -1560,7 +1562,7 @@ COM专属预检对DOCX/XLSX/PPTX的非hyperlink外部关系、Word跨run自动�
 
 ### 专业工作流和 Office 设计
 
-五个 Code 技能及五份条件加载参考强化任务契约、仓库侦察、大型改动、故障取证、测试设计、前端验收与发布安全，沿用现有计划、代码索引、LSP、受管命令、失败保护、输出恢复、检查点和验证闭环。Work 技能及四份 Office 参考强化受众、语气、论证、内容取舍、叙事、表格表达和逐页检查；资料来源和不可复制边界见[Code调研](docs/CODE_AGENT_RESEARCH_1.3.3.md)、[办公调研](docs/OFFICE_AGENT_RESEARCH_1.3.3.md)。这些是原创工作流和确定性工具增强，不是复制竞品私有技能，也不是同模型质量A/B或能力追平证明。
+五个 Code 技能及五份条件加载参考强化任务契约、仓库侦察、大型改动、故障取证、测试设计、前端验收与发布安全，沿用现有计划、代码索引、LSP、受管命令、失败保护、输出恢复、检查点和验证闭环。Work 技能及四份 Office 参考强化受众、语气、论证、内容取舍、叙事、表格表达和逐页检查；资料来源和不可复制边界见Code调研（本地留档 `docs/CODE_AGENT_RESEARCH_1.3.3.md`）、办公调研（本地留档 `docs/OFFICE_AGENT_RESEARCH_1.3.3.md`）。这些是原创工作流和确定性工具增强，不是复制竞品私有技能，也不是同模型质量A/B或能力追平证明。
 
 `office-visuals.ts`及文档schema提供`executive/consulting/editorial/minimal`设计预设和`airy/balanced/compact`密度。DOCX/PDF增强封面、正文层级、表格和callout；PPTX以`slide.kind`控制封面、章节、statement、cards、timeline、数据和收束，增加原生`metric_grid`及`callout`，默认内容带居中，显式坐标保留。Excel增加报告表面、标题/表头、条纹、网格线、打印区域、重复标题行、方向和按页适配，旧工作表可用`format_sheet`单独应用。
 
@@ -1689,7 +1691,7 @@ Wrapper把上游流程路由到真实`create_document`和`office_document inspec
 
 ### T3 Code调研与实际落地
 
-参照[pingdotgg/t3code](https://github.com/pingdotgg/t3code)固定commit`3babab1497ddd82dfd90a0d53ad4d16ebae41063`的Composer、生命周期和contracts，借鉴队列交互并用当前架构实现，没有复制远端控制面或供应商runtime。来源、MIT说明、代码位置及未实装候选见[T3调研记录](docs/T3_CODE_RESEARCH_1.3.3.md)。
+参照[pingdotgg/t3code](https://github.com/pingdotgg/t3code)固定commit`3babab1497ddd82dfd90a0d53ad4d16ebae41063`的Composer、生命周期和contracts，借鉴队列交互并用当前架构实现，没有复制远端控制面或供应商runtime。来源、MIT说明、代码位置及未实装候选见T3调研记录（本地留档 `docs/T3_CODE_RESEARCH_1.3.3.md`）。
 
 `QueuedPromptService`与`QueuedPromptTray`允许主界面Code/Work/Chat在任务忙碌时加入下一轮，当前run继续；支持文字编辑、附件整体替换、删除和上下排序。完成、失败、停止或审批结束均不自动发送，必须点继续。最多8项、附件总量50MiB、单文件仍25MiB；存储只保留验证后的附件字节，不保留本地路径，列表仅返回元数据，继续时交由现有`ChatService`重新校验及处理。QuickChat六组IPC拒绝，实际SubAgent的add/continue由服务层拒绝；Chat的工具边界保持不变。
 
@@ -1841,7 +1843,7 @@ ChatAgent 会话级联网状态保存在现有`app_settings`，旧会话默认�
 
 该开关只控制ChatAgent主动调用的网页搜索/读取，不阻断模型供应商API、更新检查或提交用户附件所需的网络；不得描述为应用整体断网。README、SECURITY、双语使用手册、双语更新日志及1.3.4 Release文案同步该边界。
 
-Crow5 调研见[Crow5与Mingshen Harness功能对比](docs/CROW5_COMPARISON_1.3.4.md)。报告按Crow5官方当前首页、官方手册数据、官方自述和第三方资料分级，并以本仓库实现作为Mingshen基线。主要差异为Crow5公开的统一创作工作站、可视化多Agent协同、统一命令面板、可交互多标签终端、策划型Skill/MCP市场、代码时间线/单文件回退和图片无限画布；Mingshen更明确的优势为ChatAgent隔离、Office受控编辑与验证、本地插件SDK、后台SubAgent、自选模型及权限/恢复闭环。官网“500+ Skills”“200+模型”保留为宣传口径，官方手册v6.46.0适用于较早的v1.3.22说明，未将手册全部能力假定为v1.3.31实测。没有安装Crow5、做同任务基准或根据报告修改Mingshen产品功能。
+Crow5 调研见Crow5与Mingshen Harness功能对比（本地留档 `docs/CROW5_COMPARISON_1.3.4.md`）。报告按Crow5官方当前首页、官方手册数据、官方自述和第三方资料分级，并以本仓库实现作为Mingshen基线。主要差异为Crow5公开的统一创作工作站、可视化多Agent协同、统一命令面板、可交互多标签终端、策划型Skill/MCP市场、代码时间线/单文件回退和图片无限画布；Mingshen更明确的优势为ChatAgent隔离、Office受控编辑与验证、本地插件SDK、后台SubAgent、自选模型及权限/恢复闭环。官网“500+ Skills”“200+模型”保留为宣传口径，官方手册v6.46.0适用于较早的v1.3.22说明，未将手册全部能力假定为v1.3.31实测。没有安装Crow5、做同任务基准或根据报告修改Mingshen产品功能。
 
 本轮联网开关最终串行Vitest退出0：**155个文件通过、3个跳过；2121项通过、14项跳过，453.62秒**。Node/Web类型检查和Biome **398个文件**通过，生产构建main141/preload3/renderer2255模块及25份TencentDB固定源校验通过；`package-win.cmd --check`通过13,865项资源、生产依赖和1.3.4版本。真实Electron联网专项3/3、8张截图、0模型请求和0renderer异常；证据及布局覆盖见[验证记录](docs/VALIDATION_1.3.4.md)。宽范围Orbit smoke在前9项通过后，任务面板复载600px/ARIA断言超时于联网场景之前，原因仍待查；专项联网smoke通过不替代该未通过的完整布局场景。定向Quick Chat/SessionService新增断言与全量结果有交集，不相加。
 
@@ -1978,7 +1980,7 @@ Crow5报告仅为公开资料对比；没有安装对手产品、跑性能基准
 - `ChatSidebar.tsx`复用既有会话批处理计划与后端保护，支持跨分组、按搜索结果多选归档、恢复及永久删除；归档/删除确认、运行任务保护、草稿落盘与失败逐项反馈保留。归档暂停关联定时任务，恢复不自动重启；批处理期间限制冲突导航和创建。
 - 本轮重新处理全部36段动作，补充闭合红色背景区域与特定片段地面残影的保守清理；原始36份MP4只读保留。最终清单、浅深背景检查、构建及Electron实际结果见[1.3.5验证记录](docs/VALIDATION_1.3.5.md)新增节，不沿用第74节旧清单SHA或大小。
 
-调研范围与迁移取舍见[开发调研记录](docs/COMPANION_RESEARCH_1.3.5.md)。本轮没有新增后台麦克风、屏幕采集、自动批准、隐式额度读取、桌面自动漫游、桌宠插件包、每日统计或养成系统；主界面已有审查、检查点和引导不等于桌宠新增这些操作。保持既有权限、用户数据路径、版本、应用图标与启动展示行为。
+调研范围与迁移取舍见开发调研记录（本地留档 `docs/COMPANION_RESEARCH_1.3.5.md`）。本轮没有新增后台麦克风、屏幕采集、自动批准、隐式额度读取、桌面自动漫游、桌宠插件包、每日统计或养成系统；主界面已有审查、检查点和引导不等于桌宠新增这些操作。保持既有权限、用户数据路径、版本、应用图标与启动展示行为。
 
 本轮第一阶段完整串行Vitest190文件、2506项通过，14项环境跳过；显式启用重试补丁后再次全量为189文件、2508项通过，1项失败、14项跳过（348.57秒）。失败为`guarded-workspace-io.test.ts`闲置回收用例收到守护进程退出，不是超时；单独用例、整文件13项和重复10次随后均通过，但缺少退出来源证据，未修改worker或放宽断言，不能声称该次全量通过或根因已经解决。最后构建、资源及桌面专项结果继续以验证页追加内容为准。
 
@@ -2055,7 +2057,7 @@ Crow5报告仅为公开资料对比；没有安装对手产品、跑性能基准
 - 根`package.json`、桌面`package.json`和`apps/desktop/src/shared/release.ts`统一为1.3.6；`package-win.cmd`、`run-experimental.cmd`和本地插件SDK说明同步显示1.3.6。`electron-builder.yml`和打包脚本继续从桌面`package.json`动态读取版本。
 - README增加1.3.6生图画布库说明，并把当前Release、验证、预期EXE/ZIP和构建缓存路径指向1.3.6；1.3.5功能段落和桌面体验历史仍保留。
 - 双语更新日志增加1.3.6开发中条目；双语使用手册说明独立画布工程、关闭与删除语义、“我的画布”操作、导入素材/画布区别和本地数据边界。三份协议只更新当前适用软件版本，生效日期和协议修订号`2026-11-04.3`保持不变。
-- 新增[1.3.6发布草案](docs/RELEASE_1.3.6.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)和[生图画布库调研](docs/IMAGE_STUDIO_RESEARCH_1.3.6.md)。发布草案明确尚未生成正式包、ZIP元数据或发布SQL；验证记录把定向测试、类型、Lint、完整测试、构建、资源预检、Electron smoke及正式安装包全部标为未执行。
+- 新增[1.3.6发布草案](docs/RELEASE_1.3.6.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)和生图画布库调研（本地留档 `docs/IMAGE_STUDIO_RESEARCH_1.3.6.md`）。发布草案明确尚未生成正式包、ZIP元数据或发布SQL；验证记录把定向测试、类型、Lint、完整测试、构建、资源预检、Electron smoke及正式安装包全部标为未执行。
 - 画布库最终架构目标仍是独立本地JSON工程加共享不可变素材：关闭标签只移出打开列表，删除工程必须显式执行；复制画布生成新画布和图层ID但复用素材；保存、重命名、复制和删除串行化；Renderer只传合法画布ID。旧SQLite工作区应幂等迁移并保留原值备份。该目标不代表当前源码、IPC、preload、UI、迁移和测试已经完成。
 
 本轮只修改版本与文档，没有完成代码实现或应用验证。11个预检要求的文档版本头通过；`pnpm package:check`通过，核对13871项资源、生产依赖闭包和版本1.3.6。`pnpm typecheck`、`pnpm lint`、Vitest、生产构建、`package-win.cmd --check`入口复核、Electron smoke、正式NSIS/ZIP、安装/升级/卸载均未执行；资源预检不等于源码、构建或安装器验收。没有创建`publish-release-1.3.6.sql`，没有修改或执行1.3.5发布事实，也没有提交或推送。任何后续完成状态必须追加到[1.3.6验证记录](docs/VALIDATION_1.3.6.md)，不得复用1.3.5结果。
@@ -2269,7 +2271,7 @@ Windows打包把内置`resources/prompts/**`放入`app.asar`，将需逐个安�
 
 生图/全局已读专项重新执行退出0，14场景、13截图、10组几何、11次本地请求、0异常和服务错误，结果`.impeccable/review/v137-image-unread-1795674483402/result.json`。桌面专项全部使用临时profile、项目和本地合成模型，URL传输用受控图片夹具；未使用正常数据库、Key、付费模型或真实BrowserDo/Embiody。人工抽查了完成工具卡片、失败诊断及英文680生图预览，其余截图不声称逐张人工检查。
 
-新增[产品对比调研报告](docs/RESEARCH_HARNESS_COMPARISON_2026-11-26.md)，README增加入口，验证页同步本轮结果。OpenCode采用Anomaly的V2 2.4.2，区分旧V1 1.19.6与`/releases/latest`别名；DeepSeek采用官方`deepseek-ai/deepseek-harness`，区分稳定npm/桌面0.2.2-rc.5和master0.2.3-alpha.2预览源码。仅只读查询官方文档、源码、包元数据与更新feed，没有安装/执行竞品、插件或模型。报告明确现有Mingshen后台子Agent、Worktree、调度、QA及插件均已存在，不重复列为缺失，改进建议不代表实装或性能结论。
+新增产品对比调研报告（本地留档 `docs/RESEARCH_HARNESS_COMPARISON_2026-11-26.md`），README增加入口，验证页同步本轮结果。OpenCode采用Anomaly的V2 2.4.2，区分旧V1 1.19.6与`/releases/latest`别名；DeepSeek采用官方`deepseek-ai/deepseek-harness`，区分稳定npm/桌面0.2.2-rc.5和master0.2.3-alpha.2预览源码。仅只读查询官方文档、源码、包元数据与更新feed，没有安装/执行竞品、插件或模型。报告明确现有Mingshen后台子Agent、Worktree、调度、QA及插件均已存在，不重复列为缺失，改进建议不代表实装或性能结论。
 
 本轮还确认根目录确有已跟踪的MIT `LICENSE`，旧README和本交接的“无根LICENSE”表述有误。已纠正文档，两个包的`UNLICENSED`元数据保持原样，待维护者统一声明；不替维护者变更许可。调度服务启动会立即tick，过期任务可触发一次，不能写成完全没有启动补投；尚无可配置cron/RRULE/时区/misfire规则。模型流仍无首包/空闲watchdog，外部工具没有通用exactly-once或事务回滚保证。
 
@@ -3057,7 +3059,7 @@ ASAR250789803字节、SHA-256=`44dc3993153be2c9c6091c75b3e60f7dfa6db0df075853cb2
 
 源码快照GUI6/6（3次自然退出），CTX乱序GUI9/9及额外4布局通过，最终性能GUI5/5（4次自然退出）；范围和收据见随包[验证记录](docs/VALIDATION_1.3.8.md)。源码性能10,450,049字节/320消息、2048文件，首摘要363ms、最终请求401ms、IPC最大174ms、重启选中后get3ms；不把源码性能当正式包结果或真实模型质量。调试早期worker未上线、同URL多个scriptId不能逐ID断点以及错误解释`restored`的失败均保留；显式NodeWorker继续、严格bundle SHA和快照探针正对照后完整通过，未修改生产代码以让夹具通过。
 
-README、双语手册/日志、Release、治理和开发者API同步；[公开源码参考](docs/AGENT_WORKFLOW_REFERENCES.md)固定到Codex、ZCode、T3 Code、OpenCode和开源Trae Agent实际提交，不冒充Trae商业IDE私有实现。主要6份文档137个行内本地目标存在，另一专项40链接/25锚点有效，不扩称所有外链/Skill资源均验收；最后修正文案无新增链接。
+README、双语手册/日志、Release、治理和开发者API同步；公开源码参考（本地留档 `docs/AGENT_WORKFLOW_REFERENCES.md`）固定到Codex、ZCode、T3 Code、OpenCode和开源Trae Agent实际提交，不冒充Trae商业IDE私有实现。主要6份文档137个行内本地目标存在，另一专项40链接/25锚点有效，不扩称所有外链/Skill资源均验收；最后修正文案无新增链接。
 
 ### 冻结、正式包与资源审计
 
@@ -3094,7 +3096,7 @@ README、双语手册/日志、Release、治理和开发者API同步；[公开�
 
 ## 113. 主页侧栏与 Code/Work 工作流（1.3.8）
 
-本轮以反馈中的双侧栏堆叠和反复工具准备为范围；不改协议、数据库版本、用户目录、会话或安装版 profile。最新源码参考、用户说明和验证分别见[固定提交的公开源码](docs/AGENT_WORKFLOW_REFERENCES.md)、[使用手册](docs/USER_GUIDE.md)、[验证记录](docs/VALIDATION_1.3.8.md)和[发布简介](docs/RELEASE_1.3.8.md)。
+本轮以反馈中的双侧栏堆叠和反复工具准备为范围；不改协议、数据库版本、用户目录、会话或安装版 profile。最新源码参考、用户说明和验证分别见固定提交的公开源码（本地留档 `docs/AGENT_WORKFLOW_REFERENCES.md`）、[使用手册](docs/USER_GUIDE.md)、[验证记录](docs/VALIDATION_1.3.8.md)和[发布简介](docs/RELEASE_1.3.8.md)。
 
 - `SessionSidebar` / `ProjectNavigator` 以全名选择项目，保留未读、项目/分支、工作树和项目操作，长标题截断而不挤压控制。`WorkspacePanel` 在两套主题将审查、文件、终端、任务、Git、浏览器分开；仅首次进入任务/终端才挂载，当前工作区切换页签不销毁已打开终端。关闭应用或切换会话不是终端会话持久化承诺。
 - `LocalReviewService` 单次读取固定 HEAD 文件对象，Git 子进程数量取决于所选文件；非活动审查不继续发起自动刷新，在途结果失效时不覆盖新页。缺失、二进制或截断统计不当真实零行，更详细的宿主警告当前保留中文。`host-context` / `tool-history` 同一运行覆盖已核验边界后增量处理，历史改写/锚点失效回退，不保证首次冷读/付费模型首字延迟。
@@ -3183,3 +3185,166 @@ README、插件说明、本地模型导入、中英文手册/日志、随包版�
 最终再次执行完整产物审计退出0，收据SHA未变；所有本轮exec runner已结束，包后完整专项自然退出0。Win32_Process核对未见本轮smoke、审计或新cache程序残留；不清理其他进程及第116节被策略拒绝的旧临时目录。Git空白检查通过，包后仅更新根交接、Supabase发布文件及ignored测试证据，没有改动冻结的随包输入。
 
 **后续 README 提醒。** 按用户追加要求，在“使用 Magpie 模型”安装步骤前明确提醒下载最新版连接插件，提供 Releases 核对入口，说明不要沿用旧安装包或旧解压目录，主程序与插件版本独立维护。本次仅更新 README 与本交接，不改版本、业务代码或插件，不重新打包；上述已完成产物不包含这条后补文案，原有哈希及发布 SQL 保持不变。
+
+## 118. 2026-12-02 / 1.3.9 双主题和首启回归
+
+简约与光轨共四套日夜配色覆盖对话、侧栏、终端、设置、创作与生图工作台。样式入口位于 `apps/desktop/src/renderer/src/v139/`，设计规则见 [DESIGN.md](DESIGN.md)，对外说明见 [Release 简介](docs/RELEASE_1.3.9.md)。对话行按既有虚拟列表加载。输入框聚焦显示静态边线，运行时才扫描，标题栏光带在自身区域内移动。减少动效、窗口可见性和快速连续切换主题均有专门处理。
+
+首启测试原先可能连接启动特效页，主窗口等待协议无人操作。界面回归现在选取主渲染入口，在临时配置中勾选协议并确认手册。富文本粘贴的测试按当前实际行为手动切换预览。首启产品协议及其修订号未改动。
+
+性能夹具包含 361 个会话，长会话为 20,000 条消息；本机一轮打开耗时 640 ms，输入回显 7 ms，滚动帧间隔 p95 为 12.5 ms、最大 79.1 ms。见 `.impeccable/review/v138-history-performance-1796173655885/result.json`。这些数据来自本机样本。
+
+**源码与界面验收。** `pnpm typecheck`、`pnpm lint`（698 文件）、生产构建和 14 项打包专项通过。最终单 worker Vitest 共 311 个文件、4302 通过、18 项环境跳过、0 失败，见 `.impeccable/review/v139-full-vitest-final.json`。界面与首启专项 20/20、划词与侧聊 11/11、长会话专项 11/11；侧栏简约 6/6、光轨 10/10。合成库冷启动至项目约 25.3 秒，与打开单条会话的 640 ms 是不同指标，不据此声称所有设备零卡顿。
+
+**正式打包。** 根目录 `package-win.cmd` 完整退出 0。本次交付来自 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.9-UBn3ZQ`，发布文件位于 `apps/desktop/release-artifacts/`，不使用先前中间包。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.9-x64.exe` | 375069134 | `2b488cc47afc06d040d8d901309e034ee98d14b336b8365d8cbe656059d272c1` |
+| `MingshenHarness-1.3.9-x64.zip` | 375025915 | `e079d00200234628e28bb239f626a00b5bae4a12912743a560d7c8ff3b640928` |
+
+资源预检 13,893 项。打包后、独立审计开始前记录 15,106 项输入，对照 ASAR、随包文档、额外资源和发布元数据；7-Zip 解包安装器后，843 项应用资源与 `win-unpacked` 对应文件一致。更新 ZIP 只有一个 EXE，哈希与独立安装器相同。收据 `.impeccable/review/v139-artifacts.json`，SHA-256 `6b997bb0ad739eed063d94884d19af7e507623d87c0a33988b5ce07e67021a80`。
+
+**正式包首启。** 显式启动上述正式缓存的 `output\win-unpacked\MingshenHarness.exe`，使用全新临时配置；真实鼠标点击三个协议勾选框、“同意并继续”、“开始使用”，确认已进入主工作区。两种风格各测日间／夜间，覆盖 1440×900 与 800×600，共 8 张截图；静止聚焦、关闭动效与系统减少动效通过，无渲染进程异常，测试进程自然退出。证据 `.impeccable/review/v139-visual-1796174905939/result.json`。未签名、未在用户机器执行安装／升级／卸载或调用付费供应商。按当前版本比较规则，已安装 1.3.81 不会自动提示 1.3.9，不能将本轮验证视为覆盖安装验证。
+
+**光轨工作流。** 默认工作台以检查器“任务／审查”页签为准，不使用旧版独立停靠栏断言。实际测试以待办创建计划并通过 `begin_plan_step` 认领。中英文日夜及两种宽度、能力选择、减少动效、运行中消息队列、本地工具与三步计划完成共 5/5 通过，16 次本地夹具请求，无渲染异常，进程退出 0；见 `.impeccable/review/v133-orbit-layout-1796175190909/result.json`。
+
+## 119. 2026-12-02 / 1.3.90 版本调整与重新打包
+
+按用户最新要求，将主程序由 1.3.9 改为 **1.3.90**，统一两个 package、共享 APP_VERSION、ACP 备用版本、启动与打包提示及相应 smoke 断言。README、当前中英文说明、设计规则和新发布／验证记录同步版本；保留第118节与1.3.9旧包及其文档证据。Magpie插件独立保持1.3.8_2，界面目录沿用 `v139/`，不改协议修订号、schema或用户数据。
+
+**本轮源码检查。** `pnpm typecheck`、`pnpm lint`（698文件）通过。更新服务与下载2文件36项通过，直接使用实际 UpdateService 验证1.3.81和1.3.9均发现1.3.90，同版及反向版本不触发升级；没有改变数值比较实现。打包路径、Windows运行时复制、原生兼容和ASAR提示资源14项通过，修改的5个JS入口语法检查通过。根 `package-win.cmd --check` 通过，覆盖13,893项资源、生产依赖与1.3.90版本一致性。本轮按版本改动运行定向验证，不将第118节的完整Vitest结果冒充本次重跑。
+
+有效更新记录及ZIP直链发布后，旧版1.3.81和1.3.9可检测1.3.90。安装器执行、覆盖安装、卸载与真实付费请求仍属于未验证范围。
+
+**正式重建。** 根 `package-win.cmd` 完整自然退出0，生产构建为208个main模块、2410个renderer模块及三份preload。缓存 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.90-3vCmuz`，发布副本位于 `apps/desktop/release-artifacts/`。打包前冻结15,108项输入，`.impeccable/review/v1390-source-freeze.json` SHA-256 `8a784c63941a605746bd253aabcc3515a90cfb77117e1e7612344b2b4feb272a`；独立审计确认内容及集合未变，没有用旧包哈希替代。
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.90-x64.exe` | 375069223 | `31020577ac2146ae75559f3d98ffcdb3615cfa0f2994ff7d0454f34b456b301d` |
+| `MingshenHarness-1.3.90-x64.zip` | 375026116 | `e465bc81a9e3b3d547a111c0eb6094e6bb9b7825b48f5eb810e06a769715b0b8` |
+
+安装器FileVersion/ProductVersion均为1.3.90，未签名。发布与缓存的EXE、blockmap、ZIP及两份sidecar逐项相同，ZIP仅包含哈希与独立EXE一致的安装器，JSON与SHA旁文件准确。ASAR113份编译文件、13,842份提示资源、583份unpacked资源、70份文档和其余额外资源逐项一致；7-Zip有界解包NSIS的845份resources与win-unpacked一致。审计退出0，`.impeccable/review/v1390-artifacts.json` SHA-256 `9cfb41792b10ece6e663b8d4fc3c3057758f8125ddcac823ab943e5490fb8313`。blockmap仅比较副本，未独立验证算法。Magpie独立ZIP未改动。
+
+**新包首启。** 显式使用本次缓存的 `output\win-unpacked\MingshenHarness.exe` 与全新隔离配置，实测版本1.3.90、进程PID、ASAR路径与临时userData均匹配。真实点击三个协议勾选框、“同意并继续”、“开始使用”进入主界面，简约和光轨日夜主题各覆盖1440×900与800×600，保存8张截图；静态聚焦、关闭动效和系统减少动效均通过，渲染异常0，应用及测试脚本自然退出0。收据 `.impeccable/review/v139-visual-1796176433899/result.json`。当前9份Markdown的159个本地文件／目录链接存在，Git空白检查通过。包后仅补根交接，不修改冻结的随包文档。未执行安装器、上传、发布、提交、推送或执行SQL。
+
+## 120. 2026-12-02 / 1.3.91 运行协作、长对话与审查
+
+本轮将父子运行消息、工作区审查和本机客户端接入同一套运行身份。后台子任务可唤醒父级等待，已接纳、已投递和未接入的引导分别可查。按运行查询可结合持久事件游标，按消息和运行分页读取快照。开发者接口见 [DEVELOPER_API.md](docs/DEVELOPER_API.md)。
+
+长会话导入分批写入，发布前对其他窗口隐藏中间记录。重启会清理未发布的导入，会话继续时能识别上次运行遗留的协作消息。分块 Markdown 在终态进行完整解析。
+
+**逐项验收仍在进行。** 目标矩阵、性能原始数据和临时截图保存在忽略目录 `.impeccable/review/`，不随公开文档上传。最终构建、完整测试及正式包的收据必须在源码稳定后重新登记，不能沿用较早阶段的结果。版本检查针对现行第一方运行时、发行入口和产物元数据；历史变更记录、旧包、迁移夹具与第三方依赖版本保留原值。未提交的工作树不能通过给旧提交打新标签冒充已发布源码。
+
+**审批决定持久化。** `ApprovalBroker` 在释放等待之前记录 `approval_decided`；中央入口写入运行事件与轨迹。记录关联会话、run、工具调用、实际决定、原始批量意图、来源和时间，不保存授权对象或认定工具已执行。记录失败不释放该待审批操作。旧版没有落盘的人工决定不追溯补造，内存中的待审批和会话授权不跨重启复活。当前4文件62项定向通过，仍须最终全量复验。
+
+**桌面验收与侧栏计时修复。** Marked代码token内的HTML/引用/数学标记不再误使整篇回退；新增4MiB/128项净化HTML LRU及仅数字的`window.__mingshenMarkdownMetrics`，2文件24项通过，真实跨块HTML/引用/块数学仍保守全文解析。审查文件与diff行续页、comparisonRevision变化后的重验，以及项目搜索有界目录续页已进入桌面队列。光轨已有历史加入滚动区外的低透明静帧，两palette各缓存1帧，运行不新建WebGL；实际像素、绘制次数和交互须以桌面收据为准。首次流式隔离测试发现SessionSidebar每秒更新now使整个侧栏刷新，现已移到SessionRunElapsed子组件，并在卸载清理计时器；不改会话、权限或重命名行为。此修复后的源码与构建另行验证，不沿用前构建作为最终证明。
+
+**计时修复前源码检查。** 2026-12-02 `pnpm typecheck`、`pnpm lint`（738文件）及`pnpm build`通过，生产构建为213个main模块、2431个renderer模块和三份preload。`scripts`/`integrations`的24个Node测试文件199/199通过、0失败、0跳过，64.48秒，含版本门禁23项、插件4项、Diff物理落包2项；不与此前188/198项重复累加。SDK控制7/7及ACP16/16通过，均使用本地HTTP夹具。暂态只读重试独立复核2文件17/17通过，不代替完整回归。
+
+**保留前两轮全量失败记录。** 两轮完整串行Vitest均覆盖329文件、4490项。第一轮4471通过、18跳过、1个junction祖先切换夹具超时，662.03秒；原用例原样复跑通过。第二轮4465通过、18跳过、7个创建junction攻击夹具时的Node `symlink` EPERM，695.99秒，尚未到对应安全断言。受影响5文件原样独占复跑179/179通过、0跳过，96.83秒。原始失败及调查报告均保留，未改断言、增加超时或跳过失败用例；具体宿主暂态原因未证实。18项跳过包含真实GitHub/MCP、Word COM、原生/Docker及部分链接环境。
+
+**计时修复后完整回归通过。** 类型检查、Biome738文件通过。独占串行Vitest为329文件、4490项：4472通过、18环境跳过、0失败，609.98秒；`v1391-vitest-sidebar-final-20261202.json` SHA-256为`7ebee5ea8bfe63291e280908fb00e718e2d2595866ebbc38087b6b093a918549`。这是完整一次运行，不合并旧结果。Node脚本及插件全部199/199通过、0跳过，62.15秒，原始输出`v1391-node-sidebar-final-20261202.tap`。重新生产构建213main/2431renderer/3preload通过；新renderer为`index-CQL1AzlZ.js`。115文件out清单`v1391-desktop-sidebar-out-observation-20261202.json`，SHA-256为`b38f8eb71ea16325bb24278dc59b477cab2d54e08fdd4575411ffe5368386888`。新构建桌面专项仍按真实收据记录。
+
+计时修复前桌面构建的115文件观察清单为`v1391-desktop-final-out-observation-20261202.json`，SHA-256为`056e5c465877357c10a82811a3a516fc39b6386242556c243366a2173f9c5567`。Quick Chat4/4、20,600消息历史专项11/11及Markdown第四次尝试7/7通过，详见验证记录；这些不冒称新out复验。前几次Markdown启动路径、折行链接命中和项目记忆夹具失败均保留。Review与UI还发现`--inspect-brk`导致Node Worker暂停的测试夹具问题，使用正常NodeWorker调试协议恢复，保留归属校验、原产品预算和业务断言。新构建桌面、正式包与SQL结果仍待登记，不得据本段宣称已交付。
+
+干净安装环境的只读证据见忽略目录`v1391-clean-install-isolation.md`；不覆盖真实用户安装。生产许可扫描保留`buffers@0.1.1`的Unknown、既有sharp/libvips义务及根LICENSE/package声明差异；不能宣称所有分发许可已核准。
+
+**双主题首页与材质验收。** 空工作区的新建会话／模型配置和空会话的 Code、Work、Chat 起始卡片使用真实产品入口。鼠标或键盘选卡都只追加可编辑的草稿并聚焦，不自动发送。光轨首页用日／夜 WebP、青紫玫三类局部玻璃、指针聚光与短时扫光；简约首页用静态网点、独立纸面图形和衬线标题。正文、审批与快捷 Chat 不继承首页玻璃。这些是应用渲染层效果，不是 Windows 原生 Mica 或真实光学折射。[第三方声明](THIRD_PARTY_NOTICES.md)列出 React Bits 三种参考技法、固定来源及其 MIT + Commons Clause 条款；没有引入整库或复制 AGPL 实现。`buffers@0.1.1` 的原始扫描仍是 Unknown；六个发布文件与历史提交逐字节一致，直接后继只补 MIT/X11 说明，详见同一声明，非整包法律核准。
+
+材质专项 `v1391-material-1796234820469/result.json` 核验 16 组布局、两种风格的窄窗草稿、真实指针像素和五类降级，留存 48 张截图以及光轨／简约各一段 WebP 与 GIF。该收据早于最后一处窄窗原子摆位 CSS 修正。修正后构建为 213 个 main、2440 个 renderer 模块和三份 preload，主入口 `index-DSrUQLTt.js`／`index-D6fQKVKi.css`；`pnpm typecheck`、`pnpm lint`（746 文件）、现行 1.3.91 版本门和 Git 空白检查通过。
+
+修正后在 `v1391-orbit-scene-1796236454852/result.json` 检查真实 canvas 像素与文字 Range：空工作区／空会话 × 日／夜共四张 800×600 图无裁切或字框交集，另对照实际截图目检。宿主受限时正确暂停；模拟允许渲染时两种入场分别取得 24／30 个变化帧，空工作区、空会话和发送后的历史静帧在各自 2.2 秒采样内新增绘制均为 0。实验程序自然退出 0；该场景的临时目录清理 15 秒超时，保留目录，与功能结果分开。不能由此推断实体低端机、任意会话时长或真实系统省电切换均已验收。
+
+**流式、长会话及自然产品路径。** 构建 `index-DSrUQLTt.js`／`index-D6fQKVKi.css` 的隔离实验 Electron 上，1×与4× CPU条件下的流式功能结果均分别通过：前代1×输入回显p95 19ms、帧间隔p95/最大4.3/12.7ms、Long Tasks 0；本代4×模拟输入p95 170.3ms、帧间隔p95/最大25/112ms、14个Long Tasks合计900ms/最大77ms、连续忙窗0；两者token-only侧栏／顶栏／Git非计时DOM变更0、已采样历史脱挂0。每个overall runner仍因15秒临时目录清理超时返回失败，必须与`functional-result.json`的功能通过分列，且1×不是本代最终out的绑定复测。长会话当前out的历史性能自然使用路径11/11通过：361会话／20,600消息／12项目，打开625ms、输入回显32ms冷／22ms长、阅读锚点24px保持24px；帧间隔最大83.3ms是实测观察，不宣称满足任意硬件的持续主线程长任务门槛。修后项目搜索6/6业务组、划词侧聊11/11、Markdown7/7、Quick Chat4/4、Diff Review7/7的功能断言通过；修后搜索为可信Tab+Enter触发Retry并打开实际managed-worktree文件。相关程序均从隔离实验实例自然退出，但这些runner因临时home中`File-Protection-System/Logs/2026-12-03.log`清理EBUSY而失败，保留原目录，不停止或删除受系统保护的日志。首次搜索3/6失败及随后只补齐CDP Enter文本的夹具修正保留；没有产品修改。大Diff（95,000新增行、90,000行修改文件、1,800处修改）及1GiB／65,536消息导入为独立Node后端源服务合成基准，不是最终桌面out性能证明。
+
+**最终源码回归。** 更新的单线程Node脚本与插件套件25文件200/200通过、0跳过，86.65秒。最终完整单worker Vitest自然退出1：332文件／4,535项中4,501通过、15失败、19跳过（其中3文件整文件跳过），718.52秒。14项为Windows `symlink`创建测试junction夹具时`EPERM`；guarded-delete另有一次20秒测试和10秒afterEach超时。13个失败文件及Tencent条件链接文件在原配置、断言、阈值复跑：14文件／302项，286通过、15失败、1跳过，160.31秒；15项均为fixture junction创建EPERM。另做原权限单次能力探针，默认Temp和ignored review位置各成功创建并清理一个合成junction，但随后原样14文件仍15项EPERM，158.53秒；不据探针成功覆盖测试失败，也不宣称已证实某个OS或Node根因。无测试断言、超时、条件跳过或用户安全设置修改。final Node、Node/Web typecheck、Biome746文件、1.3.91版本门和diff-check通过；完整及复跑收据在忽略目录`v1391-final-source-*`与`v1391-default-temp-recovery-*`。
+
+**1.3.91本地候选制品；正式发布未签收。** 冻结清单`v1391-candidate-20261203-source-freeze.json`覆盖15,181项／3,715,259字节，SHA-256 `7c49325d96605c84a019891af4ff13d779039963c841fe78336dafacb8acc6a1`；打包前后输入一致。`package-win.cmd`第一次在`d3dcompiler_47.dll`暂存遇到六次EPERM、退出1；保留失败缓存／日志后，既定`D:\NodeJs\node.exe scripts/package-windows.cjs`续跑退出0。因而不能记为完整CMD单次通过。打包构建仍核对了已测out入口，并完成版本、产物和静态资源审计。
+
+| 候选文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| [MingshenHarness安装器](apps/desktop/release-artifacts/MingshenHarness-1.3.91-x64.exe) | 377720200 | `7397219b34e241fc483f2c22708bc3853dbac802bd8d0c73fefa803babc41bca` |
+| [MingshenHarness更新ZIP](apps/desktop/release-artifacts/MingshenHarness-1.3.91-x64.zip) | 377674950 | `53538dba6c27413b0c7b472683c5dfe80ba76ef9d42dca9ea5ad228c0a484b66` |
+| [Magpie连接插件](apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.3.91.zip) | 7326 | `a6e18708dd0c2d2b8866583c2a0f3a95231ec1fda95b6cc52a3f1dcb406fd41d` |
+| [本地发布SQL](supabase/publish-release-1.3.91.sql) | 3995 | `f6228ac157351d4bfb2668ff5f3f7c834169fd717a8afdb51d7487204f07f961` |
+
+静态审计收据`.impeccable/review/v1391-candidate-20261203-final-manifest.json` SHA-256 `81eaf35fbd3feffc33bacb6d9c1569082101b58a5ffc7faff08254da8fb8d876`，安装器／ZIP／插件总表`v1391-candidate-20261203-artifacts.json` SHA-256 `a81390aedf3e52f5045d74edc7787953b2d694ba81bf636f8b77e9eeacecc224`。安装器FileVersion与ProductVersion均为1.3.91、Authenticode `NotSigned`；更新ZIP只含根安装器且字节一致，JSON与SHA sidecar匹配。ASAR核对117个编译文件、13,842提示资源、676个unpacked文件；光轨日／夜WebP、Review Worker、62份随包文档、SDK/native和插件资源相符；NSIS有界展开的930份应用资源与`win-unpacked`逐项同SHA。Diff运行文件按源码核对，package.json差异经同一electron-builder `createTransformer`精确复现，仅移除`keywords`、`bugs`、`scripts`、`nyc`。审计全过程未启动安装器或包内应用；blockmap仅核副本相同，未独立验证其增量算法语义。
+
+SQL按更新ZIP实际字节和SHA填充，说明与JSON及两个sidecar相符，notes 752字符；`v_download_url`为空或不是有效HTTPS／超过2048字符均在INSERT之前抛错。不能直接执行：须先发布签收、取得公开HTTPS直链并按SQL注释填写。此次未上传、执行SQL、打标签、提交或推送。独立Windows干净安装、覆盖升级与卸载仍未验证；任何测试或构建静态结果都不能替代这些路径。后续不得把候选物称正式已发布/已安装；发布状态、旧失败及范围以[忽略目录交付索引](.impeccable/review/v1391-delivery-index-20261203.md)和包外原始收据为准。正式许可扫描仍保留buffers原始Unknown与sharp/libvips义务；定点来源核验不是整体法律许可结论。
+
+## 121. 2026-12-03 / 1.3.91 双主题实验版
+
+用户先用仓库根的 [run-experimental.cmd](run-experimental.cmd) 验收本轮界面。退出此前的实验版窗口和托盘实例后启动，脚本会构建当前工作树，再打开实验版。默认配置目录为 `%LOCALAPPDATA%\MingshenHarnessExperimental`，显式设置的 `MSH_USER_DATA_DIR` 优先。第120节的安装器、更新 ZIP 与发布 SQL 对应先前候选。
+
+两套风格共用对话、工作站、生图、项目、审查、任务与设置的实际操作。光轨的日间辉光与夜间蓝紫玻璃应用在工作区控件上，正文维持阅读底色。光轨空闲背景组合 FloatingLines 与粒子，简约将网格换成中性灰 Cubes。鼠标经过时附近的立方体会翻转，点击会产生波纹。已有对话在边缘显示背景，空闲时以合成层缓慢移动。流式输出、审批和系统减少动态效果会暂停装饰。主窗口的三个初始化步骤随各自的 Promise 完成，首次协议阅读使用独立计时。各组件的固定来源、适配范围及许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+全新实验配置可以从供应商设置页点「先看工作台」。同一窗口重载后保留这一选择。无模型时从工作台新建会话会打开供应商配置。切换风格使用「设置 → 外观与语言 → 界面风格 → 重载并应用」。空首页与空会话的「从一句目标开始」（英文 “Start with a goal”）在简约下先播放一次 Video Text，再轮换 Tech Text、Blur Text。在光轨下轮换打字、Stroke Text、Particle Text。每轮以随机顺序覆盖该风格的全部效果，跨轮避开相邻重复。输入草稿或进入节能回退时显示完整标题。
+
+Code、Work、Chat 的原入口使用 Pill Nav。项目树、审查树和会话侧栏的工作区分组用开合的 Folder 图标显示展开状态。进入零画布的生图工作台可看到由本地画作组成的 Drift Wall，在前景移动鼠标可触发 Image Trail。创建画布后卸载图片墙。思考等级与附件入口可在窄窗的输入栏验收。实验启动脚本按文件名识别 `corepack.cmd`，避免 Windows 独立控制台在旧版管道检测时停住。
+
+本轮根 CMD 构建的入口为 `index-x-Cp3Tkh.js` 和 `index-FaCBTRtN.css`。完整 Vitest 覆盖 356 个文件，4,785 项通过、18 项条件跳过、0 项失败。Node 脚本与插件的 30 个文件共 241 项通过。Node/Web 类型检查、799 个文件的 Biome 检查、1.3.91 版本门及 13,893 项资源预检通过。源码收据前缀为 `v1391-liquid-reactbits-final-1796273106939`。这次运行期间改动的六个文件均属桌面验收脚本或其测试。
+
+桌面验收与性能实测见 [1.3.91 验证记录](docs/VALIDATION_1.3.91.md)。录屏、截图、测试数据库、性能原始数据与逐次失败记录位于 Git 忽略的 `.impeccable/review/`。
+
+## 122. 2026-12-03 / 1.3.91 实验版窗口与动效
+
+退出旧实验版的窗口和托盘实例，运行根目录 [run-experimental.cmd](run-experimental.cmd)。首次启动可在阅读协议和手册后选择「先看工作台」。用「设置 → 外观与语言 → 界面风格 → 重载并应用」切换简约和光轨。
+
+主窗口以 Electron 提供的工作区逻辑像素计算首次大小与位置，最大 1440×900，在可用区域内居中。小屏会限缩默认值与最小窗口尺寸。首启协议的内容可以独立滚动。此前流式验收脚本在 1440×900 的原生窗口内设置了 1920×1080 的页面视口，使协议中心向右偏 240、向下偏 90 个逻辑像素。桌面夹具现在按实际客户端区域操作，并核对页面与原生尺寸。
+
+对话首页轮换十一句中英标题。简约首轮是 Video Text，随后轮换 Tech、Blur。光轨轮换打字机、Stroke、Particle。新空会话按会话抽取 15% 签名，Logo 菜单也可显示和重播 Haiming。Code、Work、Chat 通过 GooeyNav 切换。开屏 Logo 带有限时电弧，CTX 数字跟随真实上下文变化，思考线跟随等待模型和推理状态。普通代码块可以复制原文或显示行号。在项目面板点当前分支，可进入审查并选择比较基准。
+
+进入零画布的生图工作台可遇到 Drift Wall、Infinite Spiral、Dither、Orbit Images 或 Spiral 3D Slider。创建业务画布后会卸载空态场景。简约 Cubes 对鼠标移动和点击的响应有独立帧预算，长会话静置与流式等状态下会暂停背景绘制。
+
+完整源码回归、自然入口、原始性能样本和适用边界见 [1.3.91 验证记录](docs/VALIDATION_1.3.91.md)。
+
+根 `run-experimental.cmd` 的构建标识为 `69e61885-a58d-4e92-a45c-b82815c28a8b`，renderer 入口为 `index-bpgShKGL.js` 和 `index-EvwTEQDd.css`。在全新隔离配置、真实 150% Windows 缩放和原生窗口尺寸下，实测协议、手册、先看工作台、重载、新建会话进入模型设置和正常退出。800×600 时，协议和手册左右各留 24、上下各留 40 个逻辑像素。测试记录、构建文件指纹和十张截图见忽略目录 `actual-cmd-entry-1796295654594-fd8df630`。
+
+大型 Diff 的 Git 进程在短生命周期 Worker 中创建。95,000 行新文件和改动 1,800 处的 90,000 行原文件经过完整分页，主进程心跳最大迟到 13.858ms，取消 0.383ms。上下文 CTX 在同一数据来源从运行转为空闲且数值变化时允许一次 360ms 数字过渡，运行中直接显示新值。完整 Vitest 4,943 项通过、18 项条件跳过、0 失败，Node 308/308。Node/Web 类型、847 文件 Biome、版本与 13,893 项资源检查通过。本轮先交付源码实验版。用户实测通过后再冻结源码并生成配套安装器、更新 ZIP、Magpie 和发布 SQL。
+
+## 123. 2026-12-03 / 1.3.91 用量首页、工作流与项目预览
+
+光轨顶部 Dock 包含三个 Agent、对话、工作站、生图及用量首页。用方向键、Home 和 End 可在同一组真实按钮间移动焦点。对话背景按会话选取 Web Threads、Ghost Fibers 或 Aero Shards，辅以稀疏粒子。日间使用朱红橙，夜间使用深色青紫。简约保留 Cubes 与思考强度滑块，光轨输入栏使用 Option Wheel、Cursor Grid 和 Electric Border。
+
+两个主题都能打开用量首页，查看最近 7 天、30 天或自选日期范围的请求、Token 合计、峰值日和最近请求。堆叠柱、面积图和逐日明细共用本地查询。旧库中缺少日期的用量只进入累计值。首页与设置「关于」可打开可搜索的双语更新日志。
+
+项目树单击文件打开预览。PDF 按页渲染，Office 文档提供段落、工作表或幻灯片的结构预览。对话中可以展开工具输入与结果、终端、测试、错误、来源和子任务。链接卡片从已显示的链接提取标题、域名与路径，用户点击后通过系统浏览器打开。
+
+工作流已接入官方 Trace、Marker 和 CodeBlock 原语：两种主题共用 Task、Reasoning、Queue、Plan、Checkpoint、Chain of Thought、Sources、Stack Trace、Subagent、Terminal、Test Results、Tool 十二种真实事件视图。进行中的步骤紧随流式回答，原始长结果按需展开；历史工具与当前任务按实际调用关联。队列控件仍在输入栏，压缩标记只记录真实压缩时间。RTF 在隔离 worker 内展开可读段落；不加载嵌入对象或运行字段。验收路径和版本绑定见[当前实验状态](docs/VALIDATION_1.3.91.md)。
+
+简约的空工作区和空对话首页全幅显示 Cubes。有内容的会话从第一条消息起一直保留阅读栏：中央日间纯白、夜间纯黑，左右两侧继续播放同一画布的小方块。两翼以静态渐隐衔接纯色阅读面，渐变仅限边缘，中央文字区域仍完全不透明，不新增计时器或显示帧循环。回复结束、中断或重开历史都不会恢复全幅。切回新的空会话才恢复无遮罩的全幅，其他会话的后台运行不影响它；快捷对话不使用这条规则。
+
+历史虚拟列表和运行摘要是同级节点，必须使用不同的 React 键；只用 `session.id` 会在运行节点交替插入时留下重复的消息 DOM，数据库仍只有原来的消息，见 `ConversationReconciliation.test.ts`。项目预览保留本地 HTML 的隔离渲染与表格自己的滚动区域；旧 `.ppt` 只读提取当前活动幻灯片顺序/文字，绝不当作完整 PowerPoint 排版。
+
+简约的思考强度弹层使用按钮和显式指针滑块，不走原生 `input[type=range]` 或 `<details>` 的拖动路径。按同一档不写入，按不同档只提交变化；取消、失焦、收起或切换会话均释放捕获。回归时先按住左键至少 1.5 秒，保持零移动并检查合成画面，再测拖动和重启持久化。主窗口真正发生渲染进程崩溃时，由主进程提供手动重开入口；不要自动重发消息或循环重载。
+
+当前数据库为 schema 12。升级已有库会先在原库旁建立 `.pre-v12-backup-*.sqlite` 并逐步迁移。协作运行时校验 schema 11 至当前版本的持久运行表。恢复演练、对应构建、真实桌面入口与性能样本见[本轮验证记录](docs/VALIDATION_1.3.91.md)。实验启动入口为 [run-experimental.cmd](run-experimental.cmd)；对应正式制品与更新 SQL 见第 124 节。
+
+光轨的会话场景与粒子由窗口壳层持有。输入、滚动、回复、打开设置和切换工作面均沿用该场景。普通／精简场景目标60／30Hz，粒子目标30／24Hz，与简约Cubes共用单个显示帧时钟；缓存几何、色板及指针边界，按真实间隔推进，不追补迟到帧，持续压力先减线段或粒子。电池或受约束设备使用精简预算，实际呈现仍受Chromium与设备节流或暂停影响，目标不是实测帧率。光轨选择「静态背景」或「关闭动效」时保留当前画面。简约Cubes完整预算且确认接电时目标60Hz；电池／未知电源、宿主受限、低性能、减少动效或隐藏时目标30Hz。两档都按62个CSS像素的间距平铺小方块，降档只限制活动格数，不重排或放大网格。不因输入、滚动、历史或审批冻结，减少透明度／高对比／强制颜色及关闭动效时静止。标题、局部控件与独立3D仍保留各自暂停门，不能套用常驻背景规则。设置的边距和对话的阅读边距透出同一层，正文和文件预览拥有独立阅读底色。
+
+## 124. 2026-12-04 / 1.3.91 Windows x64 本地发布交付
+
+本节属于包外记录。中英文内嵌手册、更新日志、发布说明和 Supabase 部署指南在构建前定稿；不向随包文档回写安装器自身哈希。安装、更新与 Magpie 分别使用独立的文件。公开下载留给维护者上传，SQL 留给管理员核对直链后执行。
+
+当次日志与校验清单位于 `.impeccable/review/release-1.3.91-20261204-9bef1e84/`。`previous-candidate/` 保存第 120 节的同名旧 EXE、blockmap、更新 ZIP、两个校验文件、Magpie 插件和 SQL，复制前后均已核对 SHA-256。`experimental-out.csv` 保存本轮截图使用的隔离源码构建的 127 个编译文件，供与实际发布包比较。
+
+根目录 `package-win.cmd --check` 通过 13,895 项资源预检。随后无参数执行 `package-win.cmd`，首次退出码 0。Electron 45.2.1、electron-builder 26.18.0，构建目录为 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.91-juZwHP`。项目交付目录为 `apps/desktop/release-artifacts/`。
+
+| 交付文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `MingshenHarness-1.3.91-x64.exe` | 377514290 | `489f5ae9926680ace835b6ca6e980e0252e303d13dac76b27f74d73d25b2a865` |
+| `MingshenHarness-1.3.91-x64.zip` | 377467843 | `1e2a44c3e238f7ea2799cadb97c06f42f3ab75e8986db059e592267ffb98588d` |
+| `MingshenHarness-1.3.91-x64.exe.blockmap` | 392087 | `b14cf8841cd39e6e693f5de81187a6b7415b1a1e989b31bf8c4011ee18d8b57c` |
+| `MingshenHarness-Magpie-Agent-1.3.91.zip` | 7326 | `a6e18708dd0c2d2b8866583c2a0f3a95231ec1fda95b6cc52a3f1dcb406fd41d` |
+| `supabase/publish-release-1.3.91.sql` | 3562 | `8e1138b7d1e001686b3e48185d0738c6d21a5097c9804f3f518cab1cae99120b` |
+
+外层更新 ZIP 根部仅有上表安装器一份，解出后与单独交付的 EXE 完全相同。配套 `.zip.json`、`.zip.sha256` 和发布 SQL 均与外层 ZIP 实测值一致。SQL 的 `v_download_url` 留空时在写表前中止，发布管理员上传后填写公开 HTTPS ZIP 直链，再执行脚本。Magpie 插件的三个成员与当前插件源码、安装器内置副本逐字节相同。
+
+包内的 `FileVersion` 和 `ProductVersion` 均为 `1.3.91`，安装器的 Authenticode 状态为 `NotSigned`。静态解包确认 x64 主程序、932 份资源及 ASAR 中的 127 个编译文件与构建目录匹配，62 份内嵌文档与发布源文件一致。构建与复核期间 15,461 个输入的内容一致，详情见 `source-freeze.json` 和 `artifacts-audit.json`。验包工具首次读取签名时遇到 PowerShell 模块加载冲突，显式使用同一 Windows PowerShell 自带的 Security 模块后完成检查。干净 Windows 安装、升级与卸载留待独立环境实际验证。线上附件与 Supabase 发布记录由维护者发布。
+
+README 的三张公开图片取自隔离配置中实际运行的 1.3.91 客户端，使用本地演示对话、项目和用量。简约图含提问、一次 `read_file`、答复与代码，光轨夜间图含顶端 Dock 与自然出现的 Haiming 签名，光轨日间图含累计及近七天用量。原始窗口 PNG 经无损 WebP 转换。实拍配置、原图与退出记录见 `product-screens.json` 和 `product-desktop.json`。截图用实验构建 `b7f425d0-a2ce-487d-9e56-82e64e4c5629` 的 127 个编译文件与正式安装器内的对应文件路径、大小和 SHA-256 全部一致，详见 `out-comparison.json`。
+
+Node 单并发运行 40 个文件，398 项通过。最终 `pnpm typecheck` 和 `pnpm lint` 退出码均为 0，Biome 检查 930 个文件，报告三处既有 `useTemplate` 信息提示。安装器双语向导编译测试 7/7 通过。完整 Vitest 首跑 5,552 通过、2 失败、18 跳过，一处为中英更新日志的旧候选断言，一处为恢复用例超时。更新日志断言改为核对两种语言的实际发布引言与摘要，两文件原配置定向复验 28/28。随后完整单 worker 运行 5,553 通过、1 失败、18 跳过，失败的编辑诊断用例在 5,027 毫秒触发原有 5 秒限时。打包后同文件 39/39，通过该用例耗时 1,279 毫秒。各次的 JSON、进程退出码与耗时分别保存在本节证据目录。
+
+打包后按原配置完整复验，421 个文件中 418 个执行通过，3 个文件整组条件跳过。共 5,572 项，5,554 通过、18 条件跳过、0 失败，退出码 0，耗时 545.651 秒。编辑诊断用例本次耗时 1,011 毫秒。报告 `vitest-postpackage.json` 的 SHA-256 为 `f3413bbb389d3ec0501f7978abf186b9849382b605fab31ad766bdab69f0d64b`。README 的 53 处本地链接及图片引用指向 35 个有效目标，5 个页内导航各命中一个锚点。

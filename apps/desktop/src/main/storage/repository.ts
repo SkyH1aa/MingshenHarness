@@ -64,6 +64,7 @@ import type {
   SessionQuestionMarker,
 } from "../../shared/session-catalog";
 import { forkHostContext, hostContextKey } from "../chat/host-context";
+import { ToolDispatchOutbox } from "../chat/tool-dispatch-outbox";
 import { warmStartupIndexes } from "./startup-index-warmup";
 import { parseToolHistoryParts, readToolHistoryRows } from "./tool-history-reader";
 
@@ -431,15 +432,25 @@ function parseMcpTools(value: unknown): McpToolSummary[] {
 }
 
 export class Repository {
+  readonly usageDashboard: UsageDashboardStore;
+  readonly toolDispatch: ToolDispatchOutbox;
   private toolHistoryCacheReady = false;
   private historyRevisionReady = false;
   private toolHistoryCacheWrites = 0;
+  private readonly activeHistoryImports = new Set<string>();
   private readonly importedPlainPrefixes = new Map<
     string,
     { throughSeq: number; throughId: string; rewriteRevision: number; dataVersion: number }
   >();
 
-  constructor(private readonly database: DatabaseSync) {}
+  constructor(private readonly database: DatabaseSync) {
+    this.usageDashboard = new UsageDashboardStore(database);
+    this.toolDispatch = new ToolDispatchOutbox(database);
+    // Pending imports are committed in small batches, but are invisible until finalized.
+    this.database.exec(`create table if not exists history_import_pending_v1 (
+      session_id text primary key references sessions(id) on delete cascade
+    )`);
+  }
 
   warmStartupIndexes(): void {
     warmStartupIndexes(this.database);
@@ -1668,7 +1679,9 @@ export class Repository {
 
   listSessions(): SessionView[] {
     const rows = this.database
-      .prepare("select * from sessions order by pinned desc, updated_at desc")
+      .prepare(
+        "select * from sessions where id not in (select session_id from history_import_pending_v1) order by pinned desc, updated_at desc",
+      )
       .all() as Row[];
 
     return rows.map((row) => this.mapSession(row));
@@ -1677,7 +1690,7 @@ export class Repository {
   *iterateSessionMemoryMetadata(): Iterable<SessionMemoryMetadata> {
     const rows = this.database
       .prepare(
-        "select id, workspace_path, parent_session_id, status from sessions order by pinned desc, updated_at desc",
+        "select id, workspace_path, parent_session_id, status from sessions where id not in (select session_id from history_import_pending_v1) order by pinned desc, updated_at desc",
       )
       .iterate();
     for (const row of rows) yield mapSessionMemoryMetadata(row as Row);
@@ -1685,7 +1698,9 @@ export class Repository {
 
   getSessionMemoryMetadata(sessionId: string): SessionMemoryMetadata | null {
     const row = this.database
-      .prepare("select id, workspace_path, parent_session_id, status from sessions where id = ?")
+      .prepare(
+        "select id, workspace_path, parent_session_id, status from sessions where id = ? and id not in (select session_id from history_import_pending_v1)",
+      )
       .get(sessionId) as Row | undefined;
     return row ? mapSessionMemoryMetadata(row) : null;
   }
@@ -1693,7 +1708,7 @@ export class Repository {
   listWorkspaceSessions(): SessionView[] {
     const rows = this.database
       .prepare(
-        "select * from sessions where agent_mode in ('code', 'work') order by pinned desc, updated_at desc",
+        "select * from sessions where agent_mode in ('code', 'work') and id not in (select session_id from history_import_pending_v1) order by pinned desc, updated_at desc",
       )
       .all() as Row[];
     return rows.map((row) => this.mapSession(row));
@@ -1732,7 +1747,10 @@ export class Repository {
       throw new Error("Invalid session page request.");
     const limit = Math.min(200, Math.max(1, Math.floor(input.limit ?? 100)));
     const query = (input.query ?? "").trim().slice(0, 500);
-    const filters = ["s.archived = ?"];
+    const filters = [
+      "s.archived = ?",
+      "s.id not in (select session_id from history_import_pending_v1)",
+    ];
     const values: Array<string | number | null> = [input.archived ? 1 : 0];
     if (input.agentMode === "workspace") filters.push("s.agent_mode in ('code', 'work')");
     else if (input.agentMode) {
@@ -2028,7 +2046,7 @@ export class Repository {
   getSession(sessionId: string): SessionView | null {
     const row = this.database
       .prepare(
-        "select s.*, (select count(*) from sessions c where c.parent_session_id=s.id and c.archived=0) as child_count from sessions s where s.id = ?",
+        "select s.*, (select count(*) from sessions c where c.parent_session_id=s.id and c.archived=0) as child_count from sessions s where s.id = ? and s.id not in (select session_id from history_import_pending_v1)",
       )
       .get(sessionId) as Row | undefined;
 
@@ -2332,6 +2350,204 @@ export class Repository {
     return saved.imported;
   }
 
+  /** Remove only unfinished imports, yielding between bounded delete transactions. */
+  async cleanupPendingHistoryImports(): Promise<void> {
+    const pending = this.database.prepare("select session_id from history_import_pending_v1").all();
+    for (const row of pending) {
+      if (typeof row.session_id === "string" && !this.activeHistoryImports.has(row.session_id))
+        await this.discardPendingHistoryImport(row.session_id);
+    }
+  }
+
+  private async discardPendingHistoryImport(sessionId: string): Promise<void> {
+    const removeMessage = this.database.prepare(`delete from messages where id = (
+      select id from messages where session_id = ? order by seq limit 1
+    )`);
+    while (true) {
+      const startedAt = performance.now();
+      const removed = this.runInSavepoint(() => {
+        if (
+          !this.database
+            .prepare("select 1 from history_import_pending_v1 where session_id = ?")
+            .get(sessionId)
+        )
+          return null;
+        let count = 0;
+        for (
+          let index = 0;
+          index < 128 && (index === 0 || performance.now() - startedAt < 8);
+          index++
+        ) {
+          if (Number(removeMessage.run(sessionId).changes) === 0) break;
+          count++;
+        }
+        return count;
+      });
+      if (removed === null) return;
+      if (removed === 0) break;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    this.runInSavepoint(() => {
+      // A finalized session must never be removed by an old cleanup task.
+      if (
+        this.database
+          .prepare("select 1 from history_import_pending_v1 where session_id = ?")
+          .get(sessionId)
+      )
+        this.database.prepare("delete from sessions where id = ?").run(sessionId);
+    });
+  }
+
+  async insertImportedSessionBatched(
+    input: ImportedSessionInput,
+    messages: Iterable<{
+      role: "user" | "assistant";
+      text: string;
+      createdAt?: string | null;
+    }> = input.messages,
+    options: { signal?: AbortSignal; check?: () => void } = {},
+  ): Promise<SessionView> {
+    this.ensureToolHistoryCache();
+    const check = () => {
+      if (options.signal?.aborted) throw new DOMException("History import cancelled", "AbortError");
+      options.check?.();
+    };
+    const validDate = (value: string | null | undefined) =>
+      typeof value === "string" && Number.isFinite(Date.parse(value))
+        ? new Date(value).toISOString()
+        : null;
+    const now = new Date().toISOString();
+    const createdAt = validDate(input.createdAt) ?? now;
+    const updatedAt = validDate(input.updatedAt) ?? createdAt;
+    check();
+    const session = this.runInSavepoint(() => {
+      const created = this.insertSession({
+        title: input.title,
+        agentMode: input.agentMode,
+        providerId: null,
+        modelId: null,
+        agentProfileId: "primary",
+        workspacePath: null,
+        systemPrompt: "",
+        reasoningLevel: null,
+        permissionMode: "request_approval",
+        executionMode: "host",
+        patchOnly: false,
+      });
+      this.database.prepare("update sessions set archived=1 where id=?").run(created.id);
+      this.database.prepare("insert into history_import_pending_v1 values (?)").run(created.id);
+      return created;
+    });
+    this.activeHistoryImports.add(session.id);
+    let seq = 0;
+    let lastMessageId = "";
+    let iterator:
+      | Iterator<{ role: "user" | "assistant"; text: string; createdAt?: string | null }>
+      | undefined;
+    try {
+      const append = this.database.prepare(
+        "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+      );
+      const cache = this.database.prepare(
+        "insert into message_tool_history_cache_v1 (message_id, session_id, seq, source_bytes, events_json) values (?, ?, ?, ?, '[]')",
+      );
+      iterator = messages[Symbol.iterator]();
+      const source = iterator;
+      let done = false;
+      while (!done) {
+        check();
+        const start = performance.now();
+        this.runInSavepoint(() => {
+          for (
+            let index = 0;
+            index < 128 && (index === 0 || performance.now() - start < 8);
+            index++
+          ) {
+            const next = source.next();
+            if (next.done) {
+              done = true;
+              break;
+            }
+            const message = next.value;
+            if (
+              !["user", "assistant"].includes(message.role) ||
+              typeof message.text !== "string" ||
+              Buffer.byteLength(message.text, "utf8") > 8 * 1024 * 1024 ||
+              ++seq > 5_000_000
+            )
+              throw new Error("导入的历史消息超出限制。");
+            lastMessageId = randomUUID();
+            const partsJson = JSON.stringify([{ type: "text", text: message.text }]);
+            append.run(
+              lastMessageId,
+              session.id,
+              seq,
+              message.role,
+              partsJson,
+              validDate(message.createdAt) ?? createdAt,
+            );
+            cache.run(lastMessageId, session.id, seq, Buffer.byteLength(partsJson));
+          }
+        });
+        if (!done) await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      check();
+      const imported = this.runInSavepoint(() => {
+        check();
+        this.database
+          .prepare(
+            "update sessions set provider_id=?, model_id=?, workspace_path=?, created_at=?, updated_at=?, last_opened_at=?, archived=? where id=?",
+          )
+          .run(
+            input.providerId,
+            input.modelId,
+            input.workspacePath,
+            createdAt,
+            updatedAt,
+            now,
+            input.archived ? 1 : 0,
+            session.id,
+          );
+        this.setSetting(`history.import.${session.id}`, {
+          ...input.provenance,
+          sessionId: session.id,
+          importedAt: now,
+        });
+        this.database
+          .prepare("delete from history_import_pending_v1 where session_id=?")
+          .run(session.id);
+        const saved = this.getSession(session.id);
+        if (!saved) throw new Error("历史会话保存失败。");
+        return saved;
+      });
+      if (seq) {
+        // This is an optional in-memory optimization, not part of committing the import.
+        try {
+          const revision = this.trackSessionMessageRevision(imported.id);
+          this.importedPlainPrefixes.set(imported.id, {
+            throughSeq: seq,
+            throughId: lastMessageId,
+            rewriteRevision: revision.rewriteRevision,
+            dataVersion: revision.dataVersion,
+          });
+        } catch {
+          /* The normal bounded history scan remains available. */
+        }
+      }
+      return imported;
+    } catch (error) {
+      try {
+        iterator?.return?.();
+      } catch {
+        /* Preserve the original failure. */
+      }
+      await this.discardPendingHistoryImport(session.id);
+      throw error;
+    } finally {
+      this.activeHistoryImports.delete(session.id);
+    }
+  }
+
   updateSession(sessionId: string, update: SessionRecordUpdate): SessionView {
     const current = this.getSession(sessionId);
     if (!current) {
@@ -2412,6 +2628,7 @@ export class Repository {
     this.removeSetting(`workbench.recovery.${sessionId}`);
     this.removeSetting(`coordination.state.${sessionId}`);
     this.removeSetting(`runSteering.v1.${sessionId}`);
+    this.removeSetting(`collaboration.inbox.v1.${sessionId}`);
     this.removeSetting(`session.project-context.${sessionId}`);
     this.removeSetting(`history.import.${sessionId}`);
     this.importedPlainPrefixes.delete(sessionId);
@@ -4465,3 +4682,5 @@ export class Repository {
     }
   }
 }
+
+import { UsageDashboardStore } from "./usage-dashboard-store";

@@ -93,8 +93,12 @@ export type RuntimeControlEvent = RuntimeStatusControlEvent | RuntimePolicyDenie
 export interface RuntimeSessionSnapshot {
   session: SessionView;
   messages: SessionMessage[];
+  /** Present on current hosts, including requests without explicit pagination. */
+  messagePage?: Omit<import("./session-catalog").SessionMessagePage, "messages">;
   todos: SessionTodo[];
   runs: RuntimeRunView[];
+  /** Present on current hosts. Running records can move as they are updated. */
+  runsPage?: { nextCursor: string | null; hasMore: boolean };
   acceptances: Array<Omit<RuntimeTurnAcceptance, "duplicate">>;
   eventCursor: number;
   cursorExpired: boolean;
@@ -112,6 +116,9 @@ export interface RuntimeCapabilities {
   officeReceipts: boolean;
   eventRetentionDays: number;
   eventRetentionBytes: number;
+  boundedMessagePages?: boolean;
+  boundedRunPages?: boolean;
+  eventBackpressure?: boolean;
 }
 
 export interface RuntimeEventPage {

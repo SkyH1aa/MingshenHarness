@@ -6,6 +6,8 @@ import { tr } from "../i18n/index";
 import { contextMeterValue } from "../lib/context-meter";
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useTokenSaver } from "../lib/use-token-saver";
+import { ContextCountUp } from "./ContextCountUp";
+import { ContextUsageGauge } from "./ContextUsageGauge";
 import { TokenSaverStats } from "./TokenSaverStats";
 
 export function ContextMeter({
@@ -44,6 +46,7 @@ export function ContextMeter({
     context && model && context.modelId === model.id && context.providerId === provider?.id;
   const { used, percent, source } = contextMeterValue(context, model, provider);
   const estimated = source === "local" || source === "request";
+  const countIdentity = JSON.stringify([sessionId, provider?.id, model?.id, source]);
   const formatK = (count: number) =>
     `${(count / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })}K`;
   useEffect(() => {
@@ -89,7 +92,14 @@ export function ContextMeter({
         disabled={disabled}
         onClick={() => setOpen(!open)}
       >
-        CTX {percent === null ? "—" : percent === 0 && used ? "<1%" : `${percent}%`}
+        CTX{" "}
+        <ContextCountUp
+          identity={countIdentity}
+          value={percent}
+          format="percent"
+          minimum={percent === 0 && Boolean(used)}
+          running={running}
+        />
         {source ? ` · ${tr(estimated ? "估算" : "供应商校准")}` : ""}
       </button>
       {open
@@ -131,14 +141,19 @@ export function ContextMeter({
                 </button>
               </header>
               <div className="context-details__usage">
-                <strong>{used === null ? "—" : formatK(used)}</strong>
+                {percent !== null && (
+                  <ContextUsageGauge percent={percent} label={tr("上下文占用")} motion={!running} />
+                )}
+                <strong>
+                  <ContextCountUp
+                    identity={countIdentity}
+                    value={used}
+                    format="tokens"
+                    running={running}
+                  />
+                </strong>
                 <span>/ {model ? formatK(model.contextWindow) : "—"} tokens</span>
               </div>
-              <progress
-                value={Math.min(100, percent ?? 0)}
-                max={100}
-                aria-label={tr("上下文占用")}
-              />
               <dl>
                 <div>
                   <dt>{tr(estimated ? "估算占用" : "已使用")}</dt>

@@ -57,7 +57,7 @@ const MAX_INSPECTION_CALL_ID_LENGTH = 512;
 export class ExecutionSafetyService {
   private readonly runs = new Map<string, Recovery>();
   constructor(private readonly repository: Repository) {}
-  begin(sessionId: string, runId: string): void {
+  begin(sessionId: string, runId: string, resumePreviousExecution = false): void {
     const checkpoint = this.repository.getSetting(`workbench.checkpoint.${sessionId}`) as {
       state?: string;
       uncertainTools?: unknown;
@@ -125,11 +125,12 @@ export class ExecutionSafetyService {
       ]),
     ];
     const requiresInspection = uncertain.length > 0 || hasBarrier;
+    const preserveConfirmed = requiresInspection || (resumePreviousExecution && recovering);
     this.runs.set(runId, {
       sessionId,
-      confirmed: requiresInspection ? (prior ?? []) : [],
+      confirmed: preserveConfirmed ? (prior ?? []) : [],
       recoveredFingerprints: new Set(
-        requiresInspection ? (prior ?? []).map((item) => item.fingerprint) : [],
+        preserveConfirmed ? (prior ?? []).map((item) => item.fingerprint) : [],
       ),
       uncertain,
       evidence: [],
@@ -140,7 +141,7 @@ export class ExecutionSafetyService {
     });
     if (uncertain.length && (!hasBarrier || knownBarrier))
       this.repository.setSetting(barrierKey, { uncertain });
-    if (!requiresInspection) this.repository.setSetting(`workbench.ledger.${sessionId}`, []);
+    if (!preserveConfirmed) this.repository.setSetting(`workbench.ledger.${sessionId}`, []);
   }
   inspect(runId: string): Recovery | undefined {
     return this.runs.get(runId);
@@ -233,13 +234,13 @@ export class ExecutionSafetyService {
         : {}),
     });
   }
-  resolve(runId: string): void {
+  resolve(runId: string, clearStored = true): void {
     const state = this.runs.get(runId);
     if (state) {
       state.resolved = true;
       state.uncertain = [];
       delete state.unrecognizedBarrier;
-      this.repository.removeSetting(`workbench.recovery.${state.sessionId}`);
+      if (clearStored) this.repository.removeSetting(`workbench.recovery.${state.sessionId}`);
     }
   }
   finish(runId: string): void {

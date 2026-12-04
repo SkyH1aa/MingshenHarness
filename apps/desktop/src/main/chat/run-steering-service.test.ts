@@ -77,6 +77,16 @@ describe("run steering persistence", () => {
       messages: [{ id: previous.messageId, text: "Recover me", status: "unapplied" }],
     });
     expect(restarted.pending(sessionId, "run-2")).toEqual([]);
+    expect(restarted.getForRun(sessionId, "run-1")).toMatchObject({
+      runId: "run-1",
+      accepting: false,
+      messages: [{ id: previous.messageId, status: "unapplied" }],
+    });
+    expect(restarted.getForRun(sessionId, "run-2")).toMatchObject({
+      runId: "run-2",
+      accepting: true,
+      messages: [],
+    });
   });
 
   it("closes the acceptance gate even when final persistence fails", () => {

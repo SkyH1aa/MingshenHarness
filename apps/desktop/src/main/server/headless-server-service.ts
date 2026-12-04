@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { validateComposerDraftId } from "../../shared/composer-draft";
 import type { ChatStreamEvent, HeadlessServerStatus, ShareLinkResult } from "../../shared/domain";
 import { APP_VERSION } from "../../shared/release";
+import { MAX_RUN_STEERING_TEXT_CHARS } from "../../shared/run-steering";
 import { RUNTIME_TERMINAL_STATUSES } from "../../shared/runtime";
 import type { AgentProfileService } from "../agents/agent-profile-service";
 import type { CustomCommandService } from "../agents/custom-command-service";
 import type { ProjectToolingService } from "../agents/project-tooling-service";
 import type { ChatService } from "../chat/chat-service";
+import { RunSteeringConflictError } from "../chat/run-steering-service";
 import { recordInterfaceResult } from "../diagnostics/interface-result";
 import {
   recordRuntimeError,
@@ -59,6 +62,8 @@ export interface DeveloperServiceHandlers {
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const SHARE_TTL_MS = 24 * 60 * 60 * 1000;
 const SERVER_CLOSE_GRACE_MS = 1_000;
+const MAX_PENDING_RUNTIME_STREAM_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_RUNTIME_STREAM_EVENTS = 4_096;
 const SAFE_READONLY_V1_PATHS = new Set([
   "/v1/capabilities",
   "/v1/policy/effective",
@@ -114,9 +119,13 @@ function requestOperation(request: IncomingMessage): string {
   if (/^\/question\/[^/]+$/.test(pathname)) return `${method} /question/:id`;
   if (/^\/v1\/sessions\/[^/]+\/snapshot$/.test(pathname))
     return `${method} /v1/sessions/:id/snapshot`;
+  if (/^\/v1\/sessions\/[^/]+\/messages\/[^/]+\/text$/.test(pathname))
+    return `${method} /v1/sessions/:id/messages/:messageId/text`;
   if (/^\/v1\/sessions\/[^/]+\/turns$/.test(pathname)) return `${method} /v1/sessions/:id/turns`;
   if (/^\/v1\/runs\/[^/]+$/.test(pathname)) return `${method} /v1/runs/:id`;
   if (/^\/v1\/runs\/[^/]+\/cancel$/.test(pathname)) return `${method} /v1/runs/:id/cancel`;
+  if (/^\/v1\/runs\/[^/]+\/steer$/.test(pathname)) return `${method} /v1/runs/:id/steer`;
+  if (/^\/v1\/runs\/[^/]+\/activity$/.test(pathname)) return `${method} /v1/runs/:id/activity`;
   const session = /^\/session\/[^/]+(?:\/([^/]+))?$/.exec(pathname);
   if (session && !session[1]) return `${method} /session/:id`;
   if (session?.[1] && LOGGABLE_SESSION_ACTIONS.has(session[1]))
@@ -148,6 +157,24 @@ function json(response: ServerResponse, status: number, value: unknown): void {
   response.end(body);
 }
 
+function optionalIntegerParameter(url: URL, name: string, minimum: number): number | undefined {
+  const values = url.searchParams.getAll(name);
+  if (!values.length) return undefined;
+  const raw = values[0];
+  if (values.length !== 1 || !raw || !/^\d+$/.test(raw)) {
+    throw new RuntimeValidationError(
+      `${name} must be an integer greater than or equal to ${minimum}.`,
+    );
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw new RuntimeValidationError(
+      `${name} must be an integer greater than or equal to ${minimum}.`,
+    );
+  }
+  return value;
+}
+
 function developerRouteResult(httpStatus: number, value: unknown): DeveloperRouteResult {
   return { httpStatus, json: value };
 }
@@ -155,7 +182,11 @@ function developerRouteResult(httpStatus: number, value: unknown): DeveloperRout
 function isSafeReadonlyV1Request(method: string, pathname: string): boolean {
   if (method !== "GET") return false;
   if (SAFE_READONLY_V1_PATHS.has(pathname)) return true;
-  return /^\/v1\/sessions\/[^/]+\/snapshot$/.test(pathname) || /^\/v1\/runs\/[^/]+$/.test(pathname);
+  return (
+    /^\/v1\/sessions\/[^/]+\/snapshot$/.test(pathname) ||
+    /^\/v1\/sessions\/[^/]+\/messages\/[^/]+\/text$/.test(pathname) ||
+    /^\/v1\/runs\/[^/]+(?:\/activity)?$/.test(pathname)
+  );
 }
 
 function isDeveloperRouteResult(value: unknown): value is DeveloperRouteResult {
@@ -189,14 +220,19 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buffer.length;
     if (total > MAX_BODY_BYTES) {
-      throw new Error("Request body is too large.");
+      throw new RuntimeValidationError("Request body is too large.");
     }
     chunks.push(buffer);
   }
   if (chunks.length === 0) {
     return {};
   }
-  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new RuntimeValidationError("Request body must contain valid JSON.");
+  }
   return parsed && typeof parsed === "object" && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
     : {};
@@ -279,6 +315,10 @@ export class HeadlessServerService {
       });
       void this.handle(request, response).catch((cause) => {
         if (isClientDisconnect(cause) || request.aborted || response.destroyed) return;
+        if (cause instanceof RuntimeValidationError && !response.headersSent) {
+          json(response, cause.statusCode, { error: cause.message, code: cause.code });
+          return;
+        }
         exceptionRecorded = true;
         recordRuntimeError("local-api.request", "Local API request failed unexpectedly.", {
           operation,
@@ -481,12 +521,15 @@ export class HeadlessServerService {
     if (request.method === "POST" && questionMatch?.[1]) {
       const input = await body(request);
       try {
-        this.questionBroker.answer({
-          questionId: questionMatch[1],
-          ...(input.answers !== undefined
-            ? { answers: input.answers as import("../../shared/domain").AgentQuestionAnswer[] }
-            : { answer: input.answer as string }),
-        });
+        this.questionBroker.answer(
+          {
+            questionId: questionMatch[1],
+            ...(input.answers !== undefined
+              ? { answers: input.answers as import("../../shared/domain").AgentQuestionAnswer[] }
+              : { answer: input.answer as string }),
+          },
+          "api",
+        );
       } catch {
         json(response, 400, { error: "Invalid answer or question no longer pending." });
         return;
@@ -582,7 +625,9 @@ export class HeadlessServerService {
       const isExactCancellation =
         request.method === "POST" && /^\/v1\/runs\/[^/]+\/cancel$/.test(url.pathname);
       if (!isExactCancellation) {
-        const accessDenied = await this.developerAccessDenied(request, url);
+        const runPath = /^\/v1\/runs\/([^/]+)(?:\/[^/]+)?$/.exec(url.pathname);
+        const runOwner = runPath?.[1] && runtime ? runtime.getRun(runPath[1]).sessionId : undefined;
+        const accessDenied = await this.developerAccessDenied(request, url, runOwner);
         if (accessDenied) {
           json(response, accessDenied.httpStatus, accessDenied.json);
           return;
@@ -597,6 +642,11 @@ export class HeadlessServerService {
           limits: {
             requestBodyBytes: MAX_BODY_BYTES,
             eventPageSize: 2_000,
+            snapshotDefaultMessagePageSize: 60,
+            snapshotDefaultRunPageSize: 100,
+            snapshotMessagePageSize: 100,
+            snapshotRunPageSize: 100,
+            snapshotMessageContentBytes: 2 * 1024 * 1024,
           },
           ...(runtime?.capabilities() ?? {
             apiVersion: "v1",
@@ -607,8 +657,13 @@ export class HeadlessServerService {
             policy: false,
             taskClaims: false,
             officeReceipts: false,
+            boundedMessagePages: false,
+            boundedRunPages: false,
+            eventBackpressure: false,
           }),
           exactRunCancellation: Boolean(this.runCanceller),
+          runSteering: Boolean(runtime && this.chatService.steerRun),
+          runActivity: Boolean(runtime && this.chatService.getSteeringForRun),
           policy: Boolean(this.developerHandlers.policyEffective),
           taskClaims: Boolean(this.developerHandlers.taskClaims),
           officeReceipts: Boolean(this.developerHandlers.officeReceipts),
@@ -638,7 +693,54 @@ export class HeadlessServerService {
 
       const snapshotMatch = /^\/v1\/sessions\/([^/]+)\/snapshot$/.exec(url.pathname);
       if (request.method === "GET" && snapshotMatch?.[1]) {
-        json(response, 200, runtime.snapshot(snapshotMatch[1]));
+        const limit = optionalIntegerParameter(url, "messageLimit", 1);
+        const beforeSeq = optionalIntegerParameter(url, "beforeSeq", 0);
+        const afterSeq = optionalIntegerParameter(url, "afterSeq", 0);
+        const runLimit = optionalIntegerParameter(url, "runLimit", 1);
+        const cursorValues = url.searchParams.getAll("runCursor");
+        const runCursor = cursorValues[0];
+        if (
+          (beforeSeq !== undefined && afterSeq !== undefined) ||
+          cursorValues.length > 1 ||
+          (runCursor !== undefined && (!runCursor || runCursor.length > 1024))
+        ) {
+          throw new RuntimeValidationError("Invalid snapshot pagination parameters.");
+        }
+        const options = {
+          ...(limit === undefined ? {} : { limit }),
+          ...(beforeSeq === undefined ? {} : { beforeSeq }),
+          ...(afterSeq === undefined ? {} : { afterSeq }),
+          ...(runLimit === undefined ? {} : { runLimit }),
+          ...(runCursor === undefined ? {} : { runCursor }),
+        };
+        response.setHeader("X-Mingshen-Snapshot-Mode", "paged");
+        json(response, 200, runtime.snapshot(snapshotMatch[1], options));
+        return;
+      }
+      const messageTextMatch = /^\/v1\/sessions\/([^/]+)\/messages\/([^/]+)\/text$/.exec(
+        url.pathname,
+      );
+      if (request.method === "GET" && messageTextMatch?.[1] && messageTextMatch[2]) {
+        const offset = optionalIntegerParameter(url, "offset", 0);
+        if (offset !== undefined && offset > Number.MAX_SAFE_INTEGER - 65_536) {
+          throw new RuntimeValidationError("offset is too large.");
+        }
+        try {
+          json(
+            response,
+            200,
+            this.repository.messageTextPage({
+              sessionId: messageTextMatch[1],
+              messageId: messageTextMatch[2],
+              ...(offset === undefined ? {} : { offset }),
+            }),
+          );
+        } catch (cause) {
+          if (cause instanceof Error && cause.message === "Message not found in this session.") {
+            throw new RuntimeNotFoundError("Message");
+          }
+          throw cause;
+        }
         return;
       }
       const turnMatch = /^\/v1\/sessions\/([^/]+)\/turns$/.exec(url.pathname);
@@ -688,6 +790,48 @@ export class HeadlessServerService {
         const run = runtime.getRun(runMatch[1]);
         if (request.method === "GET" && !runMatch[2]) {
           json(response, 200, run);
+          return;
+        }
+        if (request.method === "GET" && runMatch[2] === "activity") {
+          json(response, 200, {
+            run,
+            steering: this.chatService.getSteeringForRun(run.sessionId, run.runId),
+            subagents: this.chatService.subagentActivities(run.runId),
+          });
+          return;
+        }
+        if (request.method === "POST" && runMatch[2] === "steer") {
+          const input = await body(request);
+          const header = request.headers["idempotency-key"];
+          const requestId = header ?? input.requestId;
+          try {
+            validateComposerDraftId(requestId);
+          } catch {
+            throw new RuntimeValidationError("Supply a valid Idempotency-Key header or requestId.");
+          }
+          if (input.requestId !== undefined && input.requestId !== requestId)
+            throw new RuntimeValidationError("requestId must match Idempotency-Key.");
+          if (
+            Object.keys(input).some((key) => key !== "text" && key !== "requestId") ||
+            typeof input.text !== "string" ||
+            !input.text.trim() ||
+            input.text.length > MAX_RUN_STEERING_TEXT_CHARS
+          )
+            throw new RuntimeValidationError(
+              `Supply text of 1 to ${MAX_RUN_STEERING_TEXT_CHARS} characters and optionally requestId.`,
+            );
+          const receipt = this.chatService.steerRun({
+            sessionId: run.sessionId,
+            runId: run.runId,
+            requestId,
+            text: input.text,
+          });
+          const state = this.chatService.getSteeringForRun(run.sessionId, run.runId);
+          json(response, 202, {
+            ...receipt,
+            accepted: true,
+            items: state?.messages.filter((message) => message.id === receipt.messageId) ?? [],
+          });
           return;
         }
         if (request.method === "POST" && runMatch[2] === "cancel") {
@@ -747,6 +891,10 @@ export class HeadlessServerService {
       }
       json(response, 404, { error: "Not found" });
     } catch (cause) {
+      if (cause instanceof RunSteeringConflictError) {
+        json(response, 409, { error: cause.message, code: "RUN_STEERING_CONFLICT" });
+        return;
+      }
       if (cause instanceof RuntimeCursorExpiredError) {
         json(response, cause.statusCode, {
           error: cause.message,
@@ -800,28 +948,11 @@ export class HeadlessServerService {
     const follow = url.searchParams.get("follow") !== "false";
     let closed = false;
     let cursor = after;
-    let replayComplete = !follow;
+    let replayComplete = false;
     let heartbeat: NodeJS.Timeout | null = null;
-    const pendingEvents: Array<ReturnType<RuntimeService["recordEvent"]>> = [];
-    const writeEnvelope = (envelope: ReturnType<RuntimeService["recordEvent"]>): void => {
-      if (
-        closed ||
-        response.destroyed ||
-        response.writableEnded ||
-        (sessionId && envelope.sessionId !== sessionId) ||
-        (runId && envelope.runId !== runId)
-      ) {
-        return;
-      }
-      if (envelope.eventId === null) {
-        response.write(`event: runtime\ndata: ${JSON.stringify(envelope)}\n\n`);
-        return;
-      }
-      if (envelope.eventId <= cursor) return;
-      cursor = envelope.eventId;
-      response.write(`id: ${envelope.eventId}\nevent: runtime\n`);
-      response.write(`data: ${JSON.stringify(envelope)}\n\n`);
-    };
+    let pendingBytes = 0;
+    let pumping = false;
+    const pendingEvents: Array<{ eventId: number | null; frame: string; bytes: number }> = [];
     let unsubscribe: () => void = () => undefined;
     const cleanup = (): void => {
       if (closed) return;
@@ -842,43 +973,115 @@ export class HeadlessServerService {
         });
       }
     };
+    const waitForDrain = (): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const removeListeners = (): void => {
+          response.off("drain", onDrain);
+          response.off("close", onClose);
+          response.off("error", onError);
+        };
+        const onDrain = (): void => {
+          removeListeners();
+          resolve();
+        };
+        const onClose = (): void => {
+          removeListeners();
+          reject(
+            Object.assign(new Error("Event stream closed."), { code: "ERR_STREAM_DESTROYED" }),
+          );
+        };
+        const onError = (cause: Error): void => {
+          removeListeners();
+          reject(cause);
+        };
+        response.once("drain", onDrain);
+        response.once("close", onClose);
+        response.once("error", onError);
+      });
+    const writeFrame = async (frame: string): Promise<void> => {
+      if (closed || response.destroyed || response.writableEnded) {
+        throw Object.assign(new Error("Event stream closed."), { code: "ERR_STREAM_DESTROYED" });
+      }
+      if (!response.write(frame)) await waitForDrain();
+    };
+    const frameFor = (envelope: ReturnType<RuntimeService["recordEvent"]>) => {
+      const prefix = envelope.eventId === null ? "" : `id: ${envelope.eventId}\n`;
+      return `${prefix}event: runtime\ndata: ${JSON.stringify(envelope)}\n\n`;
+    };
+    const writeEnvelope = async (
+      envelope: ReturnType<RuntimeService["recordEvent"]>,
+    ): Promise<void> => {
+      if (envelope.eventId !== null && envelope.eventId <= cursor) return;
+      await writeFrame(frameFor(envelope));
+      if (envelope.eventId !== null) cursor = envelope.eventId;
+    };
+    const failStream = (cause: unknown): void => {
+      if (closed) return;
+      reportStreamFailure(cause);
+      cleanup();
+      if (!response.destroyed) response.destroy();
+    };
+    const pumpPending = async (): Promise<void> => {
+      if (pumping || !replayComplete || closed) return;
+      pumping = true;
+      try {
+        let sent = 0;
+        while (pendingEvents.length && !closed) {
+          const entry = pendingEvents.shift();
+          if (!entry) break;
+          pendingBytes -= entry.bytes;
+          if (entry.eventId !== null && entry.eventId <= cursor) continue;
+          await writeFrame(entry.frame);
+          if (entry.eventId !== null) cursor = entry.eventId;
+          sent += 1;
+          if (sent % 128 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      } catch (cause) {
+        failStream(cause);
+      } finally {
+        pumping = false;
+      }
+    };
     unsubscribe = follow
       ? runtime.subscribe((envelope, eventSessionId, eventRunId) => {
           if ((sessionId && eventSessionId !== sessionId) || (runId && eventRunId !== runId)) {
             return;
           }
-          if (!replayComplete) {
-            pendingEvents.push(envelope);
-            return;
-          }
           try {
-            writeEnvelope(envelope);
+            const frame = frameFor(envelope);
+            const bytes = Buffer.byteLength(frame);
+            if (
+              pendingEvents.length >= MAX_PENDING_RUNTIME_STREAM_EVENTS ||
+              pendingBytes + bytes > MAX_PENDING_RUNTIME_STREAM_BYTES
+            ) {
+              // Persisted events remain replayable from the last delivered SSE id.
+              // Disconnect a slow consumer instead of buffering without a bound.
+              cleanup();
+              if (!response.destroyed) response.destroy();
+              return;
+            }
+            pendingEvents.push({ eventId: envelope.eventId, frame, bytes });
+            pendingBytes += bytes;
+            void pumpPending();
           } catch (cause) {
-            reportStreamFailure(cause);
-            close();
-            if (!response.destroyed) response.destroy();
+            failStream(cause);
           }
         })
       : () => undefined;
     this.runtimeEventClosers.add(close);
     request.once("aborted", close);
     response.once("close", close);
-    response.on("error", (cause) => {
-      if (closed) return;
-      reportStreamFailure(cause);
-      close();
-    });
+    response.on("error", failStream);
 
-    // Resolve the first page before committing SSE headers. The remaining page
-    // loop runs synchronously, so no JS cleanup or runtime event can interleave
-    // between cursor validation and the documented HTTP 200 response.
+    // Validate the cursor before committing headers, so stale clients receive 410.
     let firstReplay: ReturnType<RuntimeService["listEvents"]>;
     try {
       firstReplay = runtime.listEvents({
         after,
         sessionId,
         runId,
-        limit: 2_000,
+        limit: 128,
+        maxBytes: 1024 * 1024,
       });
     } catch (error) {
       cleanup();
@@ -890,28 +1093,39 @@ export class HeadlessServerService {
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
-    response.write("retry: 3000\n\n");
     heartbeat = setInterval(() => {
-      if (!closed && !response.destroyed) response.write(`: heartbeat ${Date.now()}\n\n`);
+      // Do not add more bytes to a slow stream while it is waiting for drain.
+      if (!closed && !response.destroyed && !response.writableNeedDrain && !pumping) {
+        try {
+          response.write(`: heartbeat ${Date.now()}\n\n`);
+        } catch (cause) {
+          failStream(cause);
+        }
+      }
     }, 15_000);
     heartbeat.unref();
 
-    try {
+    const replayEvents = async (): Promise<void> => {
+      await writeFrame("retry: 3000\n\n");
       let replay = firstReplay;
       while (true) {
-        for (const envelope of replay.events) writeEnvelope(envelope);
+        for (const envelope of replay.events) await writeEnvelope(envelope);
         if (!replay.hasMore) break;
+        // Yield between bounded pages even when the socket is fast.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (closed) return;
         replay = runtime.listEvents({
           after: replay.cursor,
           sessionId,
           runId,
-          limit: 2_000,
+          limit: 128,
+          maxBytes: 1024 * 1024,
         });
       }
       replayComplete = true;
-      for (const envelope of pendingEvents.splice(0)) writeEnvelope(envelope);
+      await pumpPending();
       if (closed || response.destroyed) return;
-      response.write(
+      await writeFrame(
         `data: ${JSON.stringify({
           type: "server.connected",
           cursor,
@@ -919,13 +1133,9 @@ export class HeadlessServerService {
       );
       if (!follow) {
         close();
-        return;
       }
-    } catch (error) {
-      reportStreamFailure(error);
-      close();
-      if (!response.destroyed) response.destroy();
-    }
+    };
+    void replayEvents().catch(failStream);
   }
 
   private async handleDeveloperRoute(
@@ -953,15 +1163,18 @@ export class HeadlessServerService {
   private async developerAccessDenied(
     request: IncomingMessage,
     url: URL,
+    runOwner?: string,
   ): Promise<DeveloperRouteResult | null> {
     if (!this.developerHandlers.assertAccess) return null;
     const sessionMatch = /^(?:\/v1)?\/sessions\/([^/]+)/.exec(url.pathname);
     const access = await this.developerHandlers.assertAccess({
       method: request.method ?? "GET",
       path: url.pathname,
-      sessionId: sessionMatch?.[1]
-        ? decodeURIComponent(sessionMatch[1])
-        : url.searchParams.get("sessionId"),
+      sessionId:
+        runOwner ??
+        (sessionMatch?.[1]
+          ? decodeURIComponent(sessionMatch[1])
+          : url.searchParams.get("sessionId")),
       operation: isSafeReadonlyV1Request(request.method ?? "GET", url.pathname)
         ? "diagnostic"
         : "dispatch",
@@ -1220,7 +1433,18 @@ ${rendered || "<p>会话没有消息。</p>"}</main></body></html>`,
           },
         },
         "/v1/sessions/{id}/snapshot": {
-          get: { summary: "Get session, messages, todos, runs and latest event cursor" },
+          get: {
+            summary: "Get session, messages, todos, runs and latest event cursor",
+            description:
+              "Snapshots always use bounded pages. By default they include up to 60 recent messages (2 MiB of message content) and 100 runs. Pass messageLimit (maximum 100), beforeSeq or afterSeq to navigate messages, and inspect messagePage.hasEarlier/hasLater. Run pages use runLimit and runCursor, supplied by runsPage.nextCursor, ordered by last update. Concurrent updates can move runs between pages; query an exact run by ID when needed. The messagePage metadata lists oversized messages; fetch their parts JSON through the message text endpoint. Clients of older releases that assumed an unpaged snapshot must follow these page markers to retrieve the complete history.",
+          },
+        },
+        "/v1/sessions/{id}/messages/{messageId}/text": {
+          get: {
+            summary: "Read a bounded segment of a message's stored parts JSON",
+            description:
+              "Use offset and the returned nextOffset to read all Unicode-character segments of a message reported in truncatedMessageIds.",
+          },
         },
         "/v1/sessions/{id}/turns": {
           post: {
@@ -1229,6 +1453,16 @@ ${rendered || "<p>会话没有消息。</p>"}</main></body></html>`,
           },
         },
         "/v1/runs/{id}": { get: { summary: "Get a runtime run" } },
+        "/v1/runs/{id}/activity": {
+          get: { summary: "Read one exact run, its steering messages and live subagent activity" },
+        },
+        "/v1/runs/{id}/steer": {
+          post: {
+            summary: "Queue text for the next eligible model request in one exact run",
+            description:
+              "Supply text and an Idempotency-Key header or matching requestId. HTTP 202 acknowledges the persisted receipt. Inspect activity to distinguish pending, delivered and unapplied guidance. An ineligible run or conflicting key returns 409.",
+          },
+        },
         "/v1/runs/{id}/cancel": {
           post: {
             summary: "Request cancellation of one exact runtime run",

@@ -9,6 +9,10 @@ import { experimentalExecutable } from './experimental-executable.mjs';
 
 // All runtime records below are produced by a local fixture in its own profile.
 const { version } = JSON.parse(await readFile('package.json', 'utf8'));
+const legacyLayout = process.argv.includes('--legacy-layout');
+if (legacyLayout && !/^1\.3\.[0-8]$/.test(version)) {
+  throw new Error(`--legacy-layout requires a historical 1.3.0 through 1.3.8 build with the separate task dock; found ${version}`);
+}
 const temporary = await mkdtemp(resolve(tmpdir(), 'mingshen-orbit-rebuild-'));
 const profile = resolve(temporary, 'profile');
 const project = resolve(temporary, 'orbit-workbench');
@@ -18,8 +22,12 @@ const passed = [], requests = [], exceptions = [], serverErrors = [], captures =
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const boundaries = [
   'Only isolated profile/project and an owned local Responses SSE fixture; no paid model, private profile or system clipboard.',
-  'Files, command output, plan, child records and queue entries come from actual application actions.',
-  'Layout checks cover 1440x900, 1280x800, 800x600 and a 720x450 CSS viewport equivalent to 200% scaling at 1440x900; they do not certify the full Windows system-DPI or assistive-technology matrix.',
+  legacyLayout
+    ? 'Historical separate-dock flow covers draft preservation, splitter, plan navigation, review and agent collaboration.'
+    : 'Current-layout flow covers the integrated task tab, geometries, locales, motion preferences and a local tool execution. It does not cover the historical separate-dock splitter and its draft/navigation flows.',
+  legacyLayout
+    ? 'Historical layout checks include 1440x900, 1280x800, 800x600 and a 720x450 CSS viewport.'
+    : 'Current layout checks cover 1440x900 and 800x600; they do not certify Windows system DPI or assistive technology.',
   'No installer generation, installation, update or cloud write.',
 ];
 const sourceBefore = [
@@ -108,6 +116,60 @@ const server = createServer(async (request, response) => {
       }
       return;
     }
+    if (!legacyLayout) {
+      const plan = (inspect, rebuild, verify) => [
+        { id: 'inspect', content: '核对布局与文件来源', status: inspect, priority: 'high' },
+        { id: 'rebuild', content: '连接审查与任务面板', status: rebuild, priority: 'high', dependsOn: ['inspect'] },
+        { id: 'verify', content: '运行回归检查', status: verify, priority: 'medium', dependsOn: ['rebuild'] },
+      ];
+      const began = id => calls.some(item => item.name === 'begin_plan_step' && JSON.parse(item.arguments).step_id === id);
+      if (!has('update_todos')) {
+        finish(response, '', [tool('update_todos', { todos: plan('pending', 'pending', 'pending') })]);
+      } else if (!began('inspect')) {
+        finish(response, '', [tool('begin_plan_step', { step_id: 'inspect' })]);
+      } else if (!has('read_file')) {
+        finish(response, '', [tool('read_file', { path: 'src/workbench-layout.ts' })]);
+      } else if (count('update_todos') === 1) {
+        finish(response, '', [tool('update_todos', { todos: plan('completed', 'pending', 'pending') })]);
+      } else if (!began('rebuild')) {
+        finish(response, '', [tool('begin_plan_step', { step_id: 'rebuild' })]);
+      } else if (!has('replace_in_file')) {
+        finish(response, '', [tool('replace_in_file', {
+          path: 'src/workbench-layout.ts',
+          old_text: '  return { inspector: true, tasks: false };',
+          new_text: '  // Keep review and task progress visible together.\n  return { inspector: true, tasks: true };',
+        })]);
+      } else if (!has('write_file')) {
+        finish(response, '', [tool('write_file', { path: 'review-notes.md', content: notes })]);
+      } else if (count('update_todos') === 2) {
+        finish(response, '', [tool('update_todos', { todos: plan('completed', 'completed', 'pending') })]);
+      } else if (!began('verify')) {
+        finish(response, '', [tool('begin_plan_step', { step_id: 'verify' })]);
+      } else if (!has('run_command')) {
+        const quote = value => `'${value.replaceAll("'", "''")}'`;
+        finish(response, '', [tool('run_command', { command: `& ${quote(process.execPath)} './verify-workbench.cjs'`, timeout_ms: 30000 })]);
+      } else if (!has('spawn_subagent')) {
+        finish(response, '', [tool('spawn_subagent', {
+          agent: 'review-subagent', label: '布局只读审查',
+          task: 'ORBIT_READONLY_WORKER: inspect the saved workbench layout and report verified evidence.',
+          context: 'Read-only verification of only src/workbench-layout.ts.',
+        })]);
+      } else if (!has('wait_subagents')) {
+        finish(response, '', [tool('wait_subagents', {})]);
+      } else if (count('update_todos') === 3) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '文件和命令已检查，正在验证工作台。' })}\n\n`);
+        parentHolding = true;
+        while (!releaseParent && !response.destroyed) {
+          response.write(': owned workbench verification\n\n');
+          await sleep(150);
+        }
+        finish(response, '', [tool('update_todos', { todos: plan('completed', 'completed', 'completed') })]);
+      } else {
+        finish(response, '工作台检查完成。 ORBIT_PARENT_VERIFIED');
+      }
+      return;
+    }
     if (!has('update_todos')) {
       finish(response, '\u6211\u4f1a\u5148\u6838\u5bf9\u5e03\u5c40\u4e0e\u6587\u4ef6\uff0c\u518d\u8fde\u63a5\u5ba1\u67e5\u4e0e\u4efb\u52a1\u9762\u677f\uff0c\u6700\u540e\u8fd0\u884c\u56de\u5f52\u68c0\u67e5\u3002', [
         tool('update_todos', { todos: [
@@ -193,7 +255,8 @@ async function connect(port, surface) {
       target = (await fetch(`http://127.0.0.1:${port}/json`).then(value => value.json()))
         .find(item => item.webSocketDebuggerUrl &&
           (surface === 'quick' ? item.type === 'page' && item.url.includes('surface=quick-chat') :
-            surface !== 'renderer' || item.type === 'page' && !item.url.includes('surface=quick-chat')));
+            surface !== 'renderer' || item.type === 'page' && !item.url.includes('surface=quick-chat') &&
+              /\/renderer\/index\.html(?:[?#]|$)/.test(item.url)));
       if (target) break;
     } catch {}
     await sleep(100);
@@ -325,7 +388,9 @@ async function restoreWidePanels() {
     await click('.orbit-workspace-header > button:first-child');
   }
   await rail('review');
-  await until('document.querySelector(".inspector-host")?.getBoundingClientRect().width>0&&document.querySelector(".task-host--docked")?.getBoundingClientRect().width>0');
+  await until(legacyLayout
+    ? 'document.querySelector(".inspector-host")?.getBoundingClientRect().width>0&&document.querySelector(".task-host--docked")?.getBoundingClientRect().width>0'
+    : 'document.querySelector(".inspector-host")?.getBoundingClientRect().width>0');
 }
 
 async function shot(name) {
@@ -758,6 +823,11 @@ async function mode(value) {
 }
 
 async function rail(value) {
+  if (value === 'agents' || value === 'chat') {
+    await mode(value);
+    if (value === 'chat') await click('.composer textarea');
+    return;
+  }
   await click(`.orbit-tool-rail button[data-orbit-action="${value}"]`);
 }
 
@@ -1178,6 +1248,7 @@ async function modelLabel(model, locale, { fullyVisible = false } = {}) {
       width:el.getBoundingClientRect().width,client:el.clientWidth,scroll:el.scrollWidth
     }));
     return {title:trigger.title,label:label.textContent,provider:provider?.textContent??null,
+      providerVisible:Boolean(provider&&getComputedStyle(provider).display!=='none'&&provider.getBoundingClientRect().width>0),
       viewport:{width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth+1},
       composer:{left:composer.left,right:composer.right,top:composer.top,bottom:composer.bottom},
       bounds:{left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom},
@@ -1204,12 +1275,13 @@ async function modelLabel(model, locale, { fullyVisible = false } = {}) {
     state.copy.right <= state.icon.left + 1 && state.icon.right <= state.bounds.right + 1,
   `Model text must leave the menu chevron reachable: ${JSON.stringify(state)}`);
   if (model) {
-    assert.ok(state.textParts.length === 2 && state.textParts.every(part => part.width > 12),
-      `Both model and provider must retain visible space: ${JSON.stringify(state)}`);
+    assert.ok(state.textParts.length === 2 && state.textParts[0].width > 12 &&
+      (!state.providerVisible || state.textParts[1].width > 12),
+      `The model and any visible provider must retain space: ${JSON.stringify(state)}`);
   }
   if (fullyVisible) {
     assert.ok(state.copy.scroll <= state.copy.client + 1 &&
-      state.textParts.every(part => part.scroll <= part.client + 1),
+      state.textParts.filter(part => part.width > 0).every(part => part.scroll <= part.client + 1),
     `An ordinary model/provider pair should fit without truncation: ${JSON.stringify(state)}`);
   }
   const { root } = await renderer.send('DOM.getDocument', { depth: 0 });
@@ -1361,6 +1433,84 @@ try {
   })()`);
   await renderer.send('Page.reload');
   await until('document.documentElement.dataset.interfaceStyle==="orbit"&&Boolean(document.querySelector(".orbit-tool-rail"))&&Boolean(document.querySelector(".composer textarea"))');
+  if (!legacyLayout && process.env.MSH_ORBIT_NETWORK_ONLY !== '1') {
+    for (const [locale, theme] of [['zh-CN', 'night'], ['zh-CN', 'day'], ['en', 'night'], ['en', 'day']]) {
+      await localeTheme(locale, theme);
+      for (const [width, height] of [[1440, 900], [800, 600]]) {
+        await viewport(width, height);
+        await closeWorkbenchDrawers();
+        await captionGeometry(`Orbit ${locale} ${theme} ${width}x${height}`);
+        await composerGeometry(`Orbit ${locale} ${theme} ${width}x${height}`);
+        await geometry({ dual: false });
+        await modelLabel(primaryModel, locale);
+        await shot(`v139-${locale}-${theme}-${width}`);
+      }
+      await viewport(1440, 900);
+      await rail('review');
+      await click('button[data-workspace-tab="tasks"]');
+      await until('document.querySelector(".workspace-panel")?.dataset.workspaceTab==="tasks"&&Boolean(document.querySelector(".task-workbench"))');
+      const bounds = await renderer.evaluate(`(()=>{
+        const panel=document.querySelector('.inspector-host').getBoundingClientRect();
+        const tasks=document.querySelector('.task-workbench').getBoundingClientRect();
+        return {panel:{left:panel.left,right:panel.right,top:panel.top,bottom:panel.bottom},
+          tasks:{left:tasks.left,right:tasks.right,top:tasks.top,bottom:tasks.bottom,width:tasks.width,height:tasks.height}};
+      })()`);
+      assert.ok(bounds.tasks.width > 0 && bounds.tasks.height > 0 &&
+        bounds.tasks.left >= bounds.panel.left - 1 && bounds.tasks.right <= bounds.panel.right + 1 &&
+        bounds.tasks.top >= bounds.panel.top - 1 && bounds.tasks.bottom <= bounds.panel.bottom + 1,
+      `Task view outside workspace: ${JSON.stringify(bounds)}`);
+      await shot(`v139-${locale}-${theme}-tasks-1440`);
+      await click('button[data-workspace-tab="review"]');
+      await until('document.querySelector(".workspace-panel")?.dataset.workspaceTab==="review"');
+    }
+    record('Orbit Chinese and English day/night layouts fit at 1440/800; task and review tabs switch inside the inspector');
+    await localeTheme('zh-CN', 'night');
+    await capabilityPickerEvidence();
+    await preferences({ motion: 'off' });
+    await renderer.send('Page.reload');
+    await until('document.documentElement?.dataset.motion==="off"&&Boolean(document.querySelector(".composer"))');
+    assert.equal(await renderer.evaluate('document.getAnimations().filter(a=>a.playState==="running").length'), 0);
+    await preferences({ motion: 'system' });
+    await renderer.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await renderer.send('Page.reload');
+    await until('Boolean(document.querySelector(".composer"))&&matchMedia("(prefers-reduced-motion: reduce)").matches');
+    assert.equal(await renderer.evaluate('document.getAnimations().filter(a=>a.playState==="running").length'), 0);
+    await renderer.send('Emulation.setEmulatedMedia', { features: [] });
+    record('Motion-off and the system reduced-motion preference stop running UI animations');
+
+    await localeTheme('zh-CN', 'night');
+    await renderer.evaluate(`window.mingshen.sendChat({sessionId:${JSON.stringify(fixture.sessionId)},text:'核对工作台布局并执行本地回归。'})`);
+    const deadline = Date.now() + 120000;
+    while (!parentHolding && Date.now() < deadline) {
+      assert.deepEqual(serverErrors, []);
+      await sleep(150);
+    }
+    assert.equal(parentHolding, true, 'The local run must reach its held response after tool execution');
+    assert.equal(await readFile(resolve(project, 'src/workbench-layout.ts'), 'utf8'), sourceAfter);
+    assert.equal(await readFile(resolve(project, 'review-notes.md'), 'utf8'), notes);
+    const messages = await renderer.evaluate(`window.mingshen.getSessionMessages(${JSON.stringify(fixture.sessionId)})`);
+    const parts = messages.flatMap(message => message.parts);
+    const command = parts.find(part => part.type === 'tool_call' && part.name === 'run_command');
+    assert.ok(command, 'The local command must be recorded');
+    assert.ok(parts.some(part => part.type === 'tool_result' && part.callId === command.callId &&
+      !part.isError && part.output.includes(commandTail)), 'The command result must retain its output tail');
+    await rail('review');
+    await click('button[data-workspace-tab="tasks"]');
+    await until(`window.mingshen.getWorkbench(${JSON.stringify(fixture.sessionId)}).then(workbench=>workbench.plan.steps.length===3)`);
+    await until('document.querySelectorAll(".plan-step").length===3');
+    await shot('v139-running-tasks');
+    await queuedPromptEvidence();
+    releaseParent = true;
+    await until(`window.mingshen.getSession(${JSON.stringify(fixture.sessionId)}).then(session=>session.status==='idle')`);
+    await until('document.querySelector(".conversation")?.textContent.includes("ORBIT_PARENT_VERIFIED")');
+    assert.equal((await snapshot()).plan.steps.every(step => step.status === 'completed'), true);
+    record('A local fixture executes tools, preserves file changes and complete command output, and displays and completes its plan');
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(serverErrors, []);
+    const resultPath = await writeResult(true);
+    console.log(JSON.stringify({ version, passed, localRequests: requests.length, captures, boundaries, resultPath }, null, 2));
+    throw new NetworkOnlySmokeComplete();
+  }
   if (process.env.MSH_ORBIT_NETWORK_ONLY === '1') {
     await viewport(1440, 900);
     await agentLayoutEvidence();
@@ -1375,6 +1525,7 @@ try {
     }, null, 2));
     throw new NetworkOnlySmokeComplete();
   }
+  await until('Boolean(document.querySelector(".task-host--docked"))', 5000);
   await viewport(1440, 900);
   await closeWorkbenchDrawers();
   await geometry();

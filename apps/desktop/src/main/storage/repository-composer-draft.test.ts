@@ -9,7 +9,7 @@ import {
   MAX_COMPOSER_ATTACHMENT_BYTES,
 } from "../../shared/composer-draft";
 import { ToolOutputStore } from "../chat/tool-output-store";
-import { openDatabase } from "./database";
+import { DATABASE_SCHEMA_VERSION, openDatabase } from "./database";
 import { Repository } from "./repository";
 
 const attachment = (
@@ -124,7 +124,9 @@ describe("SQLite composer drafts", () => {
         });
         expect(repo.getSetting(`composer.draft.${first.id}`)).not.toHaveProperty("attachments");
         expect(repo.getSetting("fixture.unrelated")).toEqual({ keep: true });
-        expect(disk.prepare("pragma user_version").get()?.user_version).toBe(11);
+        expect(disk.prepare("pragma user_version").get()?.user_version).toBe(
+          DATABASE_SCHEMA_VERSION,
+        );
         expect(disk.prepare("pragma integrity_check").get()?.integrity_check).toBe("ok");
       }
     } finally {

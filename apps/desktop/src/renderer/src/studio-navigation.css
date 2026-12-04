@@ -46,7 +46,6 @@
 @media (max-width: 900px) {
   .app-topbar .topbar-session { display: none; }
   .app-topbar .agent-mode-switcher { margin-inline: 0; }
-  .app-topbar .agent-mode-switcher__mode[aria-pressed="true"] span { display: none; }
   :root[data-interface-style="orbit"] .app-topbar--orbit .brand__copy small { display: none; }
   :root[data-interface-style="orbit"] .orbit-topbar-state > span { display: none; }
   .surface-navigation { gap: 0; }

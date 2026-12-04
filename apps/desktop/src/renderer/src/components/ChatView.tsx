@@ -5,17 +5,16 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowUp,
-  ArrowUpRight,
   Bot,
   Check,
   ChevronDown,
   Code2,
   Copy,
+  Ellipsis,
   Eye,
   File,
   FilePenLine,
   FileSearch2,
-  FileText,
   FolderOpen,
   GitBranch,
   GitPullRequestArrow,
@@ -25,8 +24,6 @@ import {
   ListPlus,
   LoaderCircle,
   Music2,
-  Plus,
-  Presentation,
   Puzzle,
   RotateCcw,
   Search,
@@ -36,12 +33,10 @@ import {
   Sparkles,
   Square,
   SquarePen,
-  Table2,
   Terminal,
   Trash2,
   UserRound,
   Video,
-  Workflow,
   X,
   XCircle,
 } from "lucide-react";
@@ -49,6 +44,7 @@ import {
   Fragment,
   type KeyboardEvent,
   memo,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -113,6 +109,12 @@ import type { LiveRun, SessionUsage } from "../lib/chat-types";
 import { clipboardImages, namedClipboardImage } from "../lib/clipboard-images";
 import type { DraftAttachment } from "../lib/composer-drafts";
 import { composerMarkdown } from "../lib/composer-markdown";
+import type { ComposerPromptEffectsHandle } from "../lib/composer-prompt-effects";
+import {
+  composerInputSizing,
+  resetComposerInputHeight,
+  resizeComposerInput,
+} from "../lib/composer-sizing";
 import { combineFileChangeCounts, fileChangeActivityDetail } from "../lib/file-change-counts";
 import { revealPanelItem } from "../lib/floating-panel";
 import {
@@ -130,21 +132,47 @@ import {
   toolOutcomeStatusLabel,
 } from "../lib/format";
 import { HistorySendIntent } from "../lib/history-send-intent";
-import { orbitTranscript, orderedExecutionParts } from "../lib/orbit-transcript";
+import { type LivePreviewStore, useLivePreview } from "../lib/live-preview-store";
+import {
+  createTranscriptSelector,
+  latestTranscriptTurnIds,
+  orderedExecutionParts,
+} from "../lib/orbit-transcript";
 import {
   type BuiltinCommand,
   parseBuiltinCommand,
   type SlashItem,
   slashItems,
 } from "../lib/slash-commands";
+import { allowsModelThought } from "../lib/thought-line";
 import { composerDrafts, useComposerDraft } from "../lib/use-composer-draft";
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useRunSteering } from "../lib/use-run-steering";
+import { useSessionChoice } from "../lib/use-session-choice";
 import { useLocalSendPreparation } from "../lib/use-stop-requests";
+import { visualRunState } from "../lib/visual-run-state";
+import { summarizeWorkflowFailures, workflowPreview } from "../lib/workflow-summary";
 import { AgentQuestionPanel } from "./AgentQuestionPanel";
+import {
+  ChainOfThought,
+  ChainOfThoughtContent,
+  ChainOfThoughtHeader,
+  Reasoning,
+  ReasoningContent,
+  ReasoningHeader,
+  Subagent,
+  SubagentContent,
+  SubagentHeader,
+  TerminalContent,
+  TerminalHeader,
+  Terminal as WorkflowTerminal,
+} from "./ai-elements";
 import { BrandMark } from "./BrandMark";
 import { ComposerAssistControls } from "./ComposerAssistControls";
+import { BalanceSlider, ComposerUploadGlyph } from "./ComposerControls";
 import { ComposerEditMenu } from "./ComposerEditMenu";
+import { ComposerPromptEffects } from "./ComposerPromptEffects";
+import "./ComposerSizing.css";
 import { ContextMeter } from "./ContextMeter";
 import { ConversationSelectionTools } from "./ConversationSelectionTools";
 import { CopyButton } from "./CopyButton";
@@ -153,20 +181,30 @@ import { ExpandableText } from "./ExpandableText";
 import { ExtensionPicker } from "./ExtensionPicker";
 import { FileChangeCounts } from "./FileChangeCounts";
 import { LargeMessageSource } from "./LargeMessageSource";
+import { LiveStreamOverflow } from "./LiveStreamOverflow";
 import { MarkdownLite } from "./MarkdownLite";
 import { ModelPicker } from "./ModelPicker";
+import { OrbitComposerEffects } from "./OrbitComposerEffects";
+import { OrbitScene } from "./OrbitScene";
 import { QuestionNavigator } from "./QuestionNavigator";
 import { QueuedPromptTray } from "./QueuedPromptTray";
+import { ReasoningOptionWheel } from "./ReasoningOptionWheel";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { RunSteeringTray } from "./RunSteeringTray";
+import { LiveThoughtStatus, ThoughtLine } from "./ThoughtLine";
 import { ToolCallDetails } from "./ToolCallDetails";
 import { useUiPreferences } from "./UiPreferences";
 import { VirtualConversation, type VirtualConversationHandle } from "./VirtualConversation";
+import { WorkbenchField } from "./WorkbenchField";
+import { WorkflowLinkedText } from "./WorkflowLinkedText";
 import { WorkflowRecords } from "./WorkflowRecords";
+import { WorkflowRunMilestones } from "./WorkflowRunMilestones";
+import { EmptySessionHome, SessionStarterActions, WorkspaceLaunchpad } from "./WorkspaceHome";
 
 interface ChatViewProps {
   notificationDraft?: { sessionId: string; text: string; error: string; id: string } | null;
   compact?: boolean;
+  backdropIdle?: boolean;
   agentMode: AgentMode;
   session: SessionView | null;
   providers: ProviderView[];
@@ -189,7 +227,7 @@ interface ChatViewProps {
   ) => Promise<void>;
   onCancelHistoryLoad?: (sessionId: string) => void;
   live: LiveRun | null;
-  allLive: Record<string, LiveRun>;
+  liveStore: LivePreviewStore;
   runState: SessionRunState | null;
   usage: SessionUsage | null;
   context: ContextUsageView | null;
@@ -235,8 +273,11 @@ interface ChatViewProps {
   ) => Promise<QueuedPromptView>;
   onResumeQueuedPrompt?: (itemId: string) => Promise<QueuedPromptContinueResult>;
   onImportExtensions: () => Promise<ExtensionImportResult | null>;
-  onOpenSettings: (section?: "permissions" | "context" | "extensions" | "mcp" | "project") => void;
+  onOpenSettings: (
+    section?: "permissions" | "context" | "extensions" | "mcp" | "project" | "providers",
+  ) => void;
   onOpenWorkspace: () => void;
+  onOpenPlan?: () => void;
   onOpenFile: (path: string) => void;
   onSyncPending: () => Promise<void>;
   onApprovalDecision: (decision: ApprovalDecision) => Promise<void>;
@@ -368,7 +409,7 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-function OrbitMessageMeta({
+const OrbitMessageMeta = memo(function OrbitMessageMeta({
   user = false,
   child,
   createdAt,
@@ -379,8 +420,21 @@ function OrbitMessageMeta({
   createdAt?: string | number;
   generating?: boolean;
 }) {
-  const timestamp = createdAt === undefined ? Number.NaN : new Date(createdAt).getTime();
-  const time = Number.isFinite(timestamp) ? new Date(timestamp) : null;
+  const locale = useLocale();
+  const time = useMemo(() => {
+    const timestamp = createdAt === undefined ? Number.NaN : new Date(createdAt).getTime();
+    if (!Number.isFinite(timestamp)) return null;
+    const date = new Date(timestamp);
+    return {
+      iso: date.toISOString(),
+      title: date.toLocaleString(locale),
+      label: date.toLocaleTimeString(locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }),
+    };
+  }, [createdAt, locale]);
   return (
     <div className="message__meta orbit-message-meta">
       {user ? (
@@ -396,21 +450,92 @@ function OrbitMessageMeta({
       ) : null}
       {generating ? <span className="orbit-message-generating">{tr("生成中")}</span> : null}
       {time ? (
-        <time dateTime={time.toISOString()} title={time.toLocaleString(getLocale())}>
-          {time.toLocaleTimeString(getLocale(), {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          })}
+        <time dateTime={time.iso} title={time.title}>
+          {time.label}
         </time>
       ) : null}
     </div>
   );
-}
+});
+
+const StreamingTail = memo(function StreamingTail({
+  store,
+  session,
+  orbit,
+  chatMode,
+  modelThoughtAllowed,
+  onOpenError,
+  onOpenFile,
+}: {
+  store: LivePreviewStore;
+  session: SessionView;
+  orbit: boolean;
+  chatMode: boolean;
+  modelThoughtAllowed: boolean;
+  onOpenError: (message: string) => void;
+  onOpenFile: (path: string) => void;
+}) {
+  useLocale();
+  const live = useLivePreview(store, session.id);
+  if (!live || (!live.text && !live.reasoning)) return null;
+  return (
+    <article className="message message--assistant message--streaming">
+      {orbit ? (
+        <OrbitMessageMeta
+          child={Boolean(session.parentSessionId)}
+          createdAt={live.startedAt}
+          generating
+        />
+      ) : (
+        <div className="message__meta">
+          <span>MINGSHEN</span>
+          <span>{tr("生成中")}</span>
+        </div>
+      )}
+      {live.textChunks || live.reasoningChunks ? (
+        <p className="conversation-history-note">
+          {tr("超长输出继续按原文显示，所有内容均可滚动查看；完成后恢复完整记录格式。")}
+        </p>
+      ) : null}
+      {live.reasoning ? (
+        <Reasoning className="reasoning-block" isStreaming={!live.text}>
+          <ReasoningHeader>
+            <ThoughtLine label={tr("思考摘要")} working={modelThoughtAllowed && !live.text} />
+          </ReasoningHeader>
+          <ReasoningContent>
+            <p>
+              <WorkflowLinkedText text={live.reasoning} />
+            </p>
+            {live.reasoningChunks ? (
+              <LiveStreamOverflow chunks={live.reasoningChunks} tail={live.reasoningTail} />
+            ) : null}
+          </ReasoningContent>
+        </Reasoning>
+      ) : null}
+      {live.text ? (
+        <div className="message__content">
+          <MarkdownLite
+            streaming
+            text={live.text}
+            workspacePath={session.workspacePath}
+            onOpenError={onOpenError}
+            onOpenFile={onOpenFile}
+            allowLocalFiles={!chatMode}
+          />
+          {live.textChunks ? (
+            <LiveStreamOverflow chunks={live.textChunks} tail={live.textTail} />
+          ) : null}
+          <span className="stream-caret" aria-hidden="true" />
+        </div>
+      ) : null}
+    </article>
+  );
+});
 
 export function ChatView({
   notificationDraft,
   compact = false,
+  backdropIdle = false,
   agentMode,
   session,
   providers,
@@ -426,6 +551,7 @@ export function ChatView({
   onLoadHistory,
   onCancelHistoryLoad,
   live,
+  liveStore,
   runState,
   usage,
   context,
@@ -458,13 +584,14 @@ export function ChatView({
   onImportExtensions,
   onOpenSettings,
   onOpenWorkspace,
+  onOpenPlan,
   onOpenFile,
   onSyncPending,
   onApprovalDecision,
   onQuestionAnswer,
 }: ChatViewProps) {
   const { confirm } = useDialog();
-  const { activeStyle, preferences } = useUiPreferences();
+  const { activeStyle, preferences, ready: appearanceReady } = useUiPreferences();
   const orbit = activeStyle === "orbit";
   const sessionId = session?.id ?? null;
   const localPreparation = useLocalSendPreparation(sessionId);
@@ -491,7 +618,7 @@ export function ChatView({
   );
   const chatMode = agentMode === "chat" || session?.agentMode === "chat";
   const chatNetworkEnabled = session?.chatNetworkEnabled !== false;
-  const workStarters = orbit && !compact && !chatMode && agentMode === "work";
+  const homeMode = chatMode ? "chat" : agentMode;
   const draftState = useComposerDraft(sessionId);
   const steeringState = useRunSteering(sessionId);
   const draft = draftState.value.text;
@@ -628,8 +755,26 @@ export function ChatView({
   markHistoryNavigationRef.current = markHistoryNavigation;
   const [followingOutput, setFollowingOutput] = useState(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [composerSizing] = useState(composerInputSizing);
+  const composerPromptEffects = useRef<ComposerPromptEffectsHandle | null>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
+  const [composerOptionsFor, setComposerOptionsFor] = useState<string | null>(null);
+  const composerOptionsButton = useRef<HTMLButtonElement>(null);
+  const [inlineEffort, setInlineEffort] = useState(false);
+  useLayoutEffect(() => {
+    const composer = composerWrapRef.current?.querySelector<HTMLElement>(".composer");
+    if (!sessionId || !composer) return;
+    const update = (width: number) => {
+      if (width > 0) setInlineEffort(width >= 760);
+    };
+    update(composer.clientWidth);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) update(entry.contentRect.width);
+    });
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [sessionId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Temporary guidance belongs only to the selected conversation.
   useEffect(() => {
     updateTemporaryInstruction("");
@@ -650,8 +795,7 @@ export function ChatView({
     }
     previewFocusRequested.current = false;
     if (!formatted && field) {
-      field.style.height = "auto";
-      field.style.height = `${Math.min(240, field.scrollHeight)}px`;
+      resizeComposerInput(field);
     }
   }, [formatted, draftState.ready]);
   const submittedApprovalRef = useRef<{ id: string } | null>(null);
@@ -668,14 +812,20 @@ export function ChatView({
   const selectedModel = providers
     .find((provider) => provider.id === session?.providerId)
     ?.models.find((model) => model.id === session?.modelId);
+  const reasoningLevels = selectedModel?.reasoningLevels ?? [];
+  const reasoningChoice = useSessionChoice(
+    JSON.stringify([session?.id, session?.providerId, session?.modelId, reasoningLevels]),
+    { level: session?.reasoningLevel ?? null, revision: session?.updatedAt ?? "" },
+  );
   const toolDetails = useMemo(() => collectToolDetails(messages), [messages]);
   const truncatedMessageIds = useMemo(
     () => new Set(historyPage?.truncatedMessageIds ?? []),
     [historyPage?.truncatedMessageIds],
   );
+  const [selectTranscript] = useState(createTranscriptSelector);
   const transcript = useMemo(
-    () => orbitTranscript(messages, truncatedMessageIds),
-    [messages, truncatedMessageIds],
+    () => selectTranscript(messages, truncatedMessageIds),
+    [messages, truncatedMessageIds, selectTranscript],
   );
   const fallbackQuestions = useMemo<SessionQuestionMarker[]>(
     () =>
@@ -769,9 +919,10 @@ export function ChatView({
     steeringState?.messages ?? [],
   );
   const activeToolDetails = useMemo(() => {
-    if (!running || activities.length === 0) return noActiveToolDetails;
-    return collectActiveToolDetails(activities, toolDetails);
-  }, [running, activities, toolDetails]);
+    if (!(running || live) || historyPage?.hasLater || activities.length === 0)
+      return noActiveToolDetails;
+    return collectActiveToolDetails(activities, toolDetails, true);
+  }, [running, live, historyPage?.hasLater, activities, toolDetails]);
   const settledDiagnostics = useMemo(() => {
     if (running || live) return [];
     return activities.filter(
@@ -788,6 +939,30 @@ export function ChatView({
         .find((activity) => activity.toolName === "model_retry" && activity.status === "running"),
     [activities],
   );
+  const modelThoughtAllowed = allowsModelThought({
+    active: running,
+    status: runtimeStatus,
+    preparing:
+      (sending && !live) ||
+      Boolean(localPreparation.current && !localPreparation.current.cancelled),
+    stopping: stopPending,
+    waitingForRequest,
+    compacting: context?.state === "compacting",
+    executingTool: activities.some((activity) => activity.status === "running"),
+  });
+  const activeRunLabel = question
+    ? tr("等待回答")
+    : approval
+      ? tr("等待批准")
+      : context?.state === "compacting" && running
+        ? tr("正在压缩上下文")
+        : reconnectingActivity
+          ? runtimeText(reconnectingActivity.title)
+          : runtimeStatus && running
+            ? runtimeRunStatusLabel(runtimeStatus)
+            : activities.some((activity) => activity.status === "running")
+              ? tr("正在执行")
+              : tr("运行中");
 
   useEffect(() => {
     const panel = slashMenuRef.current;
@@ -830,16 +1005,19 @@ export function ChatView({
     };
     const follow = () => {
       if (!followOutputRef.current || scrollFrameRef.current !== null) return;
-      if (content.querySelector(".conversation-empty")) return;
-      if (element.scrollHeight - element.clientHeight - element.scrollTop <= 0) {
-        updatePosition();
-        return;
-      }
       scrollFrameRef.current = requestAnimationFrame(() => {
         scrollFrameRef.current = null;
         if (!followOutputRef.current) return;
         if (content.querySelector(".conversation-empty")) return;
-        previousTop = Math.max(0, element.scrollHeight - element.clientHeight);
+        // Read the bottom once, after layout has settled for this frame. The
+        // previous guard read scrollHeight synchronously and then read it again
+        // in this callback for every streamed delta.
+        const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
+        if (bottom - element.scrollTop <= 0) {
+          updatePosition();
+          return;
+        }
+        previousTop = bottom;
         element.scrollTop = previousTop;
         updatePosition();
       });
@@ -1399,36 +1577,46 @@ export function ChatView({
     loadHistory({ aroundMessageId: marker.id }, marker);
   };
 
+  const simpleBackdropEligible =
+    appearanceReady && !compact && !orbit && preferences.motion !== "off";
+  const flowEligible =
+    backdropIdle &&
+    appearanceReady &&
+    !compact &&
+    preferences.motion !== "off" &&
+    !(orbit && preferences.orbitStaticBackground) &&
+    !interactionBlocked &&
+    !running &&
+    !sending &&
+    !stopping &&
+    !pendingSubmission &&
+    !localPreparation.current &&
+    !approval &&
+    !question &&
+    !historyLoading &&
+    !historyError &&
+    !creatingSession &&
+    !renameOpen &&
+    !dragActive;
+
   if (!session) {
     return (
       <main
         className={`chat-view chat-view--empty${chatMode ? " chat-view--conversation" : ""}${compact ? " chat-view--quick" : ""}`}
         data-agent-mode={agentMode}
+        data-workspace-home={!compact ? "true" : undefined}
       >
-        <div className="empty-work">
-          <h1>{tr(chatMode ? "开始一段对话" : "\u5F00\u59CB\u4E00\u9879\u5DE5\u4F5C")}</h1>
-          <p>
-            {tr(
-              chatMode
-                ? "选择已有对话，或新建一段独立对话。可以上传资料做只读问答，也可以联网搜索公开信息。"
-                : "\u9009\u62E9\u5DF2\u6709\u4F1A\u8BDD\uFF0C\u6216\u8BA9 Mingshen \u8FDB\u5165\u4E00\u4E2A\u672C\u5730\u5DE5\u4F5C\u76EE\u5F55\u3002",
-            )}
-          </p>
-          <button
-            className="btn btn--primary"
-            type="button"
-            onClick={onNewSession}
-            disabled={creatingSession || interactionBlocked}
-            aria-busy={creatingSession}
-          >
-            {creatingSession ? (
-              <LoaderCircle className="spin" aria-hidden="true" size={16} />
-            ) : (
-              <Plus aria-hidden="true" size={16} />
-            )}
-            {tr(chatMode ? "新建对话" : "\u65B0\u5EFA\u4F1A\u8BDD")}
-          </button>
-        </div>
+        {simpleBackdropEligible ? <WorkbenchField kind="simple" /> : null}
+        <WorkspaceLaunchpad
+          mode={homeMode}
+          compact={compact}
+          sceneEnabled={flowEligible}
+          creating={creatingSession}
+          locked={interactionBlocked}
+          hasModels={providers.some((provider) => provider.models.length > 0)}
+          onNew={onNewSession}
+          onModels={() => onOpenSettings("providers")}
+        />
       </main>
     );
   }
@@ -1528,9 +1716,12 @@ export function ChatView({
       }
       updateTemporaryInstruction("");
       await composerDrafts.accepted(session.id, submitted.revision);
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
+      if (selectedSessionIdRef.current === session.id) {
+        const acceptedDraft = composerDrafts.state(session.id).value;
+        if (!acceptedDraft.text && acceptedDraft.attachments.length === 0)
+          composerPromptEffects.current?.accepted(text);
       }
+      resetComposerInputHeight(textareaRef.current);
     } catch (cause) {
       setError(
         submittedToRun
@@ -1616,7 +1807,7 @@ export function ChatView({
       submittedToQueue = true;
       updateTemporaryInstruction("");
       await composerDrafts.clearIfCurrent(session.id, submitted.revision);
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      resetComposerInputHeight(textareaRef.current);
       textareaRef.current?.focus();
     } catch (cause) {
       setError(
@@ -1854,7 +2045,7 @@ export function ChatView({
         }
       }
       await composerDrafts.clearIfCurrent(session.id, submittedRevision);
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
+      resetComposerInputHeight(textareaRef.current);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -2053,35 +2244,59 @@ export function ChatView({
     }
   };
 
+  const choiceValue = (value: SessionView) => ({
+    level: value.reasoningLevel,
+    revision: value.updatedAt,
+  });
+  const choiceFailure = (cause: unknown) =>
+    setError(cause instanceof Error ? cause.message : String(cause));
+  const recoverReasoningChoice = async () => {
+    const current = await window.mingshen.getSession(session.id);
+    return current &&
+      current.providerId === session.providerId &&
+      current.modelId === session.modelId
+      ? choiceValue(current)
+      : null;
+  };
+
   const changeModel = async (
     selection: { providerId: string; configId: string },
     next: ModelConfig,
   ) => {
+    if (reasoningChoice.queue.snapshot().changingModel) return;
     const nextReasoning =
-      next.reasoningLevels.find((level) => level === session.reasoningLevel && level !== "none") ??
+      next.reasoningLevels.find((level) => level === reasoningChoice.level && level !== "none") ??
       next.reasoningLevels.find((level) => level !== "none") ??
       next.reasoningLevels[0] ??
       null;
-    try {
-      await onPatch({
-        sessionId: session.id,
-        providerId: selection.providerId,
-        modelId: selection.configId,
-        reasoningLevel: nextReasoning,
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    await reasoningChoice.queue
+      .replaceModel(
+        async () =>
+          choiceValue(
+            await onPatch({
+              sessionId: session.id,
+              providerId: selection.providerId,
+              modelId: selection.configId,
+              reasoningLevel: nextReasoning,
+            }),
+          ),
+        choiceFailure,
+        recoverReasoningChoice,
+      )
+      .catch(() => undefined);
   };
 
   const changeReasoningIndex = async (index: number) => {
-    const levels = selectedModel?.reasoningLevels ?? [];
-    const level = levels[index] ?? null;
-    try {
-      await onPatch({ sessionId: session.id, reasoningLevel: level });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    const level = reasoningLevels[index];
+    if (running || level === undefined) return;
+    await reasoningChoice.queue
+      .choose(
+        level,
+        async () => choiceValue(await onPatch({ sessionId: session.id, reasoningLevel: level })),
+        choiceFailure,
+        recoverReasoningChoice,
+      )
+      .catch(() => undefined);
   };
 
   const chooseWorkspace = async () => {
@@ -2110,10 +2325,9 @@ export function ChatView({
     }
   };
 
-  const reasoningLevels = selectedModel?.reasoningLevels ?? [];
   const reasoningIndex = Math.max(
     0,
-    reasoningLevels.indexOf(session.reasoningLevel ?? reasoningLevels[0] ?? ""),
+    reasoningLevels.indexOf(reasoningChoice.level ?? reasoningLevels[0] ?? ""),
   );
   const startedAt =
     sending && !running
@@ -2160,6 +2374,12 @@ export function ChatView({
   const liveCountsIncomplete = [...liveFileChanges.values()].some(
     (change) => change.countsIncomplete,
   );
+  const presentedRunState = visualRunState({
+    question: Boolean(question),
+    active: running || sending,
+    runStatus: approval ? "waiting_approval" : (runtimeStatus ?? undefined),
+    sessionStatus: session.status,
+  });
   const statusLabel = question
     ? tr("等待回答")
     : approval || runtimeStatus === "waiting_approval"
@@ -2179,10 +2399,7 @@ export function ChatView({
     setDraft((current) => (current ? `${current}\n\n${text}` : text));
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-        textareaRef.current.style.height = `${Math.min(240, textareaRef.current.scrollHeight)}px`;
-      }
+      resizeComposerInput(textareaRef.current);
     });
   };
   const permissionControls = (
@@ -2258,20 +2475,71 @@ export function ChatView({
     </>
   );
 
+  const optionsOpen = composerOptionsFor === session.id;
+  const hasConversationContent = messages.length > 0 || (historyPage?.total ?? 0) > 0;
+  const showHome =
+    !hasConversationContent &&
+    !live &&
+    !running &&
+    !sending &&
+    !approval &&
+    !question &&
+    !historyLoading &&
+    !historyError;
+  const optionsLabel = getLocale() === "en" ? "More composer options" : "更多输入选项";
+  const effortControl =
+    orbit && !compact ? (
+      <ReasoningOptionWheel
+        key={`${session.id}:${session.providerId}:${session.modelId}`}
+        levels={reasoningLevels}
+        value={reasoningIndex}
+        valueLabel={reasoningChoice.level ?? tr("不设置")}
+        disabled={running || sending || reasoningChoice.changingModel}
+        collapsible={!inlineEffort}
+        onChange={(index) => void changeReasoningIndex(index)}
+      />
+    ) : (
+      <BalanceSlider
+        key={`${session.id}:${session.providerId}:${session.modelId}`}
+        levels={reasoningLevels}
+        value={reasoningIndex}
+        valueLabel={reasoningChoice.level ?? tr("不设置")}
+        disabled={running || reasoningChoice.changingModel}
+        collapsible={!inlineEffort && !compact}
+        onChange={(index) => void changeReasoningIndex(index)}
+      />
+    );
+  const sessionHome = showHome ? (
+    <EmptySessionHome
+      mode={homeMode}
+      compact={compact}
+      session={session}
+      model={selectedModel?.displayName}
+      sceneEnabled={flowEligible}
+      disabled={interactionBlocked || !draftState.ready}
+      onStarter={applyStarterPrompt}
+    />
+  ) : null;
+
   return (
     <main
       className={`chat-view${compact ? " chat-view--quick" : ""}${dragActive ? " chat-view--drag-active" : ""}${question ? " chat-view--question" : ""}${canSteerRun ? " chat-view--steer-available" : ""}`}
       data-testid="chat-view"
       data-agent-mode={agentMode}
       data-compact={compact ? "true" : "false"}
-      data-run-state={
-        approval ? "approval" : question ? "question" : running || sending ? "running" : "idle"
+      data-run-state={presentedRunState}
+      data-workspace-home={showHome && !compact ? "true" : undefined}
+      data-simple-reading={
+        !compact && !orbit && (hasConversationContent || (historyLoading && !historyPage))
+          ? "true"
+          : undefined
       }
     >
+      {simpleBackdropEligible ? <WorkbenchField kind="simple" /> : null}
       {dragActive ? (
         <div className="drag-drop-overlay" aria-hidden="true">
           <span className="drag-drop-overlay__icon">
-            <FileText size={24} />
+            <ComposerUploadGlyph />
           </span>
           <strong>{tr("\u91CA\u653E\u4EE5\u4E0A\u4F20\u9644\u4EF6")}</strong>
           <small>{tr("\u5355\u4E2A\u6587\u4EF6\u4E0D\u8D85\u8FC7 25 MiB")}</small>
@@ -2288,6 +2556,9 @@ export function ChatView({
         </button>
       ) : null}
       <div className="conversation-viewport conversation-viewport--tasks">
+        {messages.length > 0 ? (
+          <OrbitScene enabled={!compact} backdrop suspended={!flowEligible} />
+        ) : null}
         <section
           className="conversation-scroll"
           ref={scrollRef}
@@ -2296,6 +2567,7 @@ export function ChatView({
           aria-label={tr("会话记录")}
         >
           <div className="conversation">
+            {compact ? sessionHome : null}
             {onLoadHistory && (historyLoading || historyError) ? (
               <div className="conversation-history-controls" role="status">
                 {historyLoading ? <span>{tr("正在加载会话记录…")}</span> : null}
@@ -2325,212 +2597,42 @@ export function ChatView({
                 ) : null}
               </div>
             ) : null}
-            {messages.length === 0 && !live && !sending && !historyLoading && !historyError ? (
-              <div className={`conversation-empty${chatMode ? " conversation-empty--chat" : ""}`}>
-                <BrandMark className="conversation-empty__mark" size={46} />
-                <h1>
-                  {session.title === "新会话" || session.title === "新对话"
-                    ? chatMode
-                      ? tr("有什么可以帮你？")
-                      : workStarters
-                        ? tr("从工作目标开始")
-                        : tr("\u4ECE\u4E00\u53E5\u76EE\u6807\u5F00\u59CB")
-                    : session.title}
-                </h1>
-                <p>
-                  {chatMode
-                    ? tr("可以回答问题、分析资料，也可以联网查找最新信息。")
-                    : tr("\u5F53\u524D\u4F1A\u8BDD\u4F7F\u7528") +
-                      " " +
-                      (selectedModel?.displayName ??
-                        tr("\u5C1A\u672A\u914D\u7F6E\u7684\u6A21\u578B"))}
-                </p>
-                <fieldset
-                  className="conversation-empty__starters"
-                  data-testid="chat-empty-starters"
-                  disabled={interactionBlocked || !draftState.ready}
-                  aria-label={tr("\u5E38\u7528\u8D77\u59CB\u4EFB\u52A1")}
-                >
-                  <button
-                    type="button"
-                    data-starter-kind={workStarters ? "document" : undefined}
-                    onClick={() =>
-                      applyStarterPrompt(
-                        tr(
-                          chatMode
-                            ? "帮我梳理一下这个问题，先给出清晰结论，再说明依据。"
-                            : workStarters
-                              ? "请根据我提供的材料和目标，梳理受众、提纲和关键信息，起草结构清晰、排版得体的 Word 文档。"
-                              : "\u5206\u6790\u5F53\u524D\u9879\u76EE\u7684\u7ED3\u6784\u3001\u98CE\u9669\u548C\u6700\u503C\u5F97\u4F18\u5148\u5904\u7406\u7684\u95EE\u9898\u3002",
-                        ),
-                      )
-                    }
-                  >
-                    {chatMode ? (
-                      tr("梳理问题")
-                    ) : workStarters ? (
-                      <span className="orbit-work-starter-label">
-                        <FileText size={15} aria-hidden="true" />
-                        {tr("起草 Word 文档")}
-                      </span>
-                    ) : (
-                      tr("\u5206\u6790\u5F53\u524D\u9879\u76EE")
-                    )}
-                    <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    data-starter-kind={workStarters ? "spreadsheet" : undefined}
-                    onClick={() =>
-                      applyStarterPrompt(
-                        tr(
-                          chatMode
-                            ? "搜索并概括这个主题的最新公开信息，注明来源和发布时间。"
-                            : workStarters
-                              ? "请根据我提供的数据，整理 Excel 表格结构，检查关键公式，并清晰呈现分析结果。"
-                              : "\u68C0\u67E5\u5F53\u524D\u5DE5\u4F5C\u533A\u4E2D\u7684\u9519\u8BEF\uFF0C\u5B9A\u4F4D\u539F\u56E0\u5E76\u5B8C\u6210\u4FEE\u590D\u3002",
-                        ),
-                      )
-                    }
-                  >
-                    {chatMode ? (
-                      tr("联网研究")
-                    ) : workStarters ? (
-                      <span className="orbit-work-starter-label">
-                        <Table2 size={15} aria-hidden="true" />
-                        {tr("分析 Excel 表格")}
-                      </span>
-                    ) : (
-                      tr("\u5B9A\u4F4D\u5E76\u4FEE\u590D\u95EE\u9898")
-                    )}
-                    <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    data-starter-kind={workStarters ? "presentation" : undefined}
-                    onClick={() =>
-                      applyStarterPrompt(
-                        tr(
-                          chatMode
-                            ? "把这个想法整理成结构清楚、可以直接使用的说明。"
-                            : workStarters
-                              ? "请根据我提供的主题和材料，先规划叙事与页面结构，再制作重点清晰、版式统一的 PPT 演示文稿。"
-                              : "\u68B3\u7406\u8FD9\u6B21\u9700\u6C42\u7684\u5B9E\u73B0\u8303\u56F4\uFF0C\u7ED9\u51FA\u8BA1\u5212\u540E\u5F00\u59CB\u6267\u884C\u3002",
-                        ),
-                      )
-                    }
-                  >
-                    {chatMode ? (
-                      tr("整理内容")
-                    ) : workStarters ? (
-                      <span className="orbit-work-starter-label">
-                        <Presentation size={15} aria-hidden="true" />
-                        {tr("制作 PPT 演示")}
-                      </span>
-                    ) : (
-                      tr("\u8BA1\u5212\u5E76\u6267\u884C\u4EFB\u52A1")
-                    )}
-                    <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-                  </button>
-                </fieldset>
-              </div>
-            ) : null}
-
-            <VirtualConversation
-              key={session.id}
+            <ConversationHistory
+              key={`history:${session.id}`}
               items={transcript}
               scrollRef={scrollRef}
               virtualRef={virtualConversationRef}
-              getKey={(entry) => entry.messages[0]?.id ?? "empty"}
-              renderItem={(entry) => {
-                const first = entry.messages[0];
-                if (!first) return null;
-                const rows = entry.messages.map((message) => (
-                  <MessageRow
-                    key={message.id}
-                    message={message}
-                    orbit={orbit}
-                    child={Boolean(session.parentSessionId)}
-                    executionGroup={entry.execution}
-                    toolDetails={toolDetails}
-                    messages={messages}
-                    activeToolDetails={activeToolDetails}
-                    onOpenWorkspace={onOpenWorkspace}
-                    onRewriteMessage={onRewriteMessage}
-                    onRewritePreparationChange={(preparing) =>
-                      updateModePreparation(session.id, preparing)
-                    }
-                    rewriteDisabled={
-                      running ||
-                      sending ||
-                      queueing ||
-                      steering ||
-                      recoveringDraft ||
-                      interactionBlocked ||
-                      truncatedMessageIds.has(message.id)
-                    }
-                    truncated={truncatedMessageIds.has(message.id)}
-                    editingLocked={interactionBlocked}
-                    workspacePath={session.workspacePath}
-                    onOpenError={setError}
-                    onOpenFile={onOpenFile}
-                    allowLocalFiles={!chatMode}
-                    showAssistantHeader={entry.execution ? false : entry.showAssistantHeader}
-                  />
-                ));
-                if (!entry.execution) return rows;
-                const calls = entry.messages.flatMap((message) =>
-                  message.parts.flatMap((part) => {
-                    if (part.type !== "tool_call") return [];
-                    const detail = toolDetailsForMessage(toolDetails, message.id, part.callId);
-                    return !detail || !activeToolDetails.has(detail) ? [part] : [];
-                  }),
-                );
-                const hasReasoning = entry.messages.some((message) =>
-                  message.parts.some((part) => part.type === "reasoning" && part.text.trim()),
-                );
-                const visibleCalls = new Set(calls);
-                const failedCount = entry.messages.reduce(
-                  (total, message) =>
-                    total +
-                    message.parts.filter((part) => {
-                      if (part.type !== "tool_call" || !visibleCalls.has(part)) return false;
-                      const detail = toolDetailsForMessage(toolDetails, message.id, part.callId);
-                      return (
-                        detail?.isError || part.status === "failed" || part.status === "denied"
-                      );
-                    }).length,
-                  0,
-                );
-                return (
-                  <div
-                    className="workflow-transcript-group orbit-transcript-group"
-                    key={first.id}
-                    hidden={calls.length === 0 && !hasReasoning}
-                  >
-                    {entry.showAssistantHeader && orbit ? (
-                      <OrbitMessageMeta
-                        child={Boolean(session.parentSessionId)}
-                        createdAt={first.createdAt}
-                      />
-                    ) : entry.showAssistantHeader ? (
-                      <div className="message__meta">
-                        <span>MINGSHEN</span>
-                      </div>
-                    ) : null}
-                    <WorkflowRecords
-                      calls={calls}
-                      hasReasoning={hasReasoning}
-                      failedCount={failedCount}
-                      orbit={orbit}
-                    >
-                      {rows}
-                    </WorkflowRecords>
-                  </div>
-                );
-              }}
+              sessionId={session.id}
+              child={Boolean(session.parentSessionId)}
+              workspacePath={session.workspacePath}
+              orbit={orbit}
+              messages={messages}
+              toolDetails={toolDetails}
+              activeToolDetails={activeToolDetails}
+              truncatedMessageIds={truncatedMessageIds}
+              onOpenWorkspace={onOpenWorkspace}
+              onRewriteMessage={onRewriteMessage}
+              onModePreparationChange={updateModePreparation}
+              rewriteDisabled={
+                running || sending || queueing || steering || recoveringDraft || interactionBlocked
+              }
+              editingLocked={interactionBlocked}
+              onOpenError={setError}
+              onOpenFile={onOpenFile}
+              allowLocalFiles={!chatMode}
             />
 
+            {!historyPage?.hasLater && live ? (
+              <StreamingTail
+                store={liveStore}
+                session={session}
+                orbit={orbit}
+                chatMode={chatMode}
+                modelThoughtAllowed={modelThoughtAllowed}
+                onOpenError={setError}
+                onOpenFile={onOpenFile}
+              />
+            ) : null}
             {!historyPage?.hasLater && displayedActivities.length > 0 ? (
               <>
                 <ActivityTrail
@@ -2560,45 +2662,15 @@ export function ChatView({
               </>
             ) : null}
 
-            {!historyPage?.hasLater && live && (live.text || live.reasoning) ? (
-              <article className="message message--assistant message--streaming">
-                {orbit ? (
-                  <OrbitMessageMeta
-                    child={Boolean(session.parentSessionId)}
-                    createdAt={live.startedAt}
-                    generating
-                  />
-                ) : (
-                  <div className="message__meta">
-                    <span>MINGSHEN</span>
-                    <span>{tr("\u751F\u6210\u4E2D")}</span>
-                  </div>
-                )}
-                {live.textTruncated || live.reasoningTruncated ? (
-                  <p className="conversation-history-note">
-                    {tr("实时内容仅显示前一部分，完成后可分段查看完整记录。")}
-                  </p>
-                ) : null}
-                {live.reasoning ? (
-                  <details className="reasoning-block" open>
-                    <summary>{tr("\u601D\u8003\u6458\u8981")}</summary>
-                    <p>{live.reasoning}</p>
-                  </details>
-                ) : null}
-                {live.text ? (
-                  <div className="message__content">
-                    <MarkdownLite
-                      text={live.text}
-                      workspacePath={session.workspacePath}
-                      onOpenError={setError}
-                      onOpenFile={onOpenFile}
-                      allowLocalFiles={!chatMode}
-                    />
-
-                    <span className="stream-caret" aria-hidden="true" />
-                  </div>
-                ) : null}
-              </article>
+            {!historyPage?.hasLater && !compact ? (
+              <WorkflowRunMilestones
+                key={`milestones:${session.id}`}
+                sessionId={session.id}
+                runState={runState}
+                context={context}
+                queuedPrompts={queuedPrompts}
+                {...(onOpenPlan ? { onOpenWorkbench: onOpenPlan } : {})}
+              />
             ) : null}
             {!historyPage?.hasLater && (running || sending || runState) ? (
               <div
@@ -2606,7 +2678,13 @@ export function ChatView({
                 role="status"
               >
                 {running || sending ? (
-                  <LoaderCircle className="spin" aria-hidden="true" size={14} />
+                  <LiveThoughtStatus
+                    store={liveStore}
+                    sessionId={session.id}
+                    runId={live?.runId ?? runState?.runId}
+                    enabled={modelThoughtAllowed}
+                    fallbackLabel={activeRunLabel}
+                  />
                 ) : failedRuntimeRunStatus(runtimeStatus) ||
                   runtimeStatus === "interrupted" ||
                   session.status === "error" ||
@@ -2615,25 +2693,9 @@ export function ChatView({
                 ) : (
                   <Check aria-hidden="true" size={14} />
                 )}
-                <span>
-                  {question
-                    ? tr("等待回答")
-                    : approval
-                      ? tr("等待批准")
-                      : context?.state === "compacting" && running
-                        ? tr("正在压缩上下文")
-                        : reconnectingActivity
-                          ? runtimeText(reconnectingActivity.title)
-                          : runtimeStatus && running
-                            ? runtimeRunStatusLabel(runtimeStatus)
-                            : running || sending
-                              ? activities.some((activity) => activity.status === "running")
-                                ? tr("正在执行")
-                                : tr("思考中")
-                              : runtimeStatus
-                                ? runtimeRunStatusLabel(runtimeStatus)
-                                : tr("已完成")}
-                </span>
+                {!running && !sending ? (
+                  <span>{runtimeStatus ? runtimeRunStatusLabel(runtimeStatus) : tr("已完成")}</span>
+                ) : null}
                 {elapsedSeconds !== null ? (
                   <span>{tr("已运行 {0}", [formatDuration(elapsedSeconds)])}</span>
                 ) : null}
@@ -2669,6 +2731,15 @@ export function ChatView({
         ) : null}
       </div>
 
+      {!compact ? sessionHome : null}
+      {!compact && showHome && !orbit ? (
+        <SessionStarterActions
+          mode={homeMode}
+          compact={false}
+          disabled={interactionBlocked || !draftState.ready}
+          onStarter={applyStarterPrompt}
+        />
+      ) : null}
       <div className="composer-wrap" ref={composerWrapRef}>
         {managingSessions ? (
           <p
@@ -2864,14 +2935,32 @@ export function ChatView({
         ) : null}
         <div
           className={`composer${orbit ? " composer--orbit" : ""}`}
+          data-prism-glass={!compact ? "" : undefined}
           data-testid="chat-composer"
           data-management-locked={managingSessions ? "true" : "false"}
           data-interaction-locked={interactionBlocked ? "true" : "false"}
           inert={interactionBlocked}
           data-busy={running || sending ? "true" : "false"}
         >
+          {orbit && !compact ? (
+            <OrbitComposerEffects
+              sessionId={session.id}
+              enabled={
+                appearanceReady &&
+                preferences.motion !== "off" &&
+                !preferences.orbitStaticBackground &&
+                !interactionBlocked
+              }
+            />
+          ) : null}
           <div className={`composer__context${orbit ? " orbit-composer-top" : ""}`}>
-            <span className="composer-run-state" role="status">
+            <span
+              className="composer-run-state"
+              role="status"
+              data-attention={["question", "approval", "error", "blocked", "interrupted"].includes(
+                presentedRunState,
+              )}
+            >
               {statusLabel}
             </span>
             <ModelPicker
@@ -2884,7 +2973,7 @@ export function ChatView({
                   : null
               }
               onChange={(selection, model) => void changeModel(selection, model)}
-              disabled={running || interactionBlocked}
+              disabled={running || interactionBlocked || reasoningChoice.changingModel}
             />
             {chatMode ? (
               <fieldset className="chat-network-control">
@@ -2921,42 +3010,97 @@ export function ChatView({
                 </button>
               </fieldset>
             ) : null}
-            {!chatMode ? (
-              <>
-                <label className="composer-agent">
-                  <Bot size={14} aria-hidden="true" />
-                  <select
-                    aria-label={tr("当前 Agent")}
-                    value={session.agentProfileId}
-                    disabled={running}
-                    onChange={(event) =>
-                      void onPatch({ sessionId: session.id, agentProfileId: event.target.value })
-                    }
-                  >
-                    {availableAgentProfiles.map((profile) => (
-                      <option key={profile.id} value={profile.id}>
-                        {agentLabel(profile)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  className="workspace-button"
-                  type="button"
-                  onClick={() => void chooseWorkspace()}
-                  title={formatPath(session.workspacePath)}
-                >
-                  <FolderOpen aria-hidden="true" size={14} />
-                  <span>
-                    {session.workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) ??
-                      formatPath(null)}
-                  </span>
-                </button>
-              </>
+            {!compact ? (
+              <button
+                ref={composerOptionsButton}
+                type="button"
+                className="icon-button composer-options-toggle"
+                data-testid="composer-options-toggle"
+                aria-label={optionsLabel}
+                title={optionsLabel}
+                aria-controls={`composer-options-${session.id}`}
+                aria-expanded={optionsOpen}
+                onClick={() => setComposerOptionsFor(optionsOpen ? null : session.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && optionsOpen) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setComposerOptionsFor(null);
+                  }
+                }}
+              >
+                <Ellipsis size={16} aria-hidden="true" />
+              </button>
             ) : null}
-
-            {!orbit && !chatMode ? permissionControls : null}
           </div>
+          {!compact ? (
+            <fieldset
+              className="composer-options"
+              id={`composer-options-${session.id}`}
+              hidden={!optionsOpen}
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Escape" ||
+                  event.defaultPrevented ||
+                  !event.currentTarget.contains(event.target as Node)
+                )
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                setComposerOptionsFor(null);
+                composerOptionsButton.current?.focus();
+              }}
+            >
+              <legend className="visually-hidden">{optionsLabel}</legend>
+              {!chatMode ? (
+                <>
+                  <label className="composer-agent">
+                    <Bot size={14} aria-hidden="true" />
+                    <select
+                      aria-label={tr("当前 Agent")}
+                      value={session.agentProfileId}
+                      disabled={running}
+                      onChange={(event) =>
+                        void onPatch({ sessionId: session.id, agentProfileId: event.target.value })
+                      }
+                    >
+                      {availableAgentProfiles.map((profile) => (
+                        <option key={profile.id} value={profile.id}>
+                          {agentLabel(profile)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    className="workspace-button"
+                    type="button"
+                    onClick={() => void chooseWorkspace()}
+                    title={formatPath(session.workspacePath)}
+                  >
+                    <FolderOpen aria-hidden="true" size={14} />
+                    <span>
+                      {session.workspacePath?.split(/[\\/]/).filter(Boolean).at(-1) ??
+                        formatPath(null)}
+                    </span>
+                  </button>
+                </>
+              ) : null}
+
+              {!chatMode ? permissionControls : null}
+              <ComposerAssistControls
+                session={session}
+                draftText={draft}
+                draftRevision={draftState.value.revision}
+                formatted={formatted}
+                disabled={interactionBlocked || sending || !draftState.ready}
+                temporaryInstruction={temporaryInstruction}
+                onTemporaryInstructionChange={(value) => {
+                  if (!interactionBlockedRef.current) updateTemporaryInstruction(value);
+                }}
+                onApplyPolished={applyPolishedDraft}
+              />
+            </fieldset>
+          ) : null}
 
           {!compact && queuedPromptActionsAvailable ? (
             <QueuedPromptTray
@@ -3009,7 +3153,7 @@ export function ChatView({
                       <Icon size={14} />
                     </span>
                     <span className="draft-attachment__copy">
-                      <strong>{attachment.file.name}</strong>
+                      <strong title={attachment.file.name}>{attachment.file.name}</strong>
                       <small>
                         {formatBytes(attachment.file.size)}
                         {incompatible ? tr(" \xB7 \u5F53\u524D\u6A21\u578B\u4E0D\u652F\u6301") : ""}
@@ -3036,6 +3180,7 @@ export function ChatView({
           <textarea
             ref={textareaRef}
             data-testid="chat-composer-input"
+            data-composer-autosize={composerSizing}
             hidden={formatted}
             value={draft}
             rows={3}
@@ -3059,8 +3204,7 @@ export function ChatView({
               setDraft(text);
               setSlashIndex(0);
               setSlashDismissed(null);
-              event.target.style.height = "auto";
-              event.target.style.height = `${Math.min(240, event.target.scrollHeight)}px`;
+              resizeComposerInput(event.currentTarget);
             }}
             onKeyDown={(event) => {
               onComposerKeyDown(event);
@@ -3088,6 +3232,33 @@ export function ChatView({
               !draftState.ready
             }
           />
+          {!compact ? (
+            <ComposerPromptEffects
+              field={textareaRef}
+              effectsRef={composerPromptEffects}
+              sessionId={session.id}
+              draftRevision={draftState.value.revision}
+              mode={homeMode}
+              idle={
+                draftState.ready &&
+                !draftState.error &&
+                !draft &&
+                attachments.length === 0 &&
+                !formatted &&
+                !running &&
+                !sending &&
+                !stopping &&
+                !queueing &&
+                !steering &&
+                !pendingSubmission &&
+                !localPreparation.current &&
+                !interactionBlocked &&
+                !approval &&
+                !question &&
+                !dragActive
+              }
+            />
+          ) : null}
           {formatted ? (
             <section
               ref={previewRef}
@@ -3332,20 +3503,6 @@ export function ChatView({
                   </button>
                 </fieldset>
               ) : null}
-              {!compact ? (
-                <ComposerAssistControls
-                  session={session}
-                  draftText={draft}
-                  draftRevision={draftState.value.revision}
-                  formatted={formatted}
-                  disabled={interactionBlocked || sending || !draftState.ready}
-                  temporaryInstruction={temporaryInstruction}
-                  onTemporaryInstructionChange={(value) => {
-                    if (!interactionBlockedRef.current) updateTemporaryInstruction(value);
-                  }}
-                  onApplyPolished={applyPolishedDraft}
-                />
-              ) : null}
               <ExtensionPicker
                 builtinCapabilities={builtinCapabilities}
                 extensions={extensions}
@@ -3385,9 +3542,6 @@ export function ChatView({
                   {tr("加入下一轮")}
                 </button>
               ) : null}
-              {orbit && !chatMode ? (
-                <div className="orbit-composer-permissions">{permissionControls}</div>
-              ) : null}
 
               <div className="metric-strip">
                 <span>TOK {formatCount(usage?.totalTokens)}</span>
@@ -3407,22 +3561,7 @@ export function ChatView({
               </div>
             </div>
             <div className="composer__footer-right">
-              <label className="effort-control">
-                <span>
-                  {tr("\u601D\u8003")}{" "}
-                  <strong>{session.reasoningLevel ?? tr("\u4E0D\u8BBE\u7F6E")}</strong>
-                </span>
-                <input
-                  type="range"
-                  min="0"
-                  max={Math.max(0, reasoningLevels.length - 1)}
-                  step="1"
-                  value={reasoningIndex}
-                  disabled={running || reasoningLevels.length === 0}
-                  onChange={(event) => void changeReasoningIndex(Number(event.target.value))}
-                  aria-label={tr("\u601D\u8003\u5F3A\u5EA6")}
-                />
-              </label>
+              {effortControl}
 
               <div className="composer__actions">
                 {canSteerRun ? (
@@ -3569,6 +3708,14 @@ export function ChatView({
         ) : null}
         {error ? <ExpandableText className="composer-error" text={error} tone="error" /> : null}
       </div>
+      {!compact && showHome && orbit ? (
+        <SessionStarterActions
+          mode={homeMode}
+          compact={false}
+          disabled={interactionBlocked || !draftState.ready}
+          onStarter={applyStarterPrompt}
+        />
+      ) : null}
       {renameOpen ? (
         <RenameSessionDialog
           title={session.title}
@@ -3592,7 +3739,146 @@ export function ChatView({
   );
 }
 
-const ActivityTrail = memo(function ActivityTrail({
+interface ConversationHistoryProps {
+  items: ReturnType<ReturnType<typeof createTranscriptSelector>>;
+  scrollRef: RefObject<HTMLElement | null>;
+  virtualRef: RefObject<VirtualConversationHandle | null>;
+  sessionId: string;
+  child: boolean;
+  workspacePath: SessionView["workspacePath"];
+  orbit: boolean;
+  messages: SessionMessage[];
+  toolDetails: ReturnType<typeof collectToolDetails>;
+  activeToolDetails: ReadonlySet<ToolDetail>;
+  truncatedMessageIds: ReadonlySet<string>;
+  onOpenWorkspace: ChatViewProps["onOpenWorkspace"];
+  onRewriteMessage: ChatViewProps["onRewriteMessage"];
+  onModePreparationChange: ChatViewProps["onModePreparationChange"];
+  rewriteDisabled: boolean;
+  editingLocked: boolean;
+  onOpenError: (error: string | null) => void;
+  onOpenFile: ChatViewProps["onOpenFile"];
+  allowLocalFiles: boolean;
+}
+
+// Draft updates must not reconcile the stable history or its virtualized rows.
+export const ConversationHistory = memo(function ConversationHistory({
+  items,
+  scrollRef,
+  virtualRef,
+  sessionId,
+  child,
+  workspacePath,
+  orbit,
+  messages,
+  toolDetails,
+  activeToolDetails,
+  truncatedMessageIds,
+  onOpenWorkspace,
+  onRewriteMessage,
+  onModePreparationChange,
+  rewriteDisabled,
+  editingLocked,
+  onOpenError,
+  onOpenFile,
+  allowLocalFiles,
+}: ConversationHistoryProps) {
+  const latestTurnIds = useMemo(() => latestTranscriptTurnIds(messages), [messages]);
+  const onRewritePreparationChange = useCallback(
+    (preparing: boolean) => onModePreparationChange(sessionId, preparing),
+    [onModePreparationChange, sessionId],
+  );
+  return (
+    <VirtualConversation
+      items={items}
+      scrollRef={scrollRef}
+      virtualRef={virtualRef}
+      getKey={(entry) => entry.messages[0]?.id ?? "empty"}
+      renderItem={(entry) => {
+        const first = entry.messages[0];
+        if (!first) return null;
+        const revealWorkflow = entry.messages.some((message) => latestTurnIds.has(message.id));
+        const rows = entry.messages.map((message) => (
+          <MessageRow
+            key={message.id}
+            message={message}
+            orbit={orbit}
+            child={child}
+            executionGroup={entry.execution}
+            revealWorkflow={revealWorkflow}
+            toolDetails={toolDetails}
+            messages={messages}
+            activeToolDetails={activeToolDetails}
+            onOpenWorkspace={onOpenWorkspace}
+            onRewriteMessage={onRewriteMessage}
+            onRewritePreparationChange={onRewritePreparationChange}
+            rewriteDisabled={rewriteDisabled || truncatedMessageIds.has(message.id)}
+            truncated={truncatedMessageIds.has(message.id)}
+            editingLocked={editingLocked}
+            workspacePath={workspacePath}
+            onOpenError={onOpenError}
+            onOpenFile={onOpenFile}
+            allowLocalFiles={allowLocalFiles}
+            showAssistantHeader={entry.execution ? false : entry.showAssistantHeader}
+          />
+        ));
+        if (!entry.execution) return rows;
+        const calls = entry.messages.flatMap((message) =>
+          message.parts.flatMap((part) => {
+            if (part.type !== "tool_call") return [];
+            const detail = toolDetailsForMessage(toolDetails, message.id, part.callId);
+            return !detail || !activeToolDetails.has(detail) ? [part] : [];
+          }),
+        );
+        const hasReasoning = entry.messages.some((message) =>
+          message.parts.some((part) => part.type === "reasoning" && part.text.trim()),
+        );
+        const visibleCalls = new Set(calls);
+        const failures = summarizeWorkflowFailures(
+          entry.messages.flatMap((message) =>
+            message.parts.flatMap((part) =>
+              part.type === "tool_call" && visibleCalls.has(part)
+                ? [
+                    {
+                      call: part,
+                      details: toolDetailsForMessage(toolDetails, message.id, part.callId),
+                    },
+                  ]
+                : [],
+            ),
+          ),
+        );
+        return (
+          <div
+            className="workflow-transcript-group orbit-transcript-group"
+            key={first.id}
+            hidden={calls.length === 0 && !hasReasoning}
+          >
+            {entry.showAssistantHeader && orbit ? (
+              <OrbitMessageMeta child={child} createdAt={first.createdAt} />
+            ) : entry.showAssistantHeader ? (
+              <div className="message__meta">
+                <span>MINGSHEN</span>
+              </div>
+            ) : null}
+            <WorkflowRecords
+              calls={calls}
+              hasReasoning={hasReasoning}
+              failedCount={failures.count}
+              latestFailure={failures.latest}
+              expandedByDefault={revealWorkflow}
+              orbit={orbit}
+            >
+              {rows}
+            </WorkflowRecords>
+          </div>
+        );
+      }}
+    />
+  );
+});
+
+export const ActivityTrail = memo(function ActivityTrail({
   orbit,
   activities,
   toolDetails,
@@ -3607,201 +3893,210 @@ const ActivityTrail = memo(function ActivityTrail({
   onOpenFile: (path: string) => void;
   settled?: boolean;
 }) {
-  useLocale();
-  const [expanded, setExpanded] = useState(false);
+  const en = useLocale() === "en";
+  const [visibleCount, setVisibleCount] = useState(8);
   const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
-  const current =
-    [...activities].reverse().find((activity) => activity.status === "running") ??
-    activities.at(-1);
-  const CurrentIcon = current ? activityIcon(current.kind) : FilePenLine;
-  const currentLabel =
-    (current?.title ? runtimeText(current.title) : "") ||
-    (current ? currentActivityLabel(current.kind) : tr("\u6B63\u5728\u5904\u7406"));
-  const currentDetail = current?.fileChange
-    ? current.detail.replace(/^\+\d+\s+-\d+\s*(?:·\s*)?/, "")
-    : current?.detail;
+  const runningActivities = activities.filter((activity) => activity.status === "running");
+  const current = runningActivities.at(-1) ?? activities.at(-1);
+  const visible = activities.filter(
+    (activity, index) => index >= activities.length - visibleCount || activity.status === "running",
+  );
+  const hiddenCount = activities.length - visible.length;
+  const label = settled ? tr("运行轨迹") : en ? "Current workflow" : "本轮工作流";
   return (
-    <section
-      className={`${expanded ? "activity-trail" : "activity-trail activity-trail--collapsed"}${orbit ? " orbit-execution-records orbit-execution-records--live" : ""}`}
-      aria-label={settled ? tr("运行轨迹") : tr("\u5B9E\u65F6\u6267\u884C\u8FDB\u5EA6")}
+    <ChainOfThought
+      defaultOpen
+      className={`activity-trail workflow-live${orbit ? " orbit-execution-records orbit-execution-records--live" : ""}`}
+      aria-label={label}
+      data-workflow-phase={settled ? "settled" : "live"}
     >
-      <div className="activity-trail__current">
-        <button
-          className="activity-trail__current-main"
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <span className="activity-row__icon" aria-hidden="true">
-            {orbit && expanded ? (
-              <Workflow size={14} />
-            ) : current?.status === "running" ? (
-              <LoaderCircle className="spin" size={14} />
-            ) : (
-              <CurrentIcon size={14} />
-            )}
+      <ChainOfThoughtHeader className="activity-trail__current activity-trail__current-main">
+        <strong>{label}</strong>
+        <span className="workflow-live__count">{activities.length}</span>
+        {current ? (
+          <span className="workflow-live__latest">
+            {runtimeText(current.title) || currentActivityLabel(current.kind)}
           </span>
-          <strong>{orbit && expanded ? tr("执行记录") : currentLabel}</strong>
-          {orbit ? <span className="orbit-execution-count">{activities.length}</span> : null}
-          {current?.fileChange ? (
-            <FileChangeCounts {...current.fileChange} classPrefix="activity-row" />
-          ) : null}
-          {currentDetail ? <code>{currentDetail}</code> : null}
-        </button>
-        <button
-          className="activity-trail__current-toggle"
-          type="button"
-          aria-label={
-            expanded
-              ? tr("\u6536\u8D77\u6267\u884C\u8FDB\u5EA6")
-              : tr("\u5C55\u5F00\u6267\u884C\u8FDB\u5EA6")
-          }
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <ChevronDown aria-hidden="true" size={13} />
-        </button>
-      </div>
-      {expanded
-        ? activities.map((activity) => {
-            const Icon = activityIcon(activity.kind);
-            const change = activity.fileChange;
-            const diffExpanded = expandedDiffId === activity.id;
-            const toolOutcome = toolOutcomeForActivity(activity, messages);
-            const outcomeLabel = toolOutcome ? toolOutcomeInlineLabel(toolOutcome) : "";
-            const outcomeDetails = toolOutcome
-              ? toolOutcomeDetailLines(toolOutcome).join("\n")
-              : "";
-            const details = [activityDetailsText(activity, toolDetails), outcomeDetails]
+        ) : null}
+      </ChainOfThoughtHeader>
+      <ChainOfThoughtContent className="workflow-live__steps">
+        {hiddenCount ? (
+          <button
+            type="button"
+            className="workflow-show-earlier"
+            onClick={() => setVisibleCount((count) => count + 24)}
+          >
+            {en ? `Show earlier steps (${hiddenCount})` : `显示更早的步骤（${hiddenCount}）`}
+          </button>
+        ) : null}
+        {visible.map((activity) => {
+          const Icon = activityIcon(activity.kind);
+          const receipt = toolDetailsForActivity(activity, toolDetails);
+          const change = activity.fileChange;
+          const diffExpanded = expandedDiffId === activity.id;
+          const toolOutcome = toolOutcomeForActivity(activity, messages);
+          const outcomeLabel = toolOutcome ? toolOutcomeInlineLabel(toolOutcome) : "";
+          const outcomeDetails = toolOutcome ? toolOutcomeDetailLines(toolOutcome).join("\n") : "";
+          const details = () =>
+            [activityDetailsText(activity, toolDetails), outcomeDetails]
               .filter(Boolean)
               .join("\n\n");
-            const detailPreview = [fileChangeActivityDetail(activity.detail, change), outcomeLabel]
-              .filter(Boolean)
-              .join(" \u00B7 ");
-            const failed =
-              activity.status === "failed" ||
-              Boolean(toolOutcome && toolOutcomeHasRisk(toolOutcome));
-            return (
+          const detailPreview = [fileChangeActivityDetail(activity.detail, change), outcomeLabel]
+            .filter(Boolean)
+            .join(" \u00B7 ");
+          const failed =
+            activity.status === "failed" || Boolean(toolOutcome && toolOutcomeHasRisk(toolOutcome));
+          return (
+            <div
+              className={`activity-file-group${orbit ? " orbit-execution-step" : ""}`}
+              key={activity.id}
+              data-activity-id={activity.id}
+              data-running-activity={activity.status === "running" ? activity.id : undefined}
+              data-status={activity.status}
+            >
               <div
-                className={`activity-file-group${orbit ? " orbit-execution-step" : ""}`}
-                key={activity.id}
-                data-activity-id={activity.id}
-                data-status={activity.status}
+                className={`activity-row activity-row--${activity.status}${
+                  change ? " activity-row--file" : " activity-row--disclosure"
+                }`}
               >
-                <div
-                  className={`activity-row activity-row--${activity.status}${
-                    change ? " activity-row--file" : " activity-row--disclosure"
-                  }`}
+                <span
+                  className={`activity-row__icon${orbit ? " orbit-execution-node" : ""}`}
+                  aria-hidden="true"
                 >
-                  <span
-                    className={`activity-row__icon${orbit ? " orbit-execution-node" : ""}`}
-                    aria-hidden="true"
-                  >
-                    {orbit && activity.status === "completed" ? (
-                      <Check size={13} />
-                    ) : orbit && activity.status === "failed" ? (
-                      <XCircle size={13} />
-                    ) : orbit && activity.status === "running" ? (
-                      <LoaderCircle className="spin" size={13} />
-                    ) : (
-                      <Icon size={13} />
-                    )}
-                  </span>
-                  {change ? (
-                    <button
-                      className="activity-row__file-link"
-                      type="button"
-                      title={tr("\u5728\u53F3\u4FA7\u6253\u5F00\u6587\u4EF6")}
-                      onClick={() => onOpenFile(change.path)}
-                    >
-                      <span className="activity-row__title">{runtimeText(activity.title)}</span>
-                      <FileChangeCounts {...change} classPrefix="activity-row" />
-                    </button>
+                  {orbit && activity.status === "completed" ? (
+                    <Check size={13} />
+                  ) : orbit && activity.status === "failed" ? (
+                    <XCircle size={13} />
+                  ) : orbit && activity.status === "running" ? (
+                    <LoaderCircle className="spin" size={13} />
                   ) : (
-                    <ExpandableText
-                      className="activity-disclosure"
-                      label={runtimeText(activity.title)}
-                      preview={detailPreview}
-                      text={details}
-                      tone={failed ? "error" : undefined}
-                    />
+                    <Icon size={13} />
                   )}
-                  {activity.durationMs !== null ? (
-                    <span className="activity-row__duration">
-                      {activity.durationMs < 1000
-                        ? `${Math.max(0, Math.round(activity.durationMs))} ms`
-                        : formatDuration(activity.durationMs / 1000)}
-                    </span>
-                  ) : null}
-                  {toolOutcome ? (
-                    <span
-                      className="activity-row__duration"
-                      title={toolOutcomeDetailLines(toolOutcome).join("\n")}
-                    >
-                      {outcomeLabel}
-                    </span>
-                  ) : null}
-                  {orbit ? (
-                    <span className="orbit-execution-state">
-                      {toolOutcome
-                        ? toolOutcomeStatusLabel(toolOutcome)
-                        : tr(
-                            activity.status === "completed"
-                              ? "完成"
-                              : activity.status === "failed"
-                                ? "失败"
-                                : "运行中",
-                          )}
-                    </span>
-                  ) : null}
-                  {change?.diff ? (
-                    <button
-                      className={
-                        diffExpanded
-                          ? "activity-row__diff-toggle activity-row__diff-toggle--open"
-                          : "activity-row__diff-toggle"
-                      }
-                      type="button"
-                      aria-label={
-                        diffExpanded
-                          ? tr("\u6536\u8D77\u4FEE\u6539\u9884\u89C8")
-                          : tr("\u5C55\u5F00\u4FEE\u6539\u9884\u89C8")
-                      }
-                      aria-expanded={diffExpanded}
-                      onClick={() =>
-                        setExpandedDiffId((currentId) =>
-                          currentId === activity.id ? null : activity.id,
-                        )
-                      }
-                    >
-                      <ChevronDown aria-hidden="true" size={13} />
-                    </button>
-                  ) : null}
-                </div>
+                </span>
                 {change ? (
+                  <button
+                    className="activity-row__file-link"
+                    type="button"
+                    title={tr("\u5728\u53F3\u4FA7\u6253\u5F00\u6587\u4EF6")}
+                    onClick={() => onOpenFile(change.path)}
+                  >
+                    <span className="activity-row__title">{runtimeText(activity.title)}</span>
+                    <FileChangeCounts {...change} classPrefix="activity-row" />
+                  </button>
+                ) : receipt?.call ? (
+                  <span className="activity-row__title">{runtimeText(activity.title)}</span>
+                ) : (
                   <ExpandableText
-                    className="activity-file-details"
-                    label={tr("详情")}
-                    preview={detailPreview || change.path}
+                    className="activity-disclosure"
+                    linkify
+                    label={runtimeText(activity.title)}
+                    preview={workflowPreview(detailPreview)}
                     text={details}
                     tone={failed ? "error" : undefined}
                   />
+                )}
+                {activity.durationMs !== null ? (
+                  <span className="activity-row__duration">
+                    {activity.durationMs < 1000
+                      ? `${Math.max(0, Math.round(activity.durationMs))} ms`
+                      : formatDuration(activity.durationMs / 1000)}
+                  </span>
                 ) : null}
-                {change?.diff && diffExpanded ? (
-                  <DiffPreview
-                    path={change.path}
-                    additions={change.additions}
-                    deletions={change.deletions}
-                    countsIncomplete={change.countsIncomplete}
-                    diff={change.diff}
-                    onOpenFile={onOpenFile}
-                  />
+                {toolOutcome ? (
+                  <span
+                    className="activity-row__duration"
+                    title={toolOutcomeDetailLines(toolOutcome).join("\n")}
+                  >
+                    {outcomeLabel}
+                  </span>
+                ) : null}
+                {orbit ? (
+                  <span className="orbit-execution-state">
+                    {toolOutcome
+                      ? toolOutcomeStatusLabel(toolOutcome)
+                      : tr(
+                          activity.status === "completed"
+                            ? "完成"
+                            : activity.status === "failed"
+                              ? "失败"
+                              : "运行中",
+                        )}
+                  </span>
+                ) : null}
+                {change?.diff ? (
+                  <button
+                    className={
+                      diffExpanded
+                        ? "activity-row__diff-toggle activity-row__diff-toggle--open"
+                        : "activity-row__diff-toggle"
+                    }
+                    type="button"
+                    aria-label={
+                      diffExpanded
+                        ? tr("\u6536\u8D77\u4FEE\u6539\u9884\u89C8")
+                        : tr("\u5C55\u5F00\u4FEE\u6539\u9884\u89C8")
+                    }
+                    aria-expanded={diffExpanded}
+                    onClick={() =>
+                      setExpandedDiffId((currentId) =>
+                        currentId === activity.id ? null : activity.id,
+                      )
+                    }
+                  >
+                    <ChevronDown aria-hidden="true" size={13} />
+                  </button>
                 ) : null}
               </div>
-            );
-          })
-        : null}
-    </section>
+              {receipt?.call ? (
+                <ToolCallDetails
+                  toolCall={receipt.call}
+                  activityStatus={
+                    activity.diagnosticStatus === "denied" ? "denied" : activity.status
+                  }
+                  output={receipt.output}
+                  isError={receipt.isError}
+                  orbit={orbit}
+                />
+              ) : activity.kind === "command" ? (
+                <WorkflowTerminal defaultOpen className="workflow-terminal">
+                  <TerminalHeader>{en ? "Terminal" : "终端"}</TerminalHeader>
+                  <TerminalContent>
+                    <WorkflowLinkedText text={activity.detail || ""} maxLength={520} />
+                  </TerminalContent>
+                </WorkflowTerminal>
+              ) : activity.kind === "subagent" ? (
+                <Subagent defaultOpen>
+                  <SubagentHeader>{runtimeText(activity.title)}</SubagentHeader>
+                  <SubagentContent>
+                    <WorkflowLinkedText text={activity.detail || ""} maxLength={360} />
+                  </SubagentContent>
+                </Subagent>
+              ) : null}
+              {change ? (
+                <ExpandableText
+                  className="activity-file-details"
+                  linkify
+                  label={tr("详情")}
+                  preview={detailPreview || change.path}
+                  text={details}
+                  tone={failed ? "error" : undefined}
+                />
+              ) : null}
+              {change?.diff && diffExpanded ? (
+                <DiffPreview
+                  path={change.path}
+                  additions={change.additions}
+                  deletions={change.deletions}
+                  countsIncomplete={change.countsIncomplete}
+                  diff={change.diff}
+                  onOpenFile={onOpenFile}
+                />
+              ) : null}
+            </div>
+          );
+        })}
+      </ChainOfThoughtContent>
+    </ChainOfThought>
   );
 });
 
@@ -4085,6 +4380,7 @@ const MessageRow = memo(function MessageRow({
   orbit,
   child,
   executionGroup,
+  revealWorkflow,
   toolDetails,
   messages,
   activeToolDetails,
@@ -4104,6 +4400,7 @@ const MessageRow = memo(function MessageRow({
   orbit: boolean;
   child: boolean;
   executionGroup: boolean;
+  revealWorkflow: boolean;
   toolDetails: ReturnType<typeof collectToolDetails>;
   messages: SessionMessage[];
   activeToolDetails: ReadonlySet<NonNullable<ReturnType<typeof toolDetailsForMessage>>>;
@@ -4148,6 +4445,12 @@ const MessageRow = memo(function MessageRow({
     const detail = toolDetailsForMessage(toolDetails, message.id, call.callId);
     return !detail || !activeToolDetails.has(detail);
   });
+  const workflowFailures = summarizeWorkflowFailures(
+    visibleToolCalls.map((call) => ({
+      call,
+      details: toolDetailsForMessage(toolDetails, message.id, call.callId),
+    })),
+  );
   const runSummaryPart = message.parts.find(
     (part): part is Extract<(typeof message.parts)[number], { type: "run_summary" }> =>
       part.type === "run_summary",
@@ -4415,10 +4718,14 @@ const MessageRow = memo(function MessageRow({
       >
         {orderedExecutionParts(message, visibleCalls).map(({ part, index }) =>
           part.type === "reasoning" ? (
-            <details className="reasoning-block" key={`reasoning:${index}`}>
-              <summary>{tr("思考摘要")}</summary>
-              <p>{part.text}</p>
-            </details>
+            <Reasoning className="reasoning-block" key={`reasoning:${index}`}>
+              <ReasoningHeader>{tr("思考摘要")}</ReasoningHeader>
+              <ReasoningContent>
+                <p>
+                  <WorkflowLinkedText text={part.text} />
+                </p>
+              </ReasoningContent>
+            </Reasoning>
           ) : (
             renderToolCall(part)
           ),
@@ -4439,10 +4746,14 @@ const MessageRow = memo(function MessageRow({
         )
       ) : null}
       {reasoning ? (
-        <details className="reasoning-block">
-          <summary>{tr("\u601D\u8003\u6458\u8981")}</summary>
-          <p>{reasoning}</p>
-        </details>
+        <Reasoning className="reasoning-block">
+          <ReasoningHeader>{tr("思考摘要")}</ReasoningHeader>
+          <ReasoningContent>
+            <p>
+              <WorkflowLinkedText text={reasoning} />
+            </p>
+          </ReasoningContent>
+        </Reasoning>
       ) : null}
       {text && !truncated ? (
         <div className="message__content">
@@ -4464,12 +4775,9 @@ const MessageRow = memo(function MessageRow({
       <WorkflowRecords
         calls={visibleToolCalls}
         hasReasoning={false}
-        failedCount={
-          visibleToolCalls.filter((call) => {
-            const detail = toolDetailsForMessage(toolDetails, message.id, call.callId);
-            return detail?.isError || call.status === "failed" || call.status === "denied";
-          }).length
-        }
+        failedCount={workflowFailures.count}
+        latestFailure={workflowFailures.latest}
+        expandedByDefault={revealWorkflow}
         orbit={orbit}
       >
         {visibleToolCalls.map(renderToolCall)}

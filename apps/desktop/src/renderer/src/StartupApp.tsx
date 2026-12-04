@@ -4,6 +4,8 @@ import type {
   StartupPresentationLocale,
   StartupPresentationStage,
 } from "../../shared/startup-presentation";
+import { ElectricLogo } from "./components/ElectricLogo";
+import { type StartupLoaderStep, StartupStepList } from "./components/StartupStepList";
 
 const stageLabels: Record<StartupPresentationLocale, Record<StartupPresentationStage, string>> = {
   "zh-CN": {
@@ -21,6 +23,31 @@ const stageLabels: Record<StartupPresentationLocale, Record<StartupPresentationS
     ready: "Opening your workspace",
   },
 };
+
+const presentationSteps = [
+  { id: "settings", "zh-CN": "读取偏好设置", en: "Load preferences" },
+  { id: "services", "zh-CN": "启动本地服务", en: "Start local services" },
+  { id: "window", "zh-CN": "打开工作区", en: "Open workspace" },
+] as const;
+const stepIndex: Record<StartupPresentationStage, number> = {
+  preparing: 0,
+  settings: 0,
+  services: 1,
+  window: 2,
+  ready: presentationSteps.length,
+};
+
+export function presentationStepList(
+  stage: StartupPresentationStage,
+  locale: StartupPresentationLocale,
+): StartupLoaderStep[] {
+  const position = stepIndex[stage];
+  return presentationSteps.map((step, index) => ({
+    id: step.id,
+    label: step[locale],
+    state: index < position ? "complete" : index === position ? "active" : "pending",
+  }));
+}
 
 export function StartupApp() {
   const [stage, setStage] = useState<StartupPresentationStage>("preparing");
@@ -51,29 +78,16 @@ export function StartupApp() {
     <main className="startup-presentation" data-stage={stage}>
       <div className="startup-presentation__composition">
         <div className="startup-presentation__identity">
-          <div className="startup-presentation__mark" aria-hidden="true">
-            <span className="startup-presentation__orbit startup-presentation__orbit--one">
-              <span className="startup-presentation__orbit-track" />
-            </span>
-            <span className="startup-presentation__orbit startup-presentation__orbit--two">
-              <span className="startup-presentation__orbit-track" />
-            </span>
-            <span className="startup-presentation__orbit startup-presentation__orbit--three">
-              <span className="startup-presentation__orbit-track" />
-            </span>
-            <span className="startup-presentation__core">
-              <img src={atomMark} alt="" draggable={false} />
-            </span>
-          </div>
+          <ElectricLogo src={atomMark} className="startup-presentation__mark" />
           <div className="startup-presentation__wordmark">
             <span className="startup-presentation__name">Mingshen</span>
             <span className="startup-presentation__product">HARNESS</span>
           </div>
         </div>
-        <div className="startup-presentation__status" role="status" aria-live="polite">
-          <span className="startup-presentation__indicator" aria-hidden="true" />
-          <span>{stageLabels[locale][stage]}</span>
-        </div>
+        <StartupStepList steps={presentationStepList(stage, locale)} />
+        <span className="startup-presentation__status" role="status" aria-live="polite">
+          {stageLabels[locale][stage]}
+        </span>
       </div>
       <button
         className="startup-presentation__skip"

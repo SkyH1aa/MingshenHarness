@@ -481,6 +481,8 @@ async function verifyIncompleteCounts(sessionId) {
     await desktop.send("Input.insertText", { text: "Draft for layout verification" });
     await until(desktop, `document.querySelector('[data-testid="chat-composer-input"]')?.value===${quote("Draft for layout verification")}`);
     await until(desktop, 'Boolean(document.querySelector(".composer-format-switch"))');
+    await click(desktop, 'document.querySelector("[data-testid=composer-options-toggle]")');
+    await until(desktop, 'document.querySelector("[data-testid=composer-options-toggle]")?.getAttribute("aria-expanded")==="true"');
     for (const [locale, label] of [["zh-CN", "行数未完整统计"], ["en", "Line counts incomplete"]]) {
       const currentLocale = await desktop.evaluate('localStorage.getItem("mingshen.locale") === "en" ? "en" : "zh-CN"');
       if (currentLocale !== locale) await click(desktop, languageButton);
@@ -561,6 +563,7 @@ async function verifyIncompleteCounts(sessionId) {
     }
     pass("Synthetic incomplete file counts display without false zeros in Chinese and English at the minimum supported width.");
   } finally {
+    await desktop.evaluate('(()=>{const button=document.querySelector("[data-testid=composer-options-toggle]");if(button?.getAttribute("aria-expanded")==="true")button.click();return true})()').catch(() => undefined);
     await desktop.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
     const current = await desktop.evaluate('localStorage.getItem("mingshen.locale") === "en" ? "en" : "zh-CN"').catch(() => priorLocale);
     if (current !== priorLocale) await click(desktop, languageButton).catch(() => undefined);

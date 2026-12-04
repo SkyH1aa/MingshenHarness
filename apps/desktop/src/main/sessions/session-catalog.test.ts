@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { DATABASE_MIGRATIONS, openDatabase } from "../storage/database";
+import { DATABASE_MIGRATIONS, DATABASE_SCHEMA_VERSION, openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 
 describe("persistent session paging and change feed", () => {
@@ -72,7 +72,7 @@ describe("persistent session paging and change feed", () => {
             ?.ciphertext as Uint8Array,
         ).toString(),
       ).toBe("encrypted-fixture");
-      expect(db.prepare("pragma user_version").get()?.user_version).toBe(11);
+      expect(db.prepare("pragma user_version").get()?.user_version).toBe(DATABASE_SCHEMA_VERSION);
     } finally {
       db.close();
       await rm(root, { recursive: true, force: true });
@@ -128,7 +128,7 @@ describe("persistent session paging and change feed", () => {
       expect(
         repo.sessionPage({ cursor: oldPage.nextCursor ?? "", limit: 1 }).sessions[0]?.id,
       ).not.toBe(oldPage.sessions[0]?.id);
-      expect(db.prepare("pragma user_version").get()?.user_version).toBe(11);
+      expect(db.prepare("pragma user_version").get()?.user_version).toBe(DATABASE_SCHEMA_VERSION);
       expect(() => repo.sessionPage({ cursor: "x".repeat(9000) })).toThrow("Invalid session page");
       expect(() => repo.sessionPage({ limit: Number.NaN })).toThrow("Invalid session page");
       expect(() => repo.sessionDelta(0, [42] as unknown as string[])).toThrow(

@@ -1,0 +1,29 @@
+.context-usage-gauge {
+  flex: 0 0 44px;
+  align-self: center;
+}
+
+.context-usage-gauge circle {
+  transform-origin: 50% 50%;
+}
+
+.context-usage-gauge__rest {
+  stroke: var(--line-strong);
+  transform: rotate(252deg) scaleY(-1);
+}
+
+.context-usage-gauge__used {
+  stroke: var(--brand);
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .context-usage-gauge[data-motion="auto"] circle {
+    transition: stroke-dasharray 180ms ease-out;
+  }
+}
+
+@media (forced-colors: active) {
+  .context-usage-gauge__rest { stroke: GrayText; }
+  .context-usage-gauge__used { stroke: Highlight; }
+}

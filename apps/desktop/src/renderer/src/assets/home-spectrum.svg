@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1200" viewBox="0 0 1800 1200" fill="none">
+  <defs>
+    <linearGradient id="ground" x1="60" y1="70" x2="1740" y2="1120" gradientUnits="userSpaceOnUse">
+      <stop data-tone="ground-violet" stop-color="#211b3f"/>
+      <stop offset=".28" data-tone="ground-mid" stop-color="#15192d"/>
+      <stop offset=".52" data-tone="ground-center" stop-color="#121626"/>
+      <stop offset=".8" data-tone="ground-blue" stop-color="#1a2544"/>
+      <stop offset="1" data-tone="ground-edge" stop-color="#252848"/>
+    </linearGradient>
+    <linearGradient id="blue-film" x1="1768" y1="58" x2="230" y2="1206" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity=".04"/>
+      <stop offset=".25" data-tone="blue" stop-color="#709dff" stop-opacity=".26" data-day-opacity=".24"/>
+      <stop offset=".52" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".075" data-day-opacity=".3"/>
+      <stop offset=".78" data-tone="violet" stop-color="#9c8bff" stop-opacity=".1" data-day-opacity=".2"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="violet-film" x1="-40" y1="200" x2="1810" y2="1114" gradientUnits="userSpaceOnUse">
+      <stop data-tone="violet" stop-color="#9c8bff" stop-opacity=".22" data-day-opacity=".2"/>
+      <stop offset=".35" data-tone="lavender" stop-color="#c6baff" stop-opacity=".045" data-day-opacity=".17"/>
+      <stop offset=".68" data-tone="violet" stop-color="#9c8bff" stop-opacity=".2" data-day-opacity=".2"/>
+      <stop offset="1" data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="blue-caustic" x1="1788" y1="184" x2="84" y2="1148" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+      <stop offset=".16" data-tone="blue" stop-color="#709dff" stop-opacity=".7" data-day-opacity=".66"/>
+      <stop offset=".29" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".96" data-day-opacity="1"/>
+      <stop offset=".4" data-tone="blue" stop-color="#709dff" stop-opacity=".4" data-day-opacity=".5"/>
+      <stop offset=".65" data-tone="blue" stop-color="#709dff" stop-opacity=".62" data-day-opacity=".4"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="violet-caustic" x1="-90" y1="250" x2="1776" y2="1090" gradientUnits="userSpaceOnUse">
+      <stop data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+      <stop offset=".14" data-tone="violet" stop-color="#9c8bff" stop-opacity=".76" data-day-opacity=".64"/>
+      <stop offset=".32" data-tone="lavender" stop-color="#c6baff" stop-opacity=".2" data-day-opacity=".42"/>
+      <stop offset=".62" data-tone="violet" stop-color="#9c8bff" stop-opacity=".74" data-day-opacity=".6"/>
+      <stop offset=".78" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".82" data-day-opacity="1"/>
+      <stop offset="1" data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="refraction" x1="72" y1="388" x2="1640" y2="1030" gradientUnits="userSpaceOnUse">
+      <stop data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+      <stop offset=".24" data-tone="violet" stop-color="#9c8bff" stop-opacity=".3" data-day-opacity=".18"/>
+      <stop offset=".46" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".11" data-day-opacity=".32"/>
+      <stop offset=".7" data-tone="blue" stop-color="#709dff" stop-opacity=".34" data-day-opacity=".2"/>
+      <stop offset="1" data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="haze" x="-30%" y="-35%" width="160%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="52"/>
+    </filter>
+    <filter id="bloom" x="-20%" y="-30%" width="140%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+    <filter id="polish" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.7"/>
+    </filter>
+  </defs>
+  <rect width="1800" height="1200" fill="url(#ground)"/>
+  <g filter="url(#haze)">
+    <path d="M1892-150C1620 140 1664 504 1340 778C1008 1059 538 1064-160 1310" stroke="url(#blue-caustic)" stroke-width="164" opacity=".63" data-day-opacity=".4"/>
+    <path d="M-171 54C110 355 235 627 613 858C989 1088 1297 930 1939 1150" stroke="url(#violet-caustic)" stroke-width="156" opacity=".55" data-day-opacity=".36"/>
+  </g>
+  <path d="M1905-180C1613 127 1587 493 1310 727C983 1004 562 1049-158 1290L-75 1211C615 968 1054 956 1362 676C1607 453 1584 99 1800-200Z" fill="url(#blue-film)"/>
+  <path d="M-168 44C124 365 239 618 614 846C1008 1085 1306 912 1940 1134L1888 1214C1270 966 982 1166 589 908C204 655 99 408-215 94Z" fill="url(#violet-film)"/>
+  <g filter="url(#bloom)" stroke-linecap="round">
+    <path d="M1875-130C1628 192 1651 521 1331 776C1002 1038 553 1058-148 1310" stroke="url(#blue-caustic)" stroke-width="32" opacity=".8" data-day-opacity=".48"/>
+    <path d="M1875-120C1657 242 1660 585 1302 828C984 1044 514 1080-125 1295" stroke="url(#blue-caustic)" stroke-width="12" opacity=".5" data-day-opacity=".35"/>
+    <path d="M-174 48C130 373 235 623 610 868C988 1115 1303 928 1937 1154" stroke="url(#violet-caustic)" stroke-width="27" opacity=".82" data-day-opacity=".45"/>
+    <path d="M-189 116C103 436 278 680 670 907C1012 1105 1367 902 1938 1096" stroke="url(#violet-caustic)" stroke-width="11" opacity=".38" data-day-opacity=".3"/>
+  </g>
+  <g filter="url(#polish)" stroke-linecap="round">
+    <path d="M1880-133C1624 181 1653 522 1328 779C1004 1036 555 1062-149 1309" stroke="url(#blue-caustic)" stroke-width="5.1"/>
+    <path d="M1871-121C1652 234 1651 573 1300 818C983 1037 519 1076-130 1302" stroke="url(#blue-caustic)" stroke-width="2.3" opacity=".72"/>
+    <path d="M-174 48C128 372 239 625 611 868C991 1115 1313 930 1938 1157" stroke="url(#violet-caustic)" stroke-width="4.7"/>
+    <path d="M-188 115C110 438 277 681 669 905C1017 1105 1370 903 1937 1097" stroke="url(#violet-caustic)" stroke-width="2.1" opacity=".67"/>
+  </g>
+  <g stroke-linecap="round">
+    <path d="M1898-133C1649 186 1675 534 1343 795C1020 1048 560 1083-145 1324" stroke="url(#blue-caustic)" stroke-width="1.3" opacity=".58"/>
+    <path d="M1858-149C1606 158 1636 502 1311 760C990 1015 536 1043-164 1291" stroke="url(#blue-caustic)" stroke-width="1" opacity=".32"/>
+    <path d="M-184 66C120 393 222 641 597 886C980 1136 1307 950 1935 1176" stroke="url(#violet-caustic)" stroke-width="1.5" opacity=".6"/>
+    <path d="M-177 146C113 457 281 707 686 929C1048 1127 1379 940 1933 1120" stroke="url(#violet-caustic)" stroke-width="1" opacity=".33"/>
+    <path d="M-162 403C244 598 486 789 784 906C1101 1030 1429 860 1934 1004" stroke="url(#refraction)" stroke-width="2" opacity=".7"/>
+    <path d="M-159 418C247 611 481 802 782 918C1099 1040 1430 872 1936 1016" stroke="url(#refraction)" stroke-width=".8" opacity=".5"/>
+  </g>
+</svg>

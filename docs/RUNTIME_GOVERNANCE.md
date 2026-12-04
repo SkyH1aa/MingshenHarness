@@ -1,6 +1,6 @@
 # Mingshen Harness 运行治理
 
-适用版本：1.3.81 · Windows 10/11 x64
+适用版本：1.3.91 · Windows 10/11 x64
 
 本文说明统一运行记录、幂等请求、事件续接、重启恢复、模型连接等待、管理策略、工具结果校验和计划任务认领。源码已经提供相应接口，集成验收与正式安装包状态仍以当前验证记录为准；本文不把单元测试、静态源码或接口约定写成真实 Office、付费供应商和安装升级均已通过。
 
@@ -83,6 +83,10 @@
 5. 从下一个未完成步骤继续，而不是重新创建整段任务。
 
 网络重连只重试失败的模型请求，不重新执行已经完成的工具。网络恢复不等同于应用重启恢复，也不提供任意外部服务的 exactly-once 保证。
+
+新的工具调用回执记录派发前、已确认纯读取、可能产生副作用的派发和已结算等阶段。恢复未提交的工具结果时，已记录但未派发的调用可按任务需要重新请求；纯读取结果缺失时可重新读取；已确认的副作用不能为了恢复输出重复执行。已派发但结果未知、清理未确认或缺少可信旧回执时仍按不确定处理，先检查实际状态，不自动重放。此回执不证明独立 Hook 或外部进程没有副作用。
+
+普通父子协作消息在目标会话本地保存，交给会话时与移出待投递队列一起提交；等待中的运行可由子任务结果或用户引导唤醒。上一运行未投递的协作消息在后续运行中带旧运行标记，模型需结合当前任务判断是否适用，不能假定旧运行仍在执行。引导接纳、接入模型和完成任务仍是不同状态；诊断可通过开发接口按准确 `runId` 查询。
 
 只有实际执行未确认的操作、清理失败或结果校验无法结算等情况才建立副作用恢复屏障。已确认自然退出的命令即使退出码非零，也保留 `failed` 而不是仅因此变为 `uncertain`；失败可能已有部分修改，其确认记录同样参与恢复去重。读取源码、文档和日志中的 `COMMAND_CLEANUP_UNCONFIRMED` 等文字不是宿主执行状态，不触发保护。可信命令结算和清理状态由宿主结构化传递，MCP、自定义工具不能靠同名字段自行解除保护。
 
@@ -237,6 +241,8 @@
 
 主 Agent 派发后台 SubAgent 后仍可推进独立工作，完成通知可在父任务后续模型请求中提供。通知是有界摘要，不是最终结果或验证通过的证明；父任务在收尾前仍需通过 `wait_subagents` 收集结果并检查证据。`subagents_status` 只查询本轮任务状态，不消费结果；`send_subagent_message` 向本轮活跃子任务排队指导，在子任务下一次模型请求中接入，不中断当前请求、不重启已结束任务，也不保证消息已被处理。父任务继续工作不改变子任务的审批、隔离、计划 generation 或写入租约。
 
+子任务活动可区分准备、已发出模型请求并等待有效响应、模型流有效进展、模型重试、工具执行、工作区写锁、审批及用户提问；同时发生时按审批、提问、写锁、工具的顺序显示。辅助模型和上下文压缩仍显示为准备，状态只是本地瞬时诊断，不能单凭它认定模型停滞或外部操作已完成。字段名称及不确定的用户等待状态见[开发者接口](DEVELOPER_API.md#运行与停止)。
+
 `wait_subagents` 可按任务 ID 选择，支持等待任一任务或全部任务。普通模型调用省略参数时选择本轮全部未交付任务，最多等待 30 秒；若同一工具批次后面还有工具，且没有显式传入 `timeout_ms`，宿主改为 0 毫秒立即查询，以免默认等待挡住后续工具。调用方也可显式指定 0–300000 毫秒，0 表示立即查询。等待超时不会取消子任务，主、子 Agent 不因此获得总运行时限；宿主在最终收尾仍会等待未交付任务真正结束并收集结果。父任务能否同时推进独立工作取决于模型的分工和工具调用，不能保证每次都会并行。子任务交付采用有界的最终答复，截断或超出扫描限制时标记 `SUBAGENT_RESULT_INCOMPLETE`，应查看保存的子会话，不能把不完整结果或 QA 内容当作验证通过。
 
 停止父运行时只向该运行信号派生的子任务及其准确的 `delegatedRunId` 发出取消，不因旧父子会话关系停止子会话后来独立启动的新运行；仍须等待相应运行和清理真正结束。删除会话仍递归处理整个子会话树，应用关闭时仍停止所有活动运行。对不确定写入和清理的保护不因停止范围缩小而放宽。
@@ -267,6 +273,16 @@
 
 此互锁仅覆盖宿主追踪的 Agent 运行、写入租约及恢复屏障，不是全系统文件占用检测或任意进程写入锁；内嵌终端和外部编辑器、脚本、同步程序须在恢复前自行停止写入。目录保护使用真实路径重叠检查，列表归组则使用保存路径及 Windows 大小写规范化，不保证自动合并目录别名。
 
+## 审批记录与授权边界
+
+现行审批通过 `approval_decided` 持久事件记录会话、运行、工具调用、决定、来源和时间。同类批准和切换完全访问会同时保留原始意图与实际的单次批准结果。`local_control` 仅表示本机控制入口，不认证具体自然人；`automatic_review` 表示模型审核路径。记录阶段为 `decision_recorded`，不表示工具执行成功。决定记录失败时，该待审批操作不会被释放。
+
+Approval decisions are persisted as `approval_decided` events associated with the session, run, tool call, decision, source and time. Batch approvals and full-access changes retain both the requested intent and the effective single-call decision. `local_control` identifies a local control path, not an authenticated person; `automatic_review` identifies the model-review path. The `decision_recorded` stage does not prove tool execution. A failed decision write does not release the pending operation.
+
+已落盘的审批请求与决定随数据库保留；旧版未记录的人工决定不会补造。待审批 Promise、处理去重缓存和会话级授权是进程内状态，重启后不会作为有效授权恢复。恢复运行仍须遵守当前策略并重新请求必要的批准；审批历史、会话恢复和文件检查点恢复不是同一操作。
+
+Persisted approval requests and decisions remain in the database. Older decisions that were never recorded are not fabricated. Pending promises, deduplication caches and session grants remain process-local and are not restored as live authorization. Resumed work still follows current policy and requests approval where needed. Approval history, conversation recovery and file checkpoint restoration are separate operations.
+
 ## 数据库迁移与备份
 
 1.3.7 将数据库从 schema 10 升至 schema 11，新增：
@@ -275,11 +291,29 @@
 - 计划 generation、步骤认领和租约。
 - Office 交付回执与临时证据索引。
 
-schema 10 升级到 11 前，应用使用 SQLite `VACUUM INTO` 在数据库旁创建 `.pre-v11-backup-<时间>-<随机值>.sqlite` 完整备份。新数据库直接创建 schema 11，不生成空库升级备份。迁移失败时主库仍停在 schema 10，并保留升级前备份。
+现行 1.3.91 使用 schema 12，新增逐请求用量、用量首页汇总及旧累计用量来源标识；没有请求日期的旧累计值不补造逐日记录、峰值日或最近请求。打开 schema 1–11 的已有数据库时，应用在第一步迁移之前使用 SQLite `VACUUM INTO`，在数据库旁创建 `<数据库文件>.pre-v12-backup-<时间>-<随机值>.sqlite` 完整备份；备份保留原始 schema，而非经过部分升级的中间版本。备份失败则不开始迁移。新数据库逐级创建到 schema 12，不生成空库备份；已经是 schema 12 的数据库不反复备份。每一步迁移失败会回滚该步，保留原始备份及已完成的中间迁移，不清空历史。
+
+The current 1.3.91 database uses schema 12, adding per-request usage, dashboard aggregates and legacy-total provenance. Totals without request dates do not become invented daily records, peak dates or latest requests. Existing schema 1–11 databases receive a complete SQLite `VACUUM INTO` backup named `<database-file>.pre-v12-backup-<time>-<random>.sqlite` before the first migration, preserving the original schema. A backup failure prevents migration. Fresh databases migrate through to schema 12, and neither fresh nor already-current databases receive redundant upgrade backups. A failed migration rolls back that step; the original backup and successfully committed intermediate steps remain available.
 
 迁移不重写旧消息、任务或工具历史，也不把旧记录追溯标成“已验证”。复制或 fork 会话时，计划会进入新的 generation，但不复制原会话的活动认领；原所有者、租约和写入屏障不会因为产生副本而改变。
 
-升级后旧 schema 10 程序不能安全打开 schema 11 数据库。回退应用版本前必须关闭应用并恢复升级前完整数据目录或对应备份，不能让旧程序直接覆盖新库。
+升级后只支持到 schema 11 的旧程序不能打开 schema 12 数据库。回退应用版本前必须关闭应用，保留当前完整用户数据目录，并按目标版本的 schema 兼容范围使用升级前完整数据目录或对应备份，不能让旧程序直接覆盖或降级活动数据库。
+
+An older application supporting only schema 11 cannot open a schema 12 database. Before rolling back, close the application, preserve the current complete profile and use the pre-upgrade directory or backup within the target build's schema compatibility. Never let the older build overwrite or downgrade the active database.
+
+恢复副本命令（Node.js ≥24）：
+
+```powershell
+node scripts/restore-database-backup.cjs --backup 'D:\Recovery\mingshen.db.pre-v12-backup-example.sqlite' --output 'D:\Recovery\mingshen-recovered.sqlite'
+```
+
+路径为示例，需要替换为真实备份和**尚不存在**的目标文件。脚本只读验证 schema 1–12 备份、SQLite 完整性与外键，检查复制前后 SHA-256，输出字节数与校验值；拒绝覆盖文件、活动 WAL / journal 或不支持的 schema。它只创建恢复副本，不激活数据库、不迁移 schema、不替换配置、不解密凭据，也不恢复工作文件。失败时保留诊断副本，不自动重试或删除用户文件。
+
+Replace the example paths with an existing backup and an unused destination. The Node.js ≥24 script validates schema 1–12 backups, SQLite integrity and foreign keys, checks SHA-256 before and after copying, and reports the byte count and hash. It refuses existing targets, live WAL/journal files and unsupported schemas. It creates a recovery copy only: no activation, schema migration, credential decryption or workspace restoration.
+
+激活恢复前，完全退出主窗口、托盘及相关后台进程，另行完整备份当前用户数据目录（包括数据库旁文件、附件和文件检查点），并核对要使用的应用版本。恢复到旧备份会遗漏备份之后的新记录；不要删除新库。先在独立配置中验证副本，确认历史与文件检查点引用可用后，再由维护者进行替换。SQLite 备份不包含外部工作目录或检查点文件，因此不能将数据库恢复按钮或脚本当作文件检查点恢复。
+
+Before activating a recovery copy, fully exit the desktop, tray and related background processes, preserve a complete copy of the current profile including database sidecars, attachments and file checkpoints, and verify the intended application version. An older backup lacks newer records; keep the newer database. Validate the copy in an isolated profile before a maintainer replaces anything. SQLite backups do not contain external workspace or checkpoint files; database recovery and file checkpoint restoration are separate operations.
 
 ## 排查顺序
 

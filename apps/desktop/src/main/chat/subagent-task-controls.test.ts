@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentProfileView, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { AgentProfileService } from "../agents/agent-profile-service";
+import type { StreamTurnInput } from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ChatService } from "./chat-service";
 import { DelegatedTaskRegistry } from "./delegated-task-service";
+import type { RunPhaseTracker } from "./run-phase-tracker";
 
 const modelStream = vi.hoisted(() => vi.fn());
 vi.mock("../providers/model-stream", async (original) => ({
@@ -38,7 +40,26 @@ interface Controls {
     { parentSessionId: string; parentRunId: string; childRunId?: string; signal: AbortSignal }
   >;
   collaborationInbox: Map<string, Array<{ id: string; text: string }>>;
+  activeToolCalls: Map<string, number>;
+  workspaceLockWaits: Map<string, number>;
+  runPhases: RunPhaseTracker;
+  wakeCollaborationWaiters(runId: string): void;
   parentVerificationQueue: Map<string, Array<{ childId: string; commands: string[] }>>;
+  pendingCollaboration(
+    sessionId: string,
+    runId: string,
+  ): Array<{ id: string; text: string; targetRunId: string }>;
+  deliverCollaboration(
+    sessionId: string,
+    message: { id: string; text: string; targetRunId: string },
+  ): unknown;
+  queueSubagentNotice(
+    sessionId: string,
+    runId: string,
+    taskId: string,
+    label: string,
+    result: ChildResult,
+  ): void;
   subagentStatus(runId: string, args: object): ToolResult;
   sendSubagentMessage(runId: string, args: object): ToolResult;
   waitSubagents(
@@ -62,12 +83,18 @@ interface Controls {
 }
 
 function controls() {
+  const settings = new Map<string, unknown>();
   const chat = new ChatService({
-    repository: { getSetting: () => null },
+    repository: {
+      getSetting: (key: string) => settings.get(key) ?? null,
+      hasSetting: (key: string) => settings.has(key),
+      setSetting: (key: string, value: unknown) => settings.set(key, value),
+      getSession: () => null,
+    },
     toolRegistry: { hasRunningCommands: () => false, commandSessions: () => [] },
     emit: vi.fn(),
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
-  return { chat, internal: chat as unknown as Controls };
+  return { chat, internal: chat as unknown as Controls, settings };
 }
 
 function add(registry: DelegatedTaskRegistry<ChildResult>, id: string) {
@@ -277,7 +304,7 @@ describe("subagent task controls", () => {
   });
 
   it("only queues bounded guidance for an active child owned by this run and never restarts it", async () => {
-    const { chat, internal } = controls();
+    const { chat, internal, settings } = controls();
     const tasks = new DelegatedTaskRegistry<ChildResult>();
     const task = add(tasks, "task");
     tasks.markRunning("task", { sessionId: "child" });
@@ -286,6 +313,7 @@ describe("subagent task controls", () => {
     internal.managedCollaborators.set("child", {
       parentSessionId: "parent",
       parentRunId: "run",
+      childRunId: "child-run",
       signal: controller.signal,
     });
     const send = vi.spyOn(chat, "send");
@@ -309,6 +337,7 @@ describe("subagent task controls", () => {
     ).toContain("INBOX_FULL");
     expect(send).not.toHaveBeenCalled();
     internal.collaborationInbox.delete("child");
+    settings.delete("collaboration.inbox.v1.child");
     for (let index = 0; index < 8; index++)
       expect(
         internal.sendSubagentMessage("run", { task_id: "task", message: "x".repeat(7900) }).isError,
@@ -326,6 +355,168 @@ describe("subagent task controls", () => {
       internal.sendSubagentMessage("run", { task_id: "task", message: "restart" }).isError,
     ).toBe(true);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("persists undelivered guidance across a service restart and delivers recovered messages once", () => {
+    const database = openDatabase(":memory:");
+    const repository = new Repository(database);
+    const session = repository.insertSession({
+      title: "child",
+      providerId: null,
+      modelId: null,
+      agentProfileId: "primary",
+      workspacePath: null,
+      systemPrompt: "",
+      reasoningLevel: null,
+      permissionMode: "full_access",
+      executionMode: "host",
+      patchOnly: false,
+    });
+    const makeChat = () =>
+      new ChatService({
+        repository,
+        toolRegistry: {},
+        emit: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ChatService>[0]);
+    const first = makeChat() as unknown as Controls;
+    const tasks = new DelegatedTaskRegistry<ChildResult>();
+    add(tasks, "task");
+    tasks.markRunning("task", { sessionId: session.id, runId: "child-run" });
+    first.delegatedTasks.set("parent-run", tasks);
+    first.managedCollaborators.set(session.id, {
+      parentSessionId: "parent",
+      parentRunId: "parent-run",
+      childRunId: "child-run",
+      signal: new AbortController().signal,
+    });
+    expect(
+      first.sendSubagentMessage("parent-run", { task_id: "task", message: "check migration" })
+        .isError,
+    ).toBe(false);
+    const second = makeChat() as unknown as Controls;
+    const recovered = second.pendingCollaboration(session.id, "new-run");
+    expect(recovered).toHaveLength(1);
+    const message = recovered[0];
+    if (!message) throw new Error("recovered message missing");
+    expect(message.text).toContain("UNDELIVERED_FROM_PREVIOUS_RUN");
+    expect(message.text).toContain("check migration");
+    const write = vi.spyOn(repository, "setSetting").mockImplementationOnce(() => {
+      throw new Error("simulated storage failure");
+    });
+    expect(() => second.deliverCollaboration(session.id, message)).toThrow(
+      "simulated storage failure",
+    );
+    expect(repository.getMessages(session.id)).toHaveLength(0);
+    write.mockRestore();
+    expect(second.pendingCollaboration(session.id, "new-run")).toHaveLength(1);
+    expect(second.deliverCollaboration(session.id, message)).toBeTruthy();
+    expect(second.deliverCollaboration(session.id, message)).toBeNull();
+    expect(repository.getMessages(session.id)).toHaveLength(1);
+    expect(second.pendingCollaboration(session.id, "new-run")).toEqual([]);
+    database.close();
+  });
+
+  it("reports model, input, tool and cooperating-writer phases for the matching run", () => {
+    const { internal } = controls();
+    const tasks = new DelegatedTaskRegistry<ChildResult>();
+    const child = add(tasks, "task");
+    tasks.markRunning("task", { sessionId: "child", runId: "child-run" });
+    internal.delegatedTasks.set("run", tasks);
+    const activity = () => JSON.parse(internal.subagentStatus("run", {}).output).tasks[0].activity;
+    const phase = internal.runPhases.begin("child-run");
+    expect(activity()).toBe("preparing");
+    phase.requestStarted();
+    expect(activity()).toBe("waiting_model");
+    phase.progress({ type: "text_delta", text: "A" });
+    expect(activity()).toBe("streaming_model");
+    internal.activeToolCalls.set("child-run", 1);
+    expect(activity()).toBe("executing_tool");
+    internal.workspaceLockWaits.set("child-run", 1);
+    expect(activity()).toBe("waiting_workspace_lock");
+    internal.workspaceLockWaits.delete("child-run");
+    internal.activeToolCalls.delete("child-run");
+    expect(activity()).toBe("streaming_model");
+    phase.finish();
+    expect(activity()).toBe("preparing");
+    child.resolve({ output: "done", isError: false });
+  });
+
+  it("distinguishes approval from questions and ignores requests belonging to other runs", () => {
+    const approvals: Array<{ sessionId: string; runId: string }> = [];
+    const questions: Array<{ sessionId: string; runId: string }> = [];
+    let status = "running";
+    const chat = new ChatService({
+      repository: { getSession: () => ({ status }) },
+      approvalBroker: { state: () => ({ requests: approvals }) },
+      questionBroker: { list: () => questions },
+      toolRegistry: {},
+      emit: vi.fn(),
+    } as unknown as ConstructorParameters<typeof ChatService>[0]);
+    const internal = chat as unknown as Controls;
+    const tasks = new DelegatedTaskRegistry<ChildResult>();
+    const child = add(tasks, "task");
+    tasks.markRunning("task", { sessionId: "child", runId: "child-run" });
+    internal.delegatedTasks.set("run", tasks);
+    const activity = () => JSON.parse(internal.subagentStatus("run", {}).output).tasks[0].activity;
+    internal.activeToolCalls.set("child-run", 2);
+    internal.workspaceLockWaits.set("child-run", 1);
+    approvals.push({ sessionId: "child", runId: "another-run" });
+    expect(activity()).toBe("waiting_workspace_lock");
+    questions.push({ sessionId: "child", runId: "child-run" });
+    expect(activity()).toBe("waiting_user");
+    approvals.push({ sessionId: "child", runId: "child-run" });
+    expect(activity()).toBe("waiting_approval");
+    approvals.pop();
+    questions.pop();
+    expect(activity()).toBe("waiting_workspace_lock");
+    internal.workspaceLockWaits.delete("child-run");
+    expect(activity()).toBe("executing_tool");
+    internal.activeToolCalls.delete("child-run");
+    status = "waiting_approval";
+    expect(activity()).toBe("waiting_user_or_approval");
+    child.resolve({ output: "done", isError: false });
+  });
+
+  it("immediately wakes a waiting parent when steerRun accepts guidance", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chat, internal } = controls();
+      const tasks = new DelegatedTaskRegistry<ChildResult>();
+      const child = add(tasks, "child-task");
+      internal.delegatedTasks.set("run", tasks);
+      const steering = (
+        internal as unknown as {
+          runSteering: {
+            hasPending: () => boolean;
+            enqueue: () => { runId: string; messageId: string };
+          };
+        }
+      ).runSteering;
+      const pending = vi.spyOn(steering, "hasPending").mockReturnValue(false);
+      vi.spyOn(steering, "enqueue").mockReturnValue({ runId: "run", messageId: "guidance" });
+      const waiting = internal.waitSubagents("run", { timeout_ms: 2000 }, {
+        id: "parent",
+      } as SessionView);
+      expect(tasks.waiterCount).toBe(1);
+      pending.mockReturnValue(true);
+      chat.steerRun({ sessionId: "parent", runId: "run", requestId: "request", text: "continue" });
+      expect((await waiting).output).toContain("GUIDANCE_PENDING");
+      expect(tasks.waiterCount).toBe(0);
+      expect(tasks.get("child-task")?.status).toBe("queued");
+      child.resolve({ output: "finished", isError: false });
+      await child.promise;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not accept late completion notices from an absent parent execution", () => {
+    const { internal, settings } = controls();
+    internal.queueSubagentNotice("parent", "ended-run", "task", "child", {
+      output: "late",
+      isError: false,
+    });
+    expect(settings.has("collaboration.inbox.v1.parent")).toBe(false);
   });
 
   it("returns a pending coordination wait and runs queued checks only when the host drains them", async () => {
@@ -446,10 +637,12 @@ describe("subagent task controls", () => {
         runId: string;
         signal: AbortSignal;
         toolCall: { name: string };
-      }) =>
-        input.toolCall.name === "wait_subagents"
+      }) => {
+        expect(internal.runPhases.current("run")).toBe("preparing");
+        return input.toolCall.name === "wait_subagents"
           ? internal.waitSubagents(input.runId, {}, input.session, input.signal)
-          : { output: "Read result.", isError: false },
+          : { output: "Read result.", isError: false };
+      },
     );
     const signal = new AbortController().signal;
     const queued = internal.queuedCoordinationCommands(
@@ -468,11 +661,23 @@ describe("subagent task controls", () => {
     });
     internal.delegatedTasks.set("run", tasks);
     let round = 0;
-    modelStream.mockImplementation(async function* () {
+    const phases: Array<string | undefined> = [];
+    modelStream.mockImplementation(async function* (input: StreamTurnInput) {
       round++;
+      phases.push(internal.runPhases.current("run"));
+      input.onWireRequestStarted?.();
+      phases.push(internal.runPhases.current("run"));
       if (round === 1) {
+        yield { type: "text_delta", text: "unfinished" };
+        phases.push(internal.runPhases.current("run"));
+        input.retry?.onRetry({ attempt: 1, maxRetries: 1, delayMs: 1, error: "fixture" });
+        phases.push(internal.runPhases.current("run"));
+        input.onWireRequestStarted?.();
+        phases.push(internal.runPhases.current("run"));
         yield { type: "tool_call_started", index: 0, name: "wait_subagents", callId: "wait" };
+        phases.push(internal.runPhases.current("run"));
         yield { type: "tool_call_arguments_delta", index: 0, delta: "{}" };
+        phases.push(internal.runPhases.current("run"));
         yield { type: "tool_call_started", index: 1, name: "read_file", callId: "read" };
         yield { type: "tool_call_arguments_delta", index: 1, delta: '{"path":"evidence"}' };
       } else if (round === 2) {
@@ -505,6 +710,35 @@ describe("subagent task controls", () => {
       );
       expect(events.filter((event) => event.type === "run_failed")).toEqual([]);
       expect(events.some((event) => event.type === "run_completed")).toBe(true);
+      expect(phases.slice(0, 7)).toEqual([
+        "preparing",
+        "waiting_model",
+        "streaming_model",
+        "retrying_model",
+        "waiting_model",
+        "waiting_model",
+        "streaming_model",
+      ]);
+      expect(internal.runPhases.current("run")).toBeUndefined();
+
+      const aborted = new AbortController();
+      modelStream.mockImplementation(async function* (input: StreamTurnInput) {
+        input.onWireRequestStarted?.();
+        yield { type: "text_delta", text: "partial" };
+        expect(internal.runPhases.current("aborted-run")).toBe("streaming_model");
+        aborted.abort();
+        throw new Error("fixture abort");
+      });
+      await internal.executeRun({
+        session,
+        provider,
+        model,
+        runId: "aborted-run",
+        signal: aborted.signal,
+        generateTitle: false,
+      });
+      expect(internal.runPhases.current("aborted-run")).toBeUndefined();
+      expect(events.some((event) => event.type === "run_interrupted")).toBe(true);
     } finally {
       database.close();
     }

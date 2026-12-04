@@ -1,0 +1,22 @@
+.home-brand { position: relative; flex: none; }
+.home-brand__trigger { padding: 0; border: 0; background: transparent; cursor: pointer; color: var(--text); }
+.home-brand__trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.home-hand-signature { position: absolute; inset-inline-start: 29px; inset-block-start: 27px; z-index: 2; width: 104px; height: 34px; color: var(--text); pointer-events: none; transform: rotate(-7deg); }
+.home-hand-signature svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.home-hand-signature path { stroke-dasharray: 1; stroke-dashoffset: 0; }
+.home-brand__menu { position: absolute; z-index: 60; inset-block-start: calc(100% + 8px); inset-inline-start: 0; width: max-content; max-width: min(260px, calc(100vw - 40px)); padding: 5px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); background: var(--surface); box-shadow: var(--v9-elev-2); text-align: start; }
+.home-brand__menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 9px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: 400 12px/1.4 var(--v9-font-ui); text-align: start; cursor: pointer; }
+.home-brand__menu button:is(:hover, :focus-visible) { background: var(--surface-hover); }
+.home-brand__menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.home-brand__menu button svg { flex: none; }
+@keyframes home-signature-pen { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="off"]) .home-hand-signature[data-signature-state="drawing"] path { animation: home-signature-pen 950ms cubic-bezier(.45, 0, .2, 1) var(--signature-delay, 0ms) both; }
+  .home-hand-signature path:nth-child(2) { --signature-delay: 140ms; }
+  .home-hand-signature path:nth-child(3) { --signature-delay: 280ms; }
+  .home-hand-signature path:nth-child(4) { --signature-delay: 420ms; }
+  .home-hand-signature path:nth-child(5) { --signature-delay: 560ms; }
+  .home-hand-signature path:nth-child(6) { --signature-delay: 700ms; }
+  .home-hand-signature path:nth-child(7) { --signature-delay: 840ms; }
+}
+@media (forced-colors: active) { .home-brand__menu { border-color: CanvasText; background: Canvas; } .home-hand-signature { color: CanvasText; } }

@@ -8,7 +8,7 @@ const serverUrl = (process.env.MINGSHEN_SERVER_URL || "http://127.0.0.1:4096").r
   "",
 );
 const token = process.env.MINGSHEN_SERVER_TOKEN || "";
-const version = process.env.MINGSHEN_VERSION || "1.3.81";
+const version = process.env.MINGSHEN_VERSION || "1.3.91";
 const defaultAbortTimeoutMs = 10_000;
 const configuredAbortTimeoutMs = Number(process.env.MINGSHEN_ABORT_TIMEOUT_MS);
 const abortTimeoutMs =
@@ -17,35 +17,29 @@ const abortTimeoutMs =
     : defaultAbortTimeoutMs;
 const sessions = new Map();
 const sessionModes = new Map();
+const legacySessions = new Set();
 const pendingPrompts = new Map();
 let providerCache = null;
 let lastEventId = 0;
 
 function matchesPending(pending, event) {
-  return Boolean(
-    pending &&
-      (!pending.runId || !event.runId || pending.runId === event.runId),
-  );
+  return Boolean(pending && (event.runId ? pending.runId === event.runId : pending.legacy));
 }
 
 function settlePending(sessionId, event, settle) {
   const pending = pendingPrompts.get(sessionId);
   if (!matchesPending(pending, event)) {
-    return;
+    return false;
   }
   pendingPrompts.delete(sessionId);
   settle(pending);
+  return true;
 }
 
 function handleTerminalEvent(event) {
-  const pending = pendingPrompts.get(event.sessionId);
-  if (pending && !pending.runId) {
-    pending.earlyEvents.push(event);
-    return;
-  }
   const runState =
     event.type === "runtime_run_updated"
-      ? event.run
+      ? { ...event.run, runId: event.runId }
       : event.type === "runtime.status" || event.type === "runtime.recovered"
         ? {
             runId: event.runId,
@@ -78,22 +72,19 @@ function handleTerminalEvent(event) {
 function settleFromRunState(sessionId, run) {
   if (!run || !run.runId) return false;
   if (run.status === "completed") {
-    settlePending(sessionId, { runId: run.runId }, (prompt) =>
+    return settlePending(sessionId, { runId: run.runId }, (prompt) =>
       prompt.resolve({ stopReason: "end_turn" }),
     );
-    return true;
   }
   if (run.status === "failed" || run.status === "blocked_policy") {
-    settlePending(sessionId, { runId: run.runId }, (prompt) =>
+    return settlePending(sessionId, { runId: run.runId }, (prompt) =>
       prompt.reject(new Error(eventErrorMessage(run.terminalReason))),
     );
-    return true;
   }
   if (run.status === "interrupted") {
-    settlePending(sessionId, { runId: run.runId }, (prompt) =>
+    return settlePending(sessionId, { runId: run.runId }, (prompt) =>
       prompt.resolve({ stopReason: "cancelled" }),
     );
-    return true;
   }
   return false;
 }
@@ -116,7 +107,7 @@ function eventErrorMessage(error) {
 }
 
 function isHttpStatus(error, status) {
-  return String(error).includes(`HTTP ${status}`);
+  return error?.status === status;
 }
 
 if (!token) {
@@ -145,34 +136,39 @@ async function api(path, init = {}) {
   });
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: ${text.slice(0, 3000)}`);
+    const error = new Error(`HTTP ${response.status}: ${text.slice(0, 3000)}`);
+    error.status = response.status;
+    throw error;
   }
   return text ? JSON.parse(text) : null;
 }
 
-async function abortSession(sessionId) {
-  const pending = pendingPrompts.get(sessionId);
-  if (!pending?.runId) {
-    throw new Error("The prompt has not returned a run id; cancellation cannot identify an exact run.");
-  }
+async function abortSession(sessionId, pending) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), abortTimeoutMs);
+  const deadline = Promise.withResolvers();
+  const timeout = setTimeout(() => {
+    controller.abort();
+    deadline.resolve();
+  }, abortTimeoutMs);
   timeout.unref?.();
   try {
-    try {
-      return await api(`/v1/runs/${encodeURIComponent(pending.runId)}/cancel`, {
+    if (!pending.runId) await Promise.race([pending.admission.promise, deadline.promise]);
+    controller.signal.throwIfAborted();
+    if (pendingPrompts.get(sessionId) !== pending) return { alreadySettled: true };
+    if (!pending.runId) throw new Error("The host has not identified the run.");
+    if (pending.legacy) {
+      await api(`/session/${encodeURIComponent(sessionId)}/abort`, {
         method: "POST",
         body: "{}",
         signal: controller.signal,
       });
-    } catch (error) {
-      if (!isHttpStatus(error, 404)) throw error;
-      return await api(`/session/${encodeURIComponent(sessionId)}/abort`, {
-        method: "POST",
-        body: "{}",
-        signal: controller.signal,
-      });
+      return { accepted: true };
     }
+    return await api(`/v1/runs/${encodeURIComponent(pending.runId)}/cancel`, {
+      method: "POST",
+      body: "{}",
+      signal: controller.signal,
+    });
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error(
@@ -241,32 +237,105 @@ function emitToolUpdate(sessionId, activity) {
   });
 }
 
-function eventSessionId(event, envelope) {
-  const ids = [
+function identity(...values) {
+  const ids = values.filter((value) => typeof value === "string" && value);
+  return ids.some((value) => value !== ids[0]) ? undefined : (ids[0] ?? null);
+}
+
+const promptEventTypes = new Set([
+  "assistant_delta",
+  "reasoning_delta",
+  "model_attempt_reset",
+  "activity",
+  "run_completed",
+  "run_failed",
+  "run_interrupted",
+  "runtime.status",
+  "runtime.recovered",
+  "runtime_run_updated",
+]);
+
+function handleSessionEvent(event, envelope) {
+  const sessionId = identity(
     envelope?.sessionId,
     event?.sessionId,
     event?.session?.id,
     event?.activity?.sessionId,
-  ].filter((value) => typeof value === "string" && value);
-  if (!ids.length || ids.some((value) => value !== ids[0])) {
-    return "";
+    event?.run?.sessionId,
+  );
+  if (!sessionId || !sessions.has(sessionId)) return;
+  if (event?.type === "session_added" && event.session) {
+    sessions.set(sessionId, { ...sessions.get(sessionId), ...event.session, id: sessionId });
+    return;
   }
-  return ids[0];
+  if (!promptEventTypes.has(event?.type) && !(event?.type === "status" && event.status === "error")) {
+    return;
+  }
+  const runId = identity(envelope?.runId, event.runId, event.run?.runId, event.activity?.runId);
+  const pending = pendingPrompts.get(sessionId);
+  if (!pending || runId === undefined || (!runId && !pending.legacy)) return;
+  const normalized = { ...event, sessionId, runId };
+  if (!pending.runId) {
+    const bytes = Buffer.byteLength(JSON.stringify(normalized));
+    if (pending.earlyEvents.length >= 512 || pending.earlyBytes + bytes > 1024 * 1024) {
+      pending.earlyEventsTruncated = true;
+      return;
+    }
+    pending.earlyBytes += bytes;
+    pending.earlyEvents.push(normalized);
+    return;
+  }
+  deliverPromptEvent(pending, normalized);
 }
 
-function acceptsSessionEvent(event, envelope) {
-  const sessionId = eventSessionId(event, envelope);
-  if (!sessionId || !sessions.has(sessionId)) {
-    return false;
+function deliverPromptEvent(pending, event) {
+  if (pendingPrompts.get(event.sessionId) !== pending || !matchesPending(pending, event)) return;
+  if (event.type === "assistant_delta" || event.type === "reasoning_delta") {
+    emitAgentText(event.sessionId, event.text, event.type === "reasoning_delta");
+  } else if (event.type === "model_attempt_reset") {
+    emitAgentText(event.sessionId, "\n[Connection interrupted. The incomplete response above was discarded; retrying the current request.]\n");
+  } else if (event.type === "activity") {
+    emitToolUpdate(event.sessionId, event.activity);
+  } else {
+    handleTerminalEvent(event);
   }
-  if (
-    event?.type === "session_added" &&
-    event.session &&
-    typeof event.session === "object"
-  ) {
-    sessions.set(sessionId, { ...sessions.get(sessionId), ...event.session, id: sessionId });
+}
+
+async function recoverCursor(response, signal) {
+  const expired = await response.json();
+  // With no pending prompt there is no transcript to reconcile. The first
+  // retained global event is a valid new starting point, even after a reset.
+  if (!pendingPrompts.size) {
+    return Number.isSafeInteger(expired?.earliestCursor)
+      ? Math.max(0, expired.earliestCursor - 1)
+      : 0;
   }
-  return true;
+  let cursor = null;
+  for (const [sessionId, pending] of [...pendingPrompts]) {
+    try {
+      const snapshot = await api(
+        `/v1/sessions/${encodeURIComponent(sessionId)}/snapshot?messageLimit=1&runLimit=1`,
+        { signal },
+      );
+      if (!Number.isSafeInteger(snapshot?.eventCursor) || snapshot.eventCursor < 0) {
+        throw new Error("The recovery snapshot has an invalid event cursor.");
+      }
+      // Replaying from the earliest snapshot also covers changes to another
+      // pending session while its snapshot was being read.
+      cursor = cursor === null ? snapshot.eventCursor : Math.min(cursor, snapshot.eventCursor);
+      if (pendingPrompts.get(sessionId) === pending && pending.runId) {
+        const run = await api(`/v1/runs/${encodeURIComponent(pending.runId)}`, { signal });
+        if (pendingPrompts.get(sessionId) === pending) settleFromRunState(sessionId, run);
+      }
+    } catch (error) {
+      if (!isHttpStatus(error, 404)) throw error;
+      if (pendingPrompts.get(sessionId) === pending) {
+        pendingPrompts.delete(sessionId);
+        pending.reject(new Error("The session or run is no longer available on the host."));
+      }
+    }
+  }
+  return cursor ?? 0;
 }
 
 function connectEvents() {
@@ -279,12 +348,14 @@ function connectEvents() {
           signal: controller.signal,
         });
         if (response.status === 404) {
+          await response.body?.cancel();
           response = await fetch(`${serverUrl}/event`, {
             headers: { Authorization: `Bearer ${token}` },
             signal: controller.signal,
           });
         }
         if (response.status === 401) {
+          await response.body?.cancel();
           for (const pending of pendingPrompts.values()) {
             pending.reject(
               new Error(
@@ -296,20 +367,8 @@ function connectEvents() {
           return;
         }
         if (response.status === 410) {
-          const snapshots = await Promise.all(
-            [...pendingPrompts.entries()].map(async ([sessionId, pending]) => {
-              const snapshot = await api(
-                `/v1/sessions/${encodeURIComponent(sessionId)}/snapshot`,
-              );
-              if (pending.runId) {
-                const run = await api(`/v1/runs/${encodeURIComponent(pending.runId)}`);
-                settleFromRunState(sessionId, run);
-              }
-              return snapshot.eventCursor || 0;
-            }),
-          );
-          lastEventId = Math.max(lastEventId, ...snapshots);
-          throw new Error("Runtime event cursor expired; a fresh session snapshot was loaded.");
+          lastEventId = await recoverCursor(response, controller.signal);
+          continue;
         }
         if (!response.ok || !response.body) {
           throw new Error(`Event stream failed: HTTP ${response.status}`);
@@ -319,12 +378,12 @@ function connectEvents() {
         for await (const chunk of response.body) {
           buffer += decoder.decode(chunk, { stream: true });
           while (true) {
-            const boundary = buffer.indexOf("\n\n");
-            if (boundary < 0) {
+            const boundary = /\r?\n\r?\n/.exec(buffer);
+            if (!boundary) {
               break;
             }
-            const frame = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
+            const frame = buffer.slice(0, boundary.index);
+            buffer = buffer.slice(boundary.index + boundary[0].length);
             const id = frame
               .split(/\r?\n/)
               .find((line) => line.startsWith("id:"))
@@ -340,12 +399,10 @@ function connectEvents() {
             }
             let event;
             let envelope = null;
-            let sessionId = "";
             try {
               const parsed = JSON.parse(data);
               envelope = parsed?.event && typeof parsed.event === "object" ? parsed : null;
               event = parsed?.event ?? parsed;
-              sessionId = eventSessionId(event, envelope);
               const eventId = Number(id || parsed?.eventId || lastEventId);
               if (Number.isSafeInteger(eventId) && eventId > lastEventId) {
                 lastEventId = eventId;
@@ -353,27 +410,7 @@ function connectEvents() {
             } catch {
               continue;
             }
-            if (!acceptsSessionEvent(event, envelope)) {
-              continue;
-            }
-            if (event.type === "assistant_delta") {
-              emitAgentText(sessionId, event.text);
-            } else if (event.type === "reasoning_delta") {
-              emitAgentText(sessionId, event.text, true);
-            } else if (event.type === "model_attempt_reset") {
-              // ACP chunks cannot be retracted; clearly separate the discarded attempt.
-              emitAgentText(sessionId, "\n[Connection interrupted. The incomplete response above was discarded; retrying the current request.]\n");
-            } else if (event.type === "activity") {
-              emitToolUpdate(sessionId, event.activity);
-            } else if (
-              ["run_completed", "run_failed", "run_interrupted"].includes(event.type) ||
-              event.type === "runtime.status" ||
-              event.type === "runtime.recovered" ||
-              event.type === "runtime_run_updated" ||
-              (event.type === "status" && event.status === "error")
-            ) {
-              handleTerminalEvent({ ...event, sessionId });
-            }
+            handleSessionEvent(event, envelope);
           }
         }
       } catch (error) {
@@ -432,7 +469,7 @@ async function readCapabilities() {
   try {
     return await api("/v1/capabilities");
   } catch (error) {
-    if (String(error).includes("HTTP 404")) return {};
+    if (isHttpStatus(error, 404)) return null;
     throw error;
   }
 }
@@ -459,6 +496,7 @@ async function newSession(params) {
     }),
   });
   sessions.set(session.id, session);
+  if (capabilities === null) legacySessions.add(session.id);
   sessionModes.set(session.id, availableModes);
   return {
     sessionId: session.id,
@@ -519,7 +557,11 @@ async function prompt(params) {
   let rejectPrompt;
   const pending = {
     runId: null,
+    legacy: legacySessions.has(sessionId),
+    admission: Promise.withResolvers(),
     earlyEvents: [],
+    earlyBytes: 0,
+    earlyEventsTruncated: false,
     promise: new Promise((resolve, reject) => {
       resolvePrompt = resolve;
       rejectPrompt = reject;
@@ -530,35 +572,40 @@ async function prompt(params) {
   pending.promise.catch(() => undefined);
   pendingPrompts.set(sessionId, pending);
   try {
-    let started;
-    try {
-      started = await api(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
-        method: "POST",
-        headers: { "Idempotency-Key": randomUUID() },
-        body: JSON.stringify({ text }),
-      });
-    } catch (error) {
-      if (!isHttpStatus(error, 404)) throw error;
-      started = await api(`/session/${encodeURIComponent(sessionId)}/message`, {
-        method: "POST",
-        body: JSON.stringify({ text }),
-      });
-    }
+    const started = pending.legacy
+      ? await api(`/session/${encodeURIComponent(sessionId)}/message`, {
+          method: "POST",
+          body: JSON.stringify({ text }),
+        })
+      : await api(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+          method: "POST",
+          headers: { "Idempotency-Key": randomUUID() },
+          body: JSON.stringify({ text }),
+        });
     if (typeof started?.runId !== "string" || !started.runId) {
       throw new Error("Mingshen did not return a runId for the ACP prompt.");
     }
     pending.runId = started.runId;
+    pending.admission.resolve();
     for (const event of pending.earlyEvents.splice(0)) {
-      handleTerminalEvent(event);
+      deliverPromptEvent(pending, event);
     }
-    try {
+    if (pending.earlyEventsTruncated && pendingPrompts.get(sessionId) === pending) {
+      emitAgentText(
+        sessionId,
+        "\n[Some updates arrived before the request was acknowledged. The complete transcript is available from the host.]\n",
+      );
+      if (pending.legacy) {
+        throw new Error("Early event buffer exceeded. Check this run in Mingshen Harness before continuing.");
+      }
+    }
+    if (!pending.legacy && pendingPrompts.get(sessionId) === pending) {
       const run = await api(`/v1/runs/${encodeURIComponent(pending.runId)}`);
-      settleFromRunState(sessionId, run);
-    } catch (error) {
-      if (!isHttpStatus(error, 404)) throw error;
+      if (pendingPrompts.get(sessionId) === pending) settleFromRunState(sessionId, run);
     }
     return await pending.promise;
   } catch (error) {
+    pending.admission.resolve();
     if (pendingPrompts.get(sessionId) === pending) {
       pendingPrompts.delete(sessionId);
     }
@@ -572,20 +619,13 @@ async function cancel(params) {
     return null;
   }
   const pending = pendingPrompts.get(sessionId);
+  if (!pending) return null;
   try {
-    const cancellation = await abortSession(sessionId);
-    if (cancellation === null) {
-      if (pending && pendingPrompts.get(sessionId) === pending) {
-        pendingPrompts.delete(sessionId);
-        pending.resolve({ stopReason: "cancelled" });
-      }
-      return null;
-    }
+    const cancellation = await abortSession(sessionId, pending);
+    if (pendingPrompts.get(sessionId) !== pending || cancellation?.alreadySettled) return null;
     if (cancellation?.alreadyTerminal) {
-      const run = await api(`/v1/runs/${encodeURIComponent(pending.runId)}`);
-      if (!settleFromRunState(sessionId, run) && pendingPrompts.get(sessionId) === pending) {
-        pendingPrompts.delete(sessionId);
-        pending.resolve({ stopReason: "cancelled" });
+      if (!settleFromRunState(sessionId, cancellation.run)) {
+        throw new Error("The host returned a terminal receipt without the matching run state.");
       }
       return null;
     }

@@ -37,6 +37,8 @@ interface ActiveRun {
 
 const interruptedReason = "运行已结束或中断，引导未接入模型请求。";
 
+export class RunSteeringConflictError extends Error {}
+
 function invalidStorage(): Error {
   return new Error("运行中引导记录损坏，原数据未覆盖。");
 }
@@ -154,6 +156,22 @@ export class RunSteeringService {
     return this.view(sessionId, storage);
   }
 
+  getForRun(sessionId: string, runId: string): RunSteeringState | null {
+    validateComposerDraftId(sessionId);
+    validateComposerDraftId(runId);
+    const storage = this.read(sessionId);
+    this.recoverOrphans(sessionId, storage);
+    const run = storage.runs.find((entry) => entry.runId === runId);
+    if (!run) return null;
+    const active = this.active.get(sessionId);
+    return {
+      sessionId,
+      runId,
+      accepting: active?.runId === runId && !active.signal.aborted,
+      messages: run.messages.map(publicMessage),
+    };
+  }
+
   enqueue(input: RunSteeringInput): RunSteeringReceipt {
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new Error("运行中引导格式无效。");
@@ -171,7 +189,7 @@ export class RunSteeringService {
       throw new Error(`引导文本须为 1 至 ${MAX_RUN_STEERING_TEXT_CHARS} 个字符。`);
     const session = this.repository.getSession(input.sessionId);
     if (!session || session.parentSessionId || session.archived)
-      throw new Error("该会话不支持运行中引导。");
+      throw new RunSteeringConflictError("该会话不支持运行中引导。");
 
     const result = this.repository.runInSavepoint(() => {
       const storage = this.read(input.sessionId);
@@ -186,7 +204,7 @@ export class RunSteeringService {
           existing.message.text !== text ||
           existing.message.draftRevision !== (input.draftRevision ?? null)
         )
-          throw new Error("引导请求标识已用于不同内容。");
+          throw new RunSteeringConflictError("引导请求标识已用于不同内容。");
         return {
           receipt: { runId: existing.runId, messageId: existing.message.id },
           storage,
@@ -195,17 +213,19 @@ export class RunSteeringService {
       }
       this.assertActive(input.sessionId, input.runId);
       const run = storage.runs.find((entry) => entry.runId === input.runId);
-      if (!run) throw new Error("运行中引导状态不存在。");
+      if (!run) throw new RunSteeringConflictError("运行中引导状态不存在。");
       if (
         run.messages.filter((message) => message.status === "pending").length >=
         MAX_PENDING_RUN_STEERING
       )
-        throw new Error(`最多等待 ${MAX_PENDING_RUN_STEERING} 条引导。`);
+        throw new RunSteeringConflictError(`最多等待 ${MAX_PENDING_RUN_STEERING} 条引导。`);
       if (
         run.messages.reduce((total, message) => total + message.text.length, 0) + text.length >
         MAX_RUN_STEERING_TOTAL_CHARS
       )
-        throw new Error(`本次运行的引导总长度不能超过 ${MAX_RUN_STEERING_TOTAL_CHARS} 个字符。`);
+        throw new RunSteeringConflictError(
+          `本次运行的引导总长度不能超过 ${MAX_RUN_STEERING_TOTAL_CHARS} 个字符。`,
+        );
       if (input.draftRevision !== undefined) {
         const draft = this.repository.getComposerDraft(input.sessionId);
         if (
@@ -249,6 +269,13 @@ export class RunSteeringService {
       this.notify(input.sessionId, result.storage);
     }
     return result.receipt;
+  }
+
+  hasPending(sessionId: string, runId: string): boolean {
+    const active = this.active.get(sessionId);
+    return Boolean(
+      active?.runId === runId && !active.signal.aborted && this.pending(sessionId, runId).length,
+    );
   }
 
   pending(sessionId: string, runId: string): RunSteeringMessage[] {
@@ -318,7 +345,7 @@ export class RunSteeringService {
     validateComposerDraftId(runId);
     const active = this.active.get(sessionId);
     if (!active || active.runId !== runId || active.signal.aborted)
-      throw new Error("当前运行已结束，不能接收引导。");
+      throw new RunSteeringConflictError("当前运行已结束，不能接收引导。");
   }
 
   private read(sessionId: string): StoredSteering {

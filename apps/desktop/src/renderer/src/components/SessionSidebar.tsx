@@ -13,7 +13,6 @@ import {
   Pin,
   Plus,
   RotateCcw,
-  Search,
   ShieldCheck,
   Trash2,
   X,
@@ -36,7 +35,9 @@ import {
   workspaceKey,
 } from "../lib/session-navigation";
 import { useDialog } from "./DialogProvider";
+import { FolderGlyph } from "./FolderGlyph";
 import { ProjectNavigator } from "./ProjectNavigator";
+import { SessionSearch } from "./SessionSearch";
 import { useUiPreferences } from "./UiPreferences";
 import { VirtualSessionRows } from "./VirtualSessionRows";
 
@@ -59,6 +60,18 @@ interface SessionSidebarProps {
   onPatch: (input: SessionUpdateInput) => Promise<SessionView>;
   onRemove: (sessionId: string) => Promise<void>;
   onFork: (sessionId: string) => Promise<void>;
+}
+
+function SessionRunElapsed({ startedAt }: { startedAt: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - Date.parse(startedAt)) / 1000));
+  return (
+    <span className="session-row__elapsed">{tr("已运行 {0}", [formatDuration(seconds)])}</span>
+  );
 }
 
 export function SessionSidebar({
@@ -97,7 +110,6 @@ export function SessionSidebar({
   const [title, setTitle] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState(Date.now());
   const [pages, setPages] = useState<Record<string, { cursor: string | null; total: number }>>({});
   const pagesRef = useRef(pages);
   const pageRequestsRef = useRef(new Set<string>());
@@ -213,12 +225,6 @@ export function SessionSidebar({
       renameRef.current?.select();
     }
   }, [renaming, renamingProject]);
-  useEffect(() => {
-    if (!sessions.some((session) => ["running", "waiting_approval"].includes(session.status)))
-      return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [sessions]);
   useEffect(() => {
     if (!menu && !renaming && !renamingProject) return;
     const previousFocus = document.activeElement;
@@ -469,6 +475,7 @@ export function SessionSidebar({
 
       <button
         className="session-new-button"
+        data-prism-shell=""
         type="button"
         onClick={() => onNewSession(selectedSession?.workspacePath ?? null)}
       >
@@ -508,16 +515,11 @@ export function SessionSidebar({
         </button>
       </div>
 
-      <label className="session-search">
-        <Search aria-hidden="true" size={14} />
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => onSearchChange(event.target.value)}
-          placeholder={tr("\u641C\u7D22\u4F1A\u8BDD")}
-          aria-label={tr("\u641C\u7D22\u4F1A\u8BDD")}
-        />
-      </label>
+      <SessionSearch
+        value={search}
+        label={tr("\u641C\u7D22\u4F1A\u8BDD")}
+        onChange={onSearchChange}
+      />
 
       {workspaceSessionError ? (
         <p className="session-sidebar__error form-error" role="alert">
@@ -564,8 +566,6 @@ export function SessionSidebar({
           const workspaceTotal = summary?.total ?? page?.total ?? loadedRoots;
           const hasMoreWorkspaceSessions = Boolean(page?.cursor) || workspaceTotal > loadedRoots;
           const groupTotal = viewMode === "branch" ? group.roots.length : workspaceTotal;
-          const GroupFolderIcon =
-            viewMode === "branch" ? GitBranch : expanded ? FolderOpen : Folder;
           const branchLabel = group.branch
             ? group.branch
             : group.branchRecorded
@@ -606,7 +606,11 @@ export function SessionSidebar({
                   ) : (
                     <ChevronRight aria-hidden="true" size={14} />
                   )}
-                  <GroupFolderIcon aria-hidden="true" size={14} />
+                  {viewMode === "branch" ? (
+                    <GitBranch aria-hidden="true" size={14} />
+                  ) : (
+                    <FolderGlyph open={expanded} />
+                  )}
                   {viewMode === "branch" ? (
                     <span className="session-group__branch">
                       <span>{group.label || tr("未选择文件夹")}</span>
@@ -684,16 +688,6 @@ export function SessionSidebar({
                         session.status === "running" || session.status === "waiting_approval";
                       const unread = unreadIds.has(session.id);
                       const run = runs[session.id];
-                      const seconds = run
-                        ? Math.max(
-                            0,
-                            Math.floor(
-                              ((running ? now : Date.parse(run.completedAt ?? session.updatedAt)) -
-                                Date.parse(run.startedAt)) /
-                                1000,
-                            ),
-                          )
-                        : null;
                       return (
                         <div
                           className={
@@ -703,6 +697,7 @@ export function SessionSidebar({
                           }
                           key={session.id}
                           data-session-id={session.id}
+                          data-v9-spot=""
                         >
                           <button
                             className={[
@@ -762,10 +757,8 @@ export function SessionSidebar({
                                       ? tr("已完成 · 未读")
                                       : formatRelativeTime(session.updatedAt)}
                                 </span>
-                                {running && seconds !== null ? (
-                                  <span className="session-row__elapsed">
-                                    {tr("已运行 {0}", [formatDuration(seconds)])}
-                                  </span>
+                                {running && run ? (
+                                  <SessionRunElapsed startedAt={run.startedAt} />
                                 ) : null}
                               </span>
                             </span>

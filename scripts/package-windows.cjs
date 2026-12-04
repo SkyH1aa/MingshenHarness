@@ -8,6 +8,7 @@ const { nativeCopyFor } = require('./package-native-copy.cjs');
 const { createUpdateZip } = require('./create-update-zip.cjs');
 const { provisionElectronRuntime } = require('./provision-electron-runtime.cjs');
 const { prepareNativeDependencies } = require('./package-native-dependencies.cjs');
+const { checkReleaseVersion } = require('./check-release-version.cjs');
 
 const workspace = path.resolve(__dirname, '..');
 const desktop = path.join(workspace, 'apps', 'desktop');
@@ -26,6 +27,7 @@ async function copyRuntimeDirectory(source, destination, nativeCopy) {
 }
 
 async function main() {
+  checkReleaseVersion(workspace);
   const { values } = parseArgs({ options: { dir: { type: 'boolean', default: false } } });
   const { dist: installed, version } = provisionElectronRuntime(desktop);
   const cacheRoot = packageCacheRoot();

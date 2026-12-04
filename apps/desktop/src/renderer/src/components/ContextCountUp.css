@@ -1,0 +1,7 @@
+.context-count-up {
+  position: relative;
+  display: inline-block;
+  min-width: 2ch;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

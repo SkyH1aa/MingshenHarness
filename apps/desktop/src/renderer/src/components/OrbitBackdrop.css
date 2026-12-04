@@ -1,0 +1,88 @@
+.workbench-field {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+}
+
+.workbench-field__pattern, .workbench-field__cubes, .orbit-scene__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.workbench-field[data-backdrop-scope="shell"] {
+  position: fixed;
+  z-index: 0;
+}
+.workbench-field__cubes {
+  opacity: 0.72;
+}
+
+:root[data-interface-style="simple"][data-theme="day"] { --simple-reading-paper: #fff; }
+:root[data-interface-style="simple"][data-theme="night"] { --simple-reading-paper: #000; }
+
+:root[data-interface-style="simple"] .chat-view[data-simple-reading="true"] {
+  --reading-inset: max(clamp(24px, 7%, 44px), calc(50% - 448px));
+  position: relative;
+  isolation: isolate;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-simple-reading="true"] > .workbench-field[data-backdrop="cubes"] {
+  z-index: -2;
+}
+
+/* Carry the last solid color under the center to avoid a hairline at fractional display scales. */
+:root[data-interface-style="simple"] .chat-view[data-simple-reading="true"]::before {
+  --reading-join: 2px;
+  --reading-edge: calc(100% - var(--reading-join));
+  --reading-feather: min(calc(var(--reading-edge) * 0.72), 112px);
+  --reading-wing-stops:
+    transparent calc(var(--reading-edge) - var(--reading-feather)),
+    color-mix(in srgb, var(--simple-reading-paper) 16%, transparent) calc(var(--reading-edge) - var(--reading-feather) * 0.75),
+    color-mix(in srgb, var(--simple-reading-paper) 84%, transparent) calc(var(--reading-edge) - var(--reading-feather) * 0.25),
+    var(--simple-reading-paper) var(--reading-edge);
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: linear-gradient(to right, var(--reading-wing-stops)), linear-gradient(to left, var(--reading-wing-stops));
+  background-position: left, right;
+  background-size: calc(var(--reading-inset) + var(--reading-join)) 100%;
+  background-repeat: no-repeat;
+}
+
+:root[data-interface-style="simple"] .chat-view[data-simple-reading="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 var(--reading-inset);
+  z-index: -1;
+  pointer-events: none;
+  background: var(--simple-reading-paper);
+}
+
+:root[data-interface-style="simple"][data-theme] .chat-view[data-compact="false"] :is(.conversation-viewport, .conversation-scroll, .composer-wrap) {
+  background: transparent;
+}
+/* Both Orbit quality tiers advance real geometry; explicit static settings preserve a bitmap. */
+.orbit-scene__canvas { opacity: 0.92; }
+.workbench-field[data-orbit-scene="ghost-fibers"] .orbit-scene__canvas { opacity: 0.98; }
+.workbench-field[data-orbit-scene="aero-shards"] .orbit-scene__canvas { opacity: 1; }
+.workbench-field[data-backdrop="orbit-scenes"] .workbench-field__pattern { opacity: 0.72; }
+
+:root[data-interface-style] :is(.conversation-viewport, .chat-view, .creative-workstation__header):has(> .workbench-field) {
+  position: relative;
+  isolation: isolate;
+}
+
+@media (forced-colors: active) {
+  .workbench-field[data-backdrop="cubes"] { display: none; }
+  :root[data-interface-style="simple"] .chat-view[data-simple-reading="true"]::before { display: none; }
+  :root[data-interface-style="simple"] .chat-view[data-simple-reading="true"]::after {
+    background: Canvas;
+  }
+}

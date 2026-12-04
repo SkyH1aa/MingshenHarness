@@ -22,9 +22,10 @@ import type { SavedProjectPlan, SessionPlan, WorkbenchState } from "../../../sha
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
-import type { LiveRun } from "../lib/chat-types";
-import { planStepState } from "../lib/plan-status";
+import type { LivePreviewStore } from "../lib/live-preview-store";
+import { planFocus, planStepState } from "../lib/plan-status";
 import { AgentWorkflowPanel } from "./AgentWorkflowPanel";
+import { useDialog } from "./DialogProvider";
 import { ExpandableText } from "./ExpandableText";
 import { OfficeDeliveryPanel } from "./OfficeDeliveryPanel";
 import { SubagentOutput } from "./SubagentOutput";
@@ -57,7 +58,7 @@ export function TaskWorkbench({
   session,
   sessions,
   activities,
-  liveBySession,
+  liveStore,
   onSelect,
   onOpenFile,
   docked = false,
@@ -66,12 +67,14 @@ export function TaskWorkbench({
   onToggleCollapsed,
   onReveal,
   onEditingChange,
+  pendingDecision,
+  onReviewDecision,
   onDraft,
 }: {
   session: SessionView;
   sessions: SessionView[];
   activities: Record<string, ActivityEvent[]>;
-  liveBySession: Record<string, LiveRun>;
+  liveStore: LivePreviewStore;
   onSelect(id: string): void;
   onOpenFile(path: string): void;
   docked?: boolean;
@@ -80,8 +83,11 @@ export function TaskWorkbench({
   onToggleCollapsed?: () => void;
   onReveal?: () => void;
   onEditingChange?: (editing: boolean) => void;
+  pendingDecision?: { label: string; detail: string } | null;
+  onReviewDecision?: () => void;
   onDraft?: (text: string) => Promise<void> | void;
 }) {
+  const { confirm } = useDialog();
   const orbit = useUiPreferences().activeStyle === "orbit";
   const en = useLocale() === "en";
   const [state, setState] = useState<WorkbenchState | null>(null);
@@ -105,6 +111,9 @@ export function TaskWorkbench({
   const outputToReveal = useRef<string | null>(null);
   const receivedEvent = useRef(false);
   const handledViewRequest = useRef<number | null>(null);
+  const activeSessionId = useRef(session.id);
+  activeSessionId.current = session.id;
+  const operationPending = useRef(false);
   useEffect(() => {
     onEditingChange?.(editing !== null);
   }, [editing, onEditingChange]);
@@ -233,6 +242,9 @@ export function TaskWorkbench({
     };
   }, [session.id]);
   const plan = state?.plan;
+  const focus = pendingDecision
+    ? { ...pendingDecision, blocked: true }
+    : planFocus(state, session.status);
   const steps = plan?.steps ?? [];
   const activeClaims = plan?.activeClaims ?? [];
   const claimStatusText = (status: string) =>
@@ -253,17 +265,38 @@ export function TaskWorkbench({
     state.checkpoint.state !== "completed" &&
     !["running", "waiting_approval"].includes(session.status);
   const perform = async (operation: () => Promise<unknown>) => {
-    if (busy) return;
+    if (operationPending.current || busy) return;
+    operationPending.current = true;
+    const targetSessionId = session.id;
     setBusy(true);
     setError("");
     try {
       await operation();
-      setState(await window.mingshen.getWorkbench(session.id));
+      const next = await window.mingshen.getWorkbench(targetSessionId);
+      if (activeSessionId.current === targetSessionId) setState(next);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (activeSessionId.current === targetSessionId)
+        setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      operationPending.current = false;
       setBusy(false);
     }
+  };
+  const resume = () => {
+    const target = { id: session.id, title: session.title };
+    return perform(async () => {
+      if (
+        await confirm({
+          title: tr("继续运行任务？"),
+          description: tr(
+            "将继续运行「{0}」，根据当前任务计划发起新的模型请求，并可能按已有权限执行工具。不会自动恢复或回滚工作文件；文件检查点需单独恢复。结果不确定的操作仍需先核实。",
+            [target.title],
+          ),
+          confirmLabel: tr("继续运行"),
+        })
+      )
+        await window.mingshen.resumeTask(target.id);
+    });
   };
   const update = async (next: Partial<SessionPlan>) => {
     if (!plan) return;
@@ -355,7 +388,7 @@ export function TaskWorkbench({
             disabled={busy}
             title={tr("从恢复点继续")}
             aria-label={tr("从恢复点继续")}
-            onClick={() => void perform(() => window.mingshen.resumeTask(session.id))}
+            onClick={() => void resume()}
           >
             <Play size={13} />
             <span className={orbit ? "visually-hidden" : undefined}>{tr("从恢复点继续")}</span>
@@ -455,6 +488,21 @@ export function TaskWorkbench({
             ) : null}
           </div>
           <div className="task-workbench__body" ref={workbenchBody} role="tabpanel">
+            {tab === "plan" && !editing && focus ? (
+              <div className="task-focus" data-blocked={focus.blocked}>
+                <div>
+                  <strong>{tr(focus.label)}</strong>
+                  {focus.detail ? (
+                    <span title={runtimeText(focus.detail)}>{runtimeText(focus.detail)}</span>
+                  ) : null}
+                </div>
+                {pendingDecision && onReviewDecision ? (
+                  <button type="button" className="btn btn--ghost" onClick={onReviewDecision}>
+                    {tr("查看请求")} <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <OfficeDeliveryPanel sessionId={session.id} busy={deliveryBusy} />
             {onDraft && session.workspacePath && !session.parentSessionId ? (
               <AgentWorkflowPanel
@@ -892,7 +940,7 @@ export function TaskWorkbench({
                           <SubagentOutput
                             parentId={session.id}
                             session={child}
-                            live={liveBySession[child.id] ?? null}
+                            liveStore={liveStore}
                             onOpenFile={onOpenFile}
                             onOpenSession={() => onSelect(child.id)}
                           />

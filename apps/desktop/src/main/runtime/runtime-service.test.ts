@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent, SessionMessage, SessionView } from "../../shared/domain";
 import * as runtimeLog from "../diagnostics/runtime-log";
 import type { Repository } from "../storage/repository";
+import { DATABASE_SCHEMA_VERSION } from "../storage/schema-version";
 import {
   MIGRATION_RUNTIME_V11,
   RuntimeCursorExpiredError,
@@ -44,7 +45,18 @@ function fixture(
   );
   const repository = {
     getSession: (id: string) => sessions.get(id) ?? null,
-    getMessages: () => options.messages ?? [],
+    getMessages: () => {
+      throw new Error("A runtime snapshot must not read all messages.");
+    },
+    messagePage: () => ({
+      messages: options.messages ?? [],
+      firstSeq: options.messages?.[0]?.seq ?? null,
+      lastSeq: options.messages?.at(-1)?.seq ?? null,
+      hasEarlier: false,
+      hasLater: false,
+      total: options.messages?.length ?? 0,
+      truncatedMessageIds: [],
+    }),
     listSessionTodos: () => [],
   } as unknown as Repository;
   return {
@@ -59,6 +71,34 @@ afterEach(() => {
 });
 
 describe("RuntimeService", () => {
+  it("accepts the current database and rejects unsupported schemas before touching runtime data", () => {
+    const { database, repository } = fixture();
+    database.exec(`pragma user_version = ${DATABASE_SCHEMA_VERSION}`);
+    expect(() => new RuntimeService(database, repository)).not.toThrow();
+    for (const unsupported of [10, DATABASE_SCHEMA_VERSION + 1]) {
+      database.exec(`pragma user_version = ${unsupported}`);
+      expect(() => new RuntimeService(database, repository)).toThrow(`received ${unsupported}`);
+    }
+  });
+
+  it("replays a guidance receipt only for the run that received it", () => {
+    const { runtime } = fixture();
+    const { runId } = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "steer",
+      requestHash: hash("steer"),
+      source: "test",
+    });
+    const receipt = runtime.recordEvent({
+      type: "run_steering_updated",
+      sessionId: "session-1",
+      state: { sessionId: "session-1", runId, messages: [], accepting: true },
+    });
+    expect(receipt.runId).toBe(runId);
+    expect(runtime.listEvents({ runId }).events.at(-1)?.eventId).toBe(receipt.eventId);
+    expect(runtime.listEvents({ runId: "other-run" }).events).toEqual([]);
+  });
+
   it("records a safe diagnostic when a persisted event is unreadable", () => {
     const { database, runtime } = fixture();
     const report = vi.spyOn(runtimeLog, "recordRuntimeError").mockImplementation(() => undefined);
@@ -619,6 +659,72 @@ describe("RuntimeService", () => {
       type: "activity",
     });
     expect(runtime.listEvents({ runId: accepted.runId }).events).toContainEqual(envelope);
+  });
+
+  it("pages runs with identical update times using a stable tie-breaker", () => {
+    const { runtime } = fixture({ now: () => new Date("2026-01-01T00:00:00.000Z") });
+    const expected = new Set<string>();
+    for (let index = 0; index < 7; index += 1) {
+      expected.add(
+        runtime.admitTurn({
+          sessionId: "session-1",
+          idempotencyKey: `run-page-${index}`,
+          requestHash: hash(`request-${index}`),
+          source: "test",
+        }).runId,
+      );
+    }
+    const found = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = runtime.listRunsPage("session-1", {
+        limit: 2,
+        ...(cursor ? { cursor } : {}),
+      });
+      expect(page.runs.length).toBeLessThanOrEqual(2);
+      for (const run of page.runs) {
+        expect(found.has(run.runId)).toBe(false);
+        found.add(run.runId);
+        expect(runtime.getRun(run.runId).runId).toBe(run.runId);
+      }
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect(found).toEqual(expected);
+    expect(() => runtime.listRunsPage("session-1", { cursor: "not-valid" })).toThrow(
+      "Invalid run page cursor.",
+    );
+  });
+
+  it("replays byte-bounded pages without skipping an oversized event", () => {
+    const { runtime } = fixture();
+    const accepted = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "byte-budget",
+      requestHash: hash("byte-budget"),
+      source: "test",
+    });
+    for (let index = 0; index < 3; index += 1) {
+      runtime.recordEvent({
+        type: "run_failed",
+        sessionId: "session-1",
+        runId: accepted.runId,
+        error: "x".repeat(4096),
+      });
+    }
+    const expected = runtime
+      .listEvents({ runId: accepted.runId })
+      .events.map((event) => event.eventId);
+    const seen: Array<number | null> = [];
+    let cursor = 0;
+    let hasMore = true;
+    while (hasMore) {
+      const page = runtime.listEvents({ runId: accepted.runId, after: cursor, maxBytes: 512 });
+      expect(page.events).toHaveLength(1);
+      seen.push(...page.events.map((event) => event.eventId));
+      cursor = page.cursor;
+      hasMore = page.hasMore;
+    }
+    expect(seen).toEqual(expected);
   });
 
   it("reports an expired cursor after retention removes the beginning of the log", () => {

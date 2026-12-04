@@ -705,7 +705,7 @@ export interface ChatRewriteInput {
   idempotencyKey?: string;
 }
 
-export type ChatStreamEvent =
+export type ChatStreamEvent = (
   | {
       type: "runtime_run_updated";
       sessionId: string;
@@ -801,6 +801,12 @@ export type ChatStreamEvent =
       approval: ApprovalRequest;
     }
   | {
+      type: "approval_decided";
+      sessionId: string;
+      runId: string;
+      record: ApprovalDecisionRecord;
+    }
+  | {
       type: "question_required";
       sessionId: string;
       runId: string;
@@ -826,7 +832,11 @@ export type ChatStreamEvent =
       type: "session_todos_updated";
       sessionId: string;
       todos: SessionTodo[];
-    };
+    }
+) & {
+  /** Sequence assigned only to events sent to the current quick-chat window. */
+  quickPreviewRevision?: number;
+};
 
 export interface ApprovalRequest {
   id: string;
@@ -852,6 +862,18 @@ export interface ApprovalDecision {
   decision: "allow_once" | "allow_session" | "allow_similar" | "deny" | "full_access";
   feedback?: string;
   rememberForMs?: number;
+}
+
+export interface ApprovalDecisionRecord {
+  approvalId: string;
+  toolCallId: string;
+  toolName: string;
+  decision: ApprovalDecision["decision"];
+  requestedDecision: ApprovalDecision["decision"];
+  source: "local_control" | "automatic_review" | "permission_change" | "unspecified";
+  recordedAt: string;
+  /** Records a decision, not a durable grant or proof of tool execution. */
+  stage: "decision_recorded";
 }
 
 export interface QuestionOption {
@@ -898,6 +920,11 @@ export interface WorkspaceEntry {
   relativePath: string;
   directory: boolean;
   size: number;
+}
+
+export interface WorkspaceDirectoryPage {
+  entries: WorkspaceEntry[];
+  nextOffset: number | null;
 }
 
 export interface WorkspaceFile {

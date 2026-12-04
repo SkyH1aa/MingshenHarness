@@ -1,0 +1,23 @@
+.app-loading.startup-loader {
+  padding: 24px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+.startup-loader__content {
+  width: min(100%, 340px);
+}
+
+.startup-loader__brand {
+  display: grid;
+  width: 72px;
+  margin: 0 0 16px -12px;
+}
+
+.startup-loader h1 {
+  margin: 0 0 24px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+

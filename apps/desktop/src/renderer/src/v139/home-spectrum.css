@@ -1,0 +1,30 @@
+:root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] {
+  position: relative;
+  isolation: isolate;
+  background: var(--orbit-surface);
+}
+
+:root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"]::before {
+  /* WorkbenchField exclusively owns decorative Orbit backgrounds. */
+  content: none;
+}
+
+:root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] :is(
+  .conversation-viewport,
+  .conversation-scroll,
+  .composer-wrap
+) {
+  background: transparent;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"]::before {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :root[data-interface-style="orbit"] .chat-view[data-workspace-home="true"] {
+    background: Canvas;
+  }
+}

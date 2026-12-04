@@ -1,287 +1,238 @@
-<p align="center">
-  <img src="apps/desktop/build/icon.png" width="88" height="88" alt="Mingshen Harness 原子图标" />
-</p>
+<p align="center"><img src="apps/desktop/build/icon.png" width="88" height="88" alt="Mingshen Harness" /></p>
 
 # Mingshen Harness
 
-**Windows 本地优先的 AI 编程、办公与对话 Agent。**
+**1.3.91 发布版 / Release · Windows 10/11 x64 · 简体中文 / English**
 
-连接自己的模型供应商，把编程任务、Office 交付、普通对话、工具执行和并行 Agent 放在同一个桌面工作台中。会话与项目记忆保存在本机，模型和扩展服务由你选择。
+**[下载 Windows x64 安装版 / Download for Windows x64](https://github.com/SkyH1aa/MingshenHarness/releases)**
 
-**版本 1.3.81** · **Windows 10/11 x64** · **简体中文 / English**
+1.3.91 在顶部提供 Harness 首页，展示本机模型请求的 Token 用量。项目树支持单击预览文件，对话可展开步骤、工具、终端和测试记录。光轨采用日间朱红橙、夜间深色青紫反光，三个 Agent 和工作面集中在顶部 Dock。简约的空对话首页保留全幅小方块，已有消息的阅读面使用纯色中心与渐隐动效两翼。版本变化与检查范围见[发布说明](docs/RELEASE_1.3.91.md)和[验证记录](docs/VALIDATION_1.3.91.md)。
 
-[版本亮点](#1381-magpie-窗口同步修复) · [快速开始](#快速开始) · [QunaAPI 接入](#使用-qunaapi) · [Magpie 接入](#使用-magpie-模型) · [Agent 模式](#agent-模式) · [技能与插件](#技能与本地插件) · [开发与构建](#开发与构建) · [文档](#文档) · [赞助商](#赞助商)
+Version 1.3.91 adds a dashboard for local model usage, single-click project file previews and expandable steps, tools, terminals and test records in conversations. Orbit has vermilion and amber accents by day, cyan and violet at night, and a single top dock for the three agents and workspaces. Simple keeps full-field small cubes on an empty home, then provides a solid reading center with fading animated sides once messages exist. See the [release notes](docs/RELEASE_1.3.91.md) and [validation scope](docs/VALIDATION_1.3.91.md).
 
-由新哲文院算法社维护，发布者 Ming。
+Mingshen Harness 是本地优先的 AI 编程、办公和对话工作台。连接自己的模型供应商，就能在一个工作区中修改代码、审阅变更、制作 Office 文档，或与模型单独对话。由新哲文院算法社维护，发布者为 Ming。
 
-## 赞助商
+Mingshen Harness is a local-first desktop workspace for coding, office work and chat. Connect your own model provider to edit code, review changes, create Office documents or start a separate conversation. The project is maintained by 新哲文院算法社 and published by Ming.
 
-<a href="https://qunaapi.com/"><img src="docs/images/qunaapi/qunaapi-logo.png" width="249" height="60" alt="QunaAPI Logo" /></a>
+[下载安装 / Downloads](https://github.com/SkyH1aa/MingshenHarness/releases) · [快速开始 / Quick start](#quick-start) · [QunaAPI](#qunaapi) · [Magpie](#使用-magpie-模型) · [开发与构建 / Development](#development) · [文档 / Docs](#docs)
 
-感谢供应商 **[QunaAPI](https://qunaapi.com/)** 对 Mingshen Harness 的赞助！
+<a href="docs/images/product-1.3.91/simple-conversation.webp"><img src="docs/images/product-1.3.91/simple-conversation.webp" width="100%" alt="简约主题的对话阅读界面 / Conversation reading in the Simple theme" /></a>
 
-赞助商介绍：**ChatGPT 0.08 倍率全模型不降智！** 具体适用模型、分组、倍率与可用性以 [QunaAPI 官网](https://qunaapi.com/)实时说明为准。
+<a href="docs/images/product-1.3.91/orbit-workspace.webp"><img src="docs/images/product-1.3.91/orbit-workspace.webp" width="49%" alt="光轨夜间对话首页 / Orbit conversation home at night" /></a>
+<a href="docs/images/product-1.3.91/usage-dashboard.webp"><img src="docs/images/product-1.3.91/usage-dashboard.webp" width="49%" alt="Harness Token 用量首页 / Harness token usage dashboard" /></a>
 
-初次接入可直接参考下方的 [QunaAPI 图文教程](#使用-qunaapi)。Mingshen Harness 仍支持自由配置其他供应商，不绑定赞助商服务。
+简约对话的纯色阅读面与两侧小方块、光轨夜间对话首页，以及日间 Token 用量首页。截图中的对话、项目与用量为演示数据。点击图片查看原图。
 
-## 功能概览
+Simple's solid conversation reading surface and small cubes at the sides, Orbit's night conversation home, and the day token usage dashboard. Conversations, projects and usage in these screenshots are demonstration data. Click an image for full size.
 
-| 能力 | 支持内容 |
+<a id="quick-start"></a>
+
+## 快速开始 / Quick start
+
+### 安装与更新 / Install and update
+
+在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 选择 1.3.91 的 Windows x64 附件。安装版已包含桌面运行时，日常使用不需要安装 Node.js 或 pnpm。附件是否已公开，以 Releases 实际列表为准。
+
+Choose the 1.3.91 Windows x64 assets on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases). The installer includes the desktop runtime; normal use needs neither Node.js nor pnpm. The assets actually listed on Releases determine public download availability.
+
+| 附件 / Asset | 用途 / Purpose |
 | --- | --- |
-| Agent 模式 | CodeAgent / WorkAgent / ChatAgent 主界面切换；前两者共享会话与工作目录，ChatAgent 使用独立对话页、会话级联网开关，不接触本地工作区 |
-| 自选模型 | Messages、Responses、Chat Completions、OpenAI Images、Gemini 原生五种协议；多供应商、多 Key、模型星标、供应商排序与按需导入本地模型配置 |
-| 并行任务 | 内置专业角色与协同总控、自建角色、只读 Plan、子 Agent 模型配置、后台委派、任务树、QA 状态与实时事件 |
-| 创作工作站 | 780 个内置场景，每项均有简略和详细模板；分类、格式及多关键词检索，完整提示词预览、技能推荐、分节编辑及 WorkAgent 草稿交接 |
-| 生图工作台 | 独立图片/语言模型与可选生成接口、最多 3 张参考图与多图编辑、最多 3 个并发生图请求（每项 600 秒）、后台生图、远程 URL 候选的默认浏览器打开、手动上传或拖放图片素材、提示词润色确认与反推、质量/分辨率/尺寸/比例/透明背景/多张数设置、本地素材下载、可编辑无限画布、本地画布库、“我的画布”及工程导入导出与 GIF 帧合成 |
-| 连续任务 | 运行中发送文字引导，在下一次模型请求接入；另有最多 10 条下一轮消息，支持预编辑与附件，正常完成后按顺序自动发送 |
-| 代码工作台 | 文件编辑与四范围 diff、行级审阅评论、本地代码索引、LSP、Formatter、Git 撤销恢复、快照与 worktree；多标签交互式 Shell |
-| 长对话 | 连续思考与工具记录分组折叠、上下文自动压缩、主备压缩模型、Token Saver、CTX 用量与供应商缓存诊断 |
-| 文档与公式 | Office/PDF 读取、离线中英文 OCR、DOCX/XLSX/PPTX/PDF 制作、Word/PPT 旧稿受控编辑、精细排版、模板、图表与 Word 原生公式 |
-| 项目记忆 | 按工作区选择原生 Memory 或 TencentDB 本地核心，管理偏好、任务日记与模型提取的语义记忆 |
-| 工具与扩展 | 文件/命令/图片工具、内嵌 Chromium、Skills/插件自动发现与按需加载、原生本地插件开发/校验/安装/更新、stdio/HTTP MCP、GitHub 集成与可选本地 API/SDK |
-| 运行治理 | 持久运行记录、幂等发送、事件游标续接、人工恢复、准确 `runId` 停止、模型等待检测，以及机器策略与应用策略叠加 |
-| 开发者接口 | 本机 `/v1` 能力发现、幂等接纳、会话快照、运行查询/停止、事件 SSE 续接、有效策略、计划认领与办公回执查询/受控写入；随包提供 SDK、CLI 与 ACP bridge |
-| 日常使用 | 项目自定义显示名、项目选择框与分支/worktree 会话视图、统一命令搜索、草稿润色、临时指令、项目语气、批量归档、双界面、托盘与原生通知 |
+| `MingshenHarness-1.3.91-x64.exe` | Windows 当前用户安装器，首次安装或手动升级时运行。 / Per-user Windows installer for first installation or manual upgrades. |
+| `MingshenHarness-1.3.91-x64.zip` | 更新服务使用的安装器 ZIP，不是便携版；校验值与字节数见配套 `.zip.sha256` 和 `.zip.json`。 / Installer ZIP for the update service, not a portable app; matching `.zip.sha256` and `.zip.json` record its hash and byte size. |
+| `MingshenHarness-Magpie-Agent-1.3.91.zip` | 可独立安装到 Magpie 的配套连接插件；不使用 Magpie 时无需下载。 / Matching connector for Magpie; unnecessary when using other providers. |
 
-### 1.3.81 Magpie 窗口同步修复
+升级前先保存工作并完全退出旧程序，包括 Windows 托盘中的实例。建议先备份本地数据，不要通过删除配置或历史目录来升级。
 
-本版附带 Magpie 连接插件 **1.3.8_2**。Magpie 修改上下文窗口并更新连接清单后，**完全退出含托盘的 Harness 再启动，已有 Magpie 模型会自动沿用最新有效窗口，无需重新勾选导入**。不固定为 200K，可切换到 Magpie 支持的其他窗口；保留模型 ID、会话引用、名称和其他能力，最大输出只在超过新窗口时下调。统一上限和更具体的模型设置等优先级由 Magpie 计算，Harness 不自行扩大更小的原始窗口；也保留手动扫描导入的刷新入口。
+Save your work and fully exit the old app, including its Windows tray instance, before upgrading. Back up local data first; do not delete settings or history directories as an upgrade step.
 
-安装、更新与使用步骤见[Magpie 接入](#使用-magpie-模型)，发布文案见 [1.3.81 Release](docs/RELEASE_1.3.81.md)，本版检查见 [1.3.81 验证记录](docs/VALIDATION_1.3.81.md)。1.3.8 的长会话自由滚动、任务计划布局、协作、目录快照和生图能力继续保留；schema 11、协议修订号和用户数据目录不变。
+### 首次使用 / First start
 
-### 1.3.8 本地模型发现与导入
+首次启动时，阅读并确认协议和使用手册。尚未配置模型时，可在连接页选择“先看工作台”，不填写密钥也能查看首页、主题和本地页面；此时新建 Code／Work／Chat 会话会打开供应商设置。
 
-在“设置 → 供应商与模型 → 导入本地模型”，或首次供应商配置页中，主动扫描已支持的本地 Agent 和 Bridge 配置。选择来源、检查扫描状态与模型预览，勾选所需模型并确认供应商名称后再导入；也可以选择对应格式的本地配置文件，或填写 Magpie 网关进行发现。缺少可用 API Key 时需补充，扫描结果过期后需重新扫描。详情与兼容边界见[本地模型发现与导入](docs/LOCAL_MODEL_IMPORT.md)。
+On first start, review the agreements and user guide. Without a configured model, select **Explore workspace** on the connection screen to view the home, themes and local pages without a key. Creating a Code/Work/Chat session then opens provider settings.
 
-Trae 入口只提供其本地缓存中白名单模型列表的辅助导入，列表可能包含内置模型；需自行勾选并填写 Base URL、协议和 API Key，不表示获得订阅授权。该操作不会迁移第三方账户登录态、订阅凭据或 Cookie；选择导入的 API Key 使用应用现有凭据保护机制保存。模型可用性、上下文和工具能力仍应按目标网关核对，实际请求及用量由用户选择的供应商处理。
+打开 **设置 → 外观与语言 → 界面风格** 选择简约或光轨，再点“重载并应用”；日间／夜间可直接切换。常驻背景、局部动效、透明度和 3D 各自遵循显示及电源偏好，关闭动效或选择静态背景会保留静止画面。完整行为见下方工作台说明。
 
-Qoder 的部分可识别自定义模型和 CodexPlusPlus 的部分 `pureApi` 配置在连接无法可靠映射时只保留模型候选，需自行填写连接和 Key，不带入来源密钥；已识别但明确为空的这两类模型列表会显示“没有模型”。不支持的配置仍需手动设置，具体范围见[本地模型发现与导入](docs/LOCAL_MODEL_IMPORT.md)。
+Open **Settings → Appearance & language → Interface style**, choose Simple or Orbit, then use **Reload & apply**. Day/night switches immediately. Persistent backgrounds, local effects, transparency and 3D follow their respective display and power preferences; turning motion off or selecting a static background retains a still image. The workspace section below describes the behavior in detail.
 
-在“设置 → 会话与数据 → 导入其他 Agent 的会话”，可主动扫描并预览 WorkBuddy、Zcode、Codex、Claude Code、CommandCode、DeepSeek Harness、OpenCode 和 Qoder 支持的部分本地历史，选择后导入会话。导入保留可识别的标题、时间、归档状态及项目关联，不修改来源文件；工具记录作为普通历史，不由导入动作执行，也不迁移项目文件或附件二进制。Windows 工作目录按受支持的路径规范归组，不同来源的各会话正文和归档状态仍独立。导入确认框提示续聊可能把历史发送给所选供应商；导入后的会话按普通 Code/Work 工具和权限规则运行。来源兼容性、重复导入和限制见[其他 Agent 会话导入](docs/LOCAL_HISTORY_IMPORT.md)。
+在 **设置 → 供应商与模型** 中填写供应商的 Base URL、API Key 和协议，拉取模型列表并添加所需模型。已有本地配置可以使用“导入本地模型”，预览后按需勾选。模型服务和费用由所选供应商提供。
 
-历史扫描将正文暂存在本地磁盘，逻辑读取和最终正文分别最多 10 GiB，单次最多 100,000 个会话、5,000,000 条消息；单条消息及部分文件格式另有更严格上限，临时磁盘占用可能超过 10 GiB。界面分别显示扫描读取、快照复制和导入进度；导入逐会话提交，取消在会话边界生效并保留已完成项，特别长的会话写入期间界面可能暂时无响应。数据库或磁盘等存储故障会停止剩余导入，排除故障后可重试未完成项，已导入的相同快照会跳过。强制结束或崩溃可能遗留本地临时副本，重启不会自动回收。“已发现”伴随警告时可能只有部分结果，不代表完整或当前历史。标记需核对的候选默认不选、全选默认排除；核对来源后可逐条选择，或明确勾选后批量纳入全选。单来源重扫沿用该来源选定的路径，替换旧预览和勾选结果，原筛选条件仍生效。WorkBuddy、Zcode、OpenCode 和 Qoder 的受支持数据库及索引采用临时快照处理稳定的 WAL；原应用持续写入、非空回滚日志或超出预算时请按警告关闭原应用后重试，也可手选官方导出的 OpenCode JSON。应用不会静默改用可能过期的导出。更多限制见[会话导入说明](docs/LOCAL_HISTORY_IMPORT.md)。
+Under **Settings → Providers & models**, enter the service’s base URL and API key, choose its protocol, fetch the model list and add the models you need. Use **Import local models** to preview an existing configuration. Model availability and billing depend on the provider you select.
 
-打开长历史时，主会话、快捷 Chat 和划词侧聊在滚动接近已加载范围的边缘时自动读取更多消息，保留当前阅读位置；加载失败时可重试，划词侧聊可再次滚动重试。单条消息内容 JSON 超过 2 MiB 时先显示提示，不能直接编辑重发，可通过“查看完整原文（分段）”只读查看存储的完整内容 JSON；这不会删除或截断数据库中的历史。问题导航最多展示 20 个标记，超过时按提问顺序均匀抽样，其他内容仍可通过滚动浏览。CTX 顶栏标注数值是估算还是供应商校准；本地估算可能偏高或偏低，超过 100% 也会如实显示，不代表供应商实测值，实际请求时重新计算。模型上下文和导出等流程仍可能读取更多历史，大型单会话仍可能耗时。
+| 模式 / Mode | 使用场景 | Use it for |
+| --- | --- | --- |
+| **CodeAgent** | 选择工作文件夹，查阅代码、编辑文件、运行测试和审阅 diff。 | Choose a project folder to inspect code, edit files, run tests and review diffs. |
+| **WorkAgent** | 在工作文件夹中分析资料、制作 Word、Excel、PowerPoint 或 PDF，并查看交付检查结果。 | Analyze source materials, prepare Office documents or PDFs and inspect delivery checks in a project folder. |
+| **ChatAgent** | 独立分组对话，可上传文档和图片，并按会话决定是否联网。 | Chat in independent groups, attach documents or images and choose web access for each conversation. |
 
-CTX 显示快照按会话保存在本机；短历史恢复时核对内容与配置签名，长历史核对历史 epoch、revision、改写版本、模型配置、压缩检查点和消息锚点。较旧的用量更新不会覆盖较新的显示。普通会话的长历史按顺序分段摘要，不会静默降为只摘要最近记录；每段可能产生模型用量，停止或失败后原始消息及已完成检查点仍保留。长历史准备和压缩时间取决于消息、模型及供应商响应，不能保证固定耗时。
+<a id="qunaapi"></a>
 
-受管文件操作在写入前拒绝不唯一替换、过期版本或无效补丁时，不会仅因此要求进程恢复确认。多文件补丁若已完成部分修改，会保留实际变更并要求针对剩余部分重新准备，不能整体重放；真正写入状态或清理不确定时仍须核实。简约主题输入栏在窄窗口下按空间换行，保留引用、队列、CTX、思考和发送／停止控件的可用宽度。
+## 使用 QunaAPI / Connect QunaAPI
 
-CodeAgent 和 WorkAgent 的工作流提示更注重任务实际需要：范围明确的小任务可直接查找和处理；复杂、存在依赖或需要协作的任务以及用户要求时建立计划，已有活动计划、断点和认领仍受宿主约束。Agent 可复用当前上下文中的有效发现，按风险和用户要求选择验证；办公简单编辑不强制额外准备素材清单或独立 brief，复杂交付仍应核对来源、内容及适用的公式和渲染结果。这些是模型工作方式的引导，不保证每次采用相同顺序或自动完成验收。
+**1. 注册并充值。** 登录 [QunaAPI](https://qunaapi.com/) 后在控制台钱包中充值。可先用 10 元体验，再根据模型、分组和实际用量决定是否追加。
 
-同一运行中的模型请求准备会增量复用已核对的工具历史；历史改写、外部数据库更改或锚点丢失时退回完整扫描，仍检查未完成调用、预算与取消状态。这只减少该准备步骤的重复工作，其他上下文处理及供应商响应仍可能耗时。
+**1. Fund your account.** Sign in to QunaAPI and top up the wallet in its console. An initial ¥10 gives you a small trial budget. Check the rates for your chosen model and routing group before adding more.
 
-旧计划等待复核时，纯文字和可信的本地检查可继续，计划与暂停状态保留；计划变更、写入及外部操作仍须先完成 `review_plan`。如果本地检查匹配了动作 Hook，宿主会明确阻止并提示先复核，不会静默跳过 Hook；真实未决副作用仍按恢复流程处理。
+**2. 创建密钥。** 在 **API 密钥 → 创建 API 密钥** 中输入名称，例如 `Mingshen Harness`，选定分组或智能路由后创建。复制完整的 API Key 并妥善保存。下图使用已遮挡敏感信息的实际操作截图。
 
-主运行的项目检查成功后，经过宿主结果校验且没有文件变化、命令会话或可执行 Hook 的内建读取可以复用该次检查，不必仅因读取再次运行整套检查。写入、命令、子任务、自定义或未知工具及不确定结果不会被当成纯读取；失败检查后续仍可重试。文件变化比较使用有界元数据，不能证明外部进程没有修改所有文件。
+**2. Create a key.** Under **API keys → Create API key**, enter a name such as `Mingshen Harness`, choose a group or smart route, and create the key. Copy the full key and store it privately. These screenshots show the actual setup with sensitive information removed.
 
-受管文件工具成功删除的 Office 文件，在安全检查后确认最终路径为 `ENOENT` 时，不再对不存在的文件做交付验证；重新出现的文件仍会验证。
+![QunaAPI 密钥列表 / QunaAPI key list](docs/images/qunaapi/api-keys.png)
+![创建密钥与选择路由 / Create a key and choose a route](docs/images/qunaapi/create-api-key.png)
 
-按需加载不删减已入库数据，来源导入仍受单条消息 8 MiB 及格式限制，附件二进制不迁移。实际检查范围、不同轮次的验证结果及未覆盖项见[验证记录](docs/VALIDATION_1.3.8.md)；历史测试不能代替后续源码和安装包的重新验证。
+**3. 保存连接。** 在 Mingshen Harness 中打开 **设置 → 供应商与模型 → 添加供应商**。以下配置对应截图中支持 Responses 的路由。使用其他分组时按该分组支持的协议配置。
 
-导入会话自动续聊时，如果历史超出最近读取范围、工具边界需要截取或上下文超过预算，软件从最近历史向前选取可处理的部分并进行一次逻辑摘要；系统提示、工具、附加信息和输出预留共同计入当前主模型窗口的 85% 预算。此路径使用选定的主压缩模型，不在失败后调用备用模型；网络传输仍可能重试并产生费用。未选入的更早导入历史不会自动送给模型，原始消息仍在本地；需要这些背景时请明确提供。已有旧摘要后的尾部过大时也适用此规则；普通历史和无需上述处理的短尾继续使用既有压缩流程。较小的压缩模型、过大的必要消息或未闭合的工具组仍可能无法处理并明确提示，不会删除原文或采用半截摘要。单次会话分支最多复制 5,000 条消息及 32 MiB 原始消息内容 JSON，超限会拒绝并保留原会话。编辑或重试较早消息、大范围删除及工具输出清理仍可能耗时，导出、分享及部分旧接口也可能读取完整历史，具体范围见[会话导入说明](docs/LOCAL_HISTORY_IMPORT.md)。
+**3. Save the connection.** In Mingshen Harness, open **Settings → Providers & models → Add provider**. The example uses a route that supports Responses. For another group, select a protocol supported by that route.
 
-Code/Work 侧栏项目标题旁可点击铅笔设置项目显示名，或选择“使用文件夹名”恢复默认。显示名在本机保存并供同一规范路径的项目及分支视图使用，重启后保留；它不改动真实目录、会话或权限。
-
-主会话、快捷 Chat 和划词侧聊的停止操作按会话及当前请求跟踪，点击后显示“正在停止”；发送准备、请求接纳和运行各阶段使用对应的取消方式，不把“停止请求已发出”当作运行已结束。切换其他会话不会共享这一等待状态；目标已经结束时会解除等待并提示，不会停止下一轮。停止不会撤销已发生的文件或外部操作；继续前请核对已提交消息和可能的副作用，长历史或系统繁忙时也不保证固定响应时间。
-
-简约和光轨会把连续的思考与工具历史归为默认收起的记录组，摘要显示实际工具调用数、类别与失败数；展开后可查看思考及各项参数、输出和结果校验。正文、错误、附件与运行汇总仍可见；正文等实质内容会分开相邻记录组。
-
-选中一条已保存消息正文中的文字后，可将引用添加到当前输入草稿，或打开独立的 ChatAgent 侧边对话。侧聊可选择文本模型和联网状态，须手动输入问题并发送；关闭侧栏不会停止已开始的回复。
-
-CodeAgent 和 WorkAgent 可通过 `web_download` 将公开网页文件下载到当前工作目录内的新路径。单文件最多 25 MiB，网络请求和响应读取最多 90 秒；遵循会话权限和管理策略，请求批准模式分别检查下载来源与目标路径，拒绝覆盖已有文件。下载步骤不会执行文件；返回下载内容的 SHA-256 便于核对，但不代表文件安全或来源可信。ChatAgent、只读和仅补丁会话不提供此工具。
-
-生图工作台默认使用 OpenAI Images，也可明确选择 Chat Completions 或 Responses 接口，并显示实际请求地址；没有接口字段的旧工作区及旧值 `provider` 均按 Images 处理，已明确选择的 Chat 或 Responses 保持不变。旧值无法区分自动写入和用户主动选择，如果原先选择了跟随供应商且实际需要 Chat 或 Responses，请在工作台明确重新选择。Images 的“按设置”模式发送 `size`、`quality` 和 `n`，尺寸或质量选择自动时发送 `auto`；“基础请求”省略可选尺寸、质量和背景参数，原设置保留，供应商默认的返回格式不发送 `response_format`。不同网关支持的参数与响应格式不同，失败或超时不会自动切换协议重试，请核对接口、能力和费用后再手动重试。详见[生图工作台使用说明](docs/USER_GUIDE.md#生图工作台)。
-
-Images 另有可手动选择的“白名单兼容”参数模式，用于尝试适配仅接受少量字段的网关；每次最多 4 张，可选 `auto`、`1024x1024`、`1536x1024`、`1:1`、`16:9`、`1K`、`2K` 或 `4K`。请求只发送 `model`、`prompt`、`n`、`size`，参考图编辑请求另附图片文件；负面提示词合并进 `prompt`，素材仍分别保存原始正负提示词。原有质量、背景、宽高和返回格式设置会保留，但该模式不发送这些参数。网关返回 `Unsupported image request` 时，界面提示可能存在字段白名单限制，可手动切换并确认设置后再次生成，不会自动重发；具体支持范围仍需向供应商确认。
-
-1.3.81 高于 1.3.8；发布有效更新记录并提供 ZIP 直链后，旧版可按现有更新流程检测。手动升级前请先备份并完全退出含托盘的旧进程。安装、升级和卸载的实际验证范围见本版验证记录。
-
-### 1.3.7 运行治理与远程生图确认
-
-- **一键已读**：顶栏新增全局已读入口。点击后立即清除 CodeAgent、WorkAgent 和 ChatAgent 会话的完成未读标记，以及 Windows 任务栏应用图标的未读数字，无需额外确认；不会处理审批、提问、运行任务或删除历史。
-- **独立生图协议**：供应商可明确选择 `OpenAI /v1/images`。该协议新增或导入的模型默认且强制为纯图片生成模型，隐藏上下文、工具、思考等级和提示缓存等文本参数；即使调用方省略输出模态，后端也按纯图片模型处理，显式文字/混合输出或工具调用仍会拒绝。专用供应商不会出现在聊天、审批、压缩、润色或反推提示词的语言模型选择中，也不接受文本提示缓存配置；从文本协议切换到该协议时会清除旧缓存设置。生图工作台的接口选择见上方 1.3.8 说明。
-- **URL 生图结果**：供应商返回 Base64、远程图片 URL 或混合结果时，Base64 仍按原流程安全保存；URL 结果不会直接写入素材库。为显示应用内预览，主进程先以不带模型 API Key、Cookie 或浏览器凭据的请求，将图片载入有限内存；用户确认后才把已验证候选保存为素材并写入素材库。预览弹窗提供“在浏览器打开”，加载中、加载失败和已就绪状态均可用；该操作不等待预览下载队列，也不改变保存状态。
-- **来源与提示词保留**：确认保存的图片沿用本次生成请求的正面、负面及供应商修订提示词，后续可加入画布、下载、批量导出、删除或执行提示词回导。
-- **受限预览与保存边界**：主进程只连接无凭据的公开 HTTPS 图片地址，不转发模型 API Key、Cookie 或浏览器凭据；拒绝私网、回环、本机、保留地址、不安全重定向和 DNS 重绑定目标。单图 25 MiB、单次结果 100 MiB、单次下载 90 秒属于 URL 生图预算；既有手动导入、拖放和批量导出/ZIP 的 500 MiB 预算单独适用。确认保存时仍须通过完整格式和像素校验。
-- **默认浏览器独立检查**：外部浏览器入口只提交不透明候选 ID 和本次请求 ID；主进程重新核对候选、期限、字面网络目标和 `browser.use` 策略，并对域名执行最多 5 秒的 A/AAAA 全量解析，任一结果不是公网地址即拒绝。解析完成后、交棒前会再次核对候选期限、operational 与网络/浏览器策略，之后才调用系统默认浏览器。外部浏览器拥有独立 Cookie、登录和验证码会话，不会把验证码或 Cookie 回传到 Mingshen Harness；其后续 DNS、重定向和页面导航也不受应用内受控图片下载器的同一约束。浏览器中能打开图片不表示 Mingshen Harness 的远程下载安全校验已经通过。
-- **并发生图与提交快照**：生图工作台与主进程分别限制最多 3 个并发生成请求，每项有独立状态和取消入口，切换 ChatAgent 或工作站不会中断。每个 generation 的总预算为 600 秒，包含供应商请求、响应解析和结果提交；远程 URL 预览下载仍为 90 秒，文本润色、反推提示词等旧流程的预算独立。请求提交时快照正面/负面提示词、参考图和目标画布；结果返回时保留用户之后编辑的提示词及当前画布，不会复活已关闭或删除的画布。
-- **统一运行与恢复**：请求在附件处理、命令预处理和模型调用前先持久接纳并分配 `runId`。相同幂等键和相同载荷返回原运行，同键不同内容返回冲突；停止绑定具体运行，不会误停同会话下一轮。崩溃重启把未结束执行标为中断；副作用未确认或恢复记录异常时要求核实。宿主确认自然退出的非零命令不会仅因此被判为副作用未知，文件中的错误标记文字也不触发恢复；其他错误和连续失败保护仍可能停止当前策略。Agent 完成成功的只读检查并调用 `resolve_interrupted` 后，宿主收集检查证据，在证据与状态校验通过时创建明确的“恢复核实”确认面板；普通提问不能代替确认。真正恢复对已记录的相同副作用工具调用保留去重，失败状态仍保留；普通失败但无未决副作用的新任务不继承旧指纹，可重新执行测试。旧验证结果不代表当前修改通过，任意外部操作不保证恰好执行一次。
-- **事件续接与模型等待**：持久事件支持会话快照、事件游标、SSE `id` 与 `Last-Event-ID`；事件默认保留 30 天或总计 256 MiB，过期游标明确要求重新取快照。设置 → 运行与集成 → 运行治理可把一次模型请求的首个有效响应等待设为默认 5 分钟、流空闲设为默认 15 分钟，`0` 关闭；心跳不续期，等待工具、审批或用户输入期间不计入，这不是任务或 SubAgent 的总运行时限。
-- **管理策略与工具结果**：当前用户可在应用内设置限制；机器管理员可使用 `%ProgramData%\MingshenHarness\managed-policy.json` 部署只读策略。内置边界、机器策略、应用策略、模式、项目与隔离限制叠加，拒绝优先，`full_access`、项目文件和 Agent 提示词不能放宽。机器策略存在但损坏、不可读或版本不支持时，新模型、工具和扩展执行暂停，历史查看、诊断、停止与清理仍可用。工具结果统一区分执行状态、副作用确定性、结构和业务验证；Schema 校验失败不记成功，可能已有写副作用时保留屏障并禁止自动重放。
-- **任务认领与办公回执**：活动计划步骤使用 generation、原子认领、1 分钟心跳和 5 分钟租约，迟到旧 generation 不能覆盖新计划；租约过期不会杀任务或自动重派写操作。旧运行已经结束、宿主确认清理完成、记录有效且没有未确认副作用和并发写入时，失效认领可由宿主结算，未完成步骤回到待办而不是标记完成。缺少旧检查点或存在不确定副作用时需检查实际状态，符合条件后由宿主显示真实确认面板；损坏记录和活动写入不会自动解锁。主 CodeAgent/WorkAgent 在宿主、完全访问且有工作区时，工具批次后产生的 DOCX/XLSX/PPTX/PDF 变化会自动进入办公交付服务，生成绑定最终文件哈希的回执并检查包、结构、内容、公式、重算、渲染和视觉状态。可修复问题会回到当前模型，按每个文件最多 3 轮受控修复；预算耗尽后本轮对该文件的写入被阻断，必须查看回执并另起运行继续。缺少 Office/LibreOffice、视觉模型或预算截断时如实降级，不因文件写入成功而宣称交付通过。
-- **开发者与本地管理接口**：`/v1` 仅监听回环地址并使用 Bearer Token，服务重启后轮换 Token。新集成可使用会话快照、幂等发送、准确运行停止、事件续接和有效策略；计划认领支持 `claim`、`heartbeat`、`settle`、`recover`，外部办公回执写入仅支持宿主受控的 `prepare`、`check`，其中准备回执只接受会话工作区内相对路径。外部 `visual-batch`/`record-visual` 被拒绝，不能伪造已验证视觉证据；桌面宿主仍保留内部视觉续接。停止返回 `202` 只表示 `stopRequested`，必须在准确 `runId` 上观察终态。完整约定见[开发者接口](docs/DEVELOPER_API.md)和[运行治理](docs/RUNTIME_GOVERNANCE.md)。
-- **本地诊断**：运行日志覆盖桌面接口、本地 API 和后台任务的错误及警告，设置页可查看当前留存窗口的数量、来源和操作汇总，也可主动导出 JSON。日志本地保留最多 30 天、五个文件合计最多 15 MiB；统计按记录而非去重故障计数，不是永久历史。已知过载、写盘失败造成的遗漏和损坏记录单独标记，导出前仍应检查可能出现的敏感信息。
-- **交互修复**：修正生图画布的滚轮事件监听，避免被动监听器重复报警并保持原有缩放操作；更新 Electron 控制台事件接法，减少同一 IPC 错误的重复记录。
-
-1.3.7 的 URL 结果在确认前只作为短期预览候选，不写入素材库。关闭预览或选择“稍后”不会立即丢弃候选，仍可在约 30 分钟内重新打开；候选到期、被明确丢弃或应用退出等情况下才结束可用期。混合结果中有效的 Base64 图片仍可正常保存，不因同批 URL 候选等待确认而丢失。此前并发生图版本的完整回归为 **3,131 项通过、15 项环境跳过、0 失败**，生图 Electron 专项 **17 组通过**；它们是 1.3.7 诊断调整前的历史基线，不作为 1.3.8 的结果。历史检查、安装包元数据的留存位置与验收范围见 [1.3.7 验证记录](docs/VALIDATION_1.3.7.md)；`apps/desktop/release-artifacts/` 是构建输出目录，当前文件不必然是当时的产物。
-
-### 1.3.6 生图画布库与参考图
-
-- **本地画布工程**：新建和导入的画布将作为独立工程文件保存在应用的本地数据目录，关闭标签不会删除工程；再次进入生图工作台时，可从“我的画布”重新打开。
-- **我的画布**：素材侧栏增加本地画布库，支持搜索、打开、重命名、复制、删除和定位文件。关闭顶部标签只结束当前编辑会话，只有画布库中的删除操作才会移除工程。
-- **导入与保存入口**：工作台明确区分导入素材和导入画布，并提供新建、打开、导入、重命名和关闭入口；画布文件不依赖用户后来移动或删除原始图片。
-- **本地数据边界**：Renderer 只提交合法画布标识，主进程负责解析本地目录和文件。损坏、越界或格式不符的工程会被拒绝，不会用任意本地路径覆盖画布文件。
-- **兼容旧工作区**：首次使用新画布库时会迁移旧版 SQLite 工作区中的画布；迁移保留原设置备份，重复启动不会覆盖已存在工程。
-- **供应商尺寸偏差**：供应商返回有效图片但分辨率不同于请求值时，仍保存并按实际尺寸加入画布，同时显示逐张尺寸警告。
-- **参考图生成**：生图设置新增“使用参考图”开关，默认关闭并随工作区保存。开启后按当前选择顺序发送最多前 3 张；选择超过 3 张时仍只参考前三张并显示处理提示，可预览和移除已选图片。
-- **手动上传**：可直接上传 PNG、JPEG、WebP 或 GIF 作为参考图，上传文件会进入本地素材库、自动开启参考图，并将新增素材排在已有选择之前。GIF 和 WebP 都会只取第一帧并转换为 PNG 后发送；转换后的参考图仍受单图 25 MiB 限制，素材库中的原文件不会被替换；APNG 暂不支持。
-- **接口与兼容性**：选择 OpenAI Images 接口时，没有参考图使用 `/images/generations` JSON 请求；启用参考图后改用 `/images/edits` multipart 请求，单图或多图参考均走编辑接口。网关不支持编辑、多图或相关参数时会明确报错，不会静默退回无参考生成。1.3.8 的其他接口选择见上方说明。
-- **数据边界**：启用参考图后，发起生成时会向所选图片供应商发送当前选择的前 3 张；“上传参考图”会自动开启并选中新增素材。Renderer 只提交受控素材 ID，主进程校验、去重并读取文件；图片反推仍独立使用视觉语言模型。
-- **后台生图**：图片请求发出后可切换到 ChatAgent 或工作站；应用保持运行期间，生图工作台会在后台等待供应商结果并将图片保存到素材库和当前画布。切换页面不会取消请求，仍可在生图工作台主动取消；退出应用会结束未完成请求。
-- **提示词回导**：在 Mingshen Harness 中生成的素材会分别保存用户原始正面提示词、负面提示词和供应商返回的修订提示词，不把供应商修订内容冒充用户原文。素材卡可把记录导入当前工作区；每次导入都先询问是否覆盖，取消不会改动现有正面或负面提示词。某个素材生成时明确没有负面提示词，确认后可清空当前负面提示词；旧版本或记录不完整时只明确提示无法可靠恢复，不猜测、不拆分旧文本，也不清空当前提示词。外部导入图片不会获得可信生成提示词记录，仍可使用反推提示词。
-- **批量素材**：素材选择栏支持全选当前搜索结果、清空选择、把所选素材加入当前画布、合并导出为 ZIP 或确认后批量删除；选择上限为素材库的 200 张，ZIP 内源图片合计上限为 500 MiB，导出时会显示已处理素材数与字节进度。批量删除只要有一张仍被任一已保存或当前打开的画布引用，就会整批取消；删除后会同步清理素材记录和旧工作区备份中的绑定提示词。执行前会检查并处理画布回收区；无法安全清理时会取消删除。ZIP 只包含图片，不附带未经独立来源验证的提示词 sidecar。
-
-1.3.6 生图素材导入和批量 ZIP 导出各有 500 MiB 源图片预算；导出显示素材数和字节进度。当时没有运行安装器，安装、升级和卸载未验收；历史检查和安装包元数据的留存位置见 [1.3.6 验证记录](docs/VALIDATION_1.3.6.md)。`apps/desktop/release-artifacts/` 是构建输出目录，当前文件不必然是当时的产物。
-
-### 1.3.5 简约主题与桌面体验
-
-- **简约主题**：收紧标题栏、工作区、会话列表、对话和输入区的层级与留白，保留原有业务布局和键盘操作；空任务区域按内容收缩，不再保留大块无内容占位。
-- **启动展示**：原子标识与轨道动效覆盖主屏并置顶展示，状态来自真实启动阶段；它不是独占全屏。正常展示且主窗口就绪时约 5 秒，设置 → 桌面体验可关闭，展示中可跳过；异常或约 8 秒兜底会结束展示。已同意协议的用户在展示期间可选预热有界会话索引，不读取会话正文或密钥，也不保证启动提速。首次协议阅读计时在展示结束且主窗口实际显示后开始。
-- **桌宠**：可在设置 → 桌面体验开启独立透明桌宠窗口。Windows 置顶使用 Electron `screen-saver` 窗口层级；置顶期间每 200ms 检查系统隐藏/最小化，并在窗口仍可见时重新申明置顶和 Z 序，以处理未触发失焦事件的其他置顶窗口遮挡；系统隐藏后延迟 120ms 尝试无焦点恢复。桌宠自己的原生右键菜单打开时暂停 Z 序重申，避免菜单被遮住。用户主动隐藏、关闭或取消置顶不会被重新唤起。此为应用级尽力处理，不保证覆盖 UAC 安全桌面、独占全屏、其他 Windows 会话或系统级窗口，也未以自动化单测替代真实 Win32 Shell 验收。内置 36 段由用户角色视频处理的透明动作，按任务、互动、拖动与休息状态调度；播放失败时回退角色静图，但不承诺无损去背。工作会话面板显示当前会话的标题、状态和本地运行时长，可折叠并跳转会话；标题默认显示，可在设置中关闭，关闭后不向桌宠窗口传递标题。右键菜单提供快捷 Chat、互动、休息和显示选项。空闲趣味动作可调整频率或关闭，免打扰会暂停自动问候、闲聊、趣味动作和自动休息，不影响真实任务或手动互动；闲聊仅使用本地预设短句，不调用模型或联网。除标题外不向桌宠传递会话正文、文件内容、工作目录路径、命令参数或审批细节；系统减少动态效果时保留静态反馈。原始视频保留，素材处理与限制见[桌宠动画说明](docs/COMPANION_ANIMATIONS_1.3.5.md)。
-- **安装资源**：Windows 安装资源包含与原子标识配套的头图、侧图和标识素材；欢迎页内嵌 `00–07` 共 8 帧原子动画并按定时器轮换。正式安装器、ZIP、SHA-256 和大小需以本次实际打包输出为准。
-- **插件与联网**：内置插件技能支持实际入口文件名或默认 `SKILL.md`，缺失资源会列出可用路径；设置支持单插件或市场根逐项校验。`web_search` 与 `web_fetch` 的单次请求预算为 90 秒，并区分取消、超时和网页服务错误。
-
-### 1.3.4 工作站与可靠性
-
-- **Mingshen 工作站**：内置 780 个独立工作场景，覆盖 65 种任务结构、12 个分类。每项均提供保留原有方式的简略版和详细版；默认中文详细提示词不少于 800 汉字，由场景专属内容与同类共享的专业流程、执行规则组成，编辑后长度可能变化，字数不等于质量验收。详细版写明资料、专业方法、版式、场景风险、验收及真实推荐技能。支持分类、交付格式与多关键词组合搜索、全文预览和复制；切换版本保留已编辑内容，草稿可撤销、保存及导入导出。模板涵盖文档、演示、表格、财务、人力、采购、销售、协作与教学，Office 协作产品按当前支持的文件或交接规格交付。实际文件由 WorkAgent 按需制作，详见[模板说明](docs/WORKSTATION_TEMPLATES.md)。
-- **内置技能与侧栏**：同源、同路径技能的多个版本按语义版本只显示最新版，独立来源及用途变体继续保留；旧选择和权限规则兼容。修复 Code/Work 侧栏因行布局错位产生的大块空白，空项目与长列表均按内容分配空间。
-- **生图工作台**：分别选择图片模型和语言模型，先预览并确认润色提示词再生成；可配置质量、自动/1K/2K/4K或自定义尺寸、比例、透明背景和1–10张输出；素材卡提供保存原图按钮，由系统保存对话框选择路径。支持视觉模型反推、画布图层编辑、工程导入导出与 GIF 合成。生图接收 Base64 时校验后直接保存，接收远程 URL 时先做公开 HTTPS 安全预览，仅由用户确认后保存；参数支持范围取决于所选模型/网关，拒绝时显示供应商错误；GIF 由已选图片帧组成。
-- **AutoDrive 与角色协作**：点击自动规划下一步，由当前模型只读结合最近历史摘录、计划和仓库证据提出至少三个不同方案，选择后加入草稿；历史读取和摘录均有上限，重要的较早背景应重新提供。worktree 模式只读取已建立的实际目录；尚未建立时提示先在该会话运行任务。协同总控可拆解工作包、点将并行执行、汇总结果，并通过独立 QA 记录真实质量状态。
-- **项目开发工作面**：`Ctrl+Shift+P` 同时搜索文件、命令和历史会话；项目支持分支/worktree 分组和未读状态。右侧新增真实 Shell 多标签终端；本地审阅可按 Git、Branch、会话和上一轮切换，选择代码行写评论后送入输入框。
-- **草稿辅助**：支持一键润色并预览确认，可在设置中指定润色模型；下一轮临时指令随该次发送或队列项使用，项目语气按工作目录保存。
-- **运行中引导**：主 Code/Work/Chat 和快捷 Chat 可发送补充文字，当前回复和工具批次继续执行，在下一次模型请求接入。界面显示等待接入、已接入或未应用；“加入下一轮”仍用于当前任务结束后的独立任务。
-
-- **DeepSeek 工具链续接**：修复 thinking 开启时，受控工具链中合成步骤缺少供应商续接状态而触发 HTTP 400 的问题。
-- **原生 Memory 摘要**：修复 512 token 输出预算被推理内容耗尽后无法保存任务摘要的问题，并保留取消、超时及不写入半截摘要的边界。
-- **原生沙箱终止**：为停止失败或子进程未关闭增加有界结算；清理结果无法确认时继续保留写入屏障，不降级到宿主执行。
-- **会话目录同步**：修复增量同步跳过的未知会话在 revision 推进后无法恢复的问题，并覆盖新建、删除和升入可见范围的目录变更。
-- **恢复路径竞态**：收紧宿主快照及 Git 恢复路径在检查与 I/O 之间的重解析窗口，以句柄级检查拒绝 junction、reparse point 和 NTFS 硬链接，并在临时文件 Flush/SHA 校验后通过受保护句柄提交，失败时恢复旧内容或保留明确备份；静态链接拒绝和用户主动恢复语义保持不变。
-- **缓存与命令清理**：移除工具结果去重产生但无人读取的缓存条目；持久命令后续清理成功时清除旧错误并释放名额，未确认时保留命令记录、写入屏障和租约。Native Sandbox 的未确认清理另保留 typed tombstone。退出时所有服务也会完成结算后才关闭数据库。
-- **对话与附件**：Chat Completions 的 `[DONE]` 不再单独视为成功，必须收到正式非空 `finish_reason`。每条消息最多 10 个附件、单文件 25 MiB、合计 50 MiB，并在读取文件字节和 IPC 前预检。
-- **ChatAgent 联网控制**：输入区可按会话切换“允许联网 / 禁止联网”。允许时只开放 `web_search`、`web_fetch`，不再逐次弹出联网审批；禁止时工具从模型列表中隐藏，主进程仍拒绝伪造调用。此开关不阻断所选模型供应商连接，也不改变附件提交行为；基于原对话新建或分支时保留其禁网状态。
-- **项目与执行边界**：OpenCode/Mingshen 项目 JSON 与项目 Markdown Agent 只在项目已信任后加载，项目 `{file:...}` 指令引用不能越出工作区；项目 `build` 创建独立 Profile，不覆盖内置 `primary`，撤信任会清理项目来源。LSP 查询同样限定当前工作区。全访问宿主命令取消或进程树清理失败时有界结算并保留未确认屏障；启动初始化失败会在有界清理后退出，不继续持有单实例锁。
-- **文档与集成防护**：Office 解析进入有界 worker，ZIP 路径、条目、解压总量和 XML 主动声明有硬限制；Excel 请求有累计工作量预算，危险公式和外部引用被拒绝，嵌入工作簿限制递归深度、数量与累计解压量。宿主文档覆盖使用受控提交与失败恢复：锁定旧目标、备份、提交、回读核对，并在失败时恢复旧内容或保留明确备份；Windows 分步重命名之间仍有极短 gap，不宣称断电级无间隙原子覆盖。MCP OAuth 请求拒绝重定向，编辑密钥时保留未改值；ACP 处理失败/中断，并有界处理取消请求，abort 失败或超时会清理本地 waiter 并报告远端停止未确认；本地浏览器预览使用会话授权令牌；无头 API 复用正常会话校验。实验入口每次先构建当前源码；插件市场清单使用同进程队列、跨进程锁、随机临时文件及原子替换，正常写入最多等待 15 秒。锁超过 60 秒时不按 mtime 自动删除，会保留原清单并报告锁路径，要求确认无 writer 后仅人工删除锁文件。
-
-### 1.3.3 新增
-
-- **Code / Work / Chat 三模式**：主界面直接切换工作方式。CodeAgent 与 WorkAgent 共用会话、工作目录和历史；ChatAgent 使用独立分组对话页，支持联网及主动上传附件的只读问答。
-- **WorkAgent 办公交付**：新增结构化 Excel 创建与编辑、PPTX 旧稿受控修改、DOCX 无占位符局部编辑及精细排版，配套设计预设、商务版式和可选 Office 重算与渲染检查。
-- **CodeAgent 工程闭环**：按需加载工程技能与参考，连续相同失败后要求更换策略，支持大工具输出分页恢复、受控文件检查点及测试、Lint、类型检查验证。
-- **Work 专属技能资源**：内置 PPT Master、ASD-STE100 适配入口，保留 `WorkAgentSkill/` 全部 124 个物理来源；自动发现和手动引用展示 98 个活动来源，同源只显示最新版，PDF 的独立用途继续保留，正文按需加载。
-- **本地插件开发市场**：支持创建、校验、手动安装、启停和更新 Harness 插件，内置 SkillCreator、PluginCreator 与 Harness 接口适配技能。Skills 和插件同时支持自动发现及会话内手动引用。
-- **十条自动消息队列**：运行中可预编辑并加入最多 10 条后续消息及附件。上一任务正常完成后，按加入先后自动发送下一条；停止、失败或重启后保留并暂停队列。
-- **后台 SubAgent 协作**：移除固定 10 分钟总运行期限，主 Agent 派发后可继续独立工作，再收集子任务结果；单次请求超时、并发上限和取消规则仍生效。
-- **光轨工作台升级**：统一布局、信息密度、焦点态与状态动效；Work 提供办公起始草稿，并加强未保存计划保护。修复顶部警示图标撑高和输入时自行跳转格式预览的问题。当前任务视图入口见下方“工作区与项目记忆”。
-- **快捷 Chat 与自定义快捷键**：默认 `Ctrl+M` 打开或收起聊天小窗，`Ctrl+Alt+L` 切换主界面与托盘。支持小窗持久置顶、10 分钟会话续期，以及设置中的多修饰键录制和占用检测。
-
-发布文案见 [1.3.81 Release](docs/RELEASE_1.3.81.md)，完整变更见[更新日志](docs/CHANGELOG.md)。Code / Work / Chat 三模式、Office 交付、本地插件、Work 专属技能、十条自动队列、快捷 Chat 与全局快捷键等历史能力继续保留。本次检查见 [1.3.81 验证记录](docs/VALIDATION_1.3.81.md)，功能历次验证见 [1.3.8 验证记录](docs/VALIDATION_1.3.8.md)；更早版本另见[历史验证记录](docs/VALIDATION_1.3.7.md)。验证记录会区分源码/夹具检查与正式安装、升级、卸载验收，不以预检结果代替 Windows 安装器运行证据。
-
-## 快速开始
-
-### 使用安装版
-
-1. 从 [GitHub Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 选择所需版本，运行 Windows x64 安装包。
-2. 首次启动时阅读三份协议与内置使用手册。
-3. 在“设置 → 供应商与模型”添加自己的服务地址、API Key 和模型，或在“导入本地模型”中预览并选择本地配置。
-4. 选择 CodeAgent 或 WorkAgent 并指定工作文件夹；如需不带本地工具的普通问答，切换到 ChatAgent 新建独立对话。
-
-安装版无需另装开发用 Node.js/pnpm。项目命令、stdio MCP 和外部运行时按各自依赖配置。应用不提供免费模型额度或 ChatGPT 订阅；界面中的 `Chatgpt Pro` 仅为可编辑的示例供应商名称。
-
-### 使用 QunaAPI
-
-下面以 QunaAPI 为例，使用用户提供的真实操作截图演示从创建密钥到开始对话的完整流程。截图已裁去密钥和无关账户信息；请使用自己的账号和完整 API Key，不要照抄截图中的模型或分组配置。
-
-#### 1. 注册并充值
-
-打开 [QunaAPI 官网](https://qunaapi.com/)，注册或登录后，在控制台的“钱包”中充值。**建议先充值 10 元体验**，再按实际需求增加额度；具体计费与支付规则以 QunaAPI 页面为准。
-
-#### 2. 创建 API 密钥
-
-在 QunaAPI 控制台进入“API 密钥”，点击“创建 API 密钥”。
-
-![QunaAPI 控制台的 API 密钥页面与创建入口](docs/images/qunaapi/api-keys.png)
-
-为密钥填写便于识别的名称，例如 `Mingshen Harness`，选择需要的**分组或智能路由**，确认目标模型在该分组或路由内可用后创建。截图中的分组和倍率仅演示操作位置，不是固定推荐配置。
-
-![创建 QunaAPI 密钥时填写名称并选择分组](docs/images/qunaapi/create-api-key.png)
-
-按页面提示复制并妥善保管**完整 API Key**。不要使用列表里的星号掩码，也不要将密钥放入公开截图、README、聊天记录或 Git 仓库。
-
-#### 3. 在 Mingshen Harness 中填写连接
-
-打开“**设置 → 供应商与模型 → 添加供应商**”。首次启动尚未配置供应商时，也可直接在供应商配置页填写。按下表录入：
-
-| 字段 | 填写示例 |
+| 字段 / Field | 示例 / Example |
 | --- | --- |
-| 名称 | `Quna API`，可自行命名 |
-| API Key 标签 | `主账号`，用于区分同一供应商下的多把密钥 |
+| 名称 / Name | `Quna API` |
 | Base URL | `https://qunaapi.com/v1` |
-| 协议 | `OpenAI /v1/responses`，与本示例截图一致 |
-| 鉴权方式 | `Authorization: Bearer` |
-| API Key | 粘贴上一步从 QunaAPI 复制的完整密钥；这里不提供可用密钥 |
+| 协议 / Protocol | `OpenAI /v1/responses` |
+| 鉴权 / Authentication | `Authorization: Bearer` |
+| API Key | 粘贴完整密钥本身 / Paste the full key itself |
 
-Base URL 可直接复制：
+应用会在 Base URL 后追加请求路径，并为密钥添加认证前缀。点击 **保存连接** 后，在供应商页面管理密钥和模型。
 
-```text
-https://qunaapi.com/v1
-```
+The app appends the endpoint to the base URL and supplies the authentication prefix. Click **Save connection** to manage keys and models on the provider page.
 
-Base URL 只填到 `/v1`，**不要再追加 `/responses` 或 `/chat/completions`**；API Key 输入框只粘贴密钥本身，不要手动添加 `Bearer ` 前缀。保留“保存后不可再次查看，只能替换”的保护选项，点击“**保存连接**”。
+![供应商连接、密钥和模型页签 / Provider connection, keys and models](docs/images/qunaapi/provider-settings.png)
 
-![Mingshen Harness 中已添加的 Quna API 供应商及连接、API Keys、模型页签](docs/images/qunaapi/provider-settings.png)
+**4. 拉取并导入模型。** 在 **模型 → 拉取模型列表** 中点击所需模型旁的 **+**，核对配置后点击 **添加模型**。没有模型列表的网关可以手动填写精确的模型 ID。以 `deepseek-` 或 `gpt-6` 开头的 ID 在首次添加时会预填可编辑的参数，请按分组核对上下文、工具和视觉能力。
 
-本示例使用支持 Responses 的路由。若所选模型或分组要求 Chat Completions，请另建对应连接并选择 `OpenAI /v1/chat/completions`，填入适用的 Key；不要仅凭模型名称假定接口通用。同一供应商连接使用一种协议，也可在“连接”页修改现有配置。
+**4. Fetch and import models.** Open **Models → Fetch model list**, choose **+** next to a model, check its settings and click **Add model**. You can also enter the exact model ID manually. New IDs starting with `deepseek-` or `gpt-6` receive editable presets. Check context, tools and image input against the route’s documented capabilities.
 
-#### 4. 拉取并添加模型
+![拉取并导入模型 / Fetch and import models](docs/images/qunaapi/fetch-models.png)
 
-选中刚创建的 **Quna API**，进入“**模型**”页，点击“**拉取模型列表**”。点击所需模型前的 **+**，核对配置后点击“**添加模型**”；打勾且不可再点击的条目表示已经添加。按需重复操作，不必把整个列表全部导入。如果供应商未返回模型列表，可点击“**手动添加**”并填写其提供的精确 Model ID。
+**5. 发出第一条消息。** 新建 ChatAgent 对话，选中 **Quna API** 和刚添加的模型，发送一句 `hi` 确认连接。编程或办公时切换到 CodeAgent 或 WorkAgent 并选择目录。
 
-![拉取 QunaAPI 模型列表、添加所需模型及查看已添加模型](docs/images/qunaapi/fetch-models.png)
+**5. Send a message.** Start a ChatAgent conversation, choose **Quna API** and the model you added, and send `hi` to check the connection. For coding or office work, switch to CodeAgent or WorkAgent and choose a folder.
 
-软件已内置 **DeepSeek 与部分 ChatGPT 系列的首次创建预设**：Model ID 以 `deepseek-` 或 `gpt-6` 开头时，会预填可编辑的上下文、最大输出、输入模态与思考等级；已有模型不会被预设覆盖。**预设不等于供应商能力检测**，请根据 QunaAPI 对应模型与分组的实际限制核对，尤其是上下文、图片输入、工具调用和思考档位。用于普通对话的模型不要勾选“仅图片生成模型”。
+![选择模型开始对话 / Start a conversation with the selected model](docs/images/qunaapi/start-chat.png)
 
-#### 5. 选择模型，开始使用
+<a id="使用-magpie-模型"></a>
 
-回到主界面，在模型选择器中选中 **Quna API → 已添加的模型**。普通问答可切换到 **ChatAgent** 新建对话，先发送一句 `hi` 确认能收到回复；编程或办公任务则选择 **CodeAgent / WorkAgent** 并指定工作文件夹。
+## 使用 Magpie 模型 / Use Magpie models
 
-![在 ChatAgent 中选择 Quna API 模型并收到对话回复的操作示例](docs/images/qunaapi/start-chat.png)
+**请使用配套的 Magpie 连接插件。** 本版连接插件为 `1.3.91`，独立文件名为 `MingshenHarness-Magpie-Agent-1.3.91.zip`。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对附件版本；安装包内也包含同版副本。
 
-连接完成，就可以开始使用啦！如果请求失败，先检查账户额度、密钥是否启用、分组是否开放该模型，以及协议与 Model ID 是否匹配；不要通过反复切换协议自动重试来判断可用性，以免产生额外用量。
+**Use the matching Magpie connector.** This release uses connector `1.3.91`, packaged separately as `MingshenHarness-Magpie-Agent-1.3.91.zip`. Check the asset version on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases); the app installer also includes the matching copy.
 
-### 使用 Magpie 模型
+**1. 准备连接。** 在 Magpie 配置上游模型，启动本机网关并保持运行。解压插件 ZIP，选中包含 `package.json` 和 `agent.js` 的文件夹。使用随包副本时，安装目录中的路径为 `resources\magpie-agent-mingshen-harness`，源码位置为 [integrations/magpie-agent-mingshen-harness](integrations/magpie-agent-mingshen-harness/)。
 
-随包提供的 **Mingshen Harness 连接插件安装在 Magpie 中**，不是安装到 Mingshen Harness 的“本地插件开发市场”。它把 Magpie 本机网关的连接信息和模型列表提供给 Mingshen Harness，模型请求仍经 Magpie 转发到其上游供应商。
+**1. Prepare the connection.** Configure upstream models in Magpie and start its local gateway. Keep the gateway running while using its models. Extract the connector ZIP and locate the folder containing `package.json` and `agent.js`. The bundled copy is under `resources\magpie-agent-mingshen-harness` inside the installation directory.
 
-**安装前请确认：请确保下载的是最新版的 Magpie 连接插件。** 下载前请在 [GitHub Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对最新插件附件及版本标记，不要沿用旧安装包中的插件或以前解压的旧目录；主程序和插件的版本独立维护。
+**2. 在 Magpie 中安装。** 打开 **Plugins** 安装该本地目录，然后在 **Agents → Mingshen Harness** 启用连接。也可以使用以下 PowerShell 命令，将引号内的路径替换为实际解压目录。升级插件可使用同一组命令。
 
-1. **准备 Magpie**：先在 Magpie 中配置可用的上游供应商和模型，并启动本机网关。使用这些模型期间，Magpie 网关需要保持运行。
-2. **找到插件目录**：安装版位于 `<Mingshen Harness 安装目录>\resources\magpie-agent-mingshen-harness`；源码位于 [`integrations/magpie-agent-mingshen-harness/`](integrations/magpie-agent-mingshen-harness/)。最新连接插件标记为 **1.3.8_2**，包版本为标准 SemVer `1.3.8-2`；旧安装包不因此自动更新。若使用单独分发的 `MingshenHarness-Magpie-Agent-1.3.8_2.zip`，先解压，选择包含 `package.json` 和 `agent.js` 的目录，不要直接选择 ZIP。
-3. **安装并启用连接**：在 Magpie 的 **Plugins** 页面安装上述本地目录，再到 **Agents** 页面找到 **Mingshen Harness** 并启用连接。也可使用下方命令行方式；启用后 Magpie 会生成 `%USERPROFILE%\.mingshen-harness\magpie.json` 连接清单。
-4. **扫描并导入模型**：打开 Mingshen Harness 的 **设置 → 供应商与模型 → 导入本地模型**，保留 **Magpie** 勾选并取消不需要扫描的其他来源，点击 **扫描**。扫描后核对默认勾选，只保留所需模型；检查供应商地址、协议和警告，按需修改供应商名称，再点击 **导入所选模型**。首次供应商配置页也提供同一导入入口；没有有效连接清单时，按下方“扫描不到时”说明在扫描前配置手动网关和 Key。
-5. **选择模型使用**：在供应商设置检查模型的上下文、输出上限、视觉和工具能力，再在新建会话或已有会话的模型选择器中选择导入的供应商与模型。Magpie 未声明工具能力时默认关闭；用于 CodeAgent / WorkAgent 前，请根据模型真实能力按需开启“支持工具调用”和“支持并行工具调用”，不要仅凭模型名称开启。
-
-命令行安装与启用方式（需已安装 Magpie CLI，并将 `<插件目录绝对路径>` 替换为第 2 步的实际路径，保留引号）：
+**2. Install in Magpie.** Add that local directory under **Plugins** and enable the connection under **Agents → Mingshen Harness**. Alternatively, run the following commands with the absolute path to the extracted folder. The same commands update an existing installation.
 
 ```powershell
-magpie plugin add "<插件目录绝对路径>"
+magpie plugin add "C:\path\to\magpie-agent-mingshen-harness"
 magpie agents
 magpie mingshen-harness provider magpie
 ```
 
-**更新插件与上下文窗口：** 对更新后的插件目录再次执行 `magpie plugin add`，无需先删除，并启用 Mingshen Harness 连接。之后在 Magpie 修改全局或 Mingshen Harness Agent 的窗口，等待 Magpie 写入有效连接清单，**完全退出含托盘的 Harness 后重启即可自动同步，不需要重新导入**。同步按网关、协议、鉴权和活动 Key 匹配，不依赖供应商显示名，覆盖清单里所有匹配的已有模型，不新增或删除模型。只更新明确声明的上下文，保留 ID、会话关联与其他能力；最大输出仅在超过新窗口时下调。数值可随时切换，不是固定 200K；更具体的覆盖和小窗口模型以 Magpie 实际输出为准。清单断开、损坏、凭据不匹配或管理策略拒绝时保留原值，错误记入运行日志。也可手动重导刷新；清单未及时更新时可执行 `magpie mingshen-harness provider magpie` 刷新连接。
+**3. 导入并使用。** 在 Mingshen Harness 打开 **设置 → 供应商与模型 → 导入本地模型**，选择 **Magpie → 扫描**，核对协议、网关和模型后点击 **导入所选模型**。回到会话选择导入的模型。用于编程时，请按实际能力检查工具调用设置。
 
-**旧安装版注意：** 主程序 **1.3.81** 已包含启动同步和重导修复。仅更新插件不能改变旧客户端行为，请同时升级主程序；尚未更新时，可在模型编辑中手动填写当前需要的窗口。启动同步只读取插件默认连接清单 `%USERPROFILE%\.mingshen-harness\magpie.json`，不轮询后台、不扫描其他 Agent、不调用供应商模型，也不改变已发出的请求。自定义离线清单未进入该默认连接时仍需手动导入。完整 PowerShell 命令见[插件说明](integrations/magpie-agent-mingshen-harness/README.md#更新与上下文窗口)。
+**3. Import and use your models.** In Mingshen Harness, go to **Settings → Providers & models → Import local models**, select **Magpie → Scan**, review the protocol, gateway and models, then import your selection. Choose the imported model in a conversation. Check tool-call support before using it for coding.
 
-**断开连接：** 在 Magpie 中关闭连接，或执行 `magpie mingshen-harness default`，可恢复连接前的配置，但不会自动删除 Mingshen Harness 已导入的供应商和模型。
+**同步上下文窗口。** 在 Magpie 更改窗口后，等连接清单 `%USERPROFILE%\.mingshen-harness\magpie.json` 更新，再完全退出 Mingshen Harness（含托盘）并重启。已导入的匹配模型会采用清单里的有效窗口，同一模型可随时更改该数值。扫描不到时，可在导入页填写 Magpie 的本机回环网关和 Key。更多命令见[插件说明](integrations/magpie-agent-mingshen-harness/README.md)。
 
-**扫描不到时：** 先确认 Magpie 连接已启用、模型列表非空且连接清单已生成。也可在导入面板展开 **Magpie 网关**，勾选 **使用手动网关**，填入 Magpie 实际的本机 HTTP `/v1` 地址和网关 Key 后扫描；当前仅接受数字 IPv4 `127.*` 或 IPv6 `[::1]` 回环地址，不支持 `localhost` 或远程网关。未填扫描 Key 时只读取地址匹配的本地连接清单，不在线查询模型列表。扫描成功不代表上游模型已经连通或获得授权，实际调用仍需核对网关状态、模型能力及用量。
+**Sync the context window.** Change the window in Magpie and wait for its connection manifest at `%USERPROFILE%\.mingshen-harness\magpie.json` to update. Fully exit Mingshen Harness, including the tray, and restart it. Matching imported models pick up the effective value from the manifest. If discovery fails, enter the loopback gateway address and key in the import panel. See the [connector guide](integrations/magpie-agent-mingshen-harness/README.md) for additional commands.
 
-连接清单可能包含网关密钥，不要分享或提交到 Git。1.3.8_2 在隔离环境中的 Magpie 0.1.5255 验证了重复安装、连接启停、非空合成模型的统一 200K 和重连；不同版本的页面入口可能变化，页面操作与真实账号调用仍需现场核对。更多配置、策略限制和排错说明见[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md#安装-magpie-连接插件)及[插件说明](integrations/magpie-agent-mingshen-harness/README.md)。
+## 工作台 / Inside the workspace
 
-### 从源码运行
+**工作台首页。** 未选中会话时，可以从首页新建会话或打开供应商与模型设置；CodeAgent / WorkAgent 进入工作目录流程，ChatAgent 直接创建独立对话。空会话显示当前模型，Code / Work 同时显示工作目录。三个模式各有起始任务：代码分析与修复、Word / Excel / PPT、问题梳理与研究。选择起始任务只把建议文字追加到当前草稿并聚焦输入区，检查和修改后由你发送；已有草稿和附件继续保留。“联网研究”等起始项不会自动开启联网或改变会话权限，实际运行仍沿用当前配置。
 
-需要 **Windows 10/11 x64、Node.js 24+、pnpm 11+**，仓库固定包管理器为 `pnpm@11.25.0`。获取源码后，在仓库根目录运行：
+**Workspace home.** With no conversation selected, create a session or open provider and model settings from the home screen. CodeAgent and WorkAgent use the workspace-folder flow; ChatAgent creates a separate conversation directly. Empty sessions show the selected model, plus the folder for Code and Work. Each mode offers relevant starters for code analysis and fixes, Word / Excel / PowerPoint, or questions and research. Choosing a starter appends editable text to the current draft and focuses the composer. It preserves existing text and attachments and waits for you to send. Starters such as online research do not enable network access or change session permissions; execution retains the current configuration.
+
+**查看 Token 用量。** 两个主题都可以从顶部的「首页」选择最近七天、三十天或自定日期，查看每日用量、峰值日、最近一次请求和全部历史累计。每日统计使用有时间戳的本地模型请求。早期记录只有累计值时，首页会单列无日期请求，并将已知值计入历史总计。首页和「设置 → 关于」都可打开可检索的双语更新日志。
+
+**View token usage.** Open **Dashboard** in either style and choose seven days, thirty days or a custom range. Inspect daily totals, the peak day, the most recent request and lifetime usage. Daily figures use timestamped local requests. Earlier undated requests appear separately and their known usage contributes to the lifetime total. Open the searchable bilingual changelog from Dashboard or **Settings → About**.
+
+**工作台外观。** 光轨日间使用朱红与橙色，夜间使用深石墨底色和青紫强调色。反光卡片与金属按钮响应指针和键盘。空对话从标题和模型信息进入输入区，下方是起始任务。简约使用纸墨层次、细分隔线和纸面卡片。两种主题都为正文、Diff 与审批保留稳定的阅读面。[界面设计](DESIGN.md)
+
+**Workbench appearance.** Orbit combines vermilion and amber by day and charcoal, cyan and violet by night. Reflective cards and metal buttons provide pointer and keyboard feedback. An empty conversation places its title and model above the composer, followed by starter actions. Simple uses paper surfaces and fine rules. Conversation text, diffs and approvals retain dedicated reading surfaces in both styles. [Design guide](DESIGN.md)
+
+**键盘与显示偏好。** 顶部 Dock 支持 Tab、左右方向键、Home 和 End。起始任务、文件预览与输入控件支持键盘操作。局部反馈、标题与独立 3D 仍遵守各自的关闭动效、系统偏好和可见性门。光轨常驻 2D 层在系统减少动效、减少透明度、高对比、强制颜色或隐藏窗口时降为精简预算，显式关闭动效或选择静态背景才停止循环。简约 Cubes 在减少动效或隐藏时降档，在减少透明度、高对比或强制颜色时静止；关闭动效同样停止。Chromium 仍可能进一步节流或暂停隐藏窗口的显示帧回调。阅读面和控件保留实色、系统色与焦点环。
+
+**Keyboard and display preferences.** Use Tab, the arrow keys, Home and End to move through the dock. Starter tasks, file previews and input controls support keyboard operation. Local feedback, titles and separate 3D scenes retain their own motion, preference and visibility gates. Orbit's persistent 2D layer uses an economy budget for reduced motion/transparency, contrast, forced colors or a hidden window; explicit motion-off or static-background stops its loop. Simple Cubes reduces its budget for reduced motion or hidden state and stays static for reduced transparency, high contrast or forced colors; motion-off also stops it. Chromium may further throttle or suspend display-frame callbacks in hidden windows. Reading surfaces and controls retain solid/system colors and focus rings.
+
+**背景。** 光轨在应用外壳独立挂载一次 Web Threads、Ghost Fibers 或 Aero Shards，叠加稀疏粒子；会话键稳定选择场景，工作区无会话时使用工作台键，快捷 Chat 选择光轨时也独立挂载一层。切换工作面、繁忙、长历史、输入、滚动或打开浮层不会暂停该层，也不随流式消息重挂。场景普通／精简预算分别以 60／30Hz 为目标，粒子分别以 30／24Hz 为目标，共用显示帧时钟。几何与色板缓存，运动按真实间隔推进；持续受压先减少线段或粒子，不追补迟到帧。简约使用同一时钟绘制响应鼠标的灰阶 Cubes，完整预算且确认接电时目标 60Hz，受限时目标 30Hz并减少活动格数；两档方块间距均固定为 62 个 CSS 像素，窗口缩放或预算切换不放大方块。空工作区和空对话首页显示全幅 Cubes；当前对话从第一条消息出现起，中间始终使用日间纯白或夜间纯黑阅读底色，两边保留小方块动效。两翼以静态渐隐衔接阅读面，仅边缘过渡，中央文字区域保持完全不透明，不增加新的动画循环。已有内容的对话在运行、等待确认、完成、中断和重新打开历史时均保留阅读面；切到空会话恢复无此遮罩的全幅，不取决于后台其他会话是否运行。Quick Chat 不变。目标调度不等于实际帧率或零掉帧保证，实测见[验证记录](docs/VALIDATION_1.3.91.md)。
+
+**Backgrounds.** Orbit mounts one independent shell backdrop: Web Threads, Ghost Fibers or Aero Shards with sparse particles. Conversation keys select a stable scene; the no-session workspace uses a workbench key, and Quick Chat mounts its own single layer when Orbit is selected. Workspace switches, busy states, long history, typing, scrolling and overlays do not pause it, and token updates do not remount it. Normal/economy scenes target 60/30 Hz and particles target 30/24 Hz on one shared display-frame clock. Geometry and palettes are cached, motion uses real elapsed time, and sustained pressure reduces segments or particles before cadence without replaying late frames. Simple uses the same clock for pointer-responsive grayscale Cubes, targeting 60 Hz with a full budget and confirmed AC, or 30 Hz with fewer active cells when constrained. Both budgets retain 62 CSS pixel spacing, so window resizing and budget changes do not enlarge the cubes. The no-session workspace and empty-conversation home use the full field. From the first message onward, a conversation keeps a pure-white day or pure-black night reading center with animated small cubes on both sides. Static fades connect the side fields to the reading surface only at its edges; the central text area stays fully opaque, with no additional animation loop. Running, pending confirmation, completion, interruption and reopening history all retain that reading surface. Selecting an empty conversation restores the unmasked full field regardless of background activity in other sessions. Quick Chat is unchanged. Scheduling targets are not measured frame rates or a zero-drop guarantee. [Measured performance](docs/VALIDATION_1.3.91.md)
+
+**可读的标题动效。** 从首句起循环十一对短语，每次新效果开始推进一句，不等待整袋结束。H1保留当句全文且不使用`aria-live`播报，隐藏占位为全部句子预留尺寸；真实会话名不被替换。简约Video Text只播首句一次，之后从React Bits Tech／Blur随机袋轮换；光轨从Inspira打字机和React Bits Stroke／Particle随机袋轮换，每段完成后停留650ms，不连播同种。字效分别为局部字形轮廓／裁切、模糊／位移、SVG描边填充、Canvas采样聚字，不是完整上游演示。选区、IME、草稿、运行、隐藏及显示／能耗门暂停不推进，日夜切换清理后重启同效果。
+
+**Readable title motion.** Eleven paired phrases advance whenever a new effect starts, not only after a complete bag. H1 retains the complete current phrase with `aria-live` off; hidden sizing copies reserve all phrases, while the real session name remains separate. Simple plays Video Text once on the first phrase, then shuffles React Bits Tech/Blur. Orbit shuffles Inspira typewriter and React Bits Stroke/Particle, holding 650ms after completion without adjacent repeats. The bounded glyph clips/outlines, blur/offset, SVG dash/fill and Canvas sampling are local adaptations, not complete demos. Selection, IME, draft, run, hidden and display/power gates pause without phrase advancement; palette changes dispose/restart the same effect.
+
+**原子标记与签名。** 空会话首次显示有15%机会出现Haiming笔迹，选择回执按会话写入当前窗口sessionStorage，重载不重新抽取；没有会话的首页不自动显示。点击原子Logo可用菜单查看、重播或隐藏，不靠概率寻找入口。笔迹为原创七段SVG路径，不携带上游Lastoria字体或远程字库；系统限制存储时仅保留最近256个内存回执。签名动效仍服从运行、可见性与显示／电源门。
+
+**Atom mark and signature.** First display of an empty conversation has a 15% Haiming-signature chance. Per-conversation receipts in the window's sessionStorage survive reload without rerolling; the no-session home does not show it automatically. Click the atom Logo to show, replay or hide it from a keyboard-accessible menu. Seven original SVG pen paths use no upstream Lastoria or remote font. Storage-restricted windows retain at most 256 fallback receipts in memory. Run, visibility and display/power gates still govern drawing.
+
+**视频文字、启动与CTX。** 简约首句Video Text仅在可见空闲的full或确认AC economy下播放一次本地原创2.5秒片段，3.4秒硬上限后释放；运行、历史、快捷Chat、电池／unknown不解码，播放中转为受限状态清源且不重播。启动Multi Step Loader跟随真实初始化，就绪即结束；原子Electric Logo用最多5秒的有界2D短弧，不等待它播完，首次协议五秒阅读不变。CTX双弧只显示已知实际占用，CountUp对真实百分比与token作360ms局部过渡，首值不从0伪造；运行、来源切换或减少动效立即显示真实值，未知为“—”。
+
+**Video text, startup and CTX.** Simple's first phrase plays one original local 2.5-second video while visible/idle on full or confirmed-AC economy, releasing within 3.4 seconds. Running, history, Quick Chat, battery/unknown and fallbacks do not decode it; newly restricted playback clears without replay. Multi Step Loader follows real initialization and ends on readiness. The atom's bounded 2D Electric Logo lasts at most five seconds without delaying readiness; the agreement reading gate is unchanged. CTX's arcs show known actual usage. CountUp gives real percent/token values a local 360ms transition, never inventing a first zero; running, source changes or reduced motion show the real value immediately, and unknown stays “—”.
+
+**电源预算。** 光轨常驻 2D 背景与独立 3D、文字及交互动效分开调度。宿主报告非完整预算或不允许高耗能场景、低性能设备、电池、低电量、系统减少动效或窗口隐藏时，常驻层使用场景 30Hz／粒子 24Hz 目标和较少几何；不会因忙碌、历史或节能自动冻结。显式“关闭动效／静态背景”仍可停止循环。简约 Cubes 在电池、电源未知、低性能、宿主受限、减少动效或隐藏时采用 30Hz 和较少活动格，保留 62 个 CSS 像素间距；输入、滚动、历史和审批不使它停机，减少透明度／高对比／强制颜色与关闭动效仍可使其静止。后台窗口的实际绘制可能被 Chromium 与操作系统进一步节流或暂停。标题和局部控件保留独立保护；独立原子 3D 仍只在允许的空闲预算运行。
+
+**Power budget.** Orbit's persistent 2D backdrop is scheduled separately from 3D, text and interaction effects. A non-full/denied host scene budget, low-end device, battery or low battery, reduced motion or a hidden window selects 30 Hz scenes and 24 Hz particles with less geometry; busy, history and economy do not freeze it. Explicit motion-off/static-background still stops the loop. Simple Cubes targets 30 Hz with fewer active cells on battery, unknown power, low-end hardware, a constrained host, reduced motion or hidden state, while retaining 62 CSS pixel spacing. Typing, scrolling, history and approvals do not stop it, while reduced transparency/high contrast/forced colors and motion-off can make it static. Chromium and the operating system may further throttle or suspend actual background drawing. Titles and local controls retain separate guards, and the independent 3D atom still runs only within an eligible idle budget.
+
+**输入控件。** 光轨通过 Option Wheel 选择思考强度，简约使用 Balance Slider：低档左端下沉、中档水平、高档右端下沉。倾斜只作用于可见杆身，鼠标按压与拖动区域始终水平，档位仍按模型的实际能力提供。快捷 Chat 保持既有控件。输入区可使用附件按钮或拖入文件。光轨的 Cursor Grid 跟随指针，Electric Border 描绘输入边缘。键盘焦点、中文输入法、草稿、发送和停止沿用现有输入区。
+
+**Input controls.** Choose reasoning effort with Orbit's Option Wheel or Simple's Balance Slider. The beam lowers its left end at low effort, levels at the middle and lowers its right end at high effort. Only the visible beam tilts; the press and drag target stays horizontal, and the available levels come from the model's actual capabilities. Quick Chat retains its existing controls. Attach files through the picker or drag and drop. Orbit's Cursor Grid responds to pointer movement and Electric Border outlines the composer. The same input handles keyboard focus, IME composition, drafts, sending and stopping.
+
+**3D 原子场景。** 光轨空首页可在空闲时短暂显示独立 3D 原子场景，结束后保留静态画面并释放 WebGL。有历史时复用低透明 3D 静帧，日夜合计最多两帧；缺帧时仅在空闲阶段生成，运行或流式输出期间不新建 WebGL，也不维持 3D 绘制循环。减少动效、隐藏、未知电源或电池供电时保守降级，宿主能报告时也响应降频和热状态，不宣称能直接识别所有 Windows 省电模式。简约主题和快捷窗口不加载光轨流线或原子场景。
+
+**3D atom scene.** An empty Orbit home can briefly display an independently loaded 3D atom scene during idle time, then retain a still frame and release WebGL. History reuses a low-opacity 3D frame, with at most two cached frames across day and night. A missing frame is generated only while idle; running or streaming neither creates WebGL nor maintains a 3D draw loop. Reduced motion, hidden windows, unknown power state and battery power trigger conservative fallback, as do reported speed limits and thermal states. Not every Windows power-saving mode can be directly detected. Simple and Quick Chat load neither the Orbit waves nor the atom scene.
+
+**代码与协作。** CodeAgent 和 WorkAgent 按工作文件夹组织会话。用 `Ctrl+Shift+P` 搜索项目文件、命令和历史对话。在受信任的项目中可以打开多标签 Shell，委派后台子任务，或向正在运行的任务发出引导。子任务活动可区分准备、等待模型、流式输出、重试、审批、用户提问、工作区写锁和工具执行；下一轮队列最多容纳 10 条消息。
+
+**Code and collaboration.** CodeAgent and WorkAgent group conversations by working folder. Press `Ctrl+Shift+P` to search files, commands and conversations. In a trusted project you can open terminal tabs, delegate background tasks or steer a running turn. Child activity distinguishes preparation, model wait, streaming, retry, approvals, user questions, workspace locks and tool execution. The follow-up queue holds up to ten messages.
+
+**等待、思考与代码。** 无正文等待和流式思考摘要使用ThoughtLine的局部光扫与字形脉冲，状态来自真实运行，不增加假步骤、进度或时钟；思考全文仍可原样展开，历史思考不重播，正文、工具、审批和终态会停止装饰。普通回复的围栏代码直接显示Cult UI风格语言栏、复制和可选行号，键盘可横向滚动；继续使用原Markdown净化与块缓存，不引入编辑器或整套UI库。
+
+**Waiting, reasoning and code.** A local ThoughtLine sheen/glyph pulse marks real no-body waiting and streamed-reasoning summaries without fake steps, progress or clocks. Complete reasoning still expands normally, history never replays, and body text, tools, approvals or terminal states stop decoration. Ordinary fenced code uses a Cult UI-style language bar, copy action and optional line numbers, with keyboard horizontal scrolling. The existing sanitized Markdown/block cache remains, without an editor or entire UI library.
+
+**审查修改。** 审查可以按 Git 工作区、分支、当前会话或上一轮查看，目录树汇总变更文件并按需加载差异。选中改动行可添加评论，再一次送入输入框。会话历史按需滚动加载，流式正文按会话合并更新。文件快照按工作目录管理，支持保留天数和手动恢复。
+
+**Review changes.** Inspect the Git working tree, branch changes, current conversation or last turn. A directory tree summarizes changed files and loads diffs on demand. Select changed lines, write comments and add them to the composer together. Conversation history loads as you scroll and streamed text is batched per conversation. Workspace snapshots have configurable retention and can be restored manually.
+
+**文件树与生图工作室。** 项目树按目录续页，长列表虚拟化并保留键盘焦点；审查仍沿用四种范围、Diff分页和逐行评论。Folder只适配翻盖／纸页装饰，真实按钮控制开合，不移植拖放预览或Zoom。空生图的五场景随机袋复用3份本地Met CC0资产：DriftWall最多75张装饰图；InfiniteSpiral／OrbitImages各15张图走合成层；Dither以160×96的有界2D场适配Bayer阈值与分级；Spiral3DSlider按门延迟加载15张曲面卡的Three场景，并保留静态DOM回退，不移植完整上游交互或着色器。创建画布即卸载，释放动画、观察器和已建GPU资源。有限图片拖尾与项目卡近边反馈仍为本地独立实现。这些生图局部装饰保留运行、输入、滚动、弹层、显示及电源门，不改变真实操作；它们的暂停不控制应用壳层常驻 2D 背景。
+
+**File trees and Image Studio.** Project trees page by directory and virtualize long lists with retained focus; review keeps four scopes, Diff paging and line comments. Folder adapts cover/paper decoration only, with real expansion buttons and no upstream drag-preview or Zoom. The empty Studio's five-scene bag reuses three local Met CC0 assets: up to 75 DriftWall images; 15 compositor-driven images each for InfiniteSpiral/OrbitImages; a bounded 160×96 Canvas2D Bayer-threshold/quantization adaptation for Dither; and a gated, lazy Three scene with 15 curved Spiral3DSlider cards plus static DOM fallback. These are scoped adaptations, not the full upstream interactions or shader pipelines. Creating a canvas releases animations, observers and allocated GPU resources. Finite image trails and nearest-edge card feedback remain independent local implementations. These Studio-local decorations keep their run, input, scrolling, overlay, display and power gates without changing working controls; pausing them does not control the persistent shell 2D backdrop.
+
+**长内容与恢复。** Markdown 使用有界内存缓存复用净化结果，稳定块不随尾部每个增量重新解析；真正跨块的 HTML、引用和块数学保守使用完整解析。项目搜索、运行快照和审查提供续页，预算提示不等于内容已全部检查。恢复归档会话须确认，只移回列表并保留消息、草稿和附件，不修改工作文件或继续任务，关联定时任务保持暂停。任务的“从恢复点继续”另行确认新的模型请求和按已有权限执行工具；它不自动恢复或回滚文件，文件检查点仍需单独恢复。旧版本没有记录的审批决定不会补造。具体操作见[使用手册](docs/USER_GUIDE.md)。
+
+**Long content and recovery.** Markdown reuses sanitized output within a bounded memory cache, keeping stable blocks out of per-delta parsing. Actual cross-block HTML, references and display math conservatively use complete parsing. Project search, run snapshots and review support continuation; a budget notice does not mean all content was checked. Restoring an archived conversation requires confirmation and only returns it to the list, retaining messages, drafts and attachments. It changes no working files, resumes no task and keeps linked scheduled tasks paused. Continuing a task from its recovery point separately confirms new model requests and tool use under existing permissions. It does not automatically restore or roll back files; file checkpoints require their own restore action. Missing historical approval decisions are never fabricated. See the [user guide](docs/USER_GUIDE.en.md) for the controls and their behavior.
+
+**办公与创作。** 工作站提供 780 个可搜索场景，包括演示、文档、表格、海报和教案。每个场景有简略与详细提示词及适用技能。WorkAgent 生成或修改 Office/PDF 文件后，交付回执显示实际执行的结构、公式或渲染检查。
+
+**Office and creative work.** Search 780 scenarios for presentations, documents, spreadsheets, posters, lesson plans and more. Each has a short prompt, a detailed prompt and suggested skills. For Office or PDF deliverables, the receipt identifies which structure, formula and rendering checks actually ran.
+
+**生图。** 工作台可分别配置语言和图片模型，润色提示词、上传或拖入素材、选择最多三张参考图。最多三个生成请求可在后台并行。结果可保存到素材库、批量导出或加入本地画布。供应商返回的图片链接可以预览，并由用户决定是否保存。
+
+**Image studio.** Choose separate text and image models, refine prompts and drag in local assets. A request can use up to three reference images, and up to three requests can run in the background. Save results to the library, export a batch or add them to a local canvas. Preview provider-returned image links before deciding whether to save them.
+
+**模型与历史迁移。** 供应商支持 Responses、Chat Completions、OpenAI Images、Anthropic Messages 和 Gemini 原生协议。模型发现与历史导入是两个入口。历史导入可预览受支持来源，单次逻辑读取上限为 10 GiB，同一工作目录中的会话会归到同一项目。导入分批写入，已完成会话在取消或恢复时保留。支持的格式和预算见[模型导入](docs/LOCAL_MODEL_IMPORT.md)和[会话导入](docs/LOCAL_HISTORY_IMPORT.md)。
+
+**Model and history import.** Providers can use Responses, Chat Completions, OpenAI Images, Anthropic Messages or the native Gemini protocol. Model discovery and conversation import are separate actions. Preview supported history sources before importing. A scan can read up to 10 GiB of logical content, and conversations with a common working folder are grouped under the same project. Imports write in batches and retain completed conversations after cancellation or recovery. See the [model import guide](docs/LOCAL_MODEL_IMPORT.md) and [history import guide](docs/LOCAL_HISTORY_IMPORT.md) for format-specific limits.
+
+**隐私与扩展。** 会话、草稿、项目记忆和素材默认保存在本机。调用模型时，所需上下文会发给你选择的供应商。API Key 使用系统凭据保护。Code/Work 支持 Skills、本地插件、MCP 和可选的本机开发者 API。为可信项目选择合适的审批和执行环境。访问边界见[安全说明](SECURITY.md)。
+
+**Privacy and extensions.** Conversations, drafts, project memory and assets are stored locally by default. Model calls send the relevant context to your chosen provider. The app uses OS-backed protection for API keys. Code and Work support Skills, local plugins, MCP and an optional local developer API. Choose approval and execution settings appropriate to the project. See [Security](SECURITY.md).
+
+<a id="development"></a>
+
+## 开发与构建 / Development
+
+从源码试用当前工作树，可先退出旧实验版的窗口和托盘，再双击根目录 [run-experimental.cmd](run-experimental.cmd)。脚本会核验运行时、补齐依赖并构建启动；需要下述 Node.js 和 pnpm 环境。实验配置默认保存在 `%LOCALAPPDATA%\MingshenHarnessExperimental`；设置 `MSH_USER_DATA_DIR` 时请使用独立实验目录，不要指向日常配置。
+
+To try the current checkout, exit any old experimental window and tray instance, then double-click [run-experimental.cmd](run-experimental.cmd) at the repository root. It verifies the runtime, installs missing dependencies, builds and launches the source using the Node.js and pnpm environment below. The default profile is `%LOCALAPPDATA%\MingshenHarnessExperimental`. Keep an overridden `MSH_USER_DATA_DIR` separate from your everyday profile.
+
+在 Windows 10/11 x64 上使用 Node.js 24+ 和 pnpm 11+。项目固定 `pnpm@11.25.0`。从仓库根目录安装依赖、准备 Electron 与原生沙箱，再启动开发版。
+
+Use Node.js 24+ and pnpm 11+ on Windows 10/11 x64. The repository pins `pnpm@11.25.0`. From the repository root, install dependencies, provision Electron and the native sandbox, then start the app.
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -290,177 +241,9 @@ node scripts/provision-native-runtime.mjs
 pnpm dev
 ```
 
-准备脚本会下载并校验固定版本的原生 Windows 沙箱执行器。该 EXE 不随源码提交，新克隆需要执行上述准备步骤；来源与哈希见[运行时说明](apps/desktop/resources/native/PROVENANCE.md)。它只用于沙箱执行，不使用用户的 Codex 账户或模型服务。
+源码检查包括格式与静态检查、类型检查、单元测试和生产构建。运行合成夹具或 GUI 专项时，使用独立测试配置。原生 MXC 沙箱需要兼容版本的 Windows 11，其他受支持机器可配置 Docker。
 
-需要运行构建后的实验版时：
-
-```powershell
-pnpm build
-.\run-experimental.cmd
-```
-
-实验版使用独立数据目录 `%LOCALAPPDATA%\MingshenHarnessExperimental`。启动器每次都会先核验固定原生沙箱并重新构建当前源码，再启动实验版，避免删除源码、配置变化或产物缺失时误用旧构建。为避免旧实例占用文件，替换构建前仍应先从托盘正常退出正在运行的实验版。
-
-### 执行环境
-
-受保护模式可选择 Windows 原生 MXC 或 Docker。MXC 需要兼容的较新 Windows 11；Windows 10/旧版 Windows 11 使用 Docker。隔离不可用时，受保护操作会停止，不会静默改在宿主执行。
-
-在部分 Windows 环境中，PowerShell 受限语言模式可能拒绝原生隔离的受管文件操作，因此子 Agent 的文件操作并非始终可用。失败时不会回退到宿主执行或关闭隔离防护。
-
-Docker Desktop、WSL2 和 Embiody 属于按需配置的外部依赖，不包含在安装包中。完整要求见[使用手册](docs/USER_GUIDE.md)和[安全说明](SECURITY.md)。
-
-## 模型配置
-
-每个供应商选择一种协议，应用自动追加请求端点。Base URL 不要重复填写完整请求路径。
-
-| 协议 | 典型 Base URL | 鉴权 |
-| --- | --- | --- |
-| OpenAI Responses | 供应商提供的 `/v1` 地址 | 通常为 `Authorization: Bearer` |
-| Chat Completions | 供应商提供的 `/v1` 地址 | 通常为 `Authorization: Bearer` |
-| OpenAI Images | 供应商提供的 `/v1` 地址 | 通常为 `Authorization: Bearer` |
-| Anthropic Messages | 供应商提供的 `/v1` 地址 | 通常为 `x-api-key` |
-| Google Gemini 原生 GenerateContent | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` |
-
-OpenAI Images 的无参考生成请求使用 `/images/generations` JSON，参考图编辑请求使用 `/images/edits` multipart。Base URL 填写到 `/v1`；把完整图片端点填入 Base URL 会被拒绝，应用不会自动删改端点路径。Gemini 的 Chat Completions 兼容接口使用 `https://generativelanguage.googleapis.com/v1beta/openai`，与原生协议分开配置。DeepSeek 的官方路径按协议区分，完整地址、推理续接及缓存条件见[供应商缓存说明](docs/PROVIDER_CACHING.md)。
-
-每个模型可以配置上下文窗口、输出上限、输入模态、工具能力和思考等级。供应商长按拖动排序、模型星标会同步到聊天、新建会话、子 Agent、审批、压缩和记忆分析等模型选择入口。
-
-图片供应商仍在“供应商与模型”中管理。使用独立 `OpenAI Images` 供应商时，Base URL 填写到 `/v1`；通过手动输入或模型列表导入的模型都会默认勾选并锁定“仅图片生成模型”，后端在省略输出模态时也使用图片默认值，该模型不参与聊天、规划、审批、压缩或语言模型任务，相关文本与提示缓存参数不会显示。纯图片协议会拒绝缓存配置，切换到该协议时会清除旧缓存设置。生图工作台单独选择图片模型及语言模型，润色和反推提示词必须另选文本/视觉模型。
-
-生图工作台默认使用 Images，也可单独选择 Chat Completions 或 Responses，并展示实际地址；此选择不改变普通会话的供应商协议。图片输出模型所属供应商的协议必须是这三种 OpenAI 兼容协议之一，不能直接使用 Anthropic 或 Gemini 原生协议。Images 无参考图使用 `/images/generations` JSON，带参考图使用 `/images/edits` multipart；Chat Completions 使用 `/chat/completions`，Responses 使用 `/responses` 的 `image_generation` 工具，参考图以数据 URL 携带。Responses 顶层使用选中的图片模型 ID，须支持该工具；只支持 Images 的模型不能直接作为 Responses 顶层模型，语言模型不会被自动替换到这个位置。按当前选择顺序最多发送前 3 张，所选网关必须支持该协议及参考图。当前不实现第三方私有异步任务轮询，也不会因失败自动跨协议重试或丢弃参考图。应用不嵌入外站账号页面；供应商返回远程 URL 时，按上文的公开 HTTPS 安全预览与确认保存流程处理，不直接写入素材库。画布工程、图片素材和可移植工程互相独立，删除素材前仍需检查画布引用关系。
-
-“模型体系”控制适配规则，不转换 API 协议。第三方网关需确认支持对应字段透传。Gemini / DeepSeek 默认使用隐式前缀缓存，不自动创建收费显式缓存资源；命中率由模型、请求、缓存有效期和供应商路由共同决定。
-
-## Agent 模式
-
-主界面标题栏的 CodeAgent、WorkAgent、ChatAgent 用于切换工作方式，不是三个独立模型供应商。三种模式共用供应商、模型、思考等级、上下文压缩和基础运行配置。
-
-| 模式 | 工作区与工具 | 适合的任务 |
-| --- | --- | --- |
-| CodeAgent | 完整代码工作台、文件/命令、代码索引、诊断、测试与验证工具 | 开发、排障、重构、测试、代码审查和工程交付 |
-| WorkAgent | 与 CodeAgent 共用会话和工作目录，并额外提供 Work 专精技能与 `office_document` | Word、Excel、PowerPoint、研究、分析、运营材料和办公成品 |
-| ChatAgent | 无需工作目录，只开放 `web_search`、`web_fetch` 和用户主动上传的只读附件问答 | 普通问答、学习、写作、资料整理和不涉及本地文件操作的对话 |
-
-CodeAgent 与 WorkAgent 可在同一会话内切换，不新建工作目录，也不复制历史。任务运行、等待审批、等待回答或正在压缩时不能切换；完成或手动停止后切换只影响下一轮。已有消息、工作目录、草稿、附件、计划、上下文摘要和权限记录不会被清空。ChatAgent 是独立的会话目录与页面，不能与 CodeAgent/WorkAgent 直接互转，也没有工作目录或本地工具入口。
-
-ChatAgent 的侧栏顶部、分组加号、“未分组”加号和空态新建会直接创建空白对话，不再打开完整的新建弹窗。分组内新对话沿用该组最近更新的未归档 Chat 的供应商、模型、推理等级和聊天设置；来源按更新时间选择，不按置顶显示顺序选择。空分组回退最近未归档 Chat，没有 Chat 时使用可用模型默认值。历史、草稿、附件和运行状态不会复制，也不继承 Code/Work 工作目录。
-
-ChatAgent 侧栏可进入批量管理，按搜索结果跨分组勾选或全选，再批量归档、恢复或永久删除。归档和删除须确认，运行中的会话不能归档；删除会先停止相关任务。部分操作失败时，已成功项保留结果，失败项继续勾选并显示原因供重试。
-
-Agent 配置默认同时适用于 CodeAgent 和 WorkAgent，并可勾选限定适用模式；至少保留一个适用模式。ChatAgent 固定使用内置聊天行为，不显示自定义 Agent 配置。设置中的模型、工具、权限和项目指令仍按各模式的实际边界收窄，不会因为共用配置扩大 ChatAgent 权限。
-
-### CodeAgent 工程能力
-
-五个内置工程技能覆盖工程开发、前端、后端与数据、排障和验证，按任务继续加载仓库侦察、大型改动、故障取证、测试设计及发布安全参考。连续相同工具失败会触发策略调整要求，代码索引、LSP、诊断和测试/Lint/类型检查支持最多三轮修复验证。
-
-大工具输出在有界保留区内由 `read_tool_output` 分页恢复，明确标注中间缺口及淘汰限制。逐文件写前检查点仅适用于主会话、完全访问、宿主执行下的受管文件工具，受文件大小和累计预算约束；命令及外部 MCP 副作用不属于逐文件快照保证。容量和验证边界见[使用手册](docs/USER_GUIDE.md)及[CodeAgent 调研与实现](docs/CODE_AGENT_RESEARCH_1.3.3.md)。
-
-`spawn_subagent` 返回后台任务后，主 Agent 可继续独立工作，再由 `wait_subagents` 收集真实结果；实际是否同时推进取决于模型的分工与工具调用决定。普通模型调用 `wait_subagents` 默认最多等待 30 秒；当同一工具批次后面还有工具且未显式指定超时时，默认立即查询，避免阻挡后续工具。可显式设置 0–300000 毫秒，超时不会取消子任务；宿主最终收尾仍会等待并收集真正结束的子任务。SubAgent 没有固定 10 分钟总运行期限，仍会在明确完成、失败、用户停止或所属父运行取消时结束；单次模型、工具及网络请求保留各自超时。停止父运行只取消该次运行派生的子任务及其精确运行，不会误停旧子会话随后单独开始的新运行。删除会话仍递归删除会话树，退出应用仍停止所有活动运行；未确认的写入保护不受影响。
-
-设置 → 运行与集成中的子 Agent 并发上限可设为 0–8，默认 3。设为 0 禁止创建或启动子 Agent，包括继续已有子会话；已有历史仍可只读查看。存在运行中或排队的子任务时不能设为 0，须先等待完成或停止；设置失败保留原值，不清除配置或会话数据。
-
-主 Agent 可查看本轮子任务状态，并向正在运行的子任务发送补充指导；指导在子任务的后续模型请求接入，不中断当前请求或重启任务。同一协作组共享工作目录，不会自动创建 worktree；可按文件约定分工。受管写入遇到同组占用时会进行可取消的有界等待，后台命令需先结算；未执行的操作需重新读取并构造修改。普通争用不会要求用户停止另一位 Agent，也不会当作中断恢复。独立会话冲突及副作用未确认时仍按现有审批和恢复规则处理。子任务最终答复有长度和扫描上限，结果不完整时应打开子会话核对，不能据此宣称 QA 通过。具体行为见[使用手册](docs/USER_GUIDE.md#agent-与项目检查)。
-
-协同活动归属实际父运行，独立的协同标识仍保留。完成事件的 `Stop` / `SubagentStop` Hook 若因同组普通写入争用未执行，活动记录会单独说明，已完成的任务结果保留，未执行的 Hook 不会自动重放。没有当前动作的插件事件在只读预检后不会申请工作区写锁；显式停止时的 `Interrupt` 通知仍按现有规则处理。
-
-协同工作包或 QA 结束时，符合安全结算条件的认领会保守释放，未完成的计划步骤回到待办；不确定的认领继续保留保护。持久化的协同状态才是任务执行结果的权威记录。父 Agent 应核对结果后再结算计划，不能因为步骤待办而自动重做已完成的文件写入；分批验证可复用待办验证步骤，计划不会因此自动全部标为完成。
-
-### WorkAgent 办公能力
-
-| 格式 | 创建、编辑与排版 |
-| --- | --- |
-| Word / DOCX | 无占位符旧稿文字与区段替换、段落格式、表格列宽、模板、原生可编辑公式、图表与页眉页脚 |
-| Excel / XLSX | 结构化创建与编辑、公式、样式、表格、筛选、冻结、列宽、合并、打印区域及工作簿结构检查 |
-| PowerPoint / PPTX | 原生可编辑幻灯片、图表与备注，旧稿文字/表格/备注受控修改，封面、章节、时间线、数据与收束等版式 |
-| PDF | 读取、离线中英文 OCR，以及文字、Markdown、公式、表格和图片排版输出 |
-
-办公工作流覆盖研究、分析、写作、数据表达、运营与成品质量，先明确受众、论证、语气及信息结构，再选择排版。Word、PDF、PPTX 提供 `executive`、`consulting`、`editorial`、`minimal` 四种设计预设与三种密度；Excel 可统一报告标题、表头、正文带和打印设置。
-
-旧稿修改需先读取结构并核对源 SHA-256，默认另存，拒绝歧义选区和不支持的复杂结构。可选 Office COM 重算/渲染仅用于 Work 主会话、完全访问、宿主执行，并要求 Microsoft Office 已安装、空闲且策略允许；不满足条件时保留结构检查，明确标注重算或渲染未验证。应用不会自动安装 Office，结构检查也不等于视觉验收。格式能力与限制见[文档工具说明](docs/DOCUMENT_TOOLS.md)。
-
-## 技能与本地插件
-
-CodeAgent 与 WorkAgent 自动发现内置能力和所有已安装且启用的 Skills/插件，按上下文检索，再由 `use_skill` 读取相关正文或参考。使用发现结果中的已安装 Skill 精确 ID 时，可直接定位目标，无需为每次读取遍历全部安装项；启用状态、路径及权限检查仍然生效。已启用插件默认按需激活：Agent 可通过 `discover_capabilities` 找到插件，再用 `use_plugin` 在本轮激活，无需先手动引用；`activation: "required"` 插件仍需用户手动引用。输入框“+ → 引用”也可手动选择，选中项优先，选择随会话保存；内置 Skill/Plugin 合计最多 32 项。手动引用不关闭自动发现，停用扩展不进入结果。加载及受控预载仍遵守 Agent 配置和审批，发现本身不执行脚本或扩大权限；GitHub、浏览器两类内置 Plugin 的引用只表达工具偏好，不会自动登录或连接服务。
-
-CodeAgent 有 9 个基础技能入口；WorkAgent 有 16 个基础入口，另有 **98 个当前活动来源技能**。`WorkAgentSkill/` 的 124 个物理来源、104 个不同源正文 SHA 和 93 个名称仍完整保留用于溯源；同源、同路径的 9 组历史版本中，26 个旧版本不再重复进入自动发现或手动引用列表。比较使用语义版本，独立来源及不同用途不会按名称或正文 SHA 合并。PDF 的 10 个物理来源仍保留，当前展示 production、viewer、reading 和 loose 四种独立来源。旧会话的选择对应到最新版，旧配置的拒绝或审批规则继续生效。PPT Master 6.9.0、ASD-STE100 0.4.0 及这些来源仅对 WorkAgent 提供，Code 保持原有范围；切回 Work 后恢复其会话选择。正文按需加载，不把来源数当作独立原创技能数。出处与逐项映射见[Work 技能清单](apps/desktop/resources/prompts/skills/work-sources/inventory.md)和[第三方说明](THIRD_PARTY_NOTICES.md)。
-
-本地插件使用 `.mingshen-plugin/plugin.json`，可声明 Skills、Markdown 命令、MCP 和受控 Hook；同时兼容 `.codex-plugin`、`.zcode-plugin` 与旧根清单。设置 → Skills 与插件 → 本地插件开发市场支持添加 `marketplace.json`、校验、手动安装、启停及更新；校验既可选择单插件，也可选择市场根目录逐项查看结果，不会在校验时注册或安装。市场打开、刷新或重新检查时，只读轮转检查最多 10 个市场、每个最多 200 个条目；只有严格语义版本较新且来源路径复核一致时提供更新，用户点击后才安装，不静默执行新版。安装生成独立副本，源码变更后需更新；单扩展最多 20,000 文件、64 MiB。主 Code/Work 的宿主 Windows 会话可按读取权限和审批使用只读 `local_plugin` 检查工作区内源码，安装与更新由用户在设置中完成。常规动作 Hook 仍须主会话、已信任项目、完全访问及宿主执行，并按动作审批；`activation: "required"` 插件仍需手动引用。
-
-插件可声明 `BeforeModelRequest` prompt-only 钩子，在已激活插件的主 Code/Work 本轮每次模型请求和重试中加载声明文本，也覆盖本轮触发的压缩和记忆请求。`position` 可选 `before`（默认）或 `after`，`format` 可选 `context`（默认）或 `plain`。`format: "plain"` 是可复用的去归属开关：无论 `before` 还是 `after`，都不添加 `Plugin N`、插件标题、来源归属或 `<mingshen_plugin_context>` 包装；旧版 `format: "context"` 继续保留这些归属和低优先级上下文标记。默认的 `before + context` 保持旧版行为；`before + plain` 在普通输入轮次将普通文本放在原文前；`after + context` 在请求末尾保留包装；`after + plain` 在原文后用单个换行直接追加普通文本，例如 `xxxx\n123abc`，没有空行分隔。`before/after` 表示在本次发往模型的请求内容中的位置，不是响应前后；`plain` 是普通用户优先级内容，不会变成 system 指令或获得权限。未填写 `position`/`format` 时保持旧的 `before + context` 行为。`before + context` 仍进入系统上下文；其余用户内容型注入若遇到普通输入会就近追加，若请求以工具结果结束则按协议在完整工具结果内容之后添加普通用户文本块，或在需要独立消息的协议中新增普通 user 尾消息，若以 assistant 结束则新增普通 user 尾消息。任何协议都不会把用户内容型插件文本插入 tool call 与其 tool result 之间，也不会改写或拆开工具调用/结果配对。附加文本仅用于当次请求，不累积或写入会话历史。新激活从下一次请求生效，不追补已发请求；活动父任务通过 `runSubagent` 派生的子任务也只继承所选或已激活插件中的声明式提示文本，不开放插件动作。收集总预算为 3 秒，单条提示最多 4,000 字符、聚合最多 12,000 字符；读取失败、超时或超限时，本次模型请求会在发送前失败，避免静默漏掉标记。它不用于 ChatAgent、没有活动父运行映射的独立 `@` 子会话、审批安全审查、独立 AutoDrive/草稿润色或事后标题请求。内置插件技能的入口和引用资源按需加载，缺失资源时会列出实际可用路径。兼容清单不表示兼容第三方私有 API，上游脚本和依赖也不会自动安装或执行。
-
-内置 `skill-creator`、`plugin-creator`、`harness-plugin-api` 可指导创建自己的 `SKILL.md`，或生成插件、Harness 适配技能、市场条目和手动安装说明。开发步骤、宿主校验、SDK 及完整安全边界见[本地插件接口](docs/LOCAL_PLUGINS.md)。ChatAgent 不加载 Skills、插件、MCP、Hooks 或自定义 Agent。
-
-## 下一轮自动队列
-
-主界面 CodeAgent、WorkAgent、ChatAgent 的主会话运行中，可点击“加入下一轮队列”，保存预编辑的文字及验证后的附件。每会话最多 **10 条待发消息**，当前执行不计入上限；单附件最多 25 MiB，队列附件合计最多 50 MiB。支持编辑文字、整体替换附件和删除，严格按首次加入顺序发送，不提供重排。
-
-上一任务正常完成且后台清理结束后，自动发送队首，之后依次执行；切换到其他会话或收起窗口不影响派发。编辑时暂停发送，保存或显式取消后才允许继续。手动停止、运行失败、附件替换失败、自动发送失败、应用重启或编辑窗口丢失时保留并暂停队列；显式恢复或同会话后续一轮正常成功后从首项接续。审批等待不会推进，配置变化或派发结果未确认时阻塞队首，不会跳过。
-
-队列不随 fork 复制，删除会话时清理；快捷 Chat 和实际 SubAgent 不提供队列。完整生命周期与防重放边界见[T3 Code 调研与自动队列](docs/T3_CODE_RESEARCH_1.3.3.md)。
-
-## 快捷 Chat 与快捷键
-
-| 默认快捷键 | 操作 |
-| --- | --- |
-| `Ctrl+M` | 打开快捷 Chat，已显示时再次按下收起 |
-| `Ctrl+Alt+L` | 显示并聚焦主界面；主界面已获得焦点时收回托盘 |
-
-快捷 Chat 复用 ChatAgent 的模型、联网、上传附件和压缩规则。首次唤起创建新会话，10 分钟有效期内再次唤起复用并重新续期，过期后的下一次唤起新建；旧对话保留在 Chat 历史中。小窗隐藏保留草稿，支持新建、停止、打开主界面、`Esc` 收起及持久化置顶，不接入 Code/Work 工作目录或本地工具。
-
-两项快捷键均可在设置 → 外观与语言 → 全局快捷键录制，支持 `Ctrl`、`Shift`、`Alt` 多修饰键与一个主键，包括三键和四键组合。默认 `Ctrl+M` 为二键、`Ctrl+Alt+L` 为三键；自定义组合至少包含一个修饰键和一个主键，两项不可冲突。保存时实际注册检测占用，失败保留原有效绑定并提示，可恢复默认。
-
-## 工作区与项目记忆
-
-CodeAgent 和 WorkAgent 的会话按工作文件夹组织，可搜索、分支、归档和批量管理；项目标题旁的铅笔可设置或恢复项目显示名。ChatAgent 在独立对话页按分组、置顶和归档管理，不要求文件夹。待发送文字、格式状态和附件自动保存草稿，切换会话或正常重启后恢复；发送被接收、手动清空或删除会话时移除相应草稿。
-
-“设置 → 快照与轨迹”中的文件快照按实际工作文件夹管理，可查看该目录不同会话创建的快照；运行轨迹仍按会话查看。快照默认永久保留，也可为所有工作目录设置 1–3650 天的全局保留期或手动删除。启用按天保留后，过期快照在后台清理，使用中的工作目录会跳过；删除会话不会删除工作区快照。恢复可能覆盖或删除工作文件夹内文件，操作前会创建安全快照；目录或重叠的父子目录、可解析的别名仍有活动操作或未决写入屏障时不能恢复。复制是否结束无法确认的副本会保留，不会自动删除。
-
-工作区修改准备在本轮首次获授权、可能修改工作区的操作前进行；纯只读运行且没有潜在写入的扩展发现或动作 Hook 时，不预先复制工作目录。可执行自定义工具发现或动作 Hook 可能在模型请求前或任务进行中提前触发准备。完整文件快照排除 `.git`、`node_modules` 和构建缓存等目录，最多 1 GiB、100,000 个文件，并非整目录备份；创建失败时会明确提示，不能保证整目录撤销。逐文件检查点仍受权限、文件大小和累计预算限制。Git 变更统计有时间和大小预算，信息不足时显示不完整提示，不能保证覆盖所有文件、行数或元数据，重要交付仍须自行核对实际变更。
-
-输入框默认以 Markdown/LaTeX 原文编辑；粘贴、键入、输入法组合和快捷键不会自动跳到格式预览。只有用户手动点击眼睛按钮才会切换预览，预览选择会随草稿保存并在正常恢复时保留，发送始终使用原文。设置 → 外观与语言可关闭输入区的预览按钮。“简约”和“光轨”共用会话与功能，界面风格在重载或重启后生效。
-
-简约与光轨的 Code/Work 右侧工作区提供审查、文件、终端、任务、Git 和浏览器六个同级视图，一次显示一个；任务视图包含计划、Agent 任务树及计划库。审查中的“执行与验证”按需展开；终端可切换交互终端和单次命令。同一会话内切换视图或收起右侧不会停止已打开的交互终端；切换会话或目录则关闭原会话终端。窄窗使用抽屉。Work 空会话提供 Word、Excel、PPT 起始草稿，点击只填入输入框。未保存计划时，跨会话导航、新建及归档当前会话或其祖先前会提示先保存或取消；状态动效遵循应用及系统的减少动态效果设置。
-
-设置 → 项目指令与信任可按工作区选择：
-
-| 记忆后端 | 本地目录 | 自动维护 |
-| --- | --- | --- |
-| 原生 Memory | `.harness-memory/` | 偏好、任务日记摘要、检索与归档 |
-| TencentDB 本地核心 | `.harness-tencent-memory/` | 记忆分析模型提取语义记忆，再判断存储、跳过、更新或合并 |
-
-工作区内的项目 Agent 配置和项目指令仍应先核对来源。OpenCode/Mingshen 项目 JSON 与项目 Markdown Agent 只会在该工作区已信任后加载；项目配置通过 `{file:...}` 引入的指令必须位于当前工作区内，并以句柄级受限读取拒绝链接或越界文件。项目 `build` 不会改写内置 `primary`，而是创建独立项目 Profile；撤销项目信任会清理对应项目来源。LSP 也只能查询当前工作区内、经过路径边界检查的真实文件。
-
-TencentDB 可配置分析主备模型；主模型留空时使用当前主会话模型。提取与冲突判断提示复用固定上游版本的通用 `chat` 模板，宿主校验结果后原子保存。分析失败不会改存完整回答或规则摘录，切换后端保留两套目录。
-
-该集成使用 TencentDB Agent Memory 的本地核心，不接入腾讯云记忆服务，也不等同于完整上游产品。固定版本、原文提示来源、集成范围与许可见[第三方说明](THIRD_PARTY_NOTICES.md)。
-
-## 创作与项目工作面
-
-标题栏的“工作站”和“生图”可随时进入独立工作面，对话继续保留在原会话。工作站可按类别、格式和多关键词筛选 780 个场景；新建草稿默认详细版，旧草稿没有版本字段时按简略版恢复。切换简略/详细不会重置标题、备注或章节，完整提示词可预览和复制，推荐技能写明 ID 和使用理由。填写目标、受众、资料、风格与约束，再调整章节并交给 WorkAgent；交接只追加草稿，生成仍遵守会话权限与验证流程。完整范围见[工作站模板说明](docs/WORKSTATION_TEMPLATES.md)。
-
-生图画布支持多个工程、平移缩放、图层位置、尺寸、旋转、透明度与层级调整，可导出画面或携素材的工程文件。新建、导入和编辑过的画布保存在应用本地画布库中，关闭标签后仍可从“我的画布”重新打开、重命名、复制或删除。素材由用户导入或模型生成，保存在应用本地目录；也可以把图片文件拖到工作台快速导入素材库。手动导入和拖放共用边界：单图 25 MiB、每批最多 20 张、每批合计最多 500 MiB，并且不会自动启用参考图。批量 ZIP 导出最多选择素材库上限 200 张，源图片合计不超过 500 MiB，界面按已处理素材数和字节显示进度。PNG、JPEG、WebP、GIF 经过有界完整解码校验，暂不支持 APNG。“使用参考图”默认关闭；开启后按当前选择顺序最多使用前三张。“上传参考图”会将新增素材选入并排在已有选择之前，同时自动开启参考图；普通素材导入和拖放不会自动开启。GIF 和 WebP 均只取第一帧并转换为 PNG 后发送，转换后的参考图仍受单图 25 MiB 限制；素材库原文件保持不变。生成时检查当前参考图选择，图像反推仍只将单独选中的素材发给视觉语言模型。图片生成和文字润色分别使用所选供应商，具体费用与协议支持由供应商决定。最多可同时运行 3 个生图请求，每项单独计时、取消并显示状态；切换工作面时继续后台执行。每个 generation 的 600 秒预算与 URL 预览下载的 90 秒预算分开计算，文本润色、反推提示词和网页/文档旧超时不变。
-
-Code/Work 侧栏的项目选择框用于切换项目；搜索时选项随匹配结果变化，未读数字仅统计已加载会话。项目行保留新建会话和重命名入口，鼠标悬停或键盘聚焦时显示，触摸设备也可见。分支/worktree 分组使用会话创建时记录的分支信息；旧会话没有记录时明确显示未记录。`Ctrl+Shift+P` 打开命令面板，文件结果限定当前 Code/Work 工作区。交互终端由用户主动新建，只用于已信任项目中的主 Code/Work、完全访问及宿主/worktree 会话；Agent 的命令工具仍沿用原执行与审批流程。Shell 以当前 Windows 用户身份运行，可访问该用户有权访问的位置，工作目录不构成文件系统隔离。终端关闭、会话移除和应用退出会尝试有界清理受管进程，清理失败时明确显示未确认状态并保留重试入口。
-
-本地审阅的四个范围为 Git 工作区、分支差异、当前会话和上一轮。选择旧行或新行后可暂存评论并加入输入框；提交前会重新核对 diff 版本，已变化的评论不会静默套用到新代码。切离审阅会暂停新的自动加载并保留范围与待送入的意见，切回时刷新；已发起的主进程扫描不一定能取消，但过期结果不会覆盖新工作区。无法取得逐行差异且没有有效统计时，文件行显示警告和“—”，选中文件可查看原因，不显示虚假的零变更。评论、模板和 AutoDrive 方案均先进入草稿，由用户发送。
-
-## 数据与安全
-
-会话、配置、草稿和工作记录默认保存在本机。凭据通过系统 `safeStorage` 保存；普通会话、附件和项目记忆不属于凭据加密。数据库保留历史迁移，启动时自动升级旧数据；重要升级前应备份完整数据。
-
-聊天、上下文压缩、自动审批、记忆分析及其备用模型会按配置向对应供应商发送所需内容，并可能产生 API 用量。Gemini 签名和 DeepSeek API 实际返回的明文推理可能随会话保存；外部 MCP 和扩展也有各自的数据边界。运行日志支持用户主动脱敏导出，不自动上传。
-
-ChatAgent 只能解析用户主动上传的位图、PDF、Word、Excel 和 PPTX 文件，文件名或消息中的路径不会变成本地读取权限。每条消息最多 10 个附件、单文件最多 25 MiB、合计最多 50 MiB；图片还会在草稿和发送边界核对 MIME、文件头签名，SVG、伪装内容和旧版二进制 `.ppt` 会被明确拒绝。它只开放联网检索和网页读取，不运行浏览器自动化、命令、MCP、Skills、Hooks 或子 Agent，也不能创建、修改或删除本地文件。WorkAgent 的可选 Office COM 验证只在系统已安装 Office 且执行策略允许时使用临时副本；不会自动安装 Office，也不会把结构检查当作公式重算或页面渲染证明。
-
-文件、命令和扩展操作仍需按权限执行。审批是操作授权，worktree 用于工作目录分离，两者都不能代替进程隔离。持续命令工具使用管道，不支持完整 PTY；定时任务需要应用保持运行。
-
-请阅读[安全说明](SECURITY.md)和[隐私政策](docs/PRIVACY_POLICY.md)，并按任务需要配置模型、扩展及工作区权限。
-
-## 开发与构建
-
-应用使用 Electron、React、TypeScript 和 SQLite，包管理器为 pnpm。
-
-### 源码检查
+Run the following checks and production build. Use a separate test profile for fixtures or GUI smoke tests. The native MXC sandbox requires a compatible Windows 11 host. Docker is an alternative on other supported systems.
 
 ```powershell
 pnpm lint
@@ -469,100 +252,40 @@ pnpm test
 pnpm build
 ```
 
-固定任务基线可用 `node scripts/harness-eval.mjs`，默认仅运行临时工作区中的合成夹具，不调用模型。桌面专项和真实服务测试的执行条件见对应验证记录。
+运行 `--check` 检查打包资源，`--dir` 生成解包程序，省略参数生成当前用户安装器和更新 ZIP。本地构建产物位于 `apps/desktop/release-artifacts/`，名称为 `MingshenHarness-1.3.91-x64.exe` 和 `MingshenHarness-1.3.91-x64.zip`。更新服务必须使用同一次构建的 ZIP 大小及 SHA-256；本地打包不会自动上传附件或执行发布 SQL。
 
-### Windows 打包
+Use `--check` to verify packaging resources, `--dir` to build an unpacked app, or run the command without arguments to produce the per-user installer and update ZIP. `MingshenHarness-1.3.91-x64.exe` and `MingshenHarness-1.3.91-x64.zip` are written under `apps/desktop/release-artifacts/`. The update service must use the size and SHA-256 of that exact build's ZIP. Local packaging neither uploads assets nor executes the release SQL.
 
 ```powershell
-# 仅检查环境、必需资源、依赖与版本
 .\package-win.cmd --check
-
-# 可选：构建解包程序，不生成安装器
 .\package-win.cmd --dir
-
-# 生成正式 Windows 安装器及 ZIP 更新材料
 .\package-win.cmd
 ```
 
-脚本自动寻找 Node.js/pnpm，仅为当前进程补齐 PATH。已配置好环境时也可使用 `pnpm package:win`。完整打包会先检查 Electron，缺少运行时时调用已安装 Electron 包的官方安装器，再准备图标与固定沙箱、构建应用、校验必需资源和第三方哈希，并在 afterPack 再次检查。
+<a id="docs"></a>
 
-原生依赖准备会保留经固定 SHA-256 校验的 `node-pty 1.1.0` 官方 Windows x64 Node-API 预编译文件，并使用官方 `@electron/rebuild` 处理其余生产/可选依赖；全部成功后才启动打包器，避免重复源码重编触发 `MSB8040`。无需为当前官方预编译方案额外安装 Visual Studio Spectre 库，也不会修改上游编译防护。缺失、篡改、未知版本或优先加载的旧编译文件会明确拒绝；`--check` 仍只是资源预检，不运行完整重编或 NSIS。
+## 文档 / Documentation
 
-迁移仓库目录后，在新目录先执行 `pnpm install --frozen-lockfile`，同步依赖安装路径。`--check` 只检查，不下载；如果报告 Electron 运行时缺失，可执行 `node scripts/provision-electron-runtime.cjs` 后重新检查，也可直接运行完整打包入口，由它自动准备。运行时按当前工作区的模块解析定位，兼容根目录 hoisted 与桌面应用本地依赖布局。
-
-源码预检还会核对 `WorkAgentSkill/`、`ppt-master/` 和 `asd-ste100-skill-master/` 中的来源与随包副本，打包前请保留这些目录及 `apps/desktop/resources/prompts/skills/`。安装后的应用使用随包技能资源，不依赖开发仓库。正式打包会自动重建应用，无需预先单独执行 `--dir`。
-
-内置提示词和技能资源现被打入 `app.asar`，不再由 NSIS 作为上万个独立小文件逐个解压；LSP、原生沙箱和插件 SDK 等需要真实文件路径的运行资源仍保留在外部 resources 目录。正式打包会从 ASAR 回读完整提示词树并逐文件复核 SHA-256。安装耗时仍会受杀毒扫描、磁盘、Windows 策略和机器性能影响，不能只凭布局变化承诺固定分钟数。
-
-当前目标为未签名、当前用户安装的 x64 NSIS，输出目录为 `apps/desktop/release-artifacts/`：
-
-```text
-MingshenHarness-1.3.81-x64.exe
-MingshenHarness-1.3.81-x64.zip
-MingshenHarness-1.3.81-x64.zip.sha256
-MingshenHarness-1.3.81-x64.zip.json
-```
-
-构建缓存位于 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.3.81-*`。如果构建成功但文件复制回项目失败，控制台会打印 `Cached installer:` 或 `Update artifact retained in build cache:`，可按提示在缓存的 `output/` 中核对并取得对应 EXE、ZIP、SHA256 和 JSON；这些文件分别复制，不能只凭退出码认定项目目录中的材料已齐全。遇到 `EPERM`、`EACCES`、`EBUSY` 时，排查方法见[开发交接与打包指南](AGENT.md)。
-
-自行分发时需核对 [release.ts](apps/desktop/src/shared/release.ts)、GitHub OAuth 和 Supabase 更新服务配置。发布材料使用本次 ZIP 实际生成的哈希与大小；`supabase/` 中的历史发布 SQL 只适用于对应旧包。配置方法见[GitHub OAuth 指南](docs/GITHUB_OAUTH_SETUP.md)和[更新服务部署指南](docs/SUPABASE_DEPLOY.md)。
-
-### 仓库结构
-
-```text
-apps/desktop/
-  src/main/             主进程、模型、Agent、工具、存储与隔离
-  src/preload/          typed IPC 桥接
-  src/renderer/         React 界面
-  src/shared/           共享类型、配置与发布信息
-  resources/            提示词、文档 worker、LSP、SDK 与第三方运行资源
-  build/                正式 PNG / ICO 图标
-docs/                   双语手册、协议、更新日志与验证记录
-scripts/                构建、资源准备、检查、桌面验证与合成夹具
-supabase/               更新服务迁移和历史发布 SQL
-third_party/            固定 TencentDB 上游源码、适配及许可
-```
-
-`resources/lsp/`、`resources/tencentdb-memory/`、正式图标与合成测试夹具属于仓库资源。原生沙箱 EXE 则由准备脚本恢复。[.gitignore](.gitignore) 已排除依赖、构建产物、本地项目记忆、数据库和环境密钥。
-
-开发前请阅读 [AGENT.md](AGENT.md)，了解代码位置、版本约束、数据保护及验证方法。[DESIGN.md](DESIGN.md) 记录界面约定。
-
-### 问题反馈
-
-提交 Issue 时请提供应用版本、Windows 版本、复现步骤、预期行为和实际结果。供应商兼容问题请同时注明协议和模型 ID，可附脱敏日志或截图；请移除 API Key、账户信息、私人路径及对话内容。
-
-验证记录区分本地合成服务、真实集成和未覆盖范围，源码检查通过不代表所有供应商、Windows 配置或安装升级流程已经验收。当前版本检查见[1.3.81 验证记录](docs/VALIDATION_1.3.81.md)，功能历次验证见[1.3.8 验证记录](docs/VALIDATION_1.3.8.md)，更早的历史验证见[1.3.7 验证记录](docs/VALIDATION_1.3.7.md)及[1.3.6 验证记录](docs/VALIDATION_1.3.6.md)。
-
-## 文档
-
-| 文档 | 内容 |
+| 入口 / Resource | 内容 / Contents |
 | --- | --- |
-| [使用手册](docs/USER_GUIDE.md) / [English](docs/USER_GUIDE.en.md) | 安装、设置、会话、工具与扩展 |
-| [桌宠动画说明](docs/COMPANION_ANIMATIONS_1.3.5.md) / [素材制作指南](docs/COMPANION_ANIMATION_ASSET_GUIDE_1.3.5.md) | 内置动作、菜单与透明素材处理边界；角色一致性和素材制作建议 |
-| [更新日志](docs/CHANGELOG.md) / [English](docs/CHANGELOG.en.md) | 各版本完整变更 |
-| [本地模型发现与导入](docs/LOCAL_MODEL_IMPORT.md) | 来源支持、操作步骤、凭据及兼容边界 |
-| [其他 Agent 会话导入](docs/LOCAL_HISTORY_IMPORT.md) | 本地历史选择、隐私、格式及兼容边界 |
-| [1.3.81 Release 文案](docs/RELEASE_1.3.81.md) / [1.3.8](docs/RELEASE_1.3.8.md) | 当前发布草案与历史发布文案 |
-| [1.3.81 验证](docs/VALIDATION_1.3.81.md) / [1.3.8 验证](docs/VALIDATION_1.3.8.md) | 当前检查、未覆盖范围与历史证据 |
-| [生图画布库调研](docs/IMAGE_STUDIO_RESEARCH_1.3.6.md) | 成熟产品的工程、素材与打开标签分层，以及本轮取舍 |
-| [三模式与办公调研](docs/AGENT_MODES_RESEARCH_1.3.3.md) | CodeAgent / WorkAgent / ChatAgent 边界、办公与开发能力来源及安全取舍 |
-| [Crow5 功能对比](docs/CROW5_COMPARISON_1.3.4.md) | 基于公开资料的 Crow5 与 MingshenHarness 1.3.4 功能差异研究；不代表实测或实施计划 |
-| [CodeAgent 调研](docs/CODE_AGENT_RESEARCH_1.3.3.md) / [WorkAgent 办公调研](docs/OFFICE_AGENT_RESEARCH_1.3.3.md) | Codex 工程工作流、ZCode / WorkBuddy 公开办公机制、原创实现映射及边界 |
-| [Harness 产品对比调研](docs/RESEARCH_HARNESS_COMPARISON_2026-11-26.md) | 2026-11-26 的全量检查、OpenCode 2 / DeepSeek Harness 官方证据、能力差异与改进优先级 |
-| [运行治理](docs/RUNTIME_GOVERNANCE.md) | 运行状态、幂等接纳、事件续接、人工恢复、模型等待、管理策略、工具结果和计划认领 |
-| [Agent 工作流公开源码参考](docs/AGENT_WORKFLOW_REFERENCES.md) | 长会话、上下文恢复与协作机制的公开固定提交及适用边界 |
-| [开发者接口](docs/DEVELOPER_API.md) | 本机 `/v1`、事件游标、SDK、CLI、ACP、认证轮换与兼容边界 |
-| [办公交付验证](docs/OFFICE_DELIVERY.md) | DOCX/XLSX/PPTX/PDF 回执、重算、渲染、视觉预算、证据缓存及当前集成边界 |
-| [本地插件接口](docs/LOCAL_PLUGINS.md) | 原生清单、Skill/命令/MCP/Hook、Creator、开发市场、手动安装、更新和安全边界 |
-| [文档工具](docs/DOCUMENT_TOOLS.md) | 原生公式、富内容表格、Markdown、模板及格式限制 |
-| [供应商缓存](docs/PROVIDER_CACHING.md) | 协议、缓存、原生状态与官方来源 |
-| [安全说明](SECURITY.md) / [第三方许可](THIRD_PARTY_NOTICES.md) | 信任边界、依赖、来源与许可 |
-| [GitHub OAuth](docs/GITHUB_OAUTH_SETUP.md) / [更新服务](docs/SUPABASE_DEPLOY.md) | 账户集成和分发配置 |
-| [服务协议](docs/TERMS_OF_SERVICE.md) / [隐私政策](docs/PRIVACY_POLICY.md) / [免责协议](docs/DISCLAIMER.md) | 内嵌用户协议，修订号 `2026-11-04.3` |
-| [开发交接](AGENT.md) / [界面约定](DESIGN.md) | 维护入口、代码结构、数据保护与验证边界 |
+| 使用手册 / User guide · [中文](docs/USER_GUIDE.md) · [English](docs/USER_GUIDE.en.md) | 设置、权限和日常操作 / Setup, permissions and everyday use |
+| 更新日志 / Changelog · [中文](docs/CHANGELOG.md) · [English](docs/CHANGELOG.en.md) | 各版本功能变化 / Changes by version |
+| [API 与 SDK / Developer API](docs/DEVELOPER_API.md) · [本地插件 / Plugins](docs/LOCAL_PLUGINS.md) | 接入本机服务、CLI 和扩展 / Connect local clients, the CLI and extensions |
+| [工作站模板 / Templates](docs/WORKSTATION_TEMPLATES.md) · [办公交付 / Office delivery](docs/OFFICE_DELIVERY.md) | 选择模板、检查交付物 / Choose a workflow and check its deliverables |
+| 协议 / Terms · [中文](docs/TERMS_OF_SERVICE.md) · [English](docs/TERMS_OF_SERVICE.en.md) | 隐私 / Privacy · [中文](docs/PRIVACY_POLICY.md) · [English](docs/PRIVACY_POLICY.en.md) |
+| [项目交接 / Contributor guide](AGENT.md) · [界面设计 / Design](DESIGN.md) | 代码结构、设计约定与构建说明 / Project layout, design and build conventions |
+| [发布检查 / Release checklist](docs/RELEASE_CHECKLIST_1.3.91.md) | 源码复验、安装包核对与更新发布步骤 / Source verification, package inspection and update publication steps |
 
-## 许可
+## 赞助商 / Sponsor
 
-根目录已有 [MIT LICENSE](LICENSE)，但根和桌面 `package.json` 的许可元数据仍标记为 **`UNLICENSED`**，当前声明存在不一致，正式分发前应由维护者统一。本轮检查没有更改许可证或包元数据。第三方组件、技能及插件继续适用各自的许可证与 NOTICE，详见[第三方说明](THIRD_PARTY_NOTICES.md)。
+<a href="https://qunaapi.com/"><img src="docs/images/qunaapi/qunaapi-logo.png" width="249" height="60" alt="QunaAPI" /></a>
 
-第三方组件分别遵循自己的许可；社团名称、产品名称和图标的使用权不随源码仓库访问权限自动授予。
+感谢供应商 **QunaAPI** 的赞助。赞助商介绍为“ChatGPT 0.08 倍率全模型不降智！”。适用模型、分组与实际倍率以 [QunaAPI 官网](https://qunaapi.com/) 为准。
+
+Thank you to **QunaAPI** for sponsoring Mingshen Harness. The sponsor advertises a 0.08× ChatGPT rate and full model quality. Check [QunaAPI](https://qunaapi.com/) for the applicable models, routing groups and current pricing.
+
+## 许可 / License
+
+根目录提供 [MIT 许可证](LICENSE)。根包与桌面包元数据仍标为 `UNLICENSED`。第三方组件、技能和资源各自的许可及归属见[第三方说明](THIRD_PARTY_NOTICES.md)。
+
+The repository includes an [MIT license](LICENSE). The root and desktop package metadata currently read `UNLICENSED`. Third-party components, skills and assets have their own licensing and attribution details in [Third-party notices](THIRD_PARTY_NOTICES.md).

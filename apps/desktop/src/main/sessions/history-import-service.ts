@@ -430,6 +430,7 @@ export class HistoryImportService {
   private disposed = false;
   private generation = 0;
   private active: { id: string; controller: AbortController } | null = null;
+  private readonly pendingCleanup: Promise<void>;
 
   constructor(
     private readonly repository: Repository,
@@ -442,7 +443,15 @@ export class HistoryImportService {
       managedPolicy?: ManagedPolicyService;
       now?: () => number;
     },
-  ) {}
+  ) {
+    this.pendingCleanup = this.repository.cleanupPendingHistoryImports();
+    // Attach a rejection handler immediately; import awaits the original promise.
+    void this.pendingCleanup.catch(() => {
+      recordRuntimeWarning("history-import", new Error("HISTORY_PENDING_CLEANUP_FAILED"), {
+        operation: "staging-cleanup",
+      });
+    });
+  }
 
   async scan(
     input: HistoryScanInput,
@@ -848,6 +857,7 @@ export class HistoryImportService {
       });
     report("write");
     try {
+      await this.pendingCleanup;
       for (const item of items) {
         if (controller.signal.aborted || this.disposed) break;
         try {
@@ -870,29 +880,38 @@ export class HistoryImportService {
           if (imported.has(key)) {
             skipped++;
           } else {
-            const saved = this.repository.runInSavepoint(() => {
-              this.assertPolicy();
-              const stream = current.staging
-                ? readStagedMessages(current.staging, item)
-                : (item.messages ?? []);
-              const savedSession = this.repository.insertImportedSession(
-                {
-                  title: item.view.title,
-                  agentMode: item.view.source === "workbuddy" ? "work" : "code",
-                  providerId: model.providerId,
-                  modelId: model.modelId,
-                  workspacePath: groupedWorkspace(item.view.workspacePath, workspaces),
-                  createdAt: item.view.createdAt,
-                  updatedAt: item.view.updatedAt,
-                  archived: item.view.archived === true,
-                  messages: [],
-                  provenance: item.provenance,
+            this.assertPolicy();
+            const stream = current.staging
+              ? readStagedMessages(current.staging, item)
+              : (item.messages ?? []);
+            const saved = await this.repository.insertImportedSessionBatched(
+              {
+                title: item.view.title,
+                agentMode: item.view.source === "workbuddy" ? "work" : "code",
+                providerId: model.providerId,
+                modelId: model.modelId,
+                workspacePath: groupedWorkspace(item.view.workspacePath, workspaces),
+                createdAt: item.view.createdAt,
+                updatedAt: item.view.updatedAt,
+                archived: item.view.archived === true,
+                messages: [],
+                provenance: item.provenance,
+              },
+              stream,
+              {
+                signal: controller.signal,
+                check: () => {
+                  this.assertPolicy();
+                  const latestModel = defaultModel(this.repository);
+                  if (
+                    !latestModel ||
+                    latestModel.providerId !== model.providerId ||
+                    latestModel.modelId !== model.modelId
+                  )
+                    throw new Error("HISTORY_IMPORT_MODEL_CHANGED");
                 },
-                stream,
-              );
-              this.assertPolicy();
-              return savedSession;
-            });
+              },
+            );
             imported.add(key);
             sessionIds.push(saved.id);
             count++;
@@ -901,6 +920,11 @@ export class HistoryImportService {
           item.view.alreadyImported = true;
           completedCandidateIds.push(item.view.id);
         } catch (error) {
+          if (controller.signal.aborted || this.disposed) break;
+          if (error instanceof Error && error.message === "HISTORY_IMPORT_MODEL_CHANGED") {
+            stoppedReason = "默认文本供应商或模型已变化，剩余会话未导入；请重新扫描。";
+            break;
+          }
           if (error instanceof ManagedPolicyError) {
             if (processed === 0) throw error;
             stoppedReason = "管理策略已阻止继续导入，剩余会话未导入。";

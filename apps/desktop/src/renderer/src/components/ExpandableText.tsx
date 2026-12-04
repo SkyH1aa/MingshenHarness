@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { tr } from "../i18n/index";
 import { CopyButton } from "./CopyButton";
+import { WorkflowLinkedText } from "./WorkflowLinkedText";
 
 export function ExpandableText({
   text,
@@ -9,12 +10,14 @@ export function ExpandableText({
   preview = typeof text === "string" ? text : "",
   className = "",
   tone,
+  linkify = false,
 }: {
   text: string | (() => string);
   label?: string;
   preview?: string;
   className?: string;
   tone?: "error" | undefined;
+  linkify?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const content = useMemo(
@@ -36,7 +39,7 @@ export function ExpandableText({
           <div className="expandable-text__actions">
             <CopyButton text={content} label={tr("复制完整内容")} />
           </div>
-          <pre>{content}</pre>
+          <pre>{linkify ? <WorkflowLinkedText text={content} /> : content}</pre>
         </div>
       ) : null}
     </details>

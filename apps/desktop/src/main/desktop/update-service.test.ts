@@ -81,6 +81,45 @@ afterEach(async () => {
 });
 
 describe("Release checks", () => {
+  it.each([
+    { installed: "1.3.90", candidate: "1.3.91", available: true },
+    { installed: "1.3.91", candidate: "1.3.91", available: false },
+    { installed: "1.3.91", candidate: "1.3.90", available: false },
+    { installed: "1.3.81", candidate: "1.3.90", available: true },
+    { installed: "1.3.9", candidate: "1.3.90", available: true },
+    { installed: "1.3.90", candidate: "1.3.90", available: false },
+    { installed: "1.3.90", candidate: "1.3.81", available: false },
+    { installed: "1.3.90", candidate: "1.3.9", available: false },
+  ])(
+    "checks release $candidate against installed $installed",
+    async ({ installed, candidate, available }) => {
+      vi.resetModules();
+      vi.doMock("../../shared/release", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../../shared/release")>()),
+        APP_VERSION: installed,
+      }));
+      try {
+        const { UpdateService: VersionedUpdateService } = await import("./update-service");
+        const emit = vi.fn();
+        const service = new VersionedUpdateService(
+          emit,
+          vi.fn(async () => Response.json([{ ...metadata[0], version: candidate }])),
+        );
+        const status = await service.check();
+        expect(status).toMatchObject({
+          currentVersion: installed,
+          state: available ? "available" : "current",
+          release: { version: candidate },
+        });
+        expect(emit.mock.calls.at(-1)?.[1]).toBe(available);
+        service.stop();
+      } finally {
+        vi.doUnmock("../../shared/release");
+        vi.resetModules();
+      }
+    },
+  );
+
   it("compares numeric components and rejects invalid versions and download schemes", () => {
     expect(isNewerVersion("1.10.0", "1.9.999")).toBe(true);
     expect(isNewerVersion("1.3.81", "1.3.8")).toBe(true);

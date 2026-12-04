@@ -1,3 +1,6 @@
+import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDatabase } from "./database";
 import { type ImportedSessionInput, Repository } from "./repository";
@@ -83,10 +86,87 @@ describe("imported history persistence", () => {
     expect(repository.listSettings("history.import.")).toHaveLength(0);
   });
 
+  it("discards all committed batches when a later message is invalid", async () => {
+    const input = fixture();
+    function* messages() {
+      for (let index = 0; index < 300; index++) yield { role: "user" as const, text: `${index}` };
+      yield { role: "assistant" as const, text: "x".repeat(8 * 1024 * 1024 + 1) };
+    }
+    await expect(repository.insertImportedSessionBatched(input, messages())).rejects.toThrow(
+      "超出限制",
+    );
+    expect(repository.listSessions()).toHaveLength(0);
+    expect(database.prepare("select count(*) as n from messages").get()?.n).toBe(0);
+    expect(database.prepare("select count(*) as n from history_import_pending_v1").get()?.n).toBe(
+      0,
+    );
+  });
+
   it("deletes provenance with its imported session so it may be imported again", () => {
     const saved = repository.insertImportedSession(fixture());
     repository.removeSession(saved.id);
     expect(repository.getSetting(`history.import.${saved.id}`)).toBeNull();
     expect(repository.getMessages(saved.id)).toHaveLength(0);
+  });
+
+  it("cleans a crashed partial import after reopening without deleting completed sessions", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "mingshen-import-recovery-"));
+    const path = join(directory, "history.sqlite");
+    try {
+      const first = openDatabase(path);
+      const beforeRestart = new Repository(first);
+      const complete = beforeRestart.insertImportedSession(fixture());
+      const partial = beforeRestart.insertImportedSession(fixture());
+      beforeRestart.removeSetting(`history.import.${partial.id}`);
+      first.prepare("insert into history_import_pending_v1 values (?)").run(partial.id);
+      first.close();
+
+      const second = openDatabase(path);
+      try {
+        const afterRestart = new Repository(second);
+        expect(afterRestart.getSession(partial.id)).toBeNull();
+        expect(afterRestart.getSession(complete.id)).not.toBeNull();
+        await afterRestart.cleanupPendingHistoryImports();
+        expect(afterRestart.listSessions().map((item) => item.id)).toEqual([complete.id]);
+        expect(afterRestart.getMessages(complete.id)).toHaveLength(2);
+        expect(
+          second.prepare("select count(*) as n from messages where session_id=?").get(partial.id)
+            ?.n,
+        ).toBe(0);
+      } finally {
+        second.close();
+      }
+    } finally {
+      unlinkSync(path);
+      rmdirSync(directory);
+    }
+  });
+
+  it("allows unrelated file-backed reads and writes between batches and publishes only on completion", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "mingshen-import-concurrent-"));
+    const path = join(directory, "history.sqlite");
+    const fileDatabase = openDatabase(path);
+    try {
+      const fileRepository = new Repository(fileDatabase);
+      const existing = fileRepository.insertImportedSession(fixture());
+      const input = fixture();
+      input.messages = Array.from({ length: 5000 }, (_, index) => ({
+        role: "user" as const,
+        text: `concurrent import ${index}`,
+      }));
+      const importing = fileRepository.insertImportedSessionBatched(input);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fileRepository.getMessages(existing.id)).toHaveLength(2);
+      expect(fileRepository.listSessions().map((item) => item.id)).toEqual([existing.id]);
+      fileRepository.setSetting("concurrent-test", { saved: true });
+      const completed = await importing;
+      expect(fileRepository.getSetting("concurrent-test")).toEqual({ saved: true });
+      expect(fileRepository.getMessages(completed.id)).toHaveLength(5000);
+      expect(fileRepository.listSessions()).toHaveLength(2);
+    } finally {
+      fileDatabase.close();
+      unlinkSync(path);
+      rmdirSync(directory);
+    }
   });
 });

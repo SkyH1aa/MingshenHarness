@@ -142,20 +142,32 @@ export function SessionManagementSettings({
     try {
       const plan = await planSessionBatch(window.mingshen, picked, action);
       if (
-        action !== "restore" &&
         !(await confirm({
-          title: tr(action === "delete" ? "删除所选会话？" : "归档所选会话？"),
+          title: tr(
+            action === "delete"
+              ? "删除所选会话？"
+              : action === "restore"
+                ? "恢复所选会话？"
+                : "归档所选会话？",
+          ),
           description:
             action === "delete"
               ? tr(
                   "将永久删除 {0} 个主会话及 {1} 个子会话的消息、草稿和附件，无法撤销。运行中的任务会先停止；工作区快照及工作文件夹中的项目文件会保留。",
                   [plan.roots.length, plan.sessions.length - plan.roots.length],
                 )
-              : tr(
-                  "将归档 {0} 个主会话及 {1} 个子会话，并暂停关联的定时任务。草稿会保留，可在已归档列表恢复；恢复不会自动开启定时任务。",
-                  [plan.roots.length, plan.sessions.length - plan.roots.length],
-                ),
-          confirmLabel: tr(action === "delete" ? "永久删除" : "归档"),
+              : action === "restore"
+                ? tr(
+                    "将 {0} 个主会话及 {1} 个子会话移回未归档列表，保留消息、草稿和附件。不会恢复或修改工作文件，不会继续运行任务；关联的定时任务保持暂停。",
+                    [plan.roots.length, plan.sessions.length - plan.roots.length],
+                  )
+                : tr(
+                    "将归档 {0} 个主会话及 {1} 个子会话，并暂停关联的定时任务。草稿会保留，可在已归档列表恢复；恢复不会自动开启定时任务。",
+                    [plan.roots.length, plan.sessions.length - plan.roots.length],
+                  ),
+          confirmLabel: tr(
+            action === "delete" ? "永久删除" : action === "restore" ? "恢复会话" : "归档",
+          ),
           tone: action === "delete" ? "danger" : "default",
         }))
       )
@@ -308,7 +320,7 @@ export function SessionManagementSettings({
               onClick={() => void apply("restore")}
             >
               <ArchiveRestore aria-hidden="true" size={14} />
-              {tr("恢复")}
+              {tr("恢复会话")}
             </button>
           ) : null}
           <button

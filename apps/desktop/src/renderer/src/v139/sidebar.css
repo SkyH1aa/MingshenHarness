@@ -1,0 +1,721 @@
+/* MingshenHarness 1.3.9 Lattice Signal: sidebar layer */
+/*
+ * Scope: left session sidebar (Simple + Orbit), ChatAgent sidebar, right
+ * inspector (workspace panel) headers, tabs and section headings.
+ * Rules of this layer:
+ *   - never change widths, heights, or paddings that affect row height
+ *     (virtualized lists measure session rows);
+ *   - hierarchy comes from typography, color, and edges;
+ *   - new motion animates transform / opacity only (global gates in tokens.css).
+ */
+
+/* ---------- Local tokens ---------- */
+:root {
+  --v9-side-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
+  --v9-side-press: color-mix(in oklab, var(--text) 7%, transparent);
+  --v9-side-title: color-mix(in oklab, var(--text) 88%, var(--muted));
+  --v9-side-label: var(--muted);
+  --v9-side-meta: var(--faint);
+  --v9-side-selected: color-mix(in oklab, var(--v9-signal) 11%, var(--v9-float));
+  --v9-side-selected-edge:
+    inset 1px 0 0 var(--v9-signal),
+    inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 22%, transparent),
+    inset 0 1px 0 color-mix(in oklab, var(--text) 5%, transparent);
+  --v9-side-field: color-mix(in oklab, var(--bg) 70%, transparent);
+  --v9-side-ring: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+  --v9-side-tracking: 0;
+}
+
+:root[data-theme="day"] {
+  --v9-side-hover: color-mix(in oklab, var(--text) 4%, transparent);
+  --v9-side-press: color-mix(in oklab, var(--text) 6.5%, transparent);
+  --v9-side-field: var(--v9-float);
+  --v9-side-ring: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 14%, transparent);
+}
+
+/* ==========================================================================
+   Left session sidebar
+   ========================================================================== */
+
+/* ---------- Heading ---------- */
+:root .session-sidebar .session-sidebar__heading h2 {
+  color: var(--text);
+  font-family: var(--v9-font-display);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+:root[data-interface-style="orbit"] .session-sidebar .session-sidebar__heading h2 {
+  color: var(--text);
+  font-family: var(--v9-font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: var(--v9-side-tracking);
+  text-transform: none;
+}
+
+:root .session-sidebar .session-sidebar__heading h2 span {
+  border-color: var(--v9-edge);
+  color: var(--v9-side-meta);
+  background: transparent;
+  font-family: var(--v9-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+:root .session-sidebar .session-sidebar__heading .icon-button {
+  border-color: transparent;
+  color: var(--v9-side-meta);
+  background: transparent;
+}
+
+:root .session-sidebar .session-sidebar__heading .icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+/* ---------- New conversation ---------- */
+:root .session-sidebar .session-new-button {
+  border: 1px solid color-mix(in oklab, var(--v9-signal) 34%, var(--v9-edge-strong));
+  color: var(--text);
+  background: color-mix(in oklab, var(--v9-signal) 9%, var(--v9-float));
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--text) 7%, transparent), 0 3px 8px -6px rgb(0 0 0 / 0.5);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+:root .session-sidebar .session-new-button > svg:first-child {
+  color: var(--v9-signal);
+}
+
+:root .session-sidebar .session-new-button:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 46%, var(--v9-edge));
+  color: var(--text);
+  background: color-mix(in oklab, var(--v9-signal) 12%, var(--v9-float));
+}
+
+:root .session-sidebar .session-new-button .session-new-button__arrow {
+  color: var(--v9-side-meta);
+  transition: transform var(--v9-base) var(--v9-ease-out);
+}
+
+:root .session-sidebar .session-new-button:hover:not(:disabled) .session-new-button__arrow {
+  color: var(--v9-signal);
+  transform: translate(1px, -1px);
+}
+
+/* ---------- Project navigator + view toggle ---------- */
+:root .session-sidebar .project-navigator {
+  border-color: var(--v9-edge);
+  color: var(--v9-side-meta);
+  background: var(--v9-side-field);
+  transition: box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root .session-sidebar .project-navigator:hover {
+  border-color: var(--v9-edge-strong);
+}
+
+:root .session-sidebar .project-navigator:focus-within {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  outline: none;
+  box-shadow: var(--v9-side-ring);
+}
+
+:root .session-sidebar .project-navigator:focus-within > svg {
+  color: var(--v9-signal);
+}
+
+:root .session-sidebar .project-navigator select,
+:root .session-sidebar .project-navigator select:focus,
+:root .session-sidebar .project-navigator select:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+:root .session-sidebar .session-view-toggle {
+  border-color: var(--v9-edge);
+  background: var(--v9-side-field);
+}
+
+:root .session-sidebar .session-view-toggle > button {
+  color: var(--v9-side-meta);
+}
+
+:root .session-sidebar .session-view-toggle > button:hover:not([aria-pressed="true"]) {
+  color: var(--text);
+}
+
+:root .session-sidebar .session-view-toggle > button[aria-pressed="true"] {
+  color: var(--v9-signal-text);
+  background: var(--v9-float);
+  box-shadow:
+    var(--v9-elev-1),
+    inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+}
+
+/* ---------- Search: one clean edge, signal focus ring ---------- */
+/* Orbit day previously stacked the label border with the input's own focus
+   outline; the input is now chromeless and the label owns edge + ring. */
+:root .session-sidebar .session-search {
+  border: 1px solid var(--v9-edge);
+  color: var(--v9-side-meta);
+  background: var(--v9-side-field);
+  box-shadow: none;
+  outline: none;
+  transition: box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root .session-sidebar .session-search:hover {
+  border-color: var(--v9-edge-strong);
+}
+
+:root .session-sidebar .session-search:focus-within {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  color: var(--v9-signal);
+  box-shadow: var(--v9-side-ring);
+}
+
+:root .session-sidebar .session-search input,
+:root .session-sidebar .session-search input:focus,
+:root .session-sidebar .session-search input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+:root .session-sidebar .session-search input::placeholder {
+  color: var(--v9-side-meta);
+}
+
+/* ---------- Group headers: uppercase micro labels ---------- */
+/* Separation via a hairline painted with box-shadow (no layout change). */
+:root .session-sidebar .session-group + .session-group {
+  box-shadow: inset 0 1px 0 var(--v9-lattice);
+}
+
+:root .session-sidebar .session-group__header {
+  border-radius: var(--radius-sm);
+  color: var(--v9-side-label);
+  background: transparent;
+}
+
+:root .session-sidebar .session-group__header:hover,
+:root .session-sidebar .session-group__heading:hover .session-group__header {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+:root .session-sidebar .session-group__header > svg {
+  color: var(--v9-side-meta);
+  opacity: 0.85;
+}
+
+:root .session-sidebar .session-group__header > span:not(.session-group__branch, .session-group__unread),
+:root .session-sidebar .session-group__branch > span:first-child {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: var(--v9-side-tracking);
+  text-transform: none;
+}
+
+:root .session-sidebar .session-group__branch > code {
+  color: var(--v9-side-meta);
+  opacity: 0.6;
+}
+
+:root .session-sidebar .session-group__branch > strong {
+  color: var(--v9-signal-text);
+  font-family: var(--v9-font-mono);
+  font-size: 11px;
+}
+
+:root .session-sidebar .session-group__worktree {
+  border-color: color-mix(in oklab, var(--v9-signal-2) 35%, var(--v9-edge));
+  color: var(--v9-signal-2);
+  letter-spacing: 0;
+}
+
+:root .session-sidebar .session-group__header code {
+  padding-inline: 2px;
+  color: var(--v9-side-meta);
+  background: transparent;
+  font-family: var(--v9-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+:root .session-sidebar .session-group--active .session-group__header {
+  color: var(--text);
+}
+
+:root .session-sidebar .session-group--active .session-group__header > svg:nth-child(2) {
+  color: var(--v9-signal);
+  opacity: 1;
+}
+
+:root .session-sidebar .session-group__header .session-group__unread {
+  background: var(--v9-signal);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+}
+
+:root .session-sidebar .session-group__add {
+  border-radius: var(--radius-sm);
+  color: var(--v9-side-meta);
+}
+
+:root .session-sidebar .session-group__add:hover:not(:disabled) {
+  color: var(--v9-signal);
+  background: var(--v9-side-press);
+}
+
+/* Index guide: a faint 1px track that the selected row's signal edge lands on. */
+:root .session-sidebar .session-group__list {
+  background: linear-gradient(var(--v9-lattice-strong), var(--v9-lattice-strong)) left top / 1px 100%
+    no-repeat;
+}
+
+:root .session-sidebar .session-group__show-all {
+  color: var(--v9-side-meta);
+}
+
+:root .session-sidebar .session-group__show-all:hover {
+  color: var(--v9-signal-text);
+  background: var(--v9-side-hover);
+}
+
+/* ---------- Session rows ---------- */
+:root .session-sidebar .session-row-wrap {
+  border-radius: var(--radius-sm);
+}
+
+:root .session-sidebar .session-row {
+  border-radius: var(--radius-sm);
+  background-clip: padding-box;
+  color: var(--v9-side-title);
+}
+
+:root .session-sidebar .session-row:hover:not(.session-row--selected) {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+:root .session-sidebar .session-row:active:not(.session-row--selected) {
+  background: var(--v9-side-press);
+}
+
+:root .session-sidebar .session-row__title {
+  color: inherit;
+  font-weight: 500;
+}
+
+:root .session-sidebar .session-row__meta {
+  color: var(--v9-side-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+:root .session-sidebar .session-row__elapsed {
+  color: color-mix(in oklab, var(--v9-signal-text) 70%, var(--v9-side-meta));
+  font-family: var(--v9-font-mono);
+  font-size: 11px;
+}
+
+:root .session-sidebar .session-row__status-square {
+  background: color-mix(in oklab, var(--faint) 70%, transparent);
+}
+
+:root .session-sidebar .session-row__pin {
+  color: var(--v9-side-meta);
+}
+
+/* Selected: 1px signal left edge + tinted fill; legacy glow bars retired. */
+:root .session-sidebar .session-row--selected {
+  border-color: transparent;
+  color: var(--text);
+  background: var(--v9-side-selected);
+  box-shadow: var(--v9-side-selected-edge);
+}
+
+:root .session-sidebar .session-row--selected::before,
+:root .session-sidebar .session-row--selected::after {
+  display: none;
+}
+
+:root .session-sidebar .session-row--selected .session-row__title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+:root .session-sidebar .session-row--selected .session-row__status-square {
+  background: var(--v9-signal);
+}
+
+:root .session-sidebar .session-row--selected .session-row__meta {
+  color: color-mix(in oklab, var(--v9-signal-text) 55%, var(--v9-side-meta));
+}
+
+/* Running / waiting keep their semantic colors. */
+:root .session-sidebar .session-row__state--running .session-row__status-square {
+  background: var(--v9-signal);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+}
+
+:root .session-sidebar .session-row__state--waiting_approval .session-row__status-square {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--warning) 18%, transparent);
+}
+
+/* Unread completed: signal check + signal meta. */
+:root .session-sidebar .session-row--unread .session-row__title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+:root .session-sidebar .session-row--unread .session-row__meta {
+  color: var(--v9-signal-text);
+}
+
+:root .session-sidebar .session-row--unread .session-row__completed {
+  color: var(--v9-signal);
+}
+
+/* Row actions fade in (opacity only). */
+:root .session-sidebar .session-row__menu.icon-button {
+  color: var(--v9-side-meta);
+  transition: opacity var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root .session-sidebar .session-row__menu.icon-button:hover:not(:disabled),
+:root .session-sidebar .session-row__children:hover {
+  color: var(--text);
+  background: var(--v9-side-press);
+}
+
+/* ---------- Footer ---------- */
+:root .session-sidebar .session-sidebar__footer {
+  border-top-color: var(--v9-edge);
+  color: var(--v9-side-meta);
+}
+
+:root .session-sidebar .session-sidebar__footer > svg {
+  color: var(--v9-signal);
+}
+
+:root .session-sidebar .session-sidebar__footer strong {
+  color: var(--v9-side-label);
+  font-size: 11px;
+  letter-spacing: var(--v9-side-tracking);
+  text-transform: none;
+}
+
+/* ==========================================================================
+   ChatAgent sidebar
+   ========================================================================== */
+
+:root .chat-sidebar .chat-sidebar__header strong {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root .chat-sidebar .chat-sidebar__header small {
+  color: var(--v9-side-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+:root .chat-sidebar .chat-sidebar__new {
+  border-color: color-mix(in oklab, var(--v9-signal) 26%, var(--v9-edge));
+  color: var(--v9-signal);
+  background: color-mix(in oklab, var(--v9-signal) 7%, var(--v9-float));
+  box-shadow: var(--v9-elev-1);
+}
+
+:root .chat-sidebar .chat-sidebar__new:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 46%, var(--v9-edge));
+  background: color-mix(in oklab, var(--v9-signal) 12%, var(--v9-float));
+}
+
+:root .chat-sidebar .chat-sidebar__manage[aria-pressed="true"] {
+  color: var(--v9-signal);
+  background: var(--v9-signal-soft);
+}
+
+:root .chat-sidebar .chat-sidebar__search {
+  border: 1px solid var(--v9-edge);
+  color: var(--v9-side-meta);
+  background: var(--v9-side-field);
+  box-shadow: none;
+  outline: none;
+  transition: box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root .chat-sidebar .chat-sidebar__search:hover {
+  border-color: var(--v9-edge-strong);
+}
+
+:root .chat-sidebar .chat-sidebar__search:focus-within {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  color: var(--v9-signal);
+  box-shadow: var(--v9-side-ring);
+}
+
+:root .chat-sidebar .chat-sidebar__search input,
+:root .chat-sidebar .chat-sidebar__search input:focus,
+:root .chat-sidebar .chat-sidebar__search input:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+:root .chat-sidebar .chat-sidebar__search input::placeholder {
+  color: var(--v9-side-meta);
+}
+
+:root .chat-sidebar .chat-session-group + .chat-session-group {
+  box-shadow: inset 0 1px 0 var(--v9-lattice);
+}
+
+:root .chat-sidebar .chat-session-group__heading {
+  border-radius: var(--radius-sm);
+  color: var(--v9-side-label);
+}
+
+:root .chat-sidebar .chat-session-group__heading:hover {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+:root .chat-sidebar .chat-session-group__heading > svg {
+  color: var(--v9-side-meta);
+}
+
+:root .chat-sidebar .chat-session-group__heading > span {
+  font-weight: 600;
+  letter-spacing: var(--v9-side-tracking);
+  text-transform: none;
+}
+
+:root .chat-sidebar .chat-session-group__heading code {
+  color: var(--v9-side-meta);
+  background: transparent;
+  font-family: var(--v9-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:root .chat-sidebar .chat-group-create {
+  color: var(--v9-side-meta);
+}
+
+:root .chat-sidebar .chat-group-create:hover {
+  color: var(--v9-signal-text);
+  background: var(--v9-side-hover);
+}
+
+:root .chat-sidebar .chat-session-row {
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background-clip: padding-box;
+}
+
+:root .chat-sidebar .chat-session-row:hover:not(.chat-session-row--selected) {
+  background: var(--v9-side-hover);
+}
+
+:root .chat-sidebar .chat-session-row__main {
+  color: var(--v9-side-meta);
+}
+
+:root .chat-sidebar .chat-session-row__main strong {
+  color: var(--v9-side-title);
+  font-weight: 500;
+}
+
+:root .chat-sidebar .chat-session-row__main small {
+  color: var(--v9-side-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+:root .chat-sidebar .chat-session-row:hover .chat-session-row__main strong {
+  color: var(--text);
+}
+
+:root .chat-sidebar .chat-session-row--selected {
+  border-color: transparent;
+  background: var(--v9-side-selected);
+  box-shadow: var(--v9-side-selected-edge);
+}
+
+:root .chat-sidebar .chat-session-row--selected .chat-session-row__main {
+  color: var(--v9-signal);
+}
+
+:root .chat-sidebar .chat-session-row--selected .chat-session-row__main strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+:root .chat-sidebar .chat-session-row > .icon-button {
+  transition: opacity var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root .chat-sidebar .chat-sidebar__archive-toggle {
+  color: var(--v9-side-meta);
+}
+
+:root .chat-sidebar .chat-sidebar__archive-toggle:hover {
+  color: var(--text);
+}
+
+/* ==========================================================================
+   Right inspector (workspace panel)
+   ========================================================================== */
+
+:root .workspace-panel .workspace-panel__header {
+  border-bottom-color: var(--v9-edge);
+  background: transparent;
+}
+
+:root[data-interface-style="orbit"] .workspace-panel--orbit .workspace-panel__header {
+  border-bottom-color: var(--v9-edge);
+  background: var(--orbit-panel-header);
+}
+
+/* Tabs: quiet inactive, signal underline indicator on active. */
+:root .workspace-panel .workspace-tab {
+  position: relative;
+  border-color: transparent;
+  color: var(--v9-side-meta);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root .workspace-panel .workspace-tab > svg {
+  opacity: 0.8;
+}
+
+:root .workspace-panel .workspace-tab:hover:not(.workspace-tab--active) {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+:root .workspace-panel .workspace-tab::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--v9-signal);
+  pointer-events: none;
+  opacity: 0;
+  transform: scaleX(0.35);
+  transition:
+    opacity var(--v9-fast) var(--v9-ease-standard),
+    transform var(--v9-base) var(--v9-ease-out);
+}
+
+:root .workspace-panel .workspace-tab--auxiliary::after {
+  right: 9px;
+  left: 9px;
+}
+
+:root .workspace-panel .workspace-tab--active,
+:root[data-interface-style="orbit"] .workspace-panel--orbit .workspace-tab--active {
+  border-color: transparent;
+  color: var(--text);
+  background: color-mix(in oklab, var(--text) 5%, transparent);
+  box-shadow: none;
+}
+
+:root .workspace-panel .workspace-tab--active > svg {
+  color: var(--v9-signal);
+  opacity: 1;
+}
+
+:root .workspace-panel .workspace-tab--active::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+:root .workspace-panel .workspace-tab__count {
+  color: var(--v9-side-meta);
+  background: var(--v9-side-press);
+  font-family: var(--v9-font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root .workspace-panel .workspace-tab--active .workspace-tab__count {
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+:root .workspace-panel .workspace-panel__header > .icon-button {
+  color: var(--v9-side-meta);
+}
+
+:root .workspace-panel .workspace-panel__header > .icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+/* Section headings inside inspector views. */
+:root .workspace-panel .workspace-section-heading {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root .workspace-panel .workspace-section-heading h3 {
+  color: var(--v9-side-title);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: var(--v9-side-tracking);
+  text-transform: none;
+}
+
+:root .workspace-panel .workspace-section-heading code {
+  color: var(--v9-side-meta);
+  font-family: var(--v9-font-mono);
+  font-size: 11px;
+}
+
+:root .workspace-panel .workspace-terminal__modes {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root .workspace-panel .workspace-terminal__modes button {
+  color: var(--v9-side-meta);
+}
+
+:root .workspace-panel .workspace-terminal__modes button:hover:not([aria-pressed="true"]) {
+  color: var(--text);
+  background: var(--v9-side-hover);
+}
+
+:root .workspace-panel .workspace-terminal__modes button[aria-pressed="true"] {
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 18%, transparent);
+}
+
+:root .workspace-panel .review-checks {
+  border-top-color: var(--v9-edge);
+}
+.task-focus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  margin-block-end: 8px;
+  border-inline-start: 2px solid var(--v9-signal);
+  background: var(--v9-signal-soft);
+}
+.task-focus[data-blocked="true"] { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, transparent); }
+.task-focus > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.task-focus > div > strong { color: var(--v9-signal-text); font-size: 11px; }
+.task-focus[data-blocked="true"] > div > strong { color: var(--warning); }
+.task-focus > div > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12px; line-height: 1.5; }
+.task-focus > button { flex: none; }

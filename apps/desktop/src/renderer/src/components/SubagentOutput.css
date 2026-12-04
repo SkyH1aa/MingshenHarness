@@ -1,0 +1,5 @@
+.subagent-output__identity { display: flex; min-width: 0; flex: 1; flex-wrap: wrap; gap: 3px 8px; align-items: baseline; }
+.subagent-output__identity > strong { min-width: 0; overflow: hidden; color: var(--text); font-size: 12px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-output__identity > small { flex: 0 0 auto; font-size: 11px; }
+.subagent-output[data-status="error"] .subagent-output__identity > small { color: var(--danger); }
+.subagent-output__header > button { flex: 0 0 auto; }

@@ -129,13 +129,17 @@
   scrollbar-width: thin;
 }
 
-.command-palette__section + .command-palette__section {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+.command-palette__virtual {
+  position: relative;
+  width: 100%;
 }
 
-.command-palette__section > h3 {
+.command-palette__heading {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 6px 9px 5px;
   color: var(--faint);
@@ -146,6 +150,10 @@
 }
 
 .command-palette__item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto auto;
   align-items: center;
@@ -161,8 +169,67 @@
   cursor: pointer;
 }
 
+.command-palette__continuation,
+.command-palette__search-note {
+  padding: 8px 9px;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.command-palette__continuation {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.command-palette__continuation > span {
+  min-width: 0;
+  flex: 1;
+}
+
+.command-palette__continuation button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.command-palette__continuation button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
 .command-palette__item[data-selected="true"] {
   background: var(--brand-soft);
+}
+
+/* Background expansion from Inspira UI TextHighlight (MIT), scoped to matched text. */
+.command-palette__match {
+  color: inherit;
+  background: linear-gradient(to top, color-mix(in srgb, var(--brand) 35%, transparent) 42%, transparent 42%) left center / 100% 100% no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="off"]):not([data-page-visible="false"]) .command-palette__match {
+    animation: palette-match-expand 180ms ease-out both;
+  }
+}
+
+@keyframes palette-match-expand {
+  from { background-size: 0% 100%; }
+  to { background-size: 100% 100%; }
+}
+
+@media (forced-colors: active) {
+  .command-palette__match { text-decoration: underline; }
 }
 
 .command-palette__item:focus-visible {

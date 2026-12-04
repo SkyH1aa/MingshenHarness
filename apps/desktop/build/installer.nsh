@@ -3,9 +3,9 @@
 !include "nsDialogs.nsh"
 !include "FileFunc.nsh"
 
-LangString MSH_SETUP_TITLE 1033 "Welcome to MingshenHarness"
+LangString MSH_SETUP_TITLE 1033 "Welcome to MingshenHarness ${VERSION}"
 LangString MSH_SETUP_COPY 1033 "A local-first workspace for coding, office work, and conversation."
-LangString MSH_SETUP_TITLE 2052 "欢迎使用 MingshenHarness"
+LangString MSH_SETUP_TITLE 2052 "欢迎使用 MingshenHarness ${VERSION}"
 LangString MSH_SETUP_COPY 2052 "面向代码、办公与对话的本地优先智能工作空间。"
 
 Var mingshen.WelcomeAnimation

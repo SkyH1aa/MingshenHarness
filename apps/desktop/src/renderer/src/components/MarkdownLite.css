@@ -1,0 +1,196 @@
+.markdown-stream-block {
+  display: contents;
+}
+
+.markdown-body > .markdown-stream-block:first-child > :first-child {
+  margin-top: 0;
+}
+
+.rich-text > .markdown-stream-block:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+/* Cult UI's inset code surface, adapted without its tab animation/runtime. */
+:root[data-theme] .markdown-body .markdown-stream-block .markdown-code-block--cult {
+  --code-face: var(--v9c-code-ground, var(--surface));
+  --code-edge: var(--line-strong, var(--line));
+  min-width: 0;
+  max-width: 100%;
+  margin: 16px 0;
+  padding: 3px;
+  overflow: hidden;
+  border: 1px solid var(--code-edge);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+:root[data-theme][data-interface-style="orbit"] .markdown-body .markdown-stream-block .markdown-code-block--cult {
+  --code-edge: color-mix(in srgb, var(--v9-signal, var(--brand)) 22%, var(--line));
+}
+
+:root[data-theme] .markdown-body .markdown-stream-block .markdown-code-block--cult .markdown-code-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 1px 3px 4px 10px;
+  border: 0;
+  border-radius: 5px 5px 0 0;
+  color: var(--muted);
+  background: transparent;
+  font-family: var(--font-sans, inherit);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+:root[data-theme] .markdown-body .markdown-code-block--cult .markdown-code-toolbar > .markdown-code-language {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-family: var(--v9-font-mono, monospace);
+  font-weight: 500;
+  text-transform: none;
+}
+
+:root[data-theme] .markdown-body .markdown-code-block--cult .markdown-code-toolbar > .markdown-code-language::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: var(--muted);
+  box-shadow: none;
+}
+
+:root[data-theme][data-interface-style="orbit"] .markdown-body .markdown-code-block--cult .markdown-code-toolbar > .markdown-code-language::before {
+  background: var(--v9-signal, var(--brand));
+}
+
+.markdown-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.markdown-code-actions .copy-control {
+  gap: 6px;
+}
+
+.markdown-code-actions .markdown-code-action {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.markdown-code-actions .markdown-code-action:hover,
+.markdown-code-actions .markdown-code-action[aria-pressed="true"] {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+
+.markdown-code-actions .markdown-code-action:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.markdown-code-actions .markdown-code-action:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+:root[data-theme] .markdown-body .markdown-stream-block .markdown-code-block.markdown-code-block--cult > pre {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 14px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid color-mix(in srgb, var(--code-edge) 65%, transparent);
+  border-radius: 5px;
+  background: var(--code-face);
+  color: var(--text);
+  font-family: var(--v9-font-mono, monospace);
+  font-size: 13px;
+  line-height: 1.7;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+:root[data-theme] .markdown-body .markdown-code-block--cult > pre:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+:root[data-theme] .markdown-body .markdown-code-block--cult > pre > code {
+  display: block;
+  flex: 1 0 auto;
+  min-width: max-content;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  user-select: text;
+}
+
+.markdown-code-gutter {
+  display: none;
+  flex: 0 0 auto;
+  padding-right: 14px;
+  color: var(--muted);
+  font: inherit;
+  text-align: right;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+}
+
+.markdown-code-block[data-line-numbers="true"] .markdown-code-gutter {
+  display: block;
+}
+
+:root[data-motion="off"] .markdown-code-action {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .markdown-code-actions .markdown-code-action { transition: none; }
+}
+
+@media (forced-colors: active) {
+  :root[data-theme] .markdown-body .markdown-stream-block .markdown-code-block--cult,
+  :root[data-theme] .markdown-body .markdown-stream-block .markdown-code-block.markdown-code-block--cult > pre {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+  .markdown-code-actions .markdown-code-action { color: ButtonText; }
+  .markdown-code-actions .markdown-code-action[aria-pressed="true"] { border-color: Highlight; }
+}

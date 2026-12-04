@@ -5,9 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import { MIGRATION_OFFICE_DELIVERY } from "../../shared/office-delivery";
 import { MIGRATION_RUNTIME_V11 } from "../runtime/runtime-service";
 import { PLAN_CLAIMS_MIGRATION_SQL } from "../workbench/plan-claim-schema";
+import { DATABASE_SCHEMA_VERSION } from "./schema-version";
+import { MIGRATION_USAGE_DASHBOARD } from "./usage-dashboard-schema";
 
-export const DATABASE_SCHEMA_VERSION = 11;
+export { DATABASE_SCHEMA_VERSION };
 export const PRE_V11_BACKUP_MARKER = ".pre-v11-backup-";
+export const PRE_V12_BACKUP_MARKER = ".pre-v12-backup-";
 
 const MIGRATION_V1 = `
   create table if not exists secrets (
@@ -479,6 +482,7 @@ export const DATABASE_MIGRATIONS: readonly string[] = [
   MIGRATION_V9,
   MIGRATION_V10,
   MIGRATION_V11,
+  MIGRATION_USAGE_DASHBOARD,
 ];
 
 function isMemoryDatabase(filePath: string): boolean {
@@ -489,10 +493,10 @@ function isMemoryDatabase(filePath: string): boolean {
   );
 }
 
-function createPreV11Backup(database: DatabaseSync, filePath: string): string | null {
+function createPreMigrationBackup(database: DatabaseSync, filePath: string): string | null {
   if (isMemoryDatabase(filePath)) return null;
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupPath = `${filePath}${PRE_V11_BACKUP_MARKER}${timestamp}-${randomUUID()}.sqlite`;
+  const backupPath = `${filePath}${PRE_V12_BACKUP_MARKER}${timestamp}-${randomUUID()}.sqlite`;
   database.prepare("vacuum into ?").run(backupPath);
   return backupPath;
 }
@@ -517,8 +521,11 @@ export function openDatabase(filePath: string): DatabaseSync {
       );
     }
 
+    // Capture the original schema before any intermediate migration changes user data.
+    if (currentVersion > 0 && currentVersion < DATABASE_SCHEMA_VERSION)
+      createPreMigrationBackup(database, filePath);
+
     for (let version = currentVersion + 1; version <= DATABASE_SCHEMA_VERSION; version++) {
-      if (version === 11 && currentVersion > 0) createPreV11Backup(database, filePath);
       // Rebuild the parent without cascading deletes or rewriting child FK targets.
       const rebuildsProviders = version === 8 || version === 10;
       if (rebuildsProviders) database.exec("pragma foreign_keys = off;");

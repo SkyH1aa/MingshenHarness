@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openDatabase } from "./database";
+import { DATABASE_SCHEMA_VERSION, openDatabase } from "./database";
 import { Repository } from "./repository";
 
 const cleanups: Array<() => void> = [];
@@ -326,7 +326,9 @@ describe("durable per-session history revision", () => {
       revision: 9,
       rewriteRevision: 1,
     });
-    expect(database.prepare("pragma user_version").get()?.user_version).toBe(11);
+    expect(database.prepare("pragma user_version").get()?.user_version).toBe(
+      DATABASE_SCHEMA_VERSION,
+    );
   });
 
   it("survives close and reopen without depending on unrelated settings", () => {
@@ -345,7 +347,9 @@ describe("durable per-session history revision", () => {
     database.close();
     database = openDatabase(file);
     expect(new Repository(database).getSessionHistoryRevision(sessionId)).toEqual(original);
-    expect(database.prepare("pragma user_version").get()?.user_version).toBe(11);
+    expect(database.prepare("pragma user_version").get()?.user_version).toBe(
+      DATABASE_SCHEMA_VERSION,
+    );
   });
 
   it("invalidates appends, same-size external rewrites, moves and deletes only for affected sessions", () => {

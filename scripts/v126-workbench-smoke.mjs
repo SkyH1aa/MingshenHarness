@@ -304,7 +304,9 @@ try {
   await until('document.querySelector(".plan-step--in_progress")?.dataset.stepState==="已暂停"');
   assert.equal(await renderer.evaluate('document.querySelectorAll(".plan-step--in_progress .spin").length'),0);
   await assert.rejects(readFile(resolve(project, 'breakpoint.txt')), /ENOENT/);
-  await click('.task-workbench button', '从恢复点继续'); await finished(breakpoint.id);
+  await click('.task-workbench button', '从恢复点继续');
+  await click('.mingshen-dialog__actions button', '继续运行');
+  await finished(breakpoint.id);
   assert.equal(await readFile(resolve(project, 'breakpoint.txt'), 'utf8'), 'continued after checkpoint\n');
   passed.push('Step breakpoint pauses before file mutation; checkpoint resume continues and writes only after user action');
 
@@ -337,7 +339,9 @@ try {
   assert.equal(await renderer.evaluate('document.querySelectorAll(".plan-step .spin").length'),0);
   await close(); await launch(); await until("Boolean(document.querySelector('.task-workbench'))"); await select(resume.id);
   assert.equal((await renderer.evaluate(`window.mingshen.getWorkbench(${JSON.stringify(resume.id)})`)).checkpoint.lastSafeCallId, checkpoint.checkpoint.lastSafeCallId);
-  await click('.task-workbench button', '从恢复点继续'); await finished(resume.id);
+  await click('.task-workbench button', '从恢复点继续');
+  await click('.mingshen-dialog__actions button', '继续运行');
+  await finished(resume.id);
   const resumedPlan=(await renderer.evaluate(`window.mingshen.getWorkbench(${JSON.stringify(resume.id)})`)).plan;
   assert.deepEqual(resumedPlan.steps.map(step=>({id:step.id,status:step.status,content:step.content,dependsOn:step.dependsOn})),resumePlan.steps.map(step=>({id:step.id,status:step.status,content:step.content,dependsOn:step.dependsOn})));
   assert.deepEqual(resumedPlan.breakpoints,['keep-next']);

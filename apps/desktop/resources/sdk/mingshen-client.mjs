@@ -130,8 +130,21 @@ export class MingshenClient {
     return this.request("/v1/capabilities");
   }
 
-  snapshot(sessionId) {
-    return this.request(`/v1/sessions/${encodeURIComponent(sessionId)}/snapshot`);
+  snapshot(sessionId, { messageLimit = 60, beforeSeq, afterSeq, runLimit, runCursor } = {}) {
+    const search = new URLSearchParams();
+    if (messageLimit !== undefined) search.set("messageLimit", String(messageLimit));
+    if (beforeSeq !== undefined) search.set("beforeSeq", String(beforeSeq));
+    if (afterSeq !== undefined) search.set("afterSeq", String(afterSeq));
+    if (runLimit !== undefined) search.set("runLimit", String(runLimit));
+    if (runCursor !== undefined) search.set("runCursor", String(runCursor));
+    const query = search.size ? `?${search}` : "";
+    return this.request(`/v1/sessions/${encodeURIComponent(sessionId)}/snapshot${query}`);
+  }
+
+  messageTextPage(sessionId, messageId, offset = 0) {
+    return this.request(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/text?offset=${encodeURIComponent(offset)}`,
+    );
   }
 
   createTurn(sessionId, text, idempotencyKey = randomUUID()) {
@@ -144,6 +157,18 @@ export class MingshenClient {
 
   run(runId) {
     return this.request(`/v1/runs/${encodeURIComponent(runId)}`);
+  }
+
+  runActivity(runId) {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/activity`);
+  }
+
+  steerRun(runId, text, requestId = randomUUID()) {
+    return this.request(`/v1/runs/${encodeURIComponent(runId)}/steer`, {
+      method: "POST",
+      headers: { "Idempotency-Key": requestId },
+      body: JSON.stringify({ text, requestId }),
+    });
   }
 
   cancelRun(runId) {
@@ -238,6 +263,7 @@ export class MingshenClient {
         const search = new URLSearchParams({ after: String(cursor) });
         if (sessionId) search.set("sessionId", sessionId);
         if (runId) search.set("runId", runId);
+        if (!follow) search.set("follow", "false");
         const response = await fetch(`${this.baseUrl}/v1/events?${search}`, {
           headers: { Authorization: `Bearer ${this.token}` },
           signal: controller.signal,

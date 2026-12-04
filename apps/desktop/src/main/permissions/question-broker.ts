@@ -1,9 +1,15 @@
 import type { QuestionAnswer, QuestionRequest, QuestionState } from "../../shared/domain";
 import { normalizeQuestionAnswer } from "../../shared/questions";
 
+export type QuestionAnswerSource = "desktop" | "api" | "unattributed";
+export type ResolvedQuestionAnswer = QuestionAnswer & {
+  source: QuestionAnswerSource;
+  answeredAt: string;
+};
+
 interface PendingQuestion {
   request: QuestionRequest;
-  resolve: (answer: QuestionAnswer) => void;
+  resolve: (answer: ResolvedQuestionAnswer) => void;
   reject: (error: Error) => void;
   signal: AbortSignal;
   abortHandler: () => void;
@@ -36,7 +42,7 @@ export class QuestionBroker {
     return this.pending.get(id)?.request ?? null;
   }
 
-  ask(request: QuestionRequest, signal: AbortSignal): Promise<QuestionAnswer> {
+  ask(request: QuestionRequest, signal: AbortSignal): Promise<ResolvedQuestionAnswer> {
     if (signal.aborted) {
       return Promise.reject(new Error("问题已取消。"));
     }
@@ -53,7 +59,7 @@ export class QuestionBroker {
     });
   }
 
-  answer(answer: QuestionAnswer): void {
+  answer(answer: QuestionAnswer, source: QuestionAnswerSource = "unattributed"): void {
     if (!answer || typeof answer.questionId !== "string") throw new Error("Invalid question id.");
     const pending = this.pending.get(answer.questionId);
     if (!pending) {
@@ -66,7 +72,7 @@ export class QuestionBroker {
     for (const [id, expiresAt] of this.answered)
       if (expiresAt <= Date.now()) this.answered.delete(id);
     this.answered.set(answer.questionId, Date.now() + 60_000);
-    pending.resolve(normalized);
+    pending.resolve({ ...normalized, source, answeredAt: new Date().toISOString() });
     this.changed();
     this.onResolved?.(pending.request);
   }

@@ -1,0 +1,46 @@
+import type { SessionRunState, SessionView } from "../../../shared/domain";
+import { isActiveRuntimeRunStatus } from "./format";
+
+type RunsBySession = Readonly<Record<string, SessionRunState>>;
+
+export function hasBusyWorkbenchSession(
+  sessions: readonly Pick<SessionView, "id" | "status" | "updatedAt">[],
+  runs: RunsBySession,
+): boolean {
+  if (Object.values(runs).some((run) => isActiveRuntimeRunStatus(run.status))) return true;
+  return sessions.some((session) => {
+    if (session.status !== "running" && session.status !== "waiting_approval") return false;
+    const receipt = runs[session.id];
+    return (
+      !receipt ||
+      (receipt.completedAt !== null &&
+        Date.parse(session.updatedAt) > Date.parse(receipt.completedAt))
+    );
+  });
+}
+
+/** Apply a catalog receipt only where no runtime event has changed the entry meanwhile. */
+export function mergeRunStateReceipt(
+  current: RunsBySession,
+  requested: RunsBySession,
+  scopedIds: ReadonlySet<string>,
+  received: readonly SessionRunState[],
+): Record<string, SessionRunState> {
+  const next: Record<string, SessionRunState> = {};
+  for (const [id, run] of Object.entries(current)) {
+    if (scopedIds.has(id) || run !== requested[id]) next[id] = run;
+  }
+  for (const run of received) {
+    const previous = current[run.sessionId];
+    if (previous !== requested[run.sessionId]) continue;
+    if (
+      previous?.runId === run.runId &&
+      !isActiveRuntimeRunStatus(previous.status) &&
+      isActiveRuntimeRunStatus(run.status)
+    )
+      continue;
+    if (!previous || Date.parse(run.startedAt) >= Date.parse(previous.startedAt))
+      next[run.sessionId] = run;
+  }
+  return next;
+}

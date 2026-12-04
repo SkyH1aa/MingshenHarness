@@ -1,18 +1,38 @@
 # Mingshen Harness User Guide
 
-Version 1.3.81 · Windows 10/11 x64 · 新哲文院算法社
+Version 1.3.91 · Release documentation: 2026-12-04 · Windows 10/11 x64 · 新哲文院算法社
 
 ## Workspace layouts
 
-Choose **Settings → Appearance & language → Interface style** to select **Simple** or **Light Trails**. Simple is the default and retains the original interface; Light Trails has its own workbench composition. Both styles use the same conversations, tools, settings, permissions and project data, with existing memory settings and commands. Interface style is application-wide; each workspace saves its layout, panel widths and open states separately for each style.
+Choose **Settings → Appearance & language → Interface style** to select **Simple** or **Light Trails**. Simple is the default; Light Trails has its own workbench composition. Both styles use the same conversations, tools, settings, permissions and project data, with existing memory settings and commands. Interface style is application-wide; each workspace saves its layout, panel widths and open states separately for each style.
 
 Your style choice saves automatically. After it saves successfully, choose **Reload and apply** or quit normally and restart for it to take effect. Reload and apply waits for appearance preferences, composer draft writes and attachment reads to finish. Save failures cancel reload with a retryable error; saved unsent content returns after reload. Unsaved creative workstation drafts are not included in that reload protection; see **Creative workstation** below. Unsaved file, message and plan edits still block this action, so save those edits first. Active main/child tasks, send preparation, manual compaction and pending approvals/answers also block this action. Finish or explicitly stop the relevant work first; the button does not stop tasks for you. Shutdown cleanup and update installation handoff also block this reload action.
 
-Both styles support day and night themes, which switch immediately without reloading. Light Trails uses a white conversation pane on a pale gray-green shell by day and low-saturation ink-teal surfaces with cyan-green edges by night. Motion respects the system reduced-motion setting or the application's Off option; animation pauses while the window is hidden. Running, approval, error and completion states continue to reflect actual events.
+In 1.3.91, the empty desktop workspace offers shortcuts to start a conversation or open model settings. An empty conversation shows starters for its Code, Work or Chat mode. Select one to append its text to your current draft and return focus to the composer. Edit the draft and press Send when ready. A new Focused chat layout opens with project navigation on the left. The workspace control opens the inspector on the right.
+
+Light Trails cards and the composer respond to the pointer with vermilion-orange reflections by day and cyan-violet neon at night. Each conversation selects one of three backgrounds. The scene and its particles continue moving while the model works. In Appearance and language, you can choose a static background, adjust motion or switch 3D on or off.
+
+Simple shows a full-screen field of small grayscale cubes on the empty workspace and chat home. From the first message onward, a conversation with content always has a pure-white reading center by day or a pure-black center at night, including while streaming, waiting, after completion or cancellation, and when reopening history. Cubes keep moving on both sides and gradually fade into the fully opaque reading surface. Only an empty workspace or conversation returns to the unmasked full field. Cube spacing stays at 62 CSS pixels rather than growing with the window or power mode.
+
+On an empty conversation, the title advances from **Start with a goal** through ten more phrases. Simple plays one short clip inside the letters, then alternates two text effects. Move the pointer or click the background to turn the grayscale cubes. Light Trails cycles through typing, stroke drawing and gathering particles. Each new empty conversation has a 15% chance of showing the Haiming signature beside the atom logo. You can also use the logo menu to show, replay or hide it without creating more conversations. The phrase stays put while you type, select text or run a task.
+
+Enter Image Studio before creating a canvas to see a drift wall, infinite spiral, dither field, orbiting images or a 3D spiral. Leave and re-enter to see another; the set reshuffles after all five. Creating a canvas removes the empty-state background. Motion and power preferences can keep it static, and turning off 3D keeps the 3D scene in its static form.
+
+In a conversation, select **CTX** for actual context usage. A dash means usage has not been measured. During a run the latest reading appears immediately. When plugged in with motion enabled, a change from the same source, such as a different final usage report when the task ends, animates briefly. The first reading and changes of conversation or provider never count up from an invented zero.
+
+Select reasoning effort to open its control. Simple uses a balance beam: lower effort tips left, the middle stays level and higher effort tips right. Only the visual beam rotates; its pointer target stays still, and arrow keys also adjust the value. Light Trails uses an option wheel. Both select the actual effort levels supported by the current model; they do not guarantee that a model accepts the setting or exposes internal reasoning.
+
+Waiting and streamed reasoning have distinct states; expand the disclosure to read the full reasoning. Fenced code blocks offer copy and optional line numbers. Select the current Git branch in the project panel to choose a comparison base in Review. This does not check out a different branch.
+
+### Usage dashboard
+
+Open **Home → Usage overview** for lifetime tokens, selected-range usage, the peak day and latest request from retained conversations on this device. Choose 7 days, 30 days or a custom inclusive range of up to 366 days, then select **Apply range** after editing custom dates. Refresh reads local records without calling a model. Both styles offer isometric input/output bars, a daily trend and paged details; select a date to inspect exact values.
+
+Statistics use actual provider reports. A dash means unreported and `0` means confirmed zero; uncovered dates remain gaps rather than estimated zeros. Cache is an input subset and is not added twice. Undated legacy accumulators contribute only to lifetime totals, not fabricated daily figures, peak dates or recent requests. Deleted conversations are excluded, and unreadable legacy accumulators are explicitly reported as excluded. This is not a provider invoice; consult your provider for billing and quotas. **Release notes** opens the embedded bilingual version timeline.
 
 ### Desktop experience
 
-Version 1.3.5 adds two independent groups under **Settings → Desktop experience**: the startup presentation and the desktop companion. The presentation covers the primary screen in a topmost window without using exclusive fullscreen, animating the existing atom mark and orbits while reporting real startup stages. It is enabled by default and can be turned off or on here. When the presentation displays normally and the main window is ready, it lasts about five seconds. Click the skip control to continue, or press `Esc` when the startup window has keyboard focus. Errors or an approximately eight-second fallback end the presentation without blocking the main window; actual scheduling depends on system load. Reduced motion retains the status and control without orbit or entrance/exit motion.
+**Settings → Desktop experience** controls the startup presentation and the desktop companion separately. The presentation is on by default. It shows brief electric arcs around the atom logo and the actual initialization stages on the primary screen. It ends as soon as the main window is ready, even mid-animation; a fast launch may show it only briefly. You can skip it or press `Esc` while it has keyboard focus. An error or the roughly eight-second fallback also closes it. Reduced motion keeps the status text and controls.
 
 For users who have already accepted the policies, the app may warm a bounded set of local conversation index pages while the presentation is active, without reading conversation bodies or API keys. Database opening and migration still occur before the presentation, and a speedup is not guaranteed. On first use, policy reading time starts only after the presentation ends and the main window is actually shown; the existing minimum five-second reading and confirmation requirements remain.
 
@@ -30,17 +50,17 @@ Windows installer resources keep the existing atom application icon and include 
 
 Version 1.3.5 retains the 1.3.4 reliability fixes while tightening Simple-theme hierarchy and spacing, hiding empty task placeholders, and adding the independent startup presentation and optional desktop companion. Version 1.3.4 focuses on runtime reliability: DeepSeek thinking tool-chain continuation, native Memory summary budgets, bounded sandbox-stop settlement, conversation-catalog delta recovery, host restore path races, invalid tool-cache entries and stale persistent-command cleanup errors. Unconfirmed cleanup still retains the write barrier and resource leases, and recovery remains an explicit user action rather than bypassing existing permissions.
 
-Version 1.3.3 refines Light Trails into an enterprise workbench. The sidebar, conversations, execution timeline, review, terminal and task panes share one surface hierarchy and heading rhythm. Decorative gradients and glows are removed; continuous workplanes, hairlines, flat selection and real running-state lines now establish hierarchy while retaining the atom mark. Composer focus produces one short light trail, running nodes and status-strip signals breathe only during a real run, streaming text keeps full opacity from its first frame while settling with a small offset, and disclosure transitions move only to explain state. Reduced motion removes travel and loops while preserving content, focus and status color.
+Light Trails shares a surface hierarchy across its sidebar, conversation, execution records, review, terminal and task panes. Running indicators follow actual events. Reduced motion preserves content, focus and status color.
 
 Simple's titlebar offers Focused chat, Code workbench and Agent collaboration, with names available on hover. Focused chat opens the workspace on demand. Code workbench and collaboration provide files, review and tasks in the right workspace.
 
-Light Trails starts with a 56px unframed titlebar. A separate 48px tool rail and Workspace conversation sidebar sit below it, followed by a breadcrumb for the folder and conversation and a central chat/composer. The rail opens chat, files, Agents, terminal, review and settings; the breadcrumb header also switches the three layouts. The right workspace has six peer views: Review, Files, Terminal, Tasks, Git and Browser. One view is shown at a time; Tasks contains the plan, Agent task tree and saved plans. A bottom status strip shows the project, local-run indicator and actual task state. Regions share 12px insets and 8px gaps; the square-edged breadcrumb and status rows are 44px and 24px.
+Light Trails collects Code, Work and Chat plus Conversation, Image Studio and Workstation in the top Dock. The tool rail and conversation sidebar retain project navigation. The folder and conversation sit above the central chat and its actual composer. The right workspace has six peer views: Review, Files, Terminal, Tasks, Git and Browser. One view is shown at a time; Tasks contains the plan, Agent task tree and saved plans. A bottom status strip shows the project, local-run indicator and actual task state. Changing surfaces does not change an existing conversation's permissions or send a message automatically.
 
 All three layouts share the running session; switching does not resend work and retains the current draft, reading position and unsaved editor content. Drag the splitters or focus one and use arrow keys; Home/End select the width limits. Simple's sidebar/inspector default to 260/460px; Light Trails defaults to 228/360px. Their adjustable ranges remain 220–320px and 360–720px. When space is limited, panels become drawers; click the backdrop to close. Settings → Appearance & language configures the default for new projects and system/off motion behavior.
 
-In a narrow Light Trails window, layout labels yield first. When the chat pane itself is 600px or narrower, the model selector takes the first composer row and Agent/workspace controls share the second. Below 700px height, tool buttons and the input area tighten as well. When space is limited, right-side content remains accessible through a drawer, which covers the background conversation while open; close it to resume typing. Drawer calculations include the complete rail, insets and splitters to preserve the space needed by the conversation.
+In a narrow Light Trails window, some layout labels yield and the composer adapts or wraps to the available width. Below 700px height, tool buttons and the input area tighten as well. When space is limited, right-side content remains accessible through a drawer, which covers the background conversation while open; close it to resume typing. Drawer calculations include the complete rail, insets and splitters to preserve the space needed by the conversation.
 
-Model and Agent controls live above the composer input. The selected model shows “Model (Provider)”; long names shorten independently, with the complete provider, display name and model ID available on hover. Enabled custom and built-in Agents include brief role labels. Workspace names have full-path tooltips. Light Trails places permission mode and the isolation/patch-only disclosure in the composer footer; Simple retains its original position. Approval surfaces show Allow once and Deny directly; More authorization options exposes session, similar-operation, automatic and project-wide choices. Review the scope before expanding access.
+Choose the model above the composer; long names shorten, with the full provider, display name and model ID available on hover. The main composer's **More composer options** contains Agent, workspace, permissions, isolation, patch-only mode and draft assistance. Press Escape to close it and return focus to the button. Enabled custom and built-in Agents include brief role labels, and workspace names have full-path tooltips. Reasoning effort is displayed directly when space allows and moves into the options on narrower layouts. Approval surfaces show Allow once and Deny directly; More authorization options exposes session, similar-operation, automatic and project-wide choices. Review the scope before expanding access.
 
 Settings use six groups: General, Models & Agents, Connections, Project & security, Automation & records, and Data & application. Search filters category names/identifiers; choose a result to navigate. Provider details have Connection, API Keys and Models tabs. Background refresh preserves edit focus and IME.
 
@@ -52,7 +72,9 @@ Review can switch between Git, branch, session and previous-turn diff scopes. Se
 
 ### Expand complete details
 
-Simple and Light Trails group consecutive reasoning and historical tool records into collapsed workflow sections. Each summary reports the actual number and categories of tool calls and any failures. Expand a section to inspect reasoning and each tool's command, arguments, output and result validation. Message text, errors, attachments and run summaries remain outside the section; text remains visible when a message also contains tools. Substantive content such as message text separates sections, so a turn can contain more than one group. Live activity still shows its latest state and offers its existing details. Message headers retain user or primary/child Agent identity and actual message time. Retry diagnostics, final errors, compaction failures and long integration diagnostics still have disclosures; Review and Commands also expose expandable records. Focus a disclosure title with Tab and press Enter or Space to toggle it.
+Simple and Light Trails show the current run's actual steps directly below the reply. Tasks, reasoning, queues, plans, compaction checkpoints and execution chains follow real events. Tool calls, terminal commands, test counts, stack traces, sources and child-agent output appear when corresponding events arrive and can be collapsed separately. Missing events do not produce demonstration steps or invented test passes. Historical reasoning and tools remain grouped and expandable, with summaries of actual categories, counts and failures. Complete commands, arguments, output and validation load on demand.
+
+Message text and attachments remain directly readable. Headers retain user or primary/child Agent identity and actual message time. Hover or focus a web link to preview its available title and address; previews do not silently fetch external pages, and clicking opens the page. Retry diagnostics, final errors, compaction failures and long integration diagnostics retain their own disclosures. Review and Commands also expose expandable records. Focus a disclosure title with Tab and press Enter or Space to toggle it.
 
 Version 1.3.1 fixes chat displacement when long diagnostics are expanded or
 collapsed and reduces long tool-history rendering costs during typing and
@@ -147,6 +169,8 @@ The right-side terminal is a user-operated, interactive multi-tab Shell with inp
 
 Local review switches among Git, branch, session and previous-turn scopes; branch comparison allows a base selection. Select an old or new line, or a contiguous range, and write numbered comments to append to the current draft without sending automatically. Files and diffs are rechecked before handoff. Changed content retains the pending comments and requires a refresh and recreation of affected comments; handed-off comments are cleared only after the draft saves successfully.
 
+Review groups changed files by directory and summarizes created, modified and deleted files. File details load when selected. Larger line diffs are prepared in a background worker, with a bounded cache keyed by version; unavailable content or counts are reported rather than presented as zero changes. Pending comments are summarized within the selected review scope, up to 20 at a time. Switching files retains them; switching conversations or workspaces resets temporary review state.
+
 Session and previous-turn review read history in batches, yielding the main thread between batches. They inspect at most 5,000 messages / 32 MiB of message content and 200 run summaries / 8 MiB of summaries. The result reports when a budget or unreadable record makes it incomplete; if the previous turn cannot be confirmed, an older summary is not presented as that turn. The right workspace panel's execution summary is based only on currently loaded messages and does not represent the entire history.
 
 Leaving Review pauses new automatic loading while retaining the selected scope and comments waiting to be added to the composer; returning refreshes the view. A main-process scan already started may not be cancellable, but stale results cannot overwrite the newly selected workspace. When line-level diff and valid counts are unavailable, the file row shows a warning and “—”; select it for the reason. This does not mean there were zero changes.
@@ -171,7 +195,7 @@ Use the CodeAgent, WorkAgent and ChatAgent controls in the main titlebar to choo
 
 CodeAgent and WorkAgent can change type within the same conversation. The switch does not create a folder, copy history or reset context; messages, plans, drafts, attachments, built-in/installed capability references and project memory remain. Mode controls are disabled while that task is running, preparing a send, waiting for approval or an answer, or compacting, and the main process also rejects a forged mode update. Finish the task or press Stop before switching. The new mode applies to the next model request; it does not rewrite history or resend the previous message. If no enabled Agent profile supports the target mode, the switch is rejected with an error.
 
-ChatAgent cannot be converted directly into CodeAgent or WorkAgent. Its existing chats stay in their own grouped catalog with independent titles, messages, drafts and attachments. In Light Trails, its dedicated page uses a 264px grouped conversation sidebar, solid chrome and a 1px selection line, with 13px titles, 12px supporting text and a fixed 24px empty title; below 900px the sidebar becomes a drawer instead of compressing the chat. It has no workspace picker, task tree, review, terminal, Skills/MCP references, local slash commands or `@` subagents. A Windows path or `file://` string in a message is text, not permission to read the local file.
+ChatAgent opens a dedicated conversation page. Its chats keep their own groups, titles, messages, drafts and attachments. In Light Trails the 264px grouped sidebar becomes a drawer below 900px. ChatAgent has no workspace picker, task tree, review, terminal, Skills/MCP references, local slash commands or `@` subagents. A Windows path or `file://` string in a message is treated as text and grants no access to the local file.
 
 Each named Chat group and the Ungrouped heading has a plus button. It immediately creates and selects a blank conversation in that group without opening the full New conversation dialog. The new chat inherits the provider, model, reasoning level and chat settings from the most recently updated unarchived Chat in that group. Inheritance follows update time rather than pinned display order. An empty group falls back to the most recently updated unarchived Chat; when no Chat exists, the app uses the default available configured model. History, drafts, attachments and runtime state are not copied, and the CodeAgent/WorkAgent workspace is never inherited. The model remains adjustable in the composer. The sidebar header and Chat empty-state New actions also create an Ungrouped chat directly. If the source model was deleted or is invalid, the app asks you to repair it instead of silently substituting another model.
 
@@ -211,7 +235,7 @@ CodeAgent keeps the full engineering workbench and strengthens the working loop:
 
 WorkAgent shares CodeAgent's permissions, isolation, approvals, writer locks, cancellation and atomic-write rules. Its office focus comes from task methods, bundled skills and controlled Office tools, not broader access:
 
-An empty WorkAgent conversation in Light Trails offers Word, Excel and PowerPoint starters. Selecting one appends the suggested text to the current draft; you can edit and send it yourself. It does not start a task or create a file automatically.
+An empty WorkAgent conversation offers Word, Excel and PowerPoint starters in both styles. Selecting one appends the suggested text to your draft. You can edit it and decide when to send it.
 
 - Simple edits can proceed without a separate asset inventory or brief. Complex deliverables should establish audience, decision, tone, facts, sources, structure and visual constraints; titles state a claim, and tables, charts or callouts help comparison, decision or risk. Long documents use an outline, decks use a storyboard, and workbooks use an input/calculation/output model. Claims require sources, an unread page or file is never presented as inspected, and source, content, formula and available page-render checks remain relevant where applicable. This is model guidance; the actual workflow and acceptance depend on the task and available tools.
 - Word, PDF and PPTX artifacts can use the controlled `executive`, `consulting`, `editorial` and `minimal` design presets with `airy`, `balanced` or `compact` density and one accent color. DOCX/PDF can add a cover. Layouts share a heading hierarchy, safe areas, typography and spacing rather than changing colors arbitrarily or stacking cards on every page.
@@ -318,7 +342,7 @@ Settings, usage totals, latest optimization metadata, summary estimates and cach
 
 Choose Start using or close the guide to finish onboarding. Subsequent normal launches do not automatically show policies or the guide. If the application closes or reloads after consent but before this step, it restores the guide without repeating the checkboxes. First use is based on complete consent records in the current Windows user data directory. Reinstalling while retaining data keeps that consent; a different installation folder is not a new profile. Do not delete existing data to test onboarding.
 
-The titlebar book button switches between User guide and [Changelog](CHANGELOG.en.md). Both documents are embedded and available offline. The changelog covers versions 1.2.1 through 1.3.81.
+The titlebar book button switches between User guide and [Changelog](CHANGELOG.en.md). Both documents are embedded and available offline. The changelog covers versions 1.2.1 through 1.3.91.
 
 ## Automatic retries
 
@@ -528,9 +552,11 @@ Selected sources share the remaining read and final-content budgets in scan orde
 
 Supported WorkBuddy, Zcode, OpenCode and Qoder databases or indexes are read from temporary snapshots that can include a stable WAL. If the source keeps changing, a rollback journal is nonempty, temporary space is insufficient or a budget is exceeded, follow the warning and pause or close the source application before retrying. You can also manually select an official OpenCode JSON export; a possibly outdated export is not substituted automatically. History bodies are staged on local disk for about 60 minutes for preview and import, extended by about 60 minutes when an import ends; temporary storage may exceed 10 GiB. Cleanup failures are logged without history text. A forced termination or crash can also leave temporary copies, which this version does not automatically reclaim at restart. See [the local history import guide](LOCAL_HISTORY_IMPORT.md) for source-specific limits.
 
-Scanning displays logical bytes read, cumulative snapshot copies, and discovered conversation and message counts. Import displays processed/total and saved counts. Canceling a scan imports nothing; canceling an import stops at a conversation boundary and preserves completed conversations. Writing a conversation is synchronous, so progress and cancellation do not update within that conversation, and a particularly long one may temporarily make the interface unresponsive. An ordinary conversation parsing or validation failure rolls back that conversation while others continue. Database or staging read/write, disk-space, permission and resource failures, or a default-model or management-policy change, stop the remaining import. After resolving the issue, retry unfinished selections; matching imported snapshots are skipped. A scan stops after 15 minutes without progress; the [history import guide](LOCAL_HISTORY_IMPORT.md) describes the timer and system I/O boundaries.
+Scanning displays logical bytes read, cumulative snapshot copies, and discovered conversation and message counts. Import displays processed/total and saved counts. Canceling a scan imports nothing. Import writes in small batches and checks for cancellation between them; an unfinished conversation is hidden and cleaned up on cancellation or failure, while previously committed conversations remain. Saved counts advance only after a whole conversation is committed. Large individual messages, disk I/O and cleanup can still take time. After an unexpected exit, startup cleans unfinished imports from the main database; temporary scan copies have the separate cleanup limits described above. An ordinary conversation parsing or validation failure cleans up that conversation while others continue. Database or staging read/write, disk-space, permission and resource failures, or a default-model or management-policy change, stop the remaining import. After resolving the issue, retry unfinished selections; matching imported snapshots are skipped. A scan stops after 15 minutes without progress; the [history import guide](LOCAL_HISTORY_IMPORT.md) describes the timer and system I/O boundaries.
 
 In the main conversation, Quick Chat and selection side chat, scrolling near a loaded history boundary automatically reads earlier or later messages while preserving the reading position; a failed load can be retried, including by scrolling again in selection side chat. A single message whose content JSON exceeds 2 MiB shows a notice and cannot be edited and resent directly. Open **View complete source (in sections)** to inspect the stored content JSON (`parts_json`) read-only in sections of up to 65,536 Unicode characters. On-demand loading does not delete or truncate local history. Model context, export and other operations may still read more data, and very large conversations can still take time. The main question navigator shows at most 20 markers, sampled evenly by question order when there are more; each marker locates the real message, and the rest remain accessible by scrolling.
+
+The main window and Quick Chat batch streamed text updates per conversation and can reuse stable Markdown blocks. The complete saved message remains authoritative when the run ends. Switching conversations does not cancel background work. Very long text, complex formatting, storage and model response times can still affect the experience.
 
 When opening long history, displayed context usage may be a rough local estimate based on a bounded sample of message metadata, existing summaries and other context. CTX labels the value as an estimate or provider-calibrated usage, and its details explain the source and uncertainty. An estimate can be higher or lower than actual use and is shown even above 100%; it is not a provider measurement. It is recalculated for the next request. Initial question navigation still scans the conversation's user-message metadata without loading every message body into the interface; very large histories may still take time.
 
@@ -962,6 +988,7 @@ Export does not upload anything or attach full conversations, attachments or sou
 
 | Symptom | Check |
 | --- | --- |
+| Main interface unexpectedly goes black or exits | If the native dialog offers **Reopen interface**, reopen it manually; messages are not resent automatically. Check conversation and task records before continuing. Unsaved interface edits may be lost. If it recurs, export logs with the reproduction steps rather than repeatedly sending the same message |
 | 401/403 | Credentials, model access, organization and IP policies |
 | 404 | Base URL, protocol and exact Model ID |
 | 429 | Quotas, balance, concurrency and rate limits |
@@ -1201,18 +1228,33 @@ encrypted credentials may need to be entered again on another computer.
 
 Automatic local database migrations are permanently part of startup. SQLite
 `user_version`, rather than the application's display version, determines the
-sequential upgrade path from schemas 1–10 to schema 11. Schema 11 adds persisted
-runs, request admissions, replayable events, plan claims and Office-delivery
-receipts while preserving providers, models, history, settings, archived records,
-consent and encrypted credentials. Schema 10 to 11 creates a complete
-`.pre-v11-backup-<time>-<random>.sqlite` copy with `VACUUM INTO`; a fresh database
-creates schema 11 directly and no empty-upgrade backup is created. Each failing
-step rolls back; a future schema is refused instead of overwritten or downgraded.
-An older schema-10 application cannot open a schema-11 database; to roll back the
-application, close it and restore the pre-upgrade backup or complete data directory
-rather than allowing the older build to overwrite or downgrade the database.
-Back up the complete data directory with the app closed before important upgrades.
-Existing profiles are not erased to simulate a fresh install.
+sequential upgrade path through all historical schemas 1–11 to the current schema
+12. Providers, models, conversations, messages, settings, archived records, consent
+and encrypted credentials remain intact, as do schema 11's persisted runs, request
+admissions, replayable events, plan claims and Office-delivery receipts. Schema 12
+adds per-request usage and usage-dashboard aggregates. Legacy usage with totals
+but no request dates contributes only to all-time totals, not invented daily
+usage, peak dates or latest requests.
+
+Before upgrading an existing schema 1–11 database, `VACUUM INTO` creates a complete
+`<database-file>.pre-v12-backup-<time>-<random>.sqlite` copy beside the original. A
+fresh database is migrated through to schema 12 without an empty-upgrade backup.
+Each failing step rolls back; a future schema is refused instead of overwritten
+or downgraded. An older application supporting only schema 11 cannot open a schema
+12 database. To roll back the application, close it, preserve the complete data
+directory and create a separate recovery copy from the pre-upgrade backup. Do not
+let an older build overwrite or downgrade the active database.
+
+From the repository root, run
+`node scripts/restore-database-backup.cjs --backup "<pre-upgrade-backup.sqlite>" --output "<unused-recovery-copy.sqlite>"`
+to validate a schema 1–12 backup's integrity, foreign keys and hash and create a copy without
+overwriting existing files. The tool does not activate the copy or replace the
+application database, profile, credentials or workspace files. Any subsequent
+recovery must be done with the application closed and within the target build's
+schema compatibility; creating the copy alone is not a completed rollback. Back
+up the complete data directory with the app closed before important upgrades.
+Encrypted credentials may need to be entered again on another Windows account or
+computer. Existing profiles are not erased to simulate a fresh install.
 
 Report reproducible steps, time, error status and tool exit code through the
 project's contact channels. Never post keys or private code publicly.

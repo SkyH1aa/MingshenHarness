@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MessagePart, SessionMessage } from "../../../shared/domain";
-import { orbitTranscript, orderedExecutionParts } from "./orbit-transcript";
+import {
+  createTranscriptSelector,
+  latestTranscriptTurnIds,
+  orbitTranscript,
+  orderedExecutionParts,
+} from "./orbit-transcript";
 
 function message(
   id: string,
@@ -52,6 +57,40 @@ function providerState(): MessagePart {
 }
 
 describe("Orbit transcript grouping", () => {
+  it("reveals all steps in the latest visible turn, including an interrupted bodyless turn", () => {
+    const oldUser = message("old-user", [{ type: "text", text: "old" }], "user");
+    const oldCall = message("old-call", [tool("old")]);
+    const user = message("latest-user", [{ type: "text", text: "inspect" }], "user");
+    const latest = Array.from({ length: 41 }, (_, i) => message(`step-${i}`, [tool(`step-${i}`)]));
+    const messages = [oldUser, oldCall, user, ...latest];
+    const ids = latestTranscriptTurnIds(messages);
+    expect(ids.has(oldCall.id)).toBe(false);
+    expect(ids.has(user.id)).toBe(true);
+    expect(latest.every((entry) => ids.has(entry.id))).toBe(true);
+    expect(
+      orbitTranscript(messages)
+        .filter((entry) => entry.execution)
+        .map((entry) => entry.messages.some((value) => ids.has(value.id))),
+    ).toEqual([false, true, true, true]);
+    expect([...latestTranscriptTurnIds([])]).toEqual([]);
+    expect([...latestTranscriptTurnIds(latest.slice(0, 2))]).toEqual(["step-0", "step-1"]);
+  });
+  it("reuses stable history rows on append, grows the tail immutably, and invalidates on editing and visibility changes", () => {
+    const select = createTranscriptSelector();
+    const user = message("u", [{ type: "text", text: "inspect" }], "user");
+    const calls = Array.from({ length: 22 }, (_, i) => message(`c${i}`, [tool(`t${i}`)]));
+    const result = message("out", [{ type: "text", text: "report" }], "tool");
+    const all = [user, ...calls, result];
+    const original = select(all.slice(0, 22), new Set());
+    const appended = select(all, new Set());
+    expect(appended[0]).toBe(original[0]);
+    expect(appended[1]).toBe(original[1]);
+    expect(original.at(-1)?.messages).toHaveLength(1);
+    expect(appended).toEqual(orbitTranscript(all));
+    expect(select(all, new Set(["out"]))).toEqual(orbitTranscript(all, new Set(["out"])));
+    const edited = [message("u", [{ type: "text", text: "new" }], "user"), result];
+    expect(select(edited, new Set())).toEqual(orbitTranscript(edited));
+  });
   it("bounds long execution groups while preserving order and the single assistant heading", () => {
     const messages = Array.from({ length: 45 }, (_, index) =>
       message(`call-${index}`, [tool(`call-${index}`)]),

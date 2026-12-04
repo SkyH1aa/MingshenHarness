@@ -9,6 +9,7 @@ body[data-surface="quick-chat"] #root {
 
 .quick-chat {
   position: relative;
+  isolation: isolate;
   display: grid;
   grid-template-rows: 52px minmax(0, 1fr);
   width: 100%;
@@ -18,6 +19,19 @@ body[data-surface="quick-chat"] #root {
   overflow: hidden;
   color: var(--text);
   background: var(--bg);
+}
+
+.quick-chat > :is(.quick-chat__bar, .quick-chat__surface, .quick-chat__loading, .quick-chat__unavailable) {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-interface-style="orbit"] .quick-chat {
+  background: var(--orbit-surface, var(--bg));
+}
+
+:root[data-interface-style="orbit"] .quick-chat :is(.chat-view--quick, .conversation-viewport) {
+  background: transparent;
 }
 
 .quick-chat__bar {
@@ -342,7 +356,7 @@ body[data-surface="quick-chat"] #root {
 
 :root[data-interface-style="orbit"] .quick-chat__bar {
   border-color: var(--orbit-hairline, var(--line));
-  background: var(--orbit-panel-header, var(--surface));
+  background: color-mix(in srgb, var(--orbit-panel-header, var(--surface)) 88%, transparent);
 }
 
 :root[data-interface-style="orbit"] .chat-view--quick .composer {

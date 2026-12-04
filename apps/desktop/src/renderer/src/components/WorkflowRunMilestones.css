@@ -1,0 +1,129 @@
+.workflow-milestones {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workflow-milestones__steps,
+.workflow-milestones__receipt {
+  margin: 0;
+  padding: 0;
+}
+
+.workflow-milestones__steps {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+
+.workflow-milestones__steps li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.workflow-milestones__step-icon {
+  display: inline-flex;
+  margin-top: 2px;
+}
+
+.workflow-milestones__step-copy,
+.workflow-milestones__receipt dd,
+.workflow-milestones__queue-item > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.workflow-milestones__state {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.workflow-milestones__receipt {
+  display: grid;
+  gap: 5px;
+}
+
+.workflow-milestones__receipt > div {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.workflow-milestones__receipt dd {
+  margin: 0;
+}
+
+.workflow-milestones__plan-footer,
+.workflow-milestones__plan-footer nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.workflow-milestones__plan-footer {
+  margin-top: 10px;
+}
+
+.workflow-milestones button,
+.workflow-milestones__load-error button {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.workflow-milestones button:hover:not(:disabled),
+.workflow-milestones__load-error button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+
+.workflow-milestones__queue-item {
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.workflow-milestones__queue-note {
+  margin: 0 0 8px;
+}
+
+.workflow-milestones__checkpoint-scope {
+  display: block;
+  font-size: 11px;
+}
+
+.workflow-milestones__load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 10px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .workflow-milestones__steps li {
+    grid-template-columns: 14px minmax(0, 1fr);
+  }
+
+  .workflow-milestones__steps .workflow-milestones__state {
+    grid-column: 2;
+  }
+
+  .workflow-milestones__queue-item {
+    flex-direction: column;
+    gap: 3px;
+  }
+}

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { ChatService } from "../chat/chat-service";
+import { RuntimeService } from "../runtime/runtime-service";
 import { SessionService } from "../sessions/session-service";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { isDangerousCommand, ToolRegistry } from "../tools/tool-registry";
+import { TrajectoryService } from "../trajectories/trajectory-service";
 import { ApprovalBroker } from "./approval-broker";
 import { AutomaticApprovalService } from "./automatic-approval-service";
 import { PermissionStore } from "./permission-store";
@@ -16,7 +18,22 @@ function fixture() {
   const database = openDatabase(":memory:");
   const repository = new Repository(database);
   const events: ChatStreamEvent[] = [];
-  const broker = new ApprovalBroker((state) => events.push({ type: "approval_state", state }));
+  const trajectory = new TrajectoryService(repository);
+  const runtime = new RuntimeService(database, repository);
+  const broker = new ApprovalBroker(
+    (state) => events.push({ type: "approval_state", state }),
+    (request, record) => {
+      const event = {
+        type: "approval_decided" as const,
+        sessionId: request.sessionId,
+        runId: request.runId,
+        record,
+      };
+      runtime.recordEvent(event);
+      trajectory.record(event);
+      events.push(event);
+    },
+  );
   const sessions = new SessionService(repository);
   const provider = repository.insertProvider({
     name: "Local",
@@ -93,10 +110,46 @@ function fixture() {
     request,
     internal,
     questionBroker,
+    runtime,
   };
 }
 
 describe("live approval flow", () => {
+  it("persists a real manual decision without storing an executable authorization", async () => {
+    const f = fixture();
+    try {
+      const request = f.request("durable-manual");
+      const result = f.internal.requestApproval(request, new AbortController().signal);
+      f.chat.decideApproval({ approvalId: request.id, decision: "allow_once" });
+      await expect(result).resolves.toMatchObject({ decision: "allow_once" });
+      f.chat.decideApproval({ approvalId: request.id, decision: "allow_once" });
+      const decisions = f.repository
+        .listTrajectory(f.session.id, request.runId)
+        .filter((event) => event.type === "approval_decided");
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.payload).toMatchObject({
+        type: "approval_decided",
+        sessionId: f.session.id,
+        runId: request.runId,
+        record: {
+          approvalId: request.id,
+          toolCallId: request.toolCallId,
+          decision: "allow_once",
+          source: "local_control",
+          stage: "decision_recorded",
+        },
+      });
+      expect(f.broker.state().requests).toEqual([]);
+      expect(
+        f.database
+          .prepare("select count(*) as count from runtime_events where type = 'approval_decided'")
+          .get(),
+      ).toMatchObject({ count: 1 });
+      expect(JSON.stringify(decisions[0]?.payload)).not.toContain(request.detail);
+    } finally {
+      f.database.close();
+    }
+  });
   it("keeps waiting while any approval or question is still pending in the same session", async () => {
     const f = fixture();
     try {

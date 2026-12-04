@@ -131,6 +131,42 @@ describe("tool result durability", () => {
     });
   });
 
+  it("rolls back the dispatch receipt when checkpoint settlement fails", async () => {
+    const f = fixture();
+    const message = f.repository.runInSavepoint(() => {
+      const saved = f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            callId: "call",
+            name: "write_file",
+            arguments: "{}",
+            status: "pending",
+          },
+        ],
+      });
+      f.repository.toolDispatch.enqueue(saved, "run");
+      return saved;
+    });
+    f.repository.toolDispatch.dispatch(f.session.id, "run", "call", false);
+    vi.spyOn(f.internal, "performToolCall").mockResolvedValue(success());
+    vi.spyOn(f.internal, "runPluginHooks").mockResolvedValue();
+
+    const result = await f.internal.executeToolCall({
+      ...f.input,
+      onOutcomeSettled: () => {
+        throw new Error("fixture checkpoint failure");
+      },
+    });
+
+    expect(result.outcome).toMatchObject({ effect: "uncertain", retryable: false });
+    expect(
+      f.repository.toolDispatch.recover(f.session.id, message.seq, "call", "write_file").outcome,
+    ).toMatchObject({ effect: "uncertain", codes: ["INTERRUPTED_OUTCOME_UNKNOWN"] });
+  });
+
   it("preserves the completed outcome and reports a capture gap when large-output storage fails", async () => {
     const f = fixture();
     vi.spyOn(f.internal, "performToolCall").mockResolvedValue(success("x".repeat(90_000)));
@@ -213,6 +249,25 @@ describe("tool result durability", () => {
     expect(f.internal.executionSafety.inspect("run")?.resolved).toBe(false);
     expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toMatchObject({
       uncertain: [expect.stringMatching(/^hook:Stop:/)],
+    });
+  });
+
+  it("retains recovery protection when a tool hook throws after dispatch", async () => {
+    const f = fixture();
+    vi.spyOn(f.repository, "listSessionExtensionIds").mockReturnValue(["plugin"]);
+    vi.spyOn(f.repository, "getExtension").mockReturnValue({
+      id: "plugin",
+      enabled: true,
+      type: "plugin",
+    } as ReturnType<Repository["getExtension"]>);
+    vi.spyOn(f.internal, "withExternalWriter").mockImplementation(
+      async (_session, _runId, _signal, execute) => await execute(),
+    );
+    f.hookRun.mockRejectedValue(new Error("hook transport vanished"));
+    await f.internal.runPluginHooks("PreToolUse", f.session, "run", f.input.signal);
+    expect(f.internal.executionSafety.inspect("run")?.resolved).toBe(false);
+    expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toMatchObject({
+      uncertain: ["hook:PreToolUse:unknown"],
     });
   });
 });

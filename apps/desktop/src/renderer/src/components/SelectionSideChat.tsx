@@ -38,6 +38,7 @@ interface SelectionSideChatProps {
   providers: ProviderView[];
   selection: { id: number; markdown: string };
   open: boolean;
+  maxWidth: number | undefined;
   onClose: () => void;
 }
 
@@ -107,6 +108,7 @@ export function SelectionSideChat({
   providers,
   selection,
   open,
+  maxWidth,
   onClose,
 }: SelectionSideChatProps) {
   const {
@@ -755,6 +757,7 @@ export function SelectionSideChat({
       data-testid="selection-side-chat"
       data-session-id={session?.id ?? ""}
       hidden={!open}
+      style={{ maxWidth }}
       aria-label={label("侧边聊天", "Side chat")}
       onKeyDown={(event) => {
         if (
@@ -980,7 +983,12 @@ export function SelectionSideChat({
                 {label("仅显示最新回复片段。", "Showing the latest part of the response.")}
               </small>
             ) : null}
-            <MarkdownLite text={live.text} allowLocalFiles={false} onOpenError={setError} />
+            <MarkdownLite
+              streaming
+              text={live.text}
+              allowLocalFiles={false}
+              onOpenError={setError}
+            />
           </article>
         ) : null}
         {active ? (

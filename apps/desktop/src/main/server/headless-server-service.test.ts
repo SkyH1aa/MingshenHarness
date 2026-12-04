@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -459,6 +459,10 @@ describe("HeadlessServerService", () => {
         policy: true,
         taskClaims: true,
         officeReceipts: true,
+        limits: {
+          snapshotDefaultMessagePageSize: 60,
+          snapshotDefaultRunPageSize: 100,
+        },
         permissionModes: ["request_approval"],
       });
       expect(accessChecks).toContainEqual({
@@ -544,15 +548,179 @@ describe("HeadlessServerService", () => {
         runId: firstBody.runId,
         status: "completed",
       });
+      for (let index = 0; index < 4; index += 1) {
+        repository.appendMessage({
+          sessionId: session.id,
+          role: "user",
+          parts: [{ type: "text", text: `message ${index}` }],
+        });
+      }
+      const oversized = repository.appendMessage({
+        sessionId: session.id,
+        role: "assistant",
+        parts: [{ type: "text", text: "测".repeat(700_000) }],
+      });
+      runtime.admitTurn({
+        sessionId: session.id,
+        idempotencyKey: "another-run",
+        requestHash: createHash("sha256").update("another-run").digest("hex"),
+        source: "test",
+      });
+      const paged = await fetch(
+        `${status.url}/v1/sessions/${session.id}/snapshot?messageLimit=2&runLimit=1`,
+        { headers: auth },
+      );
+      const pagedBody = (await paged.json()) as {
+        messages: Array<{ id: string; seq: number }>;
+        messagePage: { firstSeq: number; hasEarlier: boolean; truncatedMessageIds: string[] };
+        runs: Array<{ runId: string }>;
+        runsPage: { hasMore: boolean; nextCursor: string };
+      };
+      expect(pagedBody.messages).toHaveLength(2);
+      expect(pagedBody.messagePage).toMatchObject({
+        hasEarlier: true,
+        truncatedMessageIds: [oversized.id],
+      });
+      expect(pagedBody.runs).toHaveLength(1);
+      expect(pagedBody.runsPage.hasMore).toBe(true);
+      const nextRunPage = await fetch(
+        `${status.url}/v1/sessions/${session.id}/snapshot?runLimit=1&runCursor=${pagedBody.runsPage.nextCursor}`,
+        { headers: auth },
+      );
+      const nextRunBody = (await nextRunPage.json()) as {
+        runs: Array<{ runId: string }>;
+        runsPage: { hasMore: boolean };
+      };
+      expect(nextRunBody.runs).toHaveLength(1);
+      expect(nextRunBody.runs[0]?.runId).not.toBe(pagedBody.runs[0]?.runId);
+      expect(nextRunBody.runsPage.hasMore).toBe(false);
+      const earlier = await fetch(
+        `${status.url}/v1/sessions/${session.id}/snapshot?messageLimit=2&beforeSeq=${pagedBody.messagePage.firstSeq}`,
+        { headers: auth },
+      );
+      const earlierBody = (await earlier.json()) as { messages: Array<{ seq: number }> };
+      expect(earlierBody.messages).toHaveLength(2);
+      expect(earlierBody.messages.at(-1)?.seq).toBeLessThan(pagedBody.messagePage.firstSeq);
+      const invalidPage = await fetch(
+        `${status.url}/v1/sessions/${session.id}/snapshot?messageLimit=2&beforeSeq=1&afterSeq=2`,
+        { headers: auth },
+      );
+      expect(invalidPage.status).toBe(400);
+      let offset: number | null = 0;
+      let partsJson = "";
+      while (offset !== null) {
+        const part = await fetch(
+          `${status.url}/v1/sessions/${session.id}/messages/${oversized.id}/text?offset=${offset}`,
+          { headers: auth },
+        );
+        expect(part.status).toBe(200);
+        const body = (await part.json()) as { text: string; nextOffset: number | null };
+        partsJson += body.text;
+        offset = body.nextOffset;
+      }
+      expect(JSON.parse(partsJson)).toEqual(oversized.parts);
       const snapshot = await fetch(`${status.url}/v1/sessions/${session.id}/snapshot`, {
         headers: auth,
       });
+      expect(snapshot.headers.get("x-mingshen-snapshot-mode")).toBe("paged");
       const snapshotBody = (await snapshot.json()) as {
         eventCursor: number;
+        messagePage: { hasEarlier: boolean; truncatedMessageIds: string[] };
         runs: Array<{ runId: string }>;
+        runsPage: { hasMore: boolean; nextCursor: string | null };
       };
       expect(snapshotBody.eventCursor).toBeGreaterThan(0);
+      expect((snapshotBody as { messages?: unknown[] }).messages).toHaveLength(5);
+      expect(snapshotBody.messagePage).toMatchObject({
+        hasEarlier: false,
+        truncatedMessageIds: [oversized.id],
+      });
+      expect(snapshotBody.runsPage).toEqual({ hasMore: false, nextCursor: null });
       expect(snapshotBody.runs.some((entry) => entry.runId === firstBody.runId)).toBe(true);
+
+      const longSession = repository.insertSession({
+        title: "Paged snapshot fixture",
+        providerId: "provider",
+        modelId: "model",
+        agentProfileId: "primary",
+        workspacePath: root,
+        systemPrompt: "",
+        reasoningLevel: null,
+        permissionMode: "request_approval",
+        executionMode: "host",
+        patchOnly: false,
+      });
+      for (let index = 0; index < 137; index += 1) {
+        repository.appendMessage({
+          sessionId: longSession.id,
+          role: index % 2 ? "assistant" : "user",
+          parts: [{ type: "text", text: `history ${index}` }],
+        });
+      }
+      for (let index = 0; index < 105; index += 1) {
+        runtime.admitTurn({
+          sessionId: longSession.id,
+          idempotencyKey: `long-history-${index}`,
+          requestHash: createHash("sha256").update(`long-history-${index}`).digest("hex"),
+          source: "test",
+        });
+      }
+      const noFullMessageRead = vi.spyOn(repository, "getMessages").mockImplementation(() => {
+        throw new Error("Snapshot must not read the full message history.");
+      });
+      const noFullRunRead = vi.spyOn(runtime, "listRuns").mockImplementation(() => {
+        throw new Error("Snapshot must not read all runs.");
+      });
+      try {
+        type SnapshotPage = {
+          messages: Array<{ id: string; seq: number }>;
+          messagePage: { firstSeq: number; hasEarlier: boolean; total: number };
+          runs: Array<{ runId: string }>;
+          runsPage: { hasMore: boolean; nextCursor: string | null };
+        };
+        const defaultResponse = await fetch(
+          `${status.url}/v1/sessions/${longSession.id}/snapshot`,
+          { headers: auth },
+        );
+        expect(defaultResponse.status).toBe(200);
+        expect(defaultResponse.headers.get("x-mingshen-snapshot-mode")).toBe("paged");
+        let page = (await defaultResponse.json()) as SnapshotPage;
+        expect(page.messages).toHaveLength(60);
+        expect(page.messagePage).toMatchObject({ firstSeq: 78, hasEarlier: true, total: 137 });
+        expect(page.runs).toHaveLength(100);
+        expect(page.runsPage.hasMore).toBe(true);
+        const messageIds = page.messages.map((message) => message.id);
+        const runIds = page.runs.map((run) => run.runId);
+        let runCursor = page.runsPage.nextCursor;
+        while (page.messagePage.hasEarlier) {
+          const previous = await fetch(
+            `${status.url}/v1/sessions/${longSession.id}/snapshot?beforeSeq=${page.messagePage.firstSeq}`,
+            { headers: auth },
+          );
+          expect(previous.status).toBe(200);
+          page = (await previous.json()) as SnapshotPage;
+          messageIds.push(...page.messages.map((message) => message.id));
+        }
+        while (runCursor) {
+          const next = await fetch(
+            `${status.url}/v1/sessions/${longSession.id}/snapshot?runCursor=${runCursor}`,
+            { headers: auth },
+          );
+          expect(next.status).toBe(200);
+          const nextPage = (await next.json()) as SnapshotPage;
+          runIds.push(...nextPage.runs.map((run) => run.runId));
+          runCursor = nextPage.runsPage.nextCursor;
+        }
+        expect(messageIds).toHaveLength(137);
+        expect(new Set(messageIds).size).toBe(137);
+        expect(runIds).toHaveLength(105);
+        expect(new Set(runIds).size).toBe(105);
+        expect(noFullMessageRead).not.toHaveBeenCalled();
+        expect(noFullRunRead).not.toHaveBeenCalled();
+      } finally {
+        noFullMessageRead.mockRestore();
+        noFullRunRead.mockRestore();
+      }
       const replay = await fetch(
         `${status.url}/v1/events?after=0&sessionId=${session.id}&follow=false`,
         { headers: auth },
@@ -692,6 +860,93 @@ describe("HeadlessServerService", () => {
       expect(replayIds).toHaveLength(2_005);
       expect(replayIds.at(-1)).toBe(lastBulkEventId);
 
+      // A paused client must not let replay monopolize the event loop or
+      // accumulate the entire retained history in the response write buffer.
+      const slowStartCursor = lastBulkEventId;
+      const payload = JSON.stringify({
+        type: "run_failed",
+        sessionId: session.id,
+        runId: firstBody.runId,
+        error: "x".repeat(128 * 1024),
+      });
+      const insertEvent = database.prepare(
+        `insert into runtime_events (session_id, run_id, seq, type, payload_json, byte_size, created_at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      database.exec("begin");
+      for (let index = 0; index < 80; index += 1) {
+        insertEvent.run(
+          session.id,
+          firstBody.runId,
+          index + 10_000,
+          "run_failed",
+          payload,
+          Buffer.byteLength(payload),
+          new Date().toISOString(),
+        );
+      }
+      database.exec("commit");
+      const writeSpy = vi.spyOn(ServerResponse.prototype, "write");
+      try {
+        const slowResponse = await new Promise<import("node:http").IncomingMessage>(
+          (resolve, reject) => {
+            const request = httpRequest(
+              `${status.url}/v1/events?after=${slowStartCursor}&sessionId=${session.id}`,
+              { headers: auth },
+              resolve,
+            );
+            request.once("error", reject);
+            request.end();
+          },
+        );
+        slowResponse.pause();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(writeSpy.mock.results.some((result) => result.value === false)).toBe(true);
+        const healthWhilePaused = await fetch(`${status.url}/global/health`);
+        expect(healthWhilePaused.status).toBe(200);
+        const liveDuringReplay = runtime.recordEvent({
+          type: "usage",
+          sessionId: session.id,
+          runId: firstBody.runId,
+          inputTokens: 2026,
+          outputTokens: 0,
+          totalTokens: 2026,
+        });
+        const slowIds: number[] = [];
+        let lineBuffer = "";
+        const completed = new Promise<void>((resolve, reject) => {
+          slowResponse.on("data", (chunk: Buffer) => {
+            lineBuffer += chunk.toString("utf8");
+            const lines = lineBuffer.split("\n");
+            lineBuffer = lines.pop() ?? "";
+            for (const line of lines) {
+              if (!line.startsWith("id: ")) continue;
+              const id = Number(line.slice(4));
+              slowIds.push(id);
+              if (id === liveDuringReplay.eventId) resolve();
+            }
+          });
+          slowResponse.once("end", () => reject(new Error("Stream closed before live event.")));
+          slowResponse.once("error", reject);
+        });
+        slowResponse.resume();
+        await completed;
+        slowResponse.destroy();
+        expect(slowIds).toHaveLength(81);
+        expect(slowIds.at(-1)).toBe(liveDuringReplay.eventId);
+        expect(slowIds).toEqual([...slowIds].sort((a, b) => a - b));
+        const resumed = await fetch(
+          `${status.url}/v1/events?sessionId=${session.id}&follow=false`,
+          { headers: { ...auth, "Last-Event-ID": String(slowIds[39]) } },
+        );
+        const resumedIds = [...(await resumed.text()).matchAll(/^id: (\d+)$/gm)].map((match) =>
+          Number(match[1]),
+        );
+        expect(resumedIds).toEqual(slowIds.slice(40));
+      } finally {
+        writeSpy.mockRestore();
+      }
+
       const policy = await fetch(`${status.url}/v1/policy/effective?sessionId=${session.id}`, {
         headers: auth,
       });
@@ -764,5 +1019,5 @@ describe("HeadlessServerService", () => {
       await service.stop();
       database.close();
     }
-  });
+  }, 20_000);
 });

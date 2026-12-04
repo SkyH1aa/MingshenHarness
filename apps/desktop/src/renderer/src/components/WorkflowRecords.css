@@ -38,9 +38,26 @@
   transition: transform var(--feedback-duration) var(--ease-ui);
 }
 
-.workflow-records__failed {
+.workflow-records__state {
+  display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.workflow-records__state--denied { color: var(--danger); }
+
+.workflow-records__failed {
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  flex: 0 1 auto;
   color: var(--danger);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .workflow-records[open] > summary .workflow-records__chevron {
@@ -48,9 +65,38 @@
 }
 
 .workflow-records__list {
+  position: relative;
   min-width: 0;
   padding: 4px 0 12px 15px;
   border-left: 1px solid var(--line);
+}
+
+.workflow-records__list > .tool-call {
+  position: relative;
+  margin-block: 8px;
+}
+
+.workflow-records__list > .tool-call::before {
+  position: absolute;
+  top: 15px;
+  left: -19px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 50%;
+  background: var(--surface);
+  content: "";
+}
+
+.workflow-records__list > .tool-call[data-status="failed"]::before,
+.workflow-records__list > .tool-call[data-status="denied"]::before { border-color: var(--danger); }
+.workflow-records__list > .tool-call[data-status="running"]::before { border-color: var(--brand); background: var(--brand); }
+
+@media (max-width: 600px) {
+  .workflow-records > summary { flex-wrap: wrap; padding-block: 8px; }
+  .workflow-records__label { flex-basis: calc(100% - 50px); }
+  .workflow-records__failed { max-width: 100%; }
+  .workflow-records__chevron { margin-left: auto; }
 }
 
 .workflow-records__list .message--execution {
@@ -70,3 +116,12 @@
     transition: none;
   }
 }
+
+.workflow-live .ai-element-header > .ai-trace-line,
+.workflow-records .ai-element-header > .ai-trace-line { flex: 1 1 auto; }
+.workflow-live .ai-element-header .ai-trace-title,
+.workflow-records .ai-element-header .ai-trace-title { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: 8px; }
+.workflow-live__count { color: var(--brand); font-variant-numeric: tabular-nums; }
+.workflow-live__latest { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.workflow-show-earlier { padding: 4px 0; border: 0; color: var(--brand); background: transparent; font: inherit; cursor: pointer; }
+.workflow-linked-text > a { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }

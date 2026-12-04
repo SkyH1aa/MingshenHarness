@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   LoaderCircle,
-  Paperclip,
   Plus,
   Puzzle,
   Search,
@@ -29,6 +28,7 @@ import {
   capabilitySelectionCounts,
 } from "../lib/capability-picker";
 import { useFloatingPanel } from "../lib/use-floating-panel";
+import { ComposerFileUpload } from "./ComposerControls";
 
 interface ExtensionPickerProps {
   builtinCapabilities: SessionBuiltinCapabilityView[];
@@ -136,17 +136,12 @@ export function ExtensionPicker({
   if (attachmentsOnly) {
     return (
       <>
-        <button
-          className="extension-trigger extension-trigger--attachment"
-          type="button"
+        <ComposerFileUpload
+          compact
           disabled={disabled}
-          onClick={() => fileInputRef.current?.click()}
-          title={tr("上传附件")}
-          data-testid="chat-attachments"
-        >
-          <Paperclip aria-hidden="true" size={15} />
-          <span>{tr("附件")}</span>
-        </button>
+          onPick={() => fileInputRef.current?.click()}
+          testId="chat-attachments"
+        />
         <input
           ref={fileInputRef}
           className="visually-hidden"
@@ -223,6 +218,22 @@ export function ExtensionPicker({
 
   return (
     <>
+      <ComposerFileUpload
+        compact
+        onPick={() => fileInputRef.current?.click()}
+        disabled={disabled}
+      />
+      <input
+        ref={fileInputRef}
+        className="visually-hidden"
+        type="file"
+        multiple
+        disabled={disabled}
+        onChange={(event) => {
+          onAttachFiles(Array.from(event.target.files ?? []));
+          event.target.value = "";
+        }}
+      />
       <button
         ref={triggerRef}
         className={open ? "extension-trigger extension-trigger--open" : "extension-trigger"}
@@ -280,38 +291,6 @@ export function ExtensionPicker({
               </label>
 
               <div className="extension-panel__body">
-                <button
-                  className="extension-attachment-action"
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={disabled}
-                >
-                  <span>
-                    <Paperclip aria-hidden="true" size={15} />
-                  </span>
-                  <span>
-                    <strong>{tr("\u4E0A\u4F20\u9644\u4EF6")}</strong>
-                    <small>
-                      {tr(
-                        "\u56FE\u7247\u3001\u97F3\u9891\u3001\u89C6\u9891\u3001\u6587\u6863\u6216\u4EE3\u7801\u6587\u4EF6\uFF0C\u5355\u6587\u4EF6\u4E0D\u8D85\u8FC7 25 MiB",
-                      )}
-                    </small>
-                  </span>
-                  <Plus aria-hidden="true" size={14} />
-                </button>
-                <input
-                  ref={fileInputRef}
-                  className="visually-hidden"
-                  type="file"
-                  multiple
-                  disabled={disabled}
-                  onChange={(event) => {
-                    onAttachFiles(Array.from(event.target.files ?? []));
-                    event.target.value = "";
-                    setOpen(false);
-                  }}
-                />
-
                 {CAPABILITY_GROUPS.map((group) => {
                   const builtinItems =
                     group.source === "builtin"

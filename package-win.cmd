@@ -26,13 +26,15 @@ echo Node: "%MSH_PACKAGE_NODE%"
 echo pnpm: "%MSH_PACKAGE_PNPM%"
 "%MSH_PACKAGE_NODE%" -e "if(Number(process.versions.node.split('.')[0])<24){console.error('Node.js 24 or newer is required.');process.exit(1)}"
 if errorlevel 1 exit /b 2
+"%MSH_PACKAGE_NODE%" scripts\check-release-version.cjs
+if errorlevel 1 exit /b 5
 call "%MSH_PACKAGE_PNPM%" --version
 if errorlevel 1 exit /b 3
 
 if /I "%~1"=="--check" goto check
 if /I "%~1"=="--dir" goto directory
 if not "%~1"=="" goto usage
-echo Building Mingshen Harness 1.3.81 Windows installer...
+echo Building Mingshen Harness 1.3.91 Windows installer...
 call "%MSH_PACKAGE_PNPM%" package:win
 if errorlevel 1 goto failed
 echo Installer build completed. See the verified output path above.

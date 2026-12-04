@@ -1,0 +1,88 @@
+.composer-placeholder,
+.composer-vanish {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  overflow: hidden;
+  max-height: 3.4em;
+  margin: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.composer-placeholder[hidden],
+.composer-vanish[hidden] { display: none; }
+
+.composer-placeholder {
+  max-height: calc(3em + 16px);
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.composer-placeholder__text {
+  display: block;
+  animation: composer-prompt-arrive 240ms ease-out both;
+}
+
+.composer-placeholder__steps {
+  display: flex;
+  height: 8px;
+  align-items: end;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.composer-placeholder__steps > i {
+  display: block;
+  width: 5px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--surface));
+}
+
+.composer-placeholder__steps > i[data-active="true"] {
+  width: 19px;
+  background: var(--v9-signal);
+}
+
+:root[data-interface-style="orbit"] .composer-placeholder {
+  color: color-mix(in srgb, var(--muted) 84%, var(--v9-signal));
+}
+
+.composer > textarea[data-placeholder-cycle]::placeholder {
+  opacity: 0;
+}
+
+.composer-vanish { color: var(--text); white-space: pre; }
+.composer-vanish > span {
+  display: inline-block;
+  animation: composer-prompt-vanish 280ms calc(var(--vanish-step) * 10ms) ease-out both;
+}
+
+:root[data-interface-style="orbit"] .composer-vanish {
+  color: color-mix(in srgb, var(--text) 88%, var(--v9-signal));
+}
+
+@keyframes composer-prompt-arrive {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes composer-prompt-vanish {
+  from { opacity: 0.9; transform: translate(0, 0); }
+  to { opacity: 0; transform: translate(14px, -7px); }
+}
+
+:root[data-motion="off"] .composer-placeholder,
+:root[data-motion="off"] .composer-vanish { display: none; }
+:root[data-motion="off"] .composer > textarea[data-placeholder-cycle]::placeholder {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .composer-placeholder,
+  .composer-vanish { display: none; }
+  :root[data-interface-style] .composer > textarea[data-placeholder-cycle]::placeholder {
+    opacity: 1;
+  }
+}

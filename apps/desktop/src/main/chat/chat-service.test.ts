@@ -1578,7 +1578,7 @@ process.exit(1);`,
         toolName: "read_file",
         toolInput: { path: "a.txt" },
       }),
-      undefined,
+      expect.any(Function),
     );
     expect(runPluginHooks).toHaveBeenNthCalledWith(
       2,
@@ -1592,7 +1592,7 @@ process.exit(1);`,
         toolInput: { path: "a.txt" },
         toolResponse: expect.objectContaining({ output: "tool result", isError: false }),
       }),
-      undefined,
+      runPluginHooks.mock.calls[0]?.[5],
     );
   });
 });

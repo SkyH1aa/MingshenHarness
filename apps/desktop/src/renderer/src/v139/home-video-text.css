@@ -1,0 +1,47 @@
+/* A short monochrome ink wash inside the actual Simple heading, not a background scene.
+   SVG text masking follows Inspira UI VideoText.vue (MIT); asset is original Mingshen art. */
+.home-video-text {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  mask-repeat: no-repeat;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+}
+
+.home-video-text__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="simple"]:not([data-motion="off"]):not([data-page-visible="false"])
+    .home-video-text[data-video-text-state="playing"]:is(
+      [data-flow-state="running"],
+      [data-flow-state="economy"][data-flow-power-source="ac"]
+    ) {
+    display: block;
+    opacity: 0.26;
+  }
+
+  :root[data-interface-style="simple"][data-theme="day"] .home-video-text {
+    mix-blend-mode: screen;
+  }
+
+  :root[data-interface-style="simple"][data-theme="night"] .home-video-text {
+    mix-blend-mode: multiply;
+  }
+
+  .home-video-text[data-video-text-state="playing"] .home-video-text__video {
+    opacity: 1;
+  }
+}

@@ -1,0 +1,134 @@
+/* Local, finite adaptations of React Bits TechText / BlurText / StrokeText /
+   ParticleText at f6ca0448b525380bf8ee724df0dbe368cf3aaaac. No persistent effect loop. */
+.workspace-home__title-gradient.home-title-visual {
+  position: relative;
+  color: var(--rb-title-solid, var(--text));
+  background-image: none;
+  animation: none;
+  pointer-events: none;
+}
+
+.home-title-visual__word,
+.home-title-visual__glyph {
+  display: inline-block;
+}
+
+.home-title-visual__word { white-space: nowrap; }
+.home-title-visual__space { white-space: pre-wrap; }
+.home-title-visual__glyph { position: relative; }
+.home-title-visual__base { opacity: 0; }
+
+.home-title-visual[data-title-visual="blur"] .home-title-visual__glyph {
+  animation: home-title-blur 900ms cubic-bezier(0.2, 0.7, 0.2, 1) var(--title-delay) both;
+}
+
+.home-title-visual__outline {
+  color: transparent;
+  -webkit-text-stroke: 0.7px var(--rb-title-solid, var(--text));
+  opacity: 0.55;
+  animation: home-title-tech-outline 1300ms ease var(--title-delay) both;
+}
+
+.home-title-visual__fill {
+  position: absolute;
+  inset: 0;
+  animation: home-title-tech-fill 1100ms cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--title-delay) + 220ms) both;
+}
+
+.home-title-visual__guides {
+  position: absolute;
+  inset: 0.1em 0;
+  opacity: 0;
+  transform-origin: left;
+  border-block: 1px dashed color-mix(in srgb, currentColor 42%, transparent);
+  animation: home-title-tech-guides 1750ms ease both;
+}
+
+.home-title-visual__guides::before,
+.home-title-visual__guides::after {
+  content: "";
+  position: absolute;
+  inset-block: -0.08em;
+  width: 3px;
+  border-block: 2px solid currentColor;
+}
+
+.home-title-visual__guides::before { left: 0; }
+.home-title-visual__guides::after { right: 0; }
+
+.home-title-visual__stroke,
+.home-title-visual__particles {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.home-title-visual__stroke-outline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 0.9px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: var(--title-dash);
+  stroke-dashoffset: var(--title-dash);
+  animation: home-title-stroke 1450ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+.home-title-visual__stroke-fill {
+  fill: currentColor;
+  stroke: none;
+  clip-path: inset(0 100% 0 0);
+  animation: home-title-stroke-fill 1050ms cubic-bezier(0.6, 0, 0.3, 1) 1000ms both;
+}
+
+.home-title-visual__particles {
+  animation: home-title-particles-settle 2500ms linear both;
+}
+
+.home-title-visual[data-title-visual="particle"] .home-title-visual__base {
+  animation: home-title-particles-text 2500ms linear both;
+}
+
+@keyframes home-title-blur {
+  0% { opacity: 0; filter: blur(10px); transform: translateY(-32px); }
+  50% { opacity: 0.5; filter: blur(5px); transform: translateY(5px); }
+  100% { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+
+@keyframes home-title-tech-outline {
+  0% { opacity: 0; }
+  22%, 68% { opacity: 0.65; }
+  100% { opacity: 0; }
+}
+
+@keyframes home-title-tech-fill {
+  0% { clip-path: polygon(0 0, 0 0, 0 24%, 0 24%, 0 50%, 0 50%, 0 76%, 0 76%, 0 100%, 0 100%); }
+  48% { clip-path: polygon(0 0, 83% 0, 83% 24%, 52% 24%, 52% 50%, 68% 50%, 68% 76%, 35% 76%, 35% 100%, 0 100%); }
+  100% { clip-path: polygon(0 0, 100% 0, 100% 24%, 100% 24%, 100% 50%, 100% 50%, 100% 76%, 100% 76%, 100% 100%, 0 100%); }
+}
+
+@keyframes home-title-tech-guides {
+  0% { opacity: 0; transform: scaleX(0); }
+  20%, 75% { opacity: 0.7; transform: scaleX(1); }
+  100% { opacity: 0; transform: scaleX(1); }
+}
+
+@keyframes home-title-stroke { to { stroke-dashoffset: 0; } }
+@keyframes home-title-stroke-fill { to { clip-path: inset(0); } }
+@keyframes home-title-particles-settle { 0%, 76% { opacity: 1; } 94%, 100% { opacity: 0; } }
+@keyframes home-title-particles-text { 0%, 76% { opacity: 0; } 94%, 100% { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .home-title-visual *, .home-title-visual *::before, .home-title-visual *::after {
+    animation: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+  .home-title-visual__glyph, .home-title-visual__base { opacity: 1 !important; }
+  .home-title-visual__outline { -webkit-text-stroke: 0; color: currentColor; opacity: 1; }
+  .home-title-visual__fill, .home-title-visual__guides, .home-title-visual__stroke, .home-title-visual__particles { display: none; }
+}

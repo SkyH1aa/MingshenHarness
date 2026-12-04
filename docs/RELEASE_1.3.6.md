@@ -42,7 +42,7 @@ Windows 安装布局也已优化：内置提示词和技能资源改打入 `app.
 具体交付与未覆盖范围必须以下列验证记录为准：
 
 - [1.3.6 验证记录](VALIDATION_1.3.6.md)
-- [生图画布库调研](IMAGE_STUDIO_RESEARCH_1.3.6.md)
+- 生图画布库调研（本地留档）
 - [更新日志](CHANGELOG.md)
 
 1.3.5 中已经完成并记录的桌面体验、桌宠和启动展示保持不变。1.3.6 正式本地包需在本轮完整回归后重新生成；发布 SQL 只能引用该最终 ZIP 的实测 SHA-256、字节数及维护者提供的公开 HTTPS 直链。
@@ -80,7 +80,7 @@ The current files are in `apps/desktop/release-artifacts/`. Use the generated `.
 Actual delivery and residual limitations are governed by:
 
 - [1.3.6 validation record](VALIDATION_1.3.6.md)
-- [Image Studio canvas research](IMAGE_STUDIO_RESEARCH_1.3.6.md)
+- Image Studio canvas research (local archive)
 - [Changelog](CHANGELOG.en.md)
 
 The completed 1.3.5 desktop-experience work, desktop companion and startup presentation remain historical facts. The 1.3.6 local package must be rebuilt after final validation. A release SQL must use that final ZIP's measured SHA-256, byte size and a public HTTPS direct URL supplied by the maintainer.

@@ -1,0 +1,699 @@
+/* MingshenHarness 1.3.9 Lattice Signal: overlays layer
+   Scope: modal dialogs, settings workspace, command palette, context menus,
+   popovers, dropdown menus, toasts/notices, tooltips, segmented controls,
+   switches and keyboard hint chips.
+
+   Rules are prefixed with :root[data-interface-style] so they tie with the
+   legacy Orbit overrides (:root[data-interface-style="orbit"] .x) and win by
+   load order. Geometry (sizes, paddings, border widths) is never changed.
+   Animations use transform/opacity only and live behind motion gates; the
+   global gates in tokens.css additionally neutralise them. */
+
+/* ---------- Private helpers (consumed by overlays.css and studio.css) ---------- */
+:root {
+  --v9x-on-signal: color-mix(in oklab, var(--v9-signal) 16%, #020405);
+  --v9x-signal-hover: color-mix(in oklab, var(--v9-signal) 84%, #ffffff);
+  --v9x-float-sunken: color-mix(in oklab, var(--v9-float) 82%, var(--v9-ground));
+  --v9x-item-hover: color-mix(in oklab, var(--text) 6%, transparent);
+  --v9x-kbd-bg: color-mix(in oklab, var(--text) 5%, transparent);
+}
+
+:root[data-theme="day"] {
+  --v9x-on-signal: #ffffff;
+  --v9x-signal-hover: color-mix(in oklab, var(--v9-signal) 86%, #000000);
+  --v9x-item-hover: color-mix(in oklab, var(--text) 5%, transparent);
+  --v9x-kbd-bg: color-mix(in oklab, var(--text) 4%, #ffffff);
+}
+
+/* ---------- Scrims ---------- */
+:root[data-interface-style] .mingshen-dialog-backdrop,
+:root[data-interface-style] .dialog-backdrop,
+:root[data-interface-style] .drawer-scrim,
+:root[data-interface-style] .autodrive-scrim,
+:root[data-interface-style] .draft-polish-scrim,
+:root[data-interface-style] .command-palette__backdrop {
+  background: var(--v9-scrim);
+}
+
+/* ---------- Floating surfaces ---------- */
+:root[data-interface-style] .mingshen-dialog,
+:root[data-interface-style] .dialog,
+:root[data-interface-style] .policy-dialog,
+:root[data-interface-style] .close-dialog,
+:root[data-interface-style] .autodrive-dialog,
+:root[data-interface-style] .draft-polish-dialog,
+:root[data-interface-style] .settings-drawer,
+:root[data-interface-style] .command-palette,
+:root[data-interface-style] .session-menu,
+:root[data-interface-style] .model-picker__panel,
+:root[data-interface-style] .context-details,
+:root[data-interface-style] .composer-assist-popover,
+:root[data-interface-style] .slash-command-menu,
+:root[data-interface-style] .mention-menu,
+:root[data-interface-style] .question-nav__preview,
+:root[data-interface-style] .dependency-notice {
+  border-color: var(--v9-edge-strong);
+  color: var(--text);
+  background: var(--v9-float);
+  box-shadow: var(--v9-elev-3);
+}
+
+:root[data-interface-style] :is(.command-palette, .model-picker__panel, .session-menu) {
+  border-color: color-mix(in oklab, var(--v9-signal) 18%, var(--v9-edge-strong));
+  box-shadow: var(--v9-elev-3), inset 0 1px 0 color-mix(in oklab, var(--text) 8%, transparent);
+}
+
+/* Dialog anatomy */
+:root[data-interface-style] .mingshen-dialog h2,
+:root[data-interface-style] .dialog__header h2,
+:root[data-interface-style] .policy-dialog h2,
+:root[data-interface-style] .close-dialog__heading h2,
+:root[data-interface-style] .autodrive-dialog h2,
+:root[data-interface-style] .draft-polish-dialog h2,
+:root[data-interface-style] .settings-drawer__header h2 {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .mingshen-dialog__icon {
+  border-color: color-mix(in oklab, var(--v9-signal) 34%, transparent);
+  color: var(--v9-signal);
+  background: var(--v9-signal-soft);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--v9-signal) 6%, transparent);
+}
+
+:root[data-interface-style] .mingshen-dialog__icon--danger {
+  border-color: color-mix(in oklab, var(--danger) 38%, transparent);
+  color: var(--danger);
+  background: var(--danger-soft);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--danger) 6%, transparent);
+}
+
+:root[data-interface-style] .mingshen-dialog__actions,
+:root[data-interface-style] .dialog__footer,
+:root[data-interface-style] .close-dialog__actions,
+:root[data-interface-style] .policy-dialog > footer,
+:root[data-interface-style] .autodrive-dialog > footer {
+  border-top-color: var(--v9-edge);
+  background: var(--v9x-float-sunken);
+}
+
+:root[data-interface-style] .dialog__header,
+:root[data-interface-style] .policy-dialog > header,
+:root[data-interface-style] .autodrive-dialog > header,
+:root[data-interface-style] .settings-drawer__header {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .policy-dialog > header,
+:root[data-interface-style] .close-dialog__heading {
+  background: transparent;
+}
+
+:root[data-interface-style] .autodrive-dialog > header span,
+:root[data-interface-style] .draft-polish-kicker {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .autodrive-dialog__content > nav {
+  border-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .autodrive-dialog__content > nav > button[aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--v9-signal) 26%, transparent);
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+/* Primary / secondary actions inside overlays and settings */
+:root[data-interface-style]
+  :is(
+    .mingshen-dialog,
+    .dialog,
+    .policy-dialog,
+    .close-dialog,
+    .autodrive-dialog,
+    .draft-polish-dialog,
+    .settings-workspace,
+    .settings-drawer
+  )
+  .btn--primary {
+  border-color: transparent;
+  color: var(--v9x-on-signal);
+  background: var(--v9-signal);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 1px 2px rgb(0 0 0 / 0.18);
+  transition:
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-out);
+}
+
+:root[data-interface-style]
+  :is(
+    .mingshen-dialog,
+    .dialog,
+    .policy-dialog,
+    .close-dialog,
+    .autodrive-dialog,
+    .draft-polish-dialog,
+    .settings-workspace,
+    .settings-drawer
+  )
+  .btn--primary:hover:not(:disabled) {
+  color: var(--v9x-on-signal);
+  background: var(--v9x-signal-hover);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 1px 2px rgb(0 0 0 / 0.18),
+    0 0 0 3px color-mix(in oklab, var(--v9-signal) 16%, transparent);
+}
+
+:root[data-interface-style]
+  :is(
+    .mingshen-dialog,
+    .dialog,
+    .policy-dialog,
+    .close-dialog,
+    .autodrive-dialog,
+    .draft-polish-dialog,
+    .settings-workspace,
+    .settings-drawer
+  )
+  .btn--secondary {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--text) 3%, var(--v9-float));
+}
+
+:root[data-interface-style]
+  :is(
+    .mingshen-dialog,
+    .dialog,
+    .policy-dialog,
+    .close-dialog,
+    .autodrive-dialog,
+    .draft-polish-dialog,
+    .settings-workspace,
+    .settings-drawer
+  )
+  .btn--secondary:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 42%, var(--v9-edge-strong));
+  background: color-mix(in oklab, var(--text) 6%, var(--v9-float));
+}
+
+/* Inputs inside overlays and settings */
+:root[data-interface-style]
+  :is(.mingshen-dialog, .dialog, .settings-workspace, .settings-drawer)
+  .field
+  :is(input, select, textarea) {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 70%, var(--v9-float));
+}
+
+:root[data-interface-style]
+  :is(.mingshen-dialog, .dialog, .settings-workspace, .settings-drawer)
+  .field
+  :is(input, select, textarea):focus {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  outline: 2px solid color-mix(in oklab, var(--v9-signal) 22%, transparent);
+  outline-offset: 1px;
+}
+
+/* ---------- Menus, dropdowns, context menus ---------- */
+:root[data-interface-style] .session-menu button,
+:root[data-interface-style] .chat-session-menu__body > button,
+:root[data-interface-style] .chat-session-menu__body > label,
+:root[data-interface-style] .slash-command-menu button,
+:root[data-interface-style] .mention-menu button,
+:root[data-interface-style] .model-picker__model {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .session-menu button:hover:not(:disabled),
+:root[data-interface-style] .chat-session-menu__body > button:hover,
+:root[data-interface-style] .chat-session-menu__body > label:hover,
+:root[data-interface-style] .slash-command-menu button:hover,
+:root[data-interface-style] .mention-menu button:hover,
+:root[data-interface-style] .model-picker__model:hover {
+  background: var(--v9x-item-hover);
+}
+
+:root[data-interface-style] .session-menu button:focus-visible,
+:root[data-interface-style] .session-menu button[aria-checked="true"],
+:root[data-interface-style] .session-menu button[aria-selected="true"],
+:root[data-interface-style] .slash-command-menu button[aria-selected="true"],
+:root[data-interface-style] .mention-menu button[aria-selected="true"],
+:root[data-interface-style] .model-picker__model--selected,
+:root[data-interface-style] .model-picker__model--selected:hover {
+  outline: 0;
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+}
+
+:root[data-interface-style] .slash-command-menu button[aria-selected="true"] strong,
+:root[data-interface-style] .mention-menu button[aria-selected="true"] strong,
+:root[data-interface-style] .model-picker__model--selected strong {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .session-menu button > svg {
+  color: var(--muted);
+}
+
+:root[data-interface-style] .session-menu button:focus-visible > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .session-menu .session-menu__danger,
+:root[data-interface-style] .session-menu .session-menu__danger > svg,
+:root[data-interface-style] .chat-session-menu__body > .chat-session-menu__danger {
+  color: var(--danger);
+}
+
+:root[data-interface-style] .session-menu .session-menu__danger:focus-visible {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+:root[data-interface-style] .composer-edit-menu button:disabled,
+:root[data-interface-style] .composer-edit-menu button:disabled:hover {
+  color: var(--faint);
+  background: transparent;
+}
+
+/* Popover anatomy */
+:root[data-interface-style] .context-details footer,
+:root[data-interface-style] .composer-assist-popover__header {
+  border-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .context-details__usage strong {
+  font-family: var(--v9-font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-interface-style] .context-details progress {
+  accent-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .context-details progress::-webkit-progress-bar {
+  background: var(--v9-edge);
+}
+
+:root[data-interface-style] .context-details progress::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--v9-signal), var(--v9-signal-2));
+}
+
+/* ---------- Command palette ---------- */
+:root[data-interface-style] .command-palette__search,
+:root[data-interface-style] .command-palette__scope,
+:root[data-interface-style] .command-palette__section + .command-palette__section {
+  border-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .command-palette__search > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .command-palette__search input {
+  font-family: var(--v9-font-ui);
+  caret-color: var(--v9-signal);
+}
+
+:root[data-interface-style] .command-palette__section > h3 {
+  color: var(--faint);
+  font-family: var(--v9-font-mono);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .command-palette__item {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .command-palette__item:hover:not([data-selected="true"]) {
+  background: var(--v9x-item-hover);
+}
+
+:root[data-interface-style] .command-palette__item[data-selected="true"] {
+  color: var(--text);
+  background: color-mix(in oklab, var(--v9-signal) 9%, var(--v9x-float-sunken));
+  box-shadow: inset 1px 0 0 var(--v9-signal), inset 0 0 0 1px color-mix(in oklab, var(--v9-signal) 12%, transparent);
+}
+
+:root[data-interface-style]
+  .command-palette__item[data-selected="true"]
+  .command-palette__copy
+  > strong {
+  color: var(--v9-signal-text);
+}
+
+:root[data-interface-style] .command-palette__item:focus-visible {
+  outline-color: color-mix(in oklab, var(--v9-signal) 80%, transparent);
+}
+
+:root[data-interface-style] .command-palette__icon {
+  border-color: var(--v9-edge);
+  background: var(--v9x-float-sunken);
+}
+
+:root[data-interface-style] .command-palette__item[data-selected="true"] .command-palette__icon {
+  border-color: color-mix(in oklab, var(--v9-signal) 36%, transparent);
+  color: var(--v9-signal);
+  background: color-mix(in oklab, var(--v9-signal) 10%, var(--v9-float));
+}
+
+:root[data-interface-style] .command-palette__branch,
+:root[data-interface-style] .command-palette__meta,
+:root[data-interface-style] .command-palette__scope > code {
+  border-color: var(--v9-edge);
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .command-palette__scope > code {
+  background: var(--v9x-kbd-bg);
+}
+
+:root[data-interface-style] .command-palette__footer {
+  border-top-color: var(--v9-edge);
+  background: var(--v9x-float-sunken);
+}
+
+/* ---------- Keyboard hint chips ---------- */
+:root[data-interface-style]
+  :is(
+    .command-palette,
+    .shortcut-keycaps,
+    .mingshen-dialog,
+    .dialog,
+    .settings-workspace,
+    .session-menu,
+    .question-nav__preview
+  )
+  kbd {
+  border-color: var(--v9-edge-strong);
+  color: var(--muted);
+  background: var(--v9x-kbd-bg);
+  box-shadow: inset 0 -1px 0 var(--v9-edge);
+  font-family: var(--v9-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-interface-style] .shortcut-keycaps kbd {
+  color: var(--text);
+}
+
+:root[data-interface-style] .shortcut-keycaps--muted kbd {
+  color: var(--muted);
+}
+
+/* ---------- Settings workspace ---------- */
+:root[data-interface-style] .settings-layer,
+:root[data-interface-style] .settings-workspace {
+  background: var(--v9-ground);
+}
+
+:root[data-interface-style="orbit"] .settings-layer {
+  border-color: var(--v9-edge);
+  box-shadow: var(--v9-elev-2);
+}
+
+:root[data-interface-style] .settings-nav {
+  border-right-color: var(--v9-edge);
+  background: var(--v9-deck);
+}
+
+:root[data-interface-style] .settings-nav__header {
+  border-bottom-color: var(--v9-edge);
+  background: transparent;
+}
+
+:root[data-interface-style] .settings-nav__header strong {
+  font-family: var(--v9-font-display);
+}
+
+:root[data-interface-style] .settings-nav__group h3 {
+  color: var(--faint);
+  font-family: var(--v9-font-mono);
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+:root[data-interface-style] .settings-search {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 60%, transparent);
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .settings-search:focus-within {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 14%, transparent);
+}
+
+:root[data-interface-style] .settings-search:focus-within > svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .settings-nav__item {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    border-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .settings-nav__item:hover {
+  color: var(--text);
+  background: var(--v9x-item-hover);
+}
+
+:root[data-interface-style] .settings-nav__item--active,
+:root[data-interface-style] .settings-nav__item--active:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 20%, transparent);
+  color: var(--text);
+  background: color-mix(in oklab, var(--v9-signal) 9%, var(--v9-float));
+  box-shadow: inset 1px 0 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .settings-nav__item--active svg {
+  color: var(--v9-signal);
+}
+
+:root[data-interface-style] .settings-nav__footer {
+  border-top-color: var(--v9-edge);
+  font-family: var(--v9-font-mono);
+}
+
+:root[data-interface-style] .settings-content,
+:root[data-interface-style] .settings-content__body {
+  background: transparent;
+}
+
+:root[data-interface-style] .settings-content__header {
+  border-bottom-color: var(--v9-edge);
+  background: var(--v9-deck);
+}
+
+:root[data-interface-style] .settings-content__header h2 {
+  font-family: var(--v9-font-display);
+  letter-spacing: 0;
+}
+
+:root[data-interface-style] .settings-block {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .settings-block + .settings-block {
+  border-top-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .settings-block__heading h3 {
+  font-family: var(--v9-font-display);
+}
+
+:root[data-interface-style="orbit"] .settings-block__heading h3::before {
+  background: linear-gradient(180deg, var(--v9-signal), var(--v9-signal-2));
+}
+
+:root[data-interface-style] .setting-list {
+  border-top-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .setting-row {
+  border-bottom-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .provider-master button {
+  transition: background-color var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style] .provider-master button:hover {
+  background: var(--v9x-item-hover);
+}
+
+:root[data-interface-style] .provider-master button[aria-current="true"] {
+  background: var(--v9-signal-soft);
+  box-shadow: inset 2px 0 0 var(--v9-signal);
+}
+
+:root[data-interface-style] .provider-detail-tabs button[aria-selected="true"] {
+  color: var(--v9-signal-text);
+}
+
+/* Theme + interface style choosers */
+:root[data-interface-style] .theme-card,
+:root[data-interface-style] .interface-style-option {
+  border-color: var(--v9-edge-strong);
+  transition:
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-out);
+}
+
+:root[data-interface-style] .theme-card:hover,
+:root[data-interface-style] .interface-style-option:hover {
+  border-color: color-mix(in oklab, var(--v9-signal) 36%, var(--v9-edge-strong));
+}
+
+:root[data-interface-style] .theme-card--active,
+:root[data-interface-style] .theme-card--active:hover,
+:root[data-interface-style] .interface-style-option:has(:checked) {
+  border-color: var(--v9-signal);
+  box-shadow:
+    0 0 0 1px var(--v9-signal),
+    0 0 0 5px color-mix(in oklab, var(--v9-signal) 10%, transparent);
+}
+
+:root[data-interface-style] .interface-style-option > input {
+  accent-color: var(--v9-signal);
+}
+
+/* ---------- Segmented controls ---------- */
+:root[data-interface-style] .segmented-control {
+  border-color: var(--v9-edge-strong);
+  background: color-mix(in oklab, var(--v9-ground) 55%, transparent);
+}
+
+:root[data-interface-style] .segmented-control__item + .segmented-control__item {
+  border-left-color: var(--v9-edge);
+}
+
+:root[data-interface-style] .segmented-control__item {
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-fast) var(--v9-ease-standard);
+}
+
+:root[data-interface-style]
+  .segmented-control
+  button.segmented-control__item:hover:not(.segmented-control__item--active) {
+  color: var(--text);
+  background: var(--v9x-item-hover);
+}
+
+:root[data-interface-style] .segmented-control__item--active,
+:root[data-interface-style] .segmented-control button.segmented-control__item--active {
+  color: var(--v9-signal-text);
+  background: var(--v9-signal-soft);
+  box-shadow: inset 0 -2px 0 var(--v9-signal);
+}
+
+/* ---------- Switches ---------- */
+:root[data-interface-style] .switch-button {
+  border-color: var(--v9-edge-strong);
+  transition:
+    color var(--v9-fast) var(--v9-ease-standard),
+    background-color var(--v9-fast) var(--v9-ease-standard),
+    border-color var(--v9-fast) var(--v9-ease-standard),
+    box-shadow var(--v9-base) var(--v9-ease-out);
+}
+
+:root[data-interface-style] .switch-button:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 40%, var(--v9-edge-strong));
+}
+
+:root[data-interface-style] .switch-button--on,
+:root[data-interface-style] .switch-button--on:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--v9-signal) 70%, transparent);
+  color: var(--v9-signal);
+  background: var(--v9-signal-soft);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--v9-signal) 10%, transparent);
+}
+
+/* ---------- Toasts / notices ---------- */
+:root[data-interface-style] .dependency-notice progress {
+  accent-color: var(--v9-signal);
+}
+
+/* ---------- Entrance motion (transform + opacity only) ---------- */
+@keyframes v9-overlay-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes v9-overlay-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes v9-overlay-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .mingshen-dialog-backdrop:not(.desktop-dialog-backdrop),
+  :root:not([data-motion="off"]) .dialog-backdrop,
+  :root:not([data-motion="off"]) .command-palette__backdrop[open] {
+    animation: v9-overlay-fade var(--v9-base) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .mingshen-dialog,
+  :root:not([data-motion="off"]) .dialog,
+  :root:not([data-motion="off"]) .policy-dialog,
+  :root:not([data-motion="off"]) .close-dialog,
+  :root:not([data-motion="off"]) .autodrive-dialog,
+  :root:not([data-motion="off"]) .draft-polish-dialog,
+  :root:not([data-motion="off"]) .command-palette {
+    transform-origin: 50% 40%;
+    animation: v9-overlay-pop var(--v9-base) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .session-menu {
+    transform-origin: top left;
+    animation: v9-overlay-pop var(--v9-fast) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .model-picker__panel,
+  :root:not([data-motion="off"]) .context-details,
+  :root:not([data-motion="off"]) .composer-assist-popover {
+    transform-origin: top center;
+    animation: v9-overlay-pop var(--v9-fast) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .slash-command-menu,
+  :root:not([data-motion="off"]) .mention-menu {
+    transform-origin: bottom left;
+    animation: v9-overlay-pop var(--v9-fast) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .question-nav__preview {
+    transform-origin: right center;
+    animation: v9-overlay-pop var(--v9-fast) var(--v9-ease-out) backwards;
+  }
+
+  :root:not([data-motion="off"]) .dependency-notice {
+    transform-origin: bottom right;
+    animation: v9-overlay-rise var(--v9-slow) var(--v9-ease-out) backwards;
+  }
+}

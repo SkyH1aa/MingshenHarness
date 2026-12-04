@@ -13,6 +13,7 @@ apps/desktop/release-artifacts/
 
 # Local QA output and temporary files, including temporary icons
 .impeccable/
+/.taste-skill/
 coverage/
 playwright-report/
 test-results/
@@ -60,3 +61,11 @@ Desktop.ini
 # Restore the pinned executable with scripts/provision-native-runtime.mjs
 # Keep its LICENSE, NOTICE and PROVENANCE.md in Git.
 apps/desktop/resources/native/*.exe
+
+# Private product research. Keep authoring templates, source notices and user guides public.
+/docs/research/
+/docs/**/*[Rr][Ee][Ss][Ee][Aa][Rr][Cc][Hh]*.md
+/docs/**/*[Cc][Oo][Mm][Pp][Aa][Rr][Ii][Ss][Oo][Nn]*.md
+/docs/**/*[Gg][Aa][Pp]-[Aa][Nn][Aa][Ll][Yy][Ss][Ii][Ss]*.md
+/docs/**/*调研*.md
+/docs/AGENT_WORKFLOW_REFERENCES.md

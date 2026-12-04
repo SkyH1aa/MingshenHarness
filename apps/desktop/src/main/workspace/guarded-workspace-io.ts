@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
+import { GuardedIoProcess } from "./guarded-io-process";
+import { GuardedProtocolLines } from "./guarded-protocol-lines";
 
 const WINDOWS_POWERSHELL = process.env.SystemRoot
   ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -59,6 +59,8 @@ public class GuardRequest {
   public long maxBytes;
   public long maxTotalBytes;
   public int maxFiles;
+  public int offset;
+  public int maxEntries;
 }
 
 public class GuardOperation {
@@ -82,6 +84,12 @@ public class GuardEntry {
   public bool directory;
   public bool reparse;
   public long size;
+}
+
+public class GuardDirectoryPage {
+  public List<GuardEntry> entries = new List<GuardEntry>();
+  public int nextOffset;
+  public bool hasMore;
 }
 
 public class GuardInspection {
@@ -588,6 +596,8 @@ public static class MingshenWorkspaceGuard {
           return Stat(root, request.path);
         case "listdir":
           return ListDirectory(root, request.path);
+        case "listdir-page":
+          return ListDirectoryPage(root, request.path, request.offset, request.maxEntries);
         default:
           throw new GuardException("protocol", "未知的受保护文件操作。");
       }
@@ -1584,6 +1594,52 @@ public static class MingshenWorkspaceGuard {
     }
   }
 
+  private static GuardDirectoryPage ListDirectoryPage(GuardRoot root, string path, int offset, int maxEntries) {
+    if (offset < 0 || maxEntries < 1 || maxEntries > 512)
+      throw new GuardException("protocol", "目录分页参数无效。");
+    string relative = NormalizeRelativeText(path);
+    using (PinnedPath target = root.OpenParent(relative, false))
+    using (SafeFileHandle handle = target.OpenFile(
+      FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ, OPEN_EXISTING, true)) {
+      string canonical = root.EnsureCanonical(handle);
+      GuardDirectoryPage page = new GuardDirectoryPage { nextOffset = offset };
+      int position = 0;
+      foreach (string entry in Directory.EnumerateFileSystemEntries(canonical)) {
+        if (position++ < offset) continue;
+        if (position - offset > maxEntries) {
+          page.hasMore = true;
+          break;
+        }
+        page.nextOffset++;
+        FileAttributes attributes;
+        try {
+          attributes = File.GetAttributes(entry);
+        } catch (FileNotFoundException) {
+          continue;
+        } catch (DirectoryNotFoundException) {
+          continue;
+        }
+        bool directory = (attributes & FileAttributes.Directory) != 0;
+        bool reparse = (attributes & FileAttributes.ReparsePoint) != 0;
+        long size = 0;
+        if (!directory && !reparse) {
+          try {
+            using (SafeFileHandle file = OpenFileHandle(
+              entry, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ, OPEN_EXISTING, false))
+              size = FileSize(GetInformation(file));
+          } catch (GuardException error) {
+            if (error.code != "missing") throw;
+            continue;
+          }
+        }
+        page.entries.Add(new GuardEntry {
+          name = Path.GetFileName(entry), directory = directory, reparse = reparse, size = size
+        });
+      }
+      return page;
+    }
+  }
+
   private static SafeFileHandle OpenDirectoryHandle(string path) {
     return OpenFileHandle(
       path,
@@ -1759,7 +1815,6 @@ class GuardedIoWorker {
   private readonly child;
   private readonly lines: string[] = [];
   private readonly pending: PendingLine[] = [];
-  private readonly exitPromise: Promise<void>;
   private ready = false;
   private closed = false;
   private spawned = false;
@@ -1779,27 +1834,31 @@ class GuardedIoWorker {
   constructor() {
     const source = Buffer.from(GUARDED_IO_SOURCE, "utf8").toString("base64");
     const command = Buffer.from(POWERSHELL_BOOTSTRAP, "utf16le").toString("base64");
-    this.child = spawn(
-      WINDOWS_POWERSHELL,
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
-      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
-    );
+    this.child = new GuardedIoProcess(WINDOWS_POWERSHELL, [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      command,
+    ]);
     this.child.once("spawn", () => {
       this.spawned = true;
     });
-    this.exitPromise = new Promise((resolve) => {
-      this.child.once("exit", () => {
-        this.closed = true;
-        this.rejectPending(new Error("受保护文件守护进程已退出。"));
-        resolve();
-      });
+    this.child.once("exit", () => {
+      this.closed = true;
+      this.rejectPending(new Error("受保护文件守护进程已退出。"));
     });
     this.child.stderr.on("data", (chunk: Buffer) => {
       this.stderr = `${this.stderr}${chunk.toString("utf8")}`.slice(-MAX_STDERR_CHARS);
     });
-    const reader = createInterface({ input: this.child.stdout });
-    reader.on("line", (line) => this.acceptLine(line));
-    reader.on("error", (error) => {
+    const reader = new GuardedProtocolLines(
+      MAX_PROTOCOL_LINE_CHARS,
+      (line) => this.acceptLine(line),
+      () => this.failProtocol("受保护文件守护进程输出超过单行上限。"),
+    );
+    this.child.stdout.on("data", (chunk: Buffer) => reader.write(chunk));
+    this.child.stdout.once("end", () => reader.end());
+    this.child.stdout.once("error", (error) => {
       this.rejectPending(new Error(`受保护文件守护进程输出失败：${error.message}`));
       void this.stop().catch(() => undefined);
     });
@@ -1888,47 +1947,15 @@ class GuardedIoWorker {
   }
 
   private async stopOnce(): Promise<void> {
-    if (this.closed) return;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
-    this.child.stdin.end();
-    this.child.kill();
-    let exited = await Promise.race([
-      this.exitPromise.then(() => true),
-      new Promise<false>((resolve) => {
-        const timer = setTimeout(() => resolve(false), WORKER_STOP_TIMEOUT_MS);
-        timer.unref();
-      }),
-    ]);
-    if (!exited && this.child.pid) {
-      const taskkill = process.env.SystemRoot
-        ? join(process.env.SystemRoot, "System32", "taskkill.exe")
-        : "taskkill.exe";
-      const killer = spawn(taskkill, ["/PID", String(this.child.pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, WORKER_STOP_TIMEOUT_MS);
-        const finish = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        killer.once("close", finish);
-        killer.once("error", finish);
-        timer.unref();
-      });
-      exited = await Promise.race([
-        this.exitPromise.then(() => true),
-        new Promise<false>((resolve) => {
-          const timer = setTimeout(() => resolve(false), WORKER_STOP_TIMEOUT_MS);
-          timer.unref();
-        }),
-      ]);
+    try {
+      await this.child.stop(WORKER_STOP_TIMEOUT_MS);
+    } catch {
+      throw new Error("无法确认受保护文件守护进程和传输通道已退出，后续操作已阻断。");
     }
-    if (!exited) throw new Error("无法确认受保护文件守护进程已退出，后续操作已阻断。");
   }
 
   private acceptLine(line: string): void {
@@ -2178,6 +2205,12 @@ export interface GuardedDirectoryEntry {
   size: number;
 }
 
+export interface GuardedDirectoryPage {
+  entries: GuardedDirectoryEntry[];
+  nextOffset: number;
+  hasMore: boolean;
+}
+
 const MAX_GUARDED_WRITE_BYTES = 25 * 1024 * 1024;
 
 function assertWindows(): void {
@@ -2374,6 +2407,29 @@ export async function listGuardedDirectory(
 ): Promise<GuardedDirectoryEntry[]> {
   assertWindows();
   return runRequest({ kind: "listdir", root, path }, options);
+}
+
+/** Enumerates at most one page without materializing the whole directory. */
+export async function listGuardedDirectoryPage(
+  root: string,
+  path: string,
+  input: { offset: number; limit: number },
+  options: GuardedIoOptions = {},
+): Promise<GuardedDirectoryPage> {
+  assertWindows();
+  if (
+    !Number.isSafeInteger(input.offset) ||
+    input.offset < 0 ||
+    input.offset > 2_147_483_135 ||
+    !Number.isSafeInteger(input.limit) ||
+    input.limit < 1 ||
+    input.limit > 512
+  )
+    throw new Error("目录分页参数无效。");
+  return runRequest(
+    { kind: "listdir-page", root, path, offset: input.offset, maxEntries: input.limit },
+    options,
+  );
 }
 
 export async function stopGuardedWorkspaceIo(): Promise<void> {

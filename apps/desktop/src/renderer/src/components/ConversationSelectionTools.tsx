@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderView, SessionView } from "../../../shared/domain";
 import { useLocale } from "../i18n/index";
@@ -10,6 +10,7 @@ import {
   selectionFragmentToMarkdown,
   selectionToolbarPosition,
 } from "../lib/selection-markdown";
+import { selectionSideChatMaxWidth } from "../lib/selection-side-chat-layout";
 import { SelectionSideChat } from "./SelectionSideChat";
 import "./ConversationSelectionTools.css";
 
@@ -57,8 +58,34 @@ export function ConversationSelectionTools({
   const [menu, setMenu] = useState<SelectionMenu | null>(null);
   const [side, setSide] = useState<SideContext | null>(null);
   const [sideOpen, setSideOpen] = useState(false);
+  const [sideMaxWidth, setSideMaxWidth] = useState<number>();
   const toolbarRef = useRef<HTMLDivElement>(null);
   const sequence = useRef(0);
+
+  useLayoutEffect(() => {
+    if (!sideOpen) return;
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    const composer = scroll
+      .closest(".chat-view")
+      ?.querySelector<HTMLElement>('[data-testid="chat-composer-input"]');
+    const update = () =>
+      setSideMaxWidth(
+        selectionSideChatMaxWidth(window.innerWidth, [
+          scroll.getBoundingClientRect().left,
+          ...(composer ? [composer.getBoundingClientRect().left] : []),
+        ]),
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(scroll);
+    if (composer) observer.observe(composer);
+    window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [sideOpen, scrollRef]);
 
   const captureSelection = useCallback(() => {
     const scroll = scrollRef.current;
@@ -245,6 +272,7 @@ export function ConversationSelectionTools({
           providers={providers}
           selection={side.selection}
           open={sideOpen}
+          maxWidth={sideMaxWidth}
           onClose={() => {
             setSideOpen(false);
             const scroll = scrollRef.current;

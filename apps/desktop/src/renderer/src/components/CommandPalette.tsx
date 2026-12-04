@@ -1,23 +1,29 @@
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   Command as CommandIcon,
   FileCode2,
   Files,
   History,
   Image,
+  LayoutDashboard,
   LoaderCircle,
   MessageSquareText,
   MonitorCog,
   PanelTop,
+  RotateCcw,
   Search,
   Settings,
   SquareTerminal,
   Workflow,
   Wrench,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CustomCommandView, SessionView } from "../../../shared/domain";
-import type { SessionProjectContexts } from "../../../shared/project-navigation";
+import type {
+  SessionProjectContexts,
+  WorkspaceFileSearchItem,
+} from "../../../shared/project-navigation";
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import {
@@ -27,6 +33,11 @@ import {
 } from "../lib/command-palette-policy";
 import { formatRelativeTime } from "../lib/format";
 import { beginLatestRequest, invalidateLatestRequests } from "../lib/latest-request";
+import {
+  mergeWorkspaceFileSearchItems,
+  WorkspaceFileSearchPages,
+} from "../lib/workspace-file-search-pages";
+import { SearchMatch } from "./SearchMatch";
 import "./CommandPalette.css";
 
 export interface CommandPaletteProps {
@@ -57,6 +68,10 @@ interface PaletteItem {
   path?: string;
   sessionId?: string;
 }
+
+type PaletteRow =
+  | { kind: "heading"; key: string; label: string }
+  | { kind: "item"; key: string; item: PaletteItem; itemIndex: number };
 
 const APP_COMMANDS: readonly CommandEntry[] = [
   {
@@ -107,6 +122,21 @@ const APP_COMMANDS: readonly CommandEntry[] = [
     description: "提示词、画布与图片生成",
     englishLabel: "Open image studio",
     englishDescription: "Prompting, canvas and image generation",
+  },
+  {
+    id: "dashboard",
+    label: "打开 Harness 首页",
+    description: "查看 Token 用量与每日记录",
+    englishLabel: "Open dashboard",
+    englishDescription: "Token usage and daily activity",
+    keywords: "usage tokens 统计 用量",
+  },
+  {
+    id: "changelog",
+    label: "查看更新日志",
+    description: "浏览各版本的改动",
+    englishLabel: "Open changelog",
+    englishDescription: "Browse release history",
   },
 ];
 
@@ -191,6 +221,8 @@ function commandIcon(id: string) {
   if (id === "files") return <Files aria-hidden="true" size={16} />;
   if (id === "review") return <FileCode2 aria-hidden="true" size={16} />;
   if (id === "workstation") return <Workflow aria-hidden="true" size={16} />;
+  if (id === "dashboard") return <LayoutDashboard aria-hidden="true" size={16} />;
+  if (id === "changelog") return <History aria-hidden="true" size={16} />;
   if (id === "image-studio") return <Image aria-hidden="true" size={16} />;
   return <CommandIcon aria-hidden="true" size={16} />;
 }
@@ -253,6 +285,8 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const filePagerRef = useRef<WorkspaceFileSearchPages | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const requestRef = useRef(0);
   const [query, setQuery] = useState("");
@@ -265,18 +299,47 @@ export function CommandPalette({
   const [fileResults, setFileResults] = useState<{
     sessionId: string | null | undefined;
     query: string;
-    items: Array<{ name: string; path: string; relativePath: string }>;
+    items: WorkspaceFileSearchItem[];
     root: string;
+    hasMore: boolean;
+    skipped: number;
   } | null>(null);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [contexts, setContexts] = useState<SessionProjectContexts["contexts"]>({});
   const [loading, setLoading] = useState(false);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState("");
   const [error, setError] = useState("");
   const currentSession = currentPaletteSession(session, sessionId);
   const currentFileResults =
     currentSession && fileResults && paletteSearchScopeMatches(fileResults, sessionId, query)
       ? fileResults
       : null;
+  const loadFilePage = useCallback(async (pager: WorkspaceFileSearchPages) => {
+    if (filePagerRef.current !== pager) return;
+    setFileLoading(true);
+    setFileError("");
+    try {
+      const page = await pager.load();
+      if (filePagerRef.current !== pager || !page) return;
+      setFileResults((previous) =>
+        previous
+          ? {
+              ...previous,
+              root: page.root,
+              items: mergeWorkspaceFileSearchItems(previous.items, page.items),
+              hasMore: page.hasMore,
+              skipped: page.skipped,
+            }
+          : previous,
+      );
+    } catch (cause) {
+      if (filePagerRef.current === pager)
+        setFileError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (filePagerRef.current === pager) setFileLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -344,25 +407,11 @@ export function CommandPalette({
     setLoading(true);
     setError("");
     const timer = window.setTimeout(() => {
-      const includeFiles =
-        Boolean(search) &&
-        Boolean(sessionId) &&
-        Boolean(currentSession?.workspacePath) &&
-        currentSession?.agentMode !== "chat";
       void Promise.all([
         settle(window.mingshen.listSessionPage({ query: search, limit: 8 })),
         settle(window.mingshen.listSessionPage({ query: search, agentMode: "chat", limit: 8 })),
-        includeFiles
-          ? settle(
-              window.mingshen.searchWorkspaceFiles({
-                sessionId: sessionId as string,
-                query: search,
-                limit: 40,
-              }),
-            )
-          : Promise.resolve({ value: null, error: null }),
       ])
-        .then(async ([workspaceResult, chatResult, fileResult]) => {
+        .then(async ([workspaceResult, chatResult]) => {
           if (!request.isCurrent()) return;
           const merged = mergeSessions(
             workspaceResult.value?.sessions ?? [],
@@ -377,14 +426,8 @@ export function CommandPalette({
           setSessions(merged);
           setSelectedIndex(0);
           setContexts(projectContexts.contexts);
-          setFileResults({
-            sessionId,
-            query: search,
-            items: fileResult.value?.items ?? [],
-            root: fileResult.value?.root ?? currentSession?.workspacePath ?? "",
-          });
           setError(
-            [workspaceResult.error, chatResult.error, fileResult.error]
+            [workspaceResult.error, chatResult.error]
               .filter((message): message is string => Boolean(message))
               .join("\n"),
           );
@@ -397,7 +440,66 @@ export function CommandPalette({
       window.clearTimeout(timer);
       invalidateLatestRequests(requestRef);
     };
-  }, [open, query, currentSession?.agentMode, currentSession?.workspacePath, sessionId]);
+  }, [open, query]);
+
+  useEffect(() => {
+    const search = query.trim();
+    setSelectedIndex(0);
+    setFileError("");
+    setFileLoading(false);
+    setFileResults(null);
+    if (
+      !open ||
+      !sessionId ||
+      !search ||
+      !currentSession?.workspacePath ||
+      currentSession.agentMode === "chat"
+    )
+      return;
+    const pager = new WorkspaceFileSearchPages({ sessionId, query: search }, (input) =>
+      window.mingshen.searchWorkspaceFiles(input),
+    );
+    filePagerRef.current = pager;
+    setFileResults({
+      sessionId,
+      query: search,
+      root: currentSession.workspacePath,
+      items: [],
+      hasMore: true,
+      skipped: 0,
+    });
+    setFileLoading(true);
+    const timer = window.setTimeout(() => void loadFilePage(pager), 140);
+    return () => {
+      window.clearTimeout(timer);
+      if (filePagerRef.current === pager) filePagerRef.current = null;
+      pager.cancel();
+    };
+  }, [
+    open,
+    query,
+    sessionId,
+    currentSession?.agentMode,
+    currentSession?.workspacePath,
+    loadFilePage,
+  ]);
+
+  const loadMoreFiles = useCallback(() => {
+    const pager = filePagerRef.current;
+    if (pager && !fileLoading && !fileError) void loadFilePage(pager);
+  }, [fileLoading, fileError, loadFilePage]);
+
+  useEffect(() => {
+    if (!open || fileLoading || fileError || !currentFileResults?.hasMore) return;
+    const results = resultsRef.current;
+    if (
+      !currentFileResults.items.length ||
+      (results && results.scrollHeight - results.scrollTop - results.clientHeight < 160)
+    ) {
+      const timer = window.setTimeout(loadMoreFiles, 40);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, currentFileResults, fileLoading, fileError, loadMoreFiles]);
 
   const commandItems = useMemo(() => {
     const sourceQuery = normalized(query);
@@ -475,14 +577,36 @@ export function CommandPalette({
   );
   const flatItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
   const activeItem = flatItems[Math.min(selectedIndex, Math.max(0, flatItems.length - 1))];
+  const rows = useMemo<PaletteRow[]>(() => {
+    let itemIndex = 0;
+    return sections.flatMap((section) => [
+      { kind: "heading" as const, key: `heading:${section.id}`, label: section.label },
+      ...section.items.map((item) => ({
+        kind: "item" as const,
+        key: item.key,
+        item,
+        itemIndex: itemIndex++,
+      })),
+    ]);
+  }, [sections]);
+  const selectedRow = rows.findIndex(
+    (row) => row.kind === "item" && row.item.key === activeItem?.key,
+  );
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => resultsRef.current,
+    getItemKey: (index) => rows[index]?.key ?? index,
+    estimateSize: (index) => (rows[index]?.kind === "heading" ? 30 : 48),
+    rangeExtractor: (range) =>
+      [
+        ...new Set([...defaultRangeExtractor(range), ...(selectedRow >= 0 ? [selectedRow] : [])]),
+      ].sort((left, right) => left - right),
+    overscan: 8,
+  });
 
   useEffect(() => {
-    if (!activeItem) return;
-    const row = dialogRef.current?.querySelector<HTMLElement>(
-      `[data-palette-key="${CSS.escape(activeItem.key)}"]`,
-    );
-    row?.scrollIntoView({ block: "nearest" });
-  }, [activeItem]);
+    if (selectedRow >= 0) virtualizer.scrollToIndex(selectedRow, { align: "auto" });
+  }, [selectedRow, virtualizer]);
 
   const activate = (item: PaletteItem) => {
     if (item.kind === "file" && item.path) {
@@ -529,6 +653,11 @@ export function CommandPalette({
           onClose();
           return;
         }
+        if (
+          event.target instanceof Element &&
+          event.target.closest("button:not([data-palette-key])")
+        )
+          return;
         if (event.key === "ArrowDown") {
           event.preventDefault();
           moveSelection(selectedIndex + 1);
@@ -579,7 +708,7 @@ export function CommandPalette({
               setSelectedIndex(0);
             }}
           />
-          {loading ? (
+          {loading || fileLoading ? (
             <LoaderCircle className="spin" aria-label={tr("搜索中")} size={16} />
           ) : (
             <kbd>Esc</kbd>
@@ -601,66 +730,132 @@ export function CommandPalette({
         </div>
 
         <div
+          ref={resultsRef}
           className="command-palette__results"
           id="command-palette-results"
           data-testid="command-palette-results"
           role="listbox"
+          onScroll={() => {
+            const results = resultsRef.current;
+            if (
+              currentFileResults?.hasMore &&
+              results &&
+              results.scrollHeight - results.scrollTop - results.clientHeight < 160
+            )
+              loadMoreFiles();
+          }}
         >
-          {sections.map((section) => (
-            <section className="command-palette__section" key={section.id}>
-              <h3>{section.label}</h3>
-              {section.items.map((item) => {
-                const index = flatItems.findIndex((candidate) => candidate.key === item.key);
-                const selected = index === selectedIndex;
+          <div className="command-palette__virtual" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((virtual) => {
+              const row = rows[virtual.index];
+              if (!row) return null;
+              if (row.kind === "heading")
                 return (
-                  <button
-                    className="command-palette__item"
-                    data-testid={`command-palette-${item.kind}`}
-                    data-palette-key={item.key}
-                    data-selected={selected ? "true" : "false"}
-                    data-command-id={item.commandId}
-                    data-session-id={item.sessionId}
-                    data-path={item.path}
-                    id={`command-palette-${item.key.replaceAll(":", "-")}`}
-                    key={item.key}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    onMouseMove={() => setSelectedIndex(index)}
-                    onClick={() => activate(item)}
+                  <h3
+                    className="command-palette__heading"
+                    key={row.key}
+                    style={{ height: virtual.size, transform: `translateY(${virtual.start}px)` }}
                   >
-                    <span className="command-palette__icon">
-                      {item.kind === "file" ? (
-                        <FileCode2 aria-hidden="true" size={16} />
-                      ) : item.kind === "session" ? (
-                        item.description === tr("聊天") ? (
-                          <MessageSquareText aria-hidden="true" size={16} />
-                        ) : (
-                          <History aria-hidden="true" size={16} />
-                        )
-                      ) : (
-                        commandIcon(item.commandId ?? "")
-                      )}
-                    </span>
-                    <span className="command-palette__copy">
-                      <strong>{item.label}</strong>
-                      <small>{item.description}</small>
-                    </span>
-                    {item.kind === "session" &&
-                    item.sessionId &&
-                    contexts[item.sessionId]?.branch ? (
-                      <span className="command-palette__branch">
-                        {contexts[item.sessionId]?.worktree ? <Wrench size={11} /> : null}
-                        {contexts[item.sessionId]?.branch}
-                      </span>
-                    ) : null}
-                    <span className="command-palette__meta">{item.meta}</span>
-                  </button>
+                    {row.label}
+                  </h3>
                 );
-              })}
-            </section>
-          ))}
-          {!flatItems.length && !loading ? (
+              const { item, itemIndex: index } = row;
+              const selected = index === selectedIndex;
+              return (
+                <button
+                  className="command-palette__item"
+                  style={{ height: virtual.size, transform: `translateY(${virtual.start}px)` }}
+                  data-testid={`command-palette-${item.kind}`}
+                  data-palette-key={item.key}
+                  data-selected={selected ? "true" : "false"}
+                  data-command-id={item.commandId}
+                  data-session-id={item.sessionId}
+                  data-path={item.path}
+                  id={`command-palette-${item.key.replaceAll(":", "-")}`}
+                  key={item.key}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  onMouseMove={() => setSelectedIndex(index)}
+                  onClick={() => activate(item)}
+                >
+                  <span className="command-palette__icon">
+                    {item.kind === "file" ? (
+                      <FileCode2 aria-hidden="true" size={16} />
+                    ) : item.kind === "session" ? (
+                      item.description === tr("聊天") ? (
+                        <MessageSquareText aria-hidden="true" size={16} />
+                      ) : (
+                        <History aria-hidden="true" size={16} />
+                      )
+                    ) : (
+                      commandIcon(item.commandId ?? "")
+                    )}
+                  </span>
+                  <span className="command-palette__copy">
+                    <strong>
+                      <SearchMatch text={item.label} query={query} />
+                    </strong>
+                    <small>
+                      <SearchMatch text={item.description} query={query} />
+                    </small>
+                  </span>
+                  {item.kind === "session" && item.sessionId && contexts[item.sessionId]?.branch ? (
+                    <span className="command-palette__branch">
+                      {contexts[item.sessionId]?.worktree ? <Wrench size={11} /> : null}
+                      {contexts[item.sessionId]?.branch}
+                    </span>
+                  ) : null}
+                  <span className="command-palette__meta">{item.meta}</span>
+                </button>
+              );
+            })}
+          </div>
+          {currentFileResults?.hasMore || fileLoading || fileError ? (
+            <div className="command-palette__continuation" role="status" aria-live="polite">
+              {fileError ? (
+                <>
+                  <span>{fileError}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pager = filePagerRef.current;
+                      if (pager) void loadFilePage(pager);
+                    }}
+                  >
+                    <RotateCcw aria-hidden="true" size={13} />
+                    {en ? "Retry search" : "重试搜索"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  {fileLoading ? (
+                    <LoaderCircle className="spin" aria-hidden="true" size={13} />
+                  ) : null}
+                  <span>
+                    {fileLoading
+                      ? en
+                        ? "Searching workspace…"
+                        : "正在搜索工作区…"
+                      : en
+                        ? "More files appear as you scroll"
+                        : "继续滚动以显示更多文件"}
+                  </span>
+                </>
+              )}
+            </div>
+          ) : null}
+          {currentFileResults?.items.length ? (
+            <div className="command-palette__search-note">
+              {en
+                ? "Matches are ranked within each page. Refresh the query after workspace changes."
+                : "结果按每批匹配度排序；工作区变更后请重新搜索。"}
+              {currentFileResults.skipped
+                ? ` · ${en ? "Unavailable entries skipped" : "已跳过不可访问项目"}: ${currentFileResults.skipped}`
+                : ""}
+            </div>
+          ) : null}
+          {!flatItems.length && !loading && !fileLoading && !currentFileResults?.hasMore ? (
             <div className="command-palette__empty">
               <Search aria-hidden="true" size={20} />
               <strong>{en ? "No matches" : "没有匹配结果"}</strong>

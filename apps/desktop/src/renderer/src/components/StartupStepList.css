@@ -1,0 +1,72 @@
+.startup-steps {
+  display: grid;
+  gap: 16px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.startup-steps li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 24px;
+  line-height: 1.5;
+  color: var(--muted, inherit);
+  transition: color 180ms ease-out;
+}
+
+.startup-steps svg {
+  flex: 0 0 18px;
+}
+
+.startup-steps li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.startup-steps [data-has-aftertext="true"] {
+  min-height: 42px;
+}
+
+.startup-steps__copy {
+  display: grid;
+  gap: 2px;
+}
+
+.startup-steps__copy small {
+  color: var(--muted, inherit);
+  font-size: 12px;
+}
+
+.startup-steps [data-step-state="complete"] {
+  color: var(--text, inherit);
+}
+
+.startup-steps [data-step-state="error"] {
+  color: var(--danger, inherit);
+}
+
+@keyframes startup-steps-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="off"]):not([data-page-visible="false"]):not([data-orbit-background="static"]) .startup-steps__spinner {
+    animation: startup-steps-turn 1.2s linear infinite;
+  }
+}
+
+:root[data-motion="off"] .startup-steps li,
+:root[data-page-visible="false"] .startup-steps li,
+:root[data-orbit-background="static"] .startup-steps li {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .startup-steps li {
+    transition: none;
+  }
+}

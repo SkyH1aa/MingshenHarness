@@ -23,6 +23,7 @@ import {
 } from "../../../shared/desktop-shortcuts";
 import { setLocale, useLocale } from "../i18n";
 import { tr } from "../i18n/index";
+import { ChangelogView } from "./ChangelogTimeline";
 import { MarkdownLite } from "./MarkdownLite";
 import { UpdateControls, updateLabel } from "./UpdateControls";
 
@@ -524,7 +525,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
                 showReference ? "document-reader" : "document-reader document-reader--policy"
               }
             >
-              {showReference && headings.length ? (
+              {showReference && referenceDocument !== "changelog" && headings.length ? (
                 <nav className="document-reader__contents" aria-label={tr("目录")}>
                   {headings.map((heading) => (
                     <button
@@ -560,6 +561,8 @@ export function DesktopShell({ children }: { children: ReactNode }) {
                   </div>
                 ) : !content ? (
                   <p role="status">{tr("正在加载文档")}</p>
+                ) : showReference && referenceDocument === "changelog" ? (
+                  <ChangelogView source={{ locale, text: content }} />
                 ) : (
                   <MarkdownLite
                     text={content}

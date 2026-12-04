@@ -66,6 +66,7 @@ import type {
   ToolingServerStatus,
   TrajectoryView,
   UserCommandResult,
+  WorkspaceDirectoryPage,
   WorkspaceEntry,
   WorkspaceFile,
   WorkspaceGitStatus,
@@ -158,6 +159,7 @@ import type {
 } from "./quick-chat";
 import type { RunSteeringInput, RunSteeringReceipt, RunSteeringState } from "./run-steering";
 import type { RendererErrorReport, RuntimeLogStatus } from "./runtime-log";
+import type { ScenePowerState } from "./scene-power";
 import type { SessionBatchTarget } from "./session-catalog";
 import type {
   InteractiveTerminalCreateInput,
@@ -166,6 +168,8 @@ import type {
 } from "./terminal";
 import type { TokenSaverSettings, TokenSaverSnapshot } from "./token-saver";
 import type { UiPreferences } from "./ui-preferences";
+import type { UsageDashboardInput, UsageDashboardView } from "./usage-dashboard";
+import type { WorkspaceFilePreview, WorkspaceFilePreviewOptions } from "./workspace-preview";
 
 export type CompanionSessionNavigationFailure =
   | "busy"
@@ -182,6 +186,7 @@ export type CompanionSessionNavigationResult = {
 
 export const IPC_CHANNELS = {
   tokenSaverGet: "token-saver:get",
+  usageDashboardGet: "usage-dashboard:get",
   tokenSaverSet: "token-saver:set",
   tokenSaverRecall: "token-saver:recall",
   editCommand: "composer:edit-command",
@@ -201,6 +206,8 @@ export const IPC_CHANNELS = {
   officeDeliveriesList: "office:deliveries-list",
   officeDeliveryContinue: "office:delivery-continue",
   uiPreferencesGet: "ui:preferences-get",
+  scenePowerGet: "ui:scene-power-get",
+  scenePowerEvent: "ui:scene-power-event",
   uiPreferencesSave: "ui:preferences-save",
   uiReloadInterface: "ui:reload-interface",
   runtimeLogStatus: "runtime-log:status",
@@ -350,8 +357,10 @@ export const IPC_CHANNELS = {
   questionState: "question:state",
   runtimeEvent: "runtime:event",
   workspaceList: "workspace:list",
+  workspaceListPage: "workspace:list-page",
   workspaceSearchFiles: "workspace:search-files",
   workspaceRead: "workspace:read",
+  workspacePreview: "workspace:preview",
   workspaceReadAbsolute: "workspace:read-absolute",
   workspaceWrite: "workspace:write",
   workspaceWriteAbsolute: "workspace:write-absolute",
@@ -362,6 +371,7 @@ export const IPC_CHANNELS = {
   gitRestoreUndo: "git:restore-undo",
   workspaceRunCommand: "workspace:run-command",
   localReviewGet: "local-review:get",
+  localReviewCancel: "local-review:cancel",
   localReviewSubmit: "local-review:submit",
   terminalList: "terminal:list",
   terminalCreate: "terminal:create",
@@ -472,7 +482,10 @@ export interface AppInfo {
 export type ComposerDraftFlushPurpose = "save" | "shutdown" | "interface-reload";
 
 export interface MingshenDesktopApi {
+  getScenePowerState(): Promise<ScenePowerState>;
+  onScenePowerState(listener: (state: ScenePowerState) => void): () => void;
   getTokenSaver(sessionId?: string | null): Promise<TokenSaverSnapshot>;
+  getUsageDashboard(input?: UsageDashboardInput): Promise<UsageDashboardView>;
   setTokenSaver(settings: TokenSaverSettings): Promise<TokenSaverSettings>;
   recallContext(
     sessionId: string,
@@ -763,7 +776,17 @@ export interface MingshenDesktopApi {
   answerQuestion(input: QuestionAnswer): Promise<void>;
   onRuntimeEvent(listener: (event: ChatStreamEvent) => void): () => void;
   listWorkspace(root: string, relativePath: string): Promise<WorkspaceEntry[]>;
+  listWorkspacePage(
+    root: string,
+    relativePath: string,
+    offset?: number,
+  ): Promise<WorkspaceDirectoryPage>;
   readWorkspaceFile(root: string, relativePath: string): Promise<WorkspaceFile>;
+  previewWorkspaceFile(
+    root: string,
+    relativePath: string,
+    options?: WorkspaceFilePreviewOptions,
+  ): Promise<WorkspaceFilePreview>;
   readAbsoluteFile(path: string): Promise<WorkspaceFile>;
   writeWorkspaceFile(root: string, relativePath: string, content: string): Promise<void>;
   writeAbsoluteFile(path: string, content: string): Promise<void>;
@@ -774,6 +797,7 @@ export interface MingshenDesktopApi {
   restoreGitUndo(root: string, backupId: string): Promise<void>;
   runUserCommand(root: string, command: string): Promise<UserCommandResult>;
   getLocalReview(input: LocalReviewRequest): Promise<LocalReviewSnapshot>;
+  cancelLocalReview(requestId: string): Promise<void>;
   submitLocalReviewComments(input: LocalReviewCommentsInput): Promise<LocalReviewCommentsResult>;
   listTerminals(sessionId: string): Promise<InteractiveTerminalView[]>;
   createTerminal(input: InteractiveTerminalCreateInput): Promise<InteractiveTerminalView>;

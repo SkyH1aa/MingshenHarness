@@ -177,6 +177,23 @@
   border-bottom: 1px solid var(--line);
 }
 
+.local-review__pagination {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.local-review__pagination button:disabled {
+  opacity: 0.4;
+}
+
 .local-review__file {
   display: flex;
   min-width: 0;
@@ -187,6 +204,55 @@
 .local-review__file:hover {
   background: var(--surface-hover);
 }
+
+.local-review__counts,
+.local-review__hunks,
+.local-review__folder {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.local-review__counts,
+.local-review__hunks {
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.local-review__counts b,
+.local-review__folder small { font-variant-numeric: tabular-nums; }
+.local-review__counts .is-added { color: var(--success, #067647); }
+.local-review__counts .is-deleted { color: var(--danger, #b42318); }
+.local-review__hunks select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+.local-review__directory { min-width: 0; }
+.local-review__folder {
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.local-review__folder:hover { background: var(--surface-hover); color: var(--text); }
+.local-review__folder span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-review__folder small { margin-inline-start: auto; }
+.local-review__folder svg { flex: 0 0 auto; }
+.local-review__folder svg.is-open { transform: rotate(90deg); }
+.local-review__pending > header small { color: var(--muted); font-weight: normal; }
 
 .local-review__file.is-selected {
   border-left-color: var(--brand);
@@ -326,7 +392,7 @@
   display: grid;
   grid-template-columns: 38px 38px minmax(max-content, 1fr);
   width: 100%;
-  min-height: 22px;
+  height: 23px;
   padding: 0;
   border: 0;
   color: var(--text);

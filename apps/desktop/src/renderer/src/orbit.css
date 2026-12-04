@@ -478,8 +478,20 @@
 :root[data-interface-style="orbit"] .settings-block__heading h3::before { content: ""; width: 3px; height: 12px; border-radius: 1px; flex-shrink: 0; background: var(--orbit-metal); }
 :root[data-interface-style="orbit"] .theme-card { background: var(--surface); border-color: var(--line-strong); }
 :root[data-interface-style="orbit"] .theme-card--active { border-color: var(--brand); box-shadow: inset 0 1px var(--orbit-edge); }
-:root[data-interface-style="orbit"] .theme-card__preview--night { background: #0b1d22; }
-:root[data-interface-style="orbit"] .theme-card__preview--day { background: #edf5f3; }
+:root[data-interface-style="orbit"] .theme-card__preview--night {
+  --preview-glass: #20233fde;
+  --preview-edge: #8c8cfd;
+  background: linear-gradient(136deg, #101625 22%, #344a91 50%, #523e85 68%, #171928);
+}
+:root[data-interface-style="orbit"] .theme-card__preview--day {
+  --preview-glass: #f5f8ffbf;
+  --preview-edge: #899fdb;
+  background: linear-gradient(136deg, #edf7ff 22%, #abd8ff 50%, #d6bffa 68%, #f5f4fc);
+}
+:root[data-interface-style="orbit"] .theme-card__preview > span {
+  background: var(--preview-glass);
+  border-color: var(--preview-edge);
+}
 :root[data-interface-style="orbit"] .provider-detail-tabs button[aria-selected="true"] { color: var(--brand); }
 :root[data-interface-style="orbit"] .model-picker__menu,
 :root[data-interface-style="orbit"] .session-menu,
@@ -507,8 +519,6 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   :root[data-interface-style="orbit"]:not([data-motion="off"]) .desktop-caption::after { animation: orbit-caption-light 12s ease-in-out infinite; }
-  :root[data-interface-style="orbit"]:not([data-motion="off"]) .composer:focus-within::before { animation: orbit-composer-light 6s ease-in-out infinite; }
-  :root[data-interface-style="orbit"]:not([data-motion="off"]) .chat-view[data-run-state="running"] .composer::before { animation: orbit-composer-light 3.6s ease-in-out infinite; }
   :root[data-interface-style="orbit"]:not([data-motion="off"]) .app-topbar[data-run-state="running"] .orbit-topbar-state i { animation: orbit-signal 1.8s ease-in-out infinite; }
   :root[data-interface-style="orbit"]:not([data-motion="off"]) .session-row:has(.session-row__state--running)::after { animation: orbit-session-light 3.6s ease-in-out infinite; }
   :root[data-interface-style="orbit"]:not([data-motion="off"]) .message--streaming { animation: orbit-stream-entry 180ms var(--ease-ui) both; }
@@ -519,10 +529,6 @@
 @keyframes orbit-caption-light {
   0%, 100% { transform: translateX(0); opacity: 0.45; }
   50% { transform: translateX(100%); opacity: 1; }
-}
-@keyframes orbit-composer-light {
-  0%, 100% { transform: translateX(0); opacity: 0.45; }
-  50% { transform: translateX(150%); opacity: 1; }
 }
 @keyframes orbit-session-light {
   0%, 100% { transform: translateX(0); opacity: 0.35; }

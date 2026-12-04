@@ -30,7 +30,7 @@
 
 ## 主页侧栏与 Code/Work 执行效率（此前构建）
 
-保持应用版本 1.3.8、数据库 schema 11 和协议 `2026-11-04.3`。这轮检查使用临时工作目录和测试会话，未迁移真实历史。公开源码的版本与采用范围见[工作流参考](AGENT_WORKFLOW_REFERENCES.md)。
+保持应用版本 1.3.8、数据库 schema 11 和协议 `2026-11-04.3`。这轮检查使用临时工作目录和测试会话，未迁移真实历史。公开源码的版本与采用范围保存在本地工作流参考档案。
 
 | 检查 | 结果及范围 |
 | --- | --- |
@@ -63,7 +63,7 @@
 | 长会话与重启真实界面 | 源码构建 5/5，runner 退出 0，4 次 owned Electron 自然退出 0，无 exceptions/failures。真实导入 10,450,049 字节、320 条合成 Codex 消息及 2,048 个只读文件夹具：发送至首摘要 363ms、最终普通请求 401ms，摘要 1 次；首请求前 4 个 IPC 样本最大 174ms。重启选中会话后用量查询 3ms，不含应用启动和选择时间；供应商校准 62,100/64,000、CTX 97% 保持。新增消息后改为本地估算，旧请求快照在 SQLite 中为空，原 320 条消息摘要哈希不变。报告 `v138-context-restart-1796052013767/result.json`，SHA-256 `04f33eeaad390923bad0634276732d0dc7345a87632554616109e4a5a260f2d3`。 |
 | 根脚本、ACP 与资源 | 显式根 Node/Magpie 20 文件、165/165 通过，0 跳过/失败，20.53 秒；报告 `v138-context-snapshot-root-node.tap`，SHA-256 `8a3aa1a4a922acffee0967caaeafb39af01692b168112a29b4d6eef5b8c3e7e4`。ACP 本机回环桥接 10/10、退出 0，`v138-context-snapshot-acp-smoke.txt` SHA-256 `8f46b1282fab3ebfb214b95c88a0b8889f523229411e032fd55b8b8101929ff7`。官方 `package-win.cmd --check` 13,893 资源、依赖闭包与版本通过。 |
 | 类型、Lint 与生产构建 | 最终 Node/Web TypeScript、Biome 687 文件和差异空白检查通过。最终源码生产构建退出 0：main 208、renderer 2400 模块与 3 份 preload；main 约 3,047.01 kB，SHA-256 `8f51276be43d364ff09408eea07f351ed201ee42c4d59d7d03c6d007bfab3a3b`。中间 Lint 发现 2 处换行格式，精确修正后重跑通过；没有关闭规则。 |
-| 文档与调研 | README、双语手册/日志、Release、运行治理、开发者 API 及提示同步；8 份主要文档 145 个行内本地相对链接目标存在，未检锚点和外链。公开参考固定到实际提交，见 [Agent 工作流参考](AGENT_WORKFLOW_REFERENCES.md)，不宣称开源 Trae Agent 等同商业 IDE，或本项目达到任何商业产品完全同等体验。 |
+| 文档与调研 | README、双语手册/日志、Release、运行治理、开发者 API 及提示同步；8 份主要文档 145 个行内本地相对链接目标存在，未检锚点和外链。公开参考固定到实际提交并保存在本地 Agent 工作流参考档案，不宣称开源 Trae Agent 等同商业 IDE，或本项目达到任何商业产品完全同等体验。 |
 
 上述收据位于 `.impeccable/review/`，不随应用公开分发。完整回归包括真实 LibreOffice 隔离临时副本渲染约 6,891ms 且源文件不变；16 个跳过包含链接条件、外部 GitHub/MCP、Office COM、native 与 Docker 环境，不计为通过。既有严格双变量 profile 环境下的原生 PowerShell CLM 文件通道失败仍未解决，不以正常宿主条件的其他测试代替。真实供应商摘要质量、超大用户现场、所有办公环境和正式安装/升级/卸载仍未验收。
 

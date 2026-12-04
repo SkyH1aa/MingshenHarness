@@ -2,14 +2,9 @@ import {
   Code2,
   Command,
   FileDiff,
-  Files,
   Folder,
-  Image,
-  LoaderCircle,
   MailCheck,
-  MessagesSquare,
   Moon,
-  Network,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -21,13 +16,17 @@ import {
 } from "lucide-react";
 import {
   type CSSProperties,
+  lazy,
   type SetStateAction,
+  Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { CompletionNotificationState } from "../../shared/desktop";
 import type {
   ActivityEvent,
@@ -65,7 +64,6 @@ import type {
 } from "../../shared/session-catalog";
 import type { WorkbenchLayout } from "../../shared/ui-preferences";
 import { AgentGuide } from "./components/AgentGuide";
-import { AgentModeSwitcher } from "./components/AgentModeSwitcher";
 import { BrandMark } from "./components/BrandMark";
 import { ChatSidebar } from "./components/ChatSidebar";
 import { ChatView } from "./components/ChatView";
@@ -79,8 +77,11 @@ import { PanelResizeHandle } from "./components/PanelResizeHandle";
 import { ProviderSetup } from "./components/ProviderSetup";
 import { SessionSidebar } from "./components/SessionSidebar";
 import { SettingsDrawer } from "./components/SettingsDrawer";
+import { StartupLoader } from "./components/StartupLoader";
 import { TaskWorkbench, type TaskWorkbenchViewRequest } from "./components/TaskWorkbench";
 import { useProjectLayout } from "./components/UiPreferences";
+import { OrbitBackdrop } from "./components/WorkbenchField";
+import { type AppSurface, WorkspaceNavigation } from "./components/WorkspaceNavigation";
 import {
   type WorkspaceFileRequest,
   WorkspacePanel,
@@ -95,7 +96,7 @@ import {
   newerPendingState,
   questionsFromSnapshot,
 } from "./lib/approval-state";
-import { appendLivePreview, type LiveRun, type SessionUsage } from "./lib/chat-types";
+import type { SessionUsage } from "./lib/chat-types";
 import {
   respondToCompanionNavigation,
   SessionSelectionSequence,
@@ -103,8 +104,11 @@ import {
 import { ComposerDraftHandoff } from "./lib/composer-draft-handoff";
 import { latestContextUsage } from "./lib/context-usage";
 import { isActiveRuntimeRunStatus } from "./lib/format";
-import { appendHistoryEvent, mergeHistoryPage } from "./lib/history-page-merge";
+import { appendHistoryEvent, mergeHistoryReceipt } from "./lib/history-page-merge";
+import { LivePreviewStore } from "./lib/live-preview-store";
+import { openAppChangelog } from "./lib/open-app-changelog";
 import { PendingSubmissionKeys } from "./lib/pending-submission-keys";
+import { hasBusyWorkbenchSession, mergeRunStateReceipt } from "./lib/run-state-snapshot";
 import {
   applyChatBatchResult,
   loadChatSessionSnapshot,
@@ -114,11 +118,14 @@ import {
 } from "./lib/session-catalog-sync";
 import type { SessionBatchAction, SessionBatchResult } from "./lib/session-management";
 import { sessionNavigationBlock } from "./lib/session-navigation-guard";
+import { initialStartupProgress, loadStartupTasks } from "./lib/startup-progress";
 import { composerDrafts } from "./lib/use-composer-draft";
 import { useStopRequests } from "./lib/use-stop-requests";
+import { revealThemeChange } from "./lib/v139-effects";
+import { visualRunState as getVisualRunState } from "./lib/visual-run-state";
 
 type Theme = "day" | "night";
-type AppSurface = "conversation" | "workstation" | "image-studio";
+const HarnessDashboard = lazy(() => import("./components/HarnessDashboard"));
 interface BrowserRequest {
   sessionId: string;
   provider: "chrome" | "edge";
@@ -155,6 +162,11 @@ function errorMessage(error: unknown): string {
 }
 
 export function App() {
+  const [attempt, setAttempt] = useState(0);
+  return <WorkspaceApp key={attempt} onRetryStartup={() => setAttempt((current) => current + 1)} />;
+}
+
+function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   const {
     requestStop,
     beginSubmission,
@@ -165,7 +177,7 @@ export function App() {
     hasPendingSubmission,
   } = useStopRequests();
   const locale = useLocale();
-  const { confirm } = useDialog();
+  const { confirm, isOpen: confirmOpen } = useDialog();
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
   useEffect(() => {
@@ -184,6 +196,9 @@ export function App() {
     };
   }, []);
   const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [browsingWorkspace, setBrowsingWorkspace] = useState(
+    () => sessionStorage.getItem("mingshen.browse-workspace") === "true",
+  );
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [chatCatalogReady, setChatCatalogReady] = useState(false);
   const [chatCatalogError, setChatCatalogError] = useState("");
@@ -274,10 +289,10 @@ export function App() {
   } | null>(null);
   const visibleHistoryPage = historyOwner === selectedSessionId ? historyPage : null;
   const messages = visibleHistoryPage?.messages ?? emptyMessages;
-  const [liveBySession, setLiveBySession] = useState<Record<string, LiveRun>>({});
+  const [liveStore] = useState(() => new LivePreviewStore());
+  const liveBySession = useSyncExternalStore(liveStore.subscribeHeaders, liveStore.getHeaders);
   const [runsBySession, setRunsBySession] = useState<Record<string, SessionRunState>>({});
   const runsBySessionRef = useRef<Record<string, SessionRunState>>({});
-  runsBySessionRef.current = runsBySession;
   const updateRunsBySession = useCallback(
     (update: (current: Record<string, SessionRunState>) => Record<string, SessionRunState>) => {
       const next = update(runsBySessionRef.current);
@@ -306,6 +321,7 @@ export function App() {
   const {
     layout,
     activeStyle,
+    preferences,
     ready: layoutReady,
     setLayout,
     error: layoutError,
@@ -386,6 +402,7 @@ export function App() {
   const creatingWorkspaceSessionRef = useRef(false);
   const pendingSubmissionKeys = useRef(new PendingSubmissionKeys());
   const [loading, setLoading] = useState(true);
+  const [startupProgress, setStartupProgress] = useState(initialStartupProgress);
   const [bootError, setBootError] = useState<string | null>(null);
   const updateModeStartLock = useCallback((sessionId: string, locked: boolean) => {
     setModeStartLockSessionIds((current) => updateSessionLockSet(current, sessionId, locked));
@@ -597,7 +614,12 @@ export function App() {
             ...(page.totalQuestions === undefined ? {} : { totalQuestions: page.totalQuestions }),
           };
         }
-        const merged = mergeHistoryPage(historyPageRef.current, page, query);
+        const merged = mergeHistoryReceipt(
+          historyPageRef.current,
+          page,
+          query,
+          historyEventGeneration.current !== eventGeneration,
+        );
         const hasLater =
           merged.hasLater ||
           (target === "history" && historyEventGeneration.current !== eventGeneration);
@@ -741,6 +763,17 @@ export function App() {
     [],
   );
 
+  const toggleThemeWithReveal = (event: { clientX: number; clientY: number }) => {
+    const next = theme === "day" ? "night" : "day";
+    revealThemeChange(
+      () => {
+        document.documentElement.dataset.theme = next;
+        flushSync(() => setTheme(next));
+      },
+      event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined,
+    );
+  };
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("mingshen.theme", theme);
@@ -768,8 +801,12 @@ export function App() {
   }, [sidebarOpen]);
 
   useEffect(() => {
+    const previous = selectedSessionRef.current;
+    if (previous) liveStore.flush(previous);
+    if (selectedSessionId) liveStore.flush(selectedSessionId);
     selectedSessionRef.current = selectedSessionId;
-  }, [selectedSessionId]);
+  }, [selectedSessionId, liveStore]);
+  useEffect(() => () => liveStore.clear(), [liveStore]);
   useEffect(() => {
     const visibleSessionId = surface === "conversation" ? selectedSessionId : null;
     void window.mingshen.setActiveNotificationSession(visibleSessionId).catch(() => undefined);
@@ -876,6 +913,7 @@ export function App() {
   const refreshAll = useCallback(async (): Promise<BootstrapData> => {
     const priorRevision = sessionRevision.current;
     const loadedIds = sessionsRef.current.map((item) => item.id);
+    const requestedRuns = runsBySessionRef.current;
     const { data, delta, appliedRevision } = await loadSessionCatalogRefresh({
       priorRevision,
       loadedIds,
@@ -920,19 +958,7 @@ export function App() {
     receiveQuestions(data.questionState);
     updateRunsBySession((current) => {
       const ids = new Set([...loadedIds, ...data.sessions.map((session) => session.id)]);
-      const next = Object.fromEntries(Object.entries(current).filter(([id]) => ids.has(id)));
-      for (const run of data.sessionRuns) {
-        const previous = next[run.sessionId];
-        if (
-          previous?.runId === run.runId &&
-          !isActiveRuntimeRunStatus(previous.status) &&
-          isActiveRuntimeRunStatus(run.status)
-        )
-          continue;
-        if (!previous || Date.parse(run.startedAt) >= Date.parse(previous.startedAt))
-          next[run.sessionId] = run;
-      }
-      return next;
+      return mergeRunStateReceipt(current, requestedRuns, ids, data.sessionRuns);
     });
     return data;
   }, [receiveApprovals, receiveQuestions, loadAllChatSessions, mergeSessions, updateRunsBySession]);
@@ -1032,7 +1058,12 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([refreshAll(), loadAllChatSessions(), loadChatGroups()])
+    void loadStartupTasks(
+      { workspace: refreshAll, chats: loadAllChatSessions, groups: loadChatGroups },
+      (step, state) => {
+        if (!cancelled) setStartupProgress((current) => ({ ...current, [step]: state }));
+      },
+    )
       .catch((error: unknown) => {
         if (!cancelled) {
           setBootError(errorMessage(error));
@@ -1214,13 +1245,7 @@ export function App() {
           event.run.status === "accepted" || event.run.status === "preparing",
         );
         if (!active) {
-          setLiveBySession((current) =>
-            current[event.sessionId]?.runId === event.run.runId
-              ? Object.fromEntries(
-                  Object.entries(current).filter(([sessionId]) => sessionId !== event.sessionId),
-                )
-              : current,
-          );
+          liveStore.finish(event.sessionId, event.run.runId);
           void syncPendingRequests().catch(() => undefined);
           scheduleQueuedPromptsRefresh(event.sessionId);
         }
@@ -1228,6 +1253,7 @@ export function App() {
       }
 
       if (event.type === "session_removed") {
+        liveStore.forget(event.sessionId);
         pendingSubmissionKeys.current.forgetSession(event.sessionId);
         queuedPromptLoadVersionsRef.current.set(
           event.sessionId,
@@ -1302,15 +1328,7 @@ export function App() {
           [event.sessionId]: [],
         }));
         if (event.kind === "compaction") return;
-        setLiveBySession((current) => ({
-          ...current,
-          [event.sessionId]: {
-            runId: event.runId,
-            text: "",
-            reasoning: "",
-            startedAt: Date.now(),
-          },
-        }));
+        liveStore.start(event.sessionId, event.runId);
         return;
       }
 
@@ -1354,11 +1372,7 @@ export function App() {
           delete next[event.sessionId];
           return next;
         });
-        setLiveBySession((current) => {
-          const next = { ...current };
-          delete next[event.sessionId];
-          return next;
-        });
+        liveStore.forget(event.sessionId);
         setActivitiesBySession((current) => {
           const next = { ...current };
           delete next[event.sessionId];
@@ -1412,7 +1426,8 @@ export function App() {
           if (!page || (page.lastSeq != null && event.message.seq <= page.lastSeq)) {
             void loadHistoryForSession(event.sessionId, {});
           } else if (historyTarget.current === "latest") {
-            if (page.lastSeq !== null && event.message.seq > page.lastSeq + 1)
+            if (page.hasLater) void loadHistoryForSession(event.sessionId, {});
+            else if (page.lastSeq !== null && event.message.seq > page.lastSeq + 1)
               void loadHistoryForSession(event.sessionId, { afterSeq: page.lastSeq });
             else commitHistoryPage(appendHistoryEvent(page, event.message));
           } else if (page && !page.hasLater) {
@@ -1420,71 +1435,26 @@ export function App() {
           }
         }
         if (event.type === "assistant_message") {
-          setLiveBySession((current) => {
-            const previous = current[event.sessionId];
-            return previous?.runId === event.runId
-              ? {
-                  ...current,
-                  [event.sessionId]: {
-                    ...previous,
-                    text: "",
-                    reasoning: "",
-                    textTruncated: false,
-                    reasoningTruncated: false,
-                  },
-                }
-              : current;
-          });
+          liveStore.reset(event.sessionId, event.runId);
         }
         return;
       }
 
       if (event.type === "model_attempt_reset") {
-        setLiveBySession((current) => {
-          const previous = current[event.sessionId];
-          return previous?.runId === event.runId
-            ? {
-                ...current,
-                [event.sessionId]: {
-                  ...previous,
-                  text: "",
-                  reasoning: "",
-                  textTruncated: false,
-                  reasoningTruncated: false,
-                },
-              }
-            : current;
-        });
+        liveStore.reset(event.sessionId, event.runId);
         return;
       }
 
       if (event.type === "assistant_delta" || event.type === "reasoning_delta") {
-        setLiveBySession((current) => {
-          const previous: LiveRun = current[event.sessionId] ?? {
-            runId: event.runId,
-            text: "",
-            reasoning: "",
-            startedAt: Date.now(),
-          };
-          const text =
-            event.type === "assistant_delta"
-              ? appendLivePreview(previous.text, event.text, previous.textTruncated)
-              : { text: previous.text, truncated: previous.textTruncated ?? false };
-          const reasoning =
-            event.type === "reasoning_delta"
-              ? appendLivePreview(previous.reasoning, event.text, previous.reasoningTruncated)
-              : { text: previous.reasoning, truncated: previous.reasoningTruncated ?? false };
-          return {
-            ...current,
-            [event.sessionId]: {
-              ...previous,
-              text: text.text,
-              textTruncated: text.truncated,
-              reasoning: reasoning.text,
-              reasoningTruncated: reasoning.truncated,
-            },
-          };
-        });
+        const run = runsBySessionRef.current[event.sessionId];
+        if (run?.runId !== event.runId || !isActiveRuntimeRunStatus(run.status)) return;
+        liveStore.start(event.sessionId, event.runId);
+        liveStore.append(
+          event.sessionId,
+          event.runId,
+          event.type === "assistant_delta" ? "text" : "reasoning",
+          event.text,
+        );
         return;
       }
 
@@ -1511,13 +1481,7 @@ export function App() {
                   : "interrupted",
           },
         }));
-        setLiveBySession((current) =>
-          current[event.sessionId]?.runId === event.runId
-            ? Object.fromEntries(
-                Object.entries(current).filter(([sessionId]) => sessionId !== event.sessionId),
-              )
-            : current,
-        );
+        liveStore.finish(event.sessionId, event.runId);
         void syncPendingRequests().catch(() => undefined);
         scheduleQueuedPromptsRefresh(event.sessionId);
       }
@@ -1525,6 +1489,7 @@ export function App() {
 
     return unsubscribe;
   }, [
+    liveStore,
     observeRun,
     receiveApprovals,
     receiveQuestions,
@@ -1543,20 +1508,45 @@ export function App() {
   const selectedLiveRun = selectedSessionId ? (liveBySession[selectedSessionId] ?? null) : null;
   const selectedRuntimeActive =
     isActiveRuntimeRunStatus(selectedRunState?.status) || Boolean(selectedLiveRun);
-  const visualRunState =
-    selectedSessionId && questionsBySession[selectedSessionId]
-      ? "question"
-      : selectedRunState
-        ? selectedRunState.status === "waiting_approval"
-          ? "approval"
-          : selectedRuntimeActive
-            ? "running"
-            : "idle"
-        : selectedSession?.status === "waiting_approval"
-          ? "approval"
-          : selectedSession?.status === "running"
-            ? "running"
-            : "idle";
+  const backdropIdle = useMemo(
+    () =>
+      !settingsOpen &&
+      !paletteOpen &&
+      !newSessionOpen &&
+      !confirmOpen &&
+      !modePreparationSessionIds.size &&
+      !modeStartLockSessionIds.size &&
+      !Object.values(liveBySession).some(Boolean) &&
+      !Object.values(approvalsBySession).some(Boolean) &&
+      !Object.values(questionsBySession).some(Boolean) &&
+      !hasBusyWorkbenchSession(sessions, runsBySession),
+    [
+      settingsOpen,
+      paletteOpen,
+      newSessionOpen,
+      confirmOpen,
+      modePreparationSessionIds,
+      modeStartLockSessionIds,
+      liveBySession,
+      approvalsBySession,
+      questionsBySession,
+      runsBySession,
+      sessions,
+    ],
+  );
+  const ambientStyle =
+    backdropIdle &&
+    layoutReady &&
+    preferences.motion !== "off" &&
+    !(optical && preferences.orbitStaticBackground)
+      ? activeStyle
+      : undefined;
+  const visualRunState = getVisualRunState({
+    question: Boolean(selectedSessionId && questionsBySession[selectedSessionId]),
+    active: selectedRuntimeActive,
+    runStatus: selectedRunState?.status,
+    sessionStatus: selectedSession?.status,
+  });
   const visualRunLabel =
     visualRunState === "question"
       ? tr("等待回答")
@@ -1564,7 +1554,15 @@ export function App() {
         ? tr("等待批准")
         : visualRunState === "running"
           ? tr("运行中")
-          : tr("就绪");
+          : visualRunState === "error"
+            ? tr("失败")
+            : visualRunState === "blocked"
+              ? tr("策略阻止")
+              : visualRunState === "interrupted"
+                ? tr("已中断")
+                : visualRunState === "completed"
+                  ? tr("已完成")
+                  : tr("就绪");
   const selectedProvider = providers.find(
     (provider) => provider.id === selectedSession?.providerId,
   );
@@ -1584,7 +1582,11 @@ export function App() {
   const activeTaskRunning =
     sessionTaskRunning(selectedSession) ||
     (agentMode === "chat" && sessionTaskRunning(workspaceSession));
-  const canEnterWorkspace = providers.some((provider) => provider.models.length > 0);
+  const hasConfiguredModel = providers.some((provider) => provider.models.length > 0);
+  const openProviderSettings = () => {
+    setSettingsSection("providers");
+    setSettingsOpen(true);
+  };
   const connectionCount = providers.filter((provider) => provider.keys.length > 0).length;
 
   useEffect(() => {
@@ -1738,6 +1740,8 @@ export function App() {
     setPaletteOpen(false);
     if (commandId === "workstation") return openSurface("workstation");
     if (commandId === "image-studio") return openSurface("image-studio");
+    if (commandId === "dashboard") return openSurface("dashboard");
+    if (commandId === "changelog") return openAppChangelog();
     if (commandId === "settings") return setSettingsOpen(true);
     if (commandId === "new-session") {
       if (agentMode === "chat") void createChatSession(selectedSession?.chatGroupId ?? null);
@@ -1755,6 +1759,7 @@ export function App() {
 
   const openNewSession = (workspacePath: string | null) => {
     if (!allowPlanNavigation(null)) return;
+    if (!hasConfiguredModel) return openProviderSettings();
     newSessionSelection.current = sessionSelectionSequence.current.begin();
     setNewSessionWorkspace(workspacePath);
     setNewSessionOpen(true);
@@ -1940,6 +1945,7 @@ export function App() {
 
   const createChatSession = async (groupId: string | null = null) => {
     if (!allowPlanNavigation(null) || creatingChatSessionRef.current) return;
+    if (!hasConfiguredModel) return openProviderSettings();
     const isCurrentSelection = sessionSelectionSequence.current.begin();
     creatingChatSessionRef.current = true;
     setCreatingChatSession(true);
@@ -2054,6 +2060,19 @@ export function App() {
     }));
     setWorkspaceOpen(true);
   }, [setWorkspaceOpen]);
+  const openPlanFromConversation = useCallback(() => {
+    if (!selectedSessionId) return;
+    setWorkspaceTabRequest((current) => ({
+      tab: "tasks",
+      requestKey: (current?.requestKey ?? 0) + 1,
+    }));
+    setTaskViewRequest((current) => ({
+      sessionId: selectedSessionId,
+      tab: "plan",
+      requestKey: (current?.requestKey ?? 0) + 1,
+    }));
+    setWorkspaceOpen(true);
+  }, [selectedSessionId, setWorkspaceOpen]);
   const openFileFromConversation = useCallback(
     (path: string) => {
       setFileRequest({ path, requestKey: Date.now() });
@@ -2065,8 +2084,8 @@ export function App() {
   const changeLayout = (mode: WorkbenchLayout) => {
     setLayout({
       mode,
-      inspectorOpen: optical || mode !== "chat",
-      ...((optical || mode !== "chat") && sidebarDrawer ? { sidebarOpen: false } : {}),
+      inspectorOpen: mode !== "chat",
+      ...(mode !== "chat" && sidebarDrawer ? { sidebarOpen: false } : {}),
     });
     if (mode === "agents") {
       setWorkspaceTabRequest((current) => ({
@@ -2216,12 +2235,7 @@ export function App() {
   };
 
   if (loading) {
-    return (
-      <div className="app-loading">
-        <LoaderCircle className="spin" aria-hidden="true" size={20} />
-        <span>{tr("\u6B63\u5728\u52A0\u8F7D\u672C\u5730\u6570\u636E")}</span>
-      </div>
-    );
+    return <StartupLoader progress={startupProgress} />;
   }
 
   if (bootError && providers.length === 0) {
@@ -2229,22 +2243,31 @@ export function App() {
       <div className="app-loading app-loading--error">
         <h1>{tr("\u65E0\u6CD5\u542F\u52A8\u5DE5\u4F5C\u533A")}</h1>
         <p>{bootError}</p>
-        <button
-          className="btn btn--secondary"
-          type="button"
-          onClick={() => window.location.reload()}
-        >
+        <button className="btn btn--secondary" type="button" onClick={onRetryStartup}>
           {tr("\u91CD\u65B0\u52A0\u8F7D")}
         </button>
       </div>
     );
   }
 
-  if (!canEnterWorkspace) {
+  if (!hasConfiguredModel && !browsingWorkspace) {
     return (
       <div className="setup-shell">
+        {optical ? <OrbitBackdrop sceneKey="workbench" /> : null}
         <header className="setup-topbar">
           <Brand />
+          <button
+            type="button"
+            className="btn btn--secondary setup-workbench-entry"
+            data-testid="enter-local-workbench"
+            onClick={() => {
+              sessionStorage.setItem("mingshen.browse-workspace", "true");
+              setBrowsingWorkspace(true);
+            }}
+          >
+            <PanelsTopLeft aria-hidden="true" size={16} />
+            {tr("先看工作台")}
+          </button>
           <button
             className="icon-button"
             type="button"
@@ -2258,7 +2281,7 @@ export function App() {
                 ? tr("\u5207\u6362\u5230\u591C\u95F4\u4E3B\u9898")
                 : tr("\u5207\u6362\u5230\u65E5\u95F4\u4E3B\u9898")
             }
-            onClick={() => setTheme(theme === "day" ? "night" : "day")}
+            onClick={(event) => toggleThemeWithReveal(event)}
           >
             {theme === "day" ? (
               <Moon aria-hidden="true" size={17} />
@@ -2289,7 +2312,9 @@ export function App() {
         data-agent-mode={agentMode}
         data-layout={layout.mode}
         data-run-state={visualRunState}
+        data-settings-open={settingsOpen || undefined}
       >
+        {optical ? <OrbitBackdrop sceneKey={selectedSessionId ?? "workbench"} /> : null}
         {createPortal(
           <header
             className={`app-topbar${optical ? " app-topbar--orbit" : ""}${agentMode === "chat" ? " app-topbar--chat" : ""}`}
@@ -2332,52 +2357,19 @@ export function App() {
               </button>
             ) : null}
             <Brand optical={optical} />
-            <AgentModeSwitcher
-              value={agentMode}
+            <WorkspaceNavigation
+              mode={agentMode}
+              optical={optical}
+              motion={Boolean(ambientStyle)}
+              surface={surface}
               running={activeTaskRunning}
               managingSessions={chatBatchBusy}
-              onChange={(next) => {
+              onMode={(next) => {
                 openSurface("conversation");
                 void changeAgentMode(next);
               }}
+              onSurface={openSurface}
             />
-            <nav
-              className="surface-navigation"
-              aria-label={locale === "en" ? "Workspaces" : "工作面"}
-            >
-              <button
-                type="button"
-                aria-pressed={surface === "conversation"}
-                title={locale === "en" ? "Conversations" : "对话工作台"}
-                aria-label={locale === "en" ? "Conversations" : "对话工作台"}
-                onClick={() => openSurface("conversation")}
-              >
-                <MessagesSquare size={16} aria-hidden="true" />
-                <span>{locale === "en" ? "Conversations" : "对话"}</span>
-              </button>
-              <button
-                type="button"
-                data-surface-action="workstation"
-                aria-pressed={surface === "workstation"}
-                title={locale === "en" ? "Mingshen workstation" : "Mingshen 工作站"}
-                aria-label={locale === "en" ? "Mingshen workstation" : "Mingshen 工作站"}
-                onClick={() => openSurface("workstation")}
-              >
-                <PanelsTopLeft size={16} aria-hidden="true" />
-                <span>{locale === "en" ? "Workstation" : "工作站"}</span>
-              </button>
-              <button
-                type="button"
-                data-surface-action="image-studio"
-                aria-pressed={surface === "image-studio"}
-                title={locale === "en" ? "Image studio" : "生图工作台"}
-                aria-label={locale === "en" ? "Image studio" : "生图工作台"}
-                onClick={() => openSurface("image-studio")}
-              >
-                <Image size={16} aria-hidden="true" />
-                <span>{locale === "en" ? "Image studio" : "生图"}</span>
-              </button>
-            </nav>
             {!optical ? (
               <div className="topbar-session">
                 <strong>{selectedSession?.title ?? tr("\u672A\u9009\u62E9\u4F1A\u8BDD")}</strong>
@@ -2473,7 +2465,7 @@ export function App() {
                     ? tr("\u5207\u6362\u5230\u591C\u95F4\u4E3B\u9898")
                     : tr("\u5207\u6362\u5230\u65E5\u95F4\u4E3B\u9898")
                 }
-                onClick={() => setTheme(theme === "day" ? "night" : "day")}
+                onClick={(event) => toggleThemeWithReveal(event)}
               >
                 {theme === "day" ? (
                   <Moon aria-hidden="true" size={17} />
@@ -2515,9 +2507,26 @@ export function App() {
           </div>
         ) : null}
 
+        {surface === "dashboard" ? (
+          <div className="app-studio-host" data-app-surface="dashboard">
+            <Suspense
+              fallback={
+                <span className="dashboard-loading" role="status">
+                  {locale === "en" ? "Loading dashboard…" : "正在载入首页…"}
+                </span>
+              }
+            >
+              <HarnessDashboard
+                onOpenChangelog={openAppChangelog}
+                motionAllowed={Boolean(ambientStyle) && preferences.orbit3dEnabled}
+              />
+            </Suspense>
+          </div>
+        ) : null}
         {surface === "workstation" ? (
           <div className="app-studio-host" data-app-surface="workstation">
             <CreativeWorkstation
+              ambientStyle={ambientStyle}
               workspacePath={workspaceSession?.workspacePath ?? null}
               onUseTemplate={applyCreativeTemplate}
             />
@@ -2532,12 +2541,11 @@ export function App() {
             inert={surface !== "image-studio"}
           >
             <ImageStudio
+              ambientStyle={surface === "image-studio" ? ambientStyle : undefined}
+              webglEnabled={preferences.orbit3dEnabled}
               active={surface === "image-studio"}
               providers={providers}
-              onOpenProviderSettings={() => {
-                setSettingsSection("providers");
-                setSettingsOpen(true);
-              }}
+              onOpenProviderSettings={openProviderSettings}
             />
           </div>
         ) : null}
@@ -2575,22 +2583,6 @@ export function App() {
                   <button
                     type="button"
                     className="icon-button"
-                    data-orbit-action="chat"
-                    aria-label={locale === "en" ? "Conversation" : "对话"}
-                    title={locale === "en" ? "Conversation" : "对话"}
-                    aria-pressed={layout.mode === "chat"}
-                    onClick={() => {
-                      changeLayout("chat");
-                      requestAnimationFrame(() =>
-                        document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(),
-                      );
-                    }}
-                  >
-                    <MessagesSquare size={19} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
                     data-orbit-action="files"
                     aria-label={tr("文件")}
                     title={tr("文件")}
@@ -2601,18 +2593,6 @@ export function App() {
                   >
                     <Code2 size={19} aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    data-orbit-action="agents"
-                    aria-label={tr("查看子 Agent 任务树")}
-                    title={tr("多任务协作")}
-                    aria-pressed={layout.mode === "agents"}
-                    onClick={() => changeLayout("agents")}
-                  >
-                    <Network size={19} aria-hidden="true" />
-                  </button>
-                  <span className="orbit-tool-rail__divider" />
                   <button
                     type="button"
                     className="icon-button"
@@ -2638,17 +2618,6 @@ export function App() {
                     onClick={() => openWorkspaceTab("review")}
                   >
                     <FileDiff size={19} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button orbit-tool-rail__sessions"
-                    data-orbit-action="sessions"
-                    aria-label={sidebarOpen ? tr("收起会话栏") : tr("展开会话栏")}
-                    title={sidebarOpen ? tr("收起会话栏") : tr("展开会话栏")}
-                    aria-expanded={sidebarOpen}
-                    onClick={() => setSidebarOpen((open) => !open)}
-                  >
-                    <Files size={18} aria-hidden="true" />
                   </button>
                 </div>
                 <div className="orbit-tool-rail__bottom">
@@ -2802,6 +2771,7 @@ export function App() {
           ) : null}
           <ChatView
             key={selectedSessionId}
+            backdropIdle={surface === "conversation" && backdropIdle}
             notificationDraft={completionNotifications?.replyDraft ?? null}
             managingSessions={chatBatchBusy}
             agentMode={agentMode}
@@ -2823,12 +2793,12 @@ export function App() {
             }
             messages={messages}
             historyPage={visibleHistoryPage}
-            historyLoading={historyLoading}
+            historyLoading={historyLoading || selectedSessionRef.current !== selectedSessionId}
             historyError={historyError}
             onLoadHistory={loadHistory}
             onCancelHistoryLoad={cancelHistoryLoad}
             live={selectedSessionId ? (liveBySession[selectedSessionId] ?? null) : null}
-            allLive={liveBySession}
+            liveStore={liveStore}
             runState={selectedSessionId ? (runsBySession[selectedSessionId] ?? null) : null}
             usage={selectedSessionId ? (usageBySession[selectedSessionId] ?? null) : null}
             context={selectedSessionId ? (contextsBySession[selectedSessionId] ?? null) : null}
@@ -2881,6 +2851,7 @@ export function App() {
               setSettingsOpen(true);
             }}
             onOpenWorkspace={openWorkspaceFromConversation}
+            {...(agentMode !== "chat" ? { onOpenPlan: openPlanFromConversation } : {})}
             onOpenFile={openFileFromConversation}
             onSyncPending={syncPendingRequests}
             onApprovalDecision={async (decision: ApprovalDecision) => {
@@ -2936,11 +2907,39 @@ export function App() {
                       docked
                       viewRequest={taskViewRequest}
                       onEditingChange={setPlanEditing}
+                      pendingDecision={
+                        questionsBySession[selectedSession.id]
+                          ? {
+                              label: "等待回答",
+                              detail: questionsBySession[selectedSession.id]?.question ?? "",
+                            }
+                          : approvalsBySession[selectedSession.id]
+                            ? {
+                                label: "等待批准",
+                                detail: approvalsBySession[selectedSession.id]?.summary ?? "",
+                              }
+                            : null
+                      }
+                      onReviewDecision={() => {
+                        if (inspectorDrawer) setWorkspaceOpen(false);
+                        requestAnimationFrame(() => {
+                          const panel = document.querySelector<HTMLElement>(
+                            ".chat-view .question-panel, .chat-view .approval-panel",
+                          );
+                          if (!panel) return;
+                          panel.scrollIntoView({ block: "nearest" });
+                          panel
+                            .querySelector<HTMLElement>(
+                              "input:not(:disabled),button:not(:disabled),textarea:not(:disabled)",
+                            )
+                            ?.focus({ preventScroll: true });
+                        });
+                      }}
                       session={selectedSession}
                       onDraft={(text) => appendComposerDraft(text)}
                       sessions={sessions.filter((session) => session.agentMode !== "chat")}
                       activities={activitiesBySession}
-                      liveBySession={liveBySession}
+                      liveStore={liveStore}
                       onSelect={(sessionId) => void selectSession(sessionId)}
                       onOpenFile={openFileFromConversation}
                     />

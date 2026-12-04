@@ -1,12 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { normalizeUiPreferences, projectLayoutKey } from "./ui-preferences";
+import { normalizeUiPreferences, projectLayoutKey, resolveProjectLayout } from "./ui-preferences";
 
 describe("workspace layout preferences", () => {
+  it("starts new focused projects with the navigation and conversation; other layouts open the inspector", () => {
+    for (const style of ["simple", "orbit"] as const) {
+      const key = projectLayoutKey("C:/Work/One", style);
+      for (const mode of ["chat", "code", "agents"]) {
+        const preferences = normalizeUiPreferences({ defaultLayout: mode });
+        expect(resolveProjectLayout(preferences, key, style)).toMatchObject({
+          mode,
+          sidebarOpen: true,
+          inspectorOpen: mode !== "chat",
+        });
+      }
+      const saved = normalizeUiPreferences({
+        projects: { [key]: { mode: "chat", inspectorOpen: true, inspectorWidth: 523 } },
+      });
+      expect(resolveProjectLayout(saved, key, style)).toBe(saved.projects[key]);
+      expect(saved.projects[key]?.inspectorOpen).toBe(true);
+    }
+  });
   it("defaults safely and clamps persisted dimensions", () => {
     expect(normalizeUiPreferences(null)).toMatchObject({
       interfaceStyle: "simple",
       defaultLayout: "chat",
       motion: "system",
+      orbitStaticBackground: false,
+      orbit3dEnabled: true,
       composerRichPaste: true,
       projects: {},
     });
@@ -33,6 +53,32 @@ describe("workspace layout preferences", () => {
     });
     expect(result.projects.bad).toBeUndefined();
     expect(result.motion).toBe("off");
+  });
+  it("preserves Light Trails background choices in old saves and round trips", () => {
+    const persisted = normalizeUiPreferences({
+      interfaceStyle: "orbit",
+      orbitStaticBackground: true,
+      orbit3dEnabled: false,
+    });
+    const saved = normalizeUiPreferences(
+      { defaultLayout: "code", projects: {} },
+      persisted.interfaceStyle,
+      persisted.composerRichPaste,
+      persisted,
+    );
+    expect(saved).toMatchObject({ orbitStaticBackground: true, orbit3dEnabled: false });
+    expect(normalizeUiPreferences(JSON.parse(JSON.stringify(saved)))).toMatchObject({
+      orbitStaticBackground: true,
+      orbit3dEnabled: false,
+    });
+    expect(
+      normalizeUiPreferences(
+        { orbitStaticBackground: false, orbit3dEnabled: true },
+        "orbit",
+        true,
+        persisted,
+      ),
+    ).toMatchObject({ orbitStaticBackground: false, orbit3dEnabled: true });
   });
   it("enables formatted paste for old preferences and preserves an explicit opt-out", () => {
     expect(normalizeUiPreferences({}).composerRichPaste).toBe(true);

@@ -116,7 +116,7 @@ async function connect(port, page = false) {
   for (let attempt = 0; attempt < 220; attempt++) {
     try {
       target = (await fetch(`http://127.0.0.1:${port}/json`).then(value => value.json()))
-        .find(item => item.webSocketDebuggerUrl && (!page || item.type === 'page'));
+        .find(item => item.webSocketDebuggerUrl && (!page || item.type === 'page' && /\/renderer\/index\.html(?:[?#]|$)/.test(item.url)));
       if (target) break;
     } catch {}
     await sleep(80);
@@ -127,6 +127,14 @@ async function connect(port, page = false) {
   await new Promise((done, reject) => {
     socket.addEventListener('open', done, { once: true });
     socket.addEventListener('error', reject, { once: true });
+    socket.addEventListener('close', () => reject(new Error('CDP connection closed before opening')), { once: true });
+  });
+  socket.addEventListener('close', () => {
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error('CDP connection closed'));
+    }
+    pending.clear();
   });
   socket.addEventListener('message', event => {
     const message = JSON.parse(String(event.data));
@@ -142,6 +150,10 @@ async function connect(port, page = false) {
     message.error ? waiter.reject(new Error(message.error.message)) : waiter.done(message.result);
   });
   const send = (method, params = {}) => new Promise((done, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error('CDP connection is not open'));
+      return;
+    }
     const id = ++sequence;
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -619,14 +631,29 @@ try {
   await select('#managed-status', 'archived');
   await click('#managed-select-all');
   await selected(255);
+  const requestsBeforeRestore = requests.length;
   await click('[data-session-action=restore]');
+  const restoreConfirmation = await confirmationDescription();
+  assert.ok(restoreConfirmation.includes('255') && restoreConfirmation.includes('207'), 'Restore confirmation must count every selected root and descendant');
+  assert.ok(restoreConfirmation.includes('不会恢复或修改工作文件') && restoreConfirmation.includes('不会继续运行任务') && restoreConfirmation.includes('定时任务保持暂停'));
+  await confirm(false);
+  await ready();
+  await selected(255);
+  assert.ok((await statuses([...folderARoots, ...descendantIds])).every(row => row?.archived), 'Canceling conversation restore must keep the entire family archived');
+  assert.deepEqual(await drafts(), originalDrafts);
+  assert.equal((await renderer.evaluate('window.mingshen.listScheduledTasks()')).find(task => task.id === fixture.schedule).enabled, false);
+  assert.equal(requests.length, requestsBeforeRestore, 'Canceling conversation restore must not issue a model request');
+  await click('[data-session-action=restore]');
+  await confirm(true);
   await complete('restore');
   assert.equal(await renderer.evaluate('Boolean(document.querySelector(".mingshen-dialog"))'), false);
   assert.ok((await statuses([...folderARoots, ...descendantIds])).every(row => row && !row.archived));
   assert.deepEqual(await drafts(), originalDrafts);
   assert.equal((await renderer.evaluate('window.mingshen.listScheduledTasks()')).find(task => task.id === fixture.schedule).enabled, false);
+  assert.equal(requests.length, requestsBeforeRestore, 'Restoring archived conversations must not run a task');
+  assert.equal(await readFile(projectFile, 'utf8'), projectContent, 'Restoring conversations must not change workspace files');
   assert.ok(await session(otherId));
-  record('Bulk archive and restore update all 255 roots and 207 descendants, preserve exact drafts and attachment bytes, pause schedules and keep them paused after restore');
+  record('Bulk restore requires confirmation of 255 roots and 207 descendants; cancellation changes no records, and confirmation restores history and exact drafts while preserving files, paused schedules and no model execution');
 
   for (const [style, locale, theme, width, height] of [
     ['simple', 'zh-CN', 'night', 1440, 900],

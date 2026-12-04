@@ -1,0 +1,339 @@
+/* ==========================================================================
+   MingshenHarness 1.3.9 · Lattice Signal design tokens
+   Loaded after every legacy stylesheet. Overrides legacy palette tokens and
+   introduces the --v9-* namespace used by every v139 feature layer.
+   ========================================================================== */
+
+@property --v9-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+/* ---------- Simple · night (default) ---------- */
+:root {
+  color-scheme: dark;
+  --bg: #090a0c;
+  --surface: #0d0f12;
+  --surface-raised: #13161a;
+  --surface-hover: #1a1e23;
+  --line: #22262c;
+  --line-strong: #343a42;
+  --text: #eceff3;
+  --muted: #a3aab4;
+  --faint: #7c8590;
+  --brand: #86d9e6;
+  --brand-strong: #c2f1f8;
+  --brand-soft: rgb(134 217 230 / 0.1);
+  --accent: #ef6a5a;
+  --accent-hover: #f7806f;
+  --accent-soft: rgb(239 106 90 / 0.12);
+  --primary: #eceff3;
+  --primary-hover: #ffffff;
+  --primary-text: #0b0d10;
+  --focus: #86d9e6;
+  --overlay: rgb(3 4 6 / 0.7);
+  --shadow: 0 24px 64px -16px rgb(0 0 0 / 0.7);
+
+  --v9-signal: #86d9e6;
+  --v9-signal-2: #a99bff;
+  --v9-signal-soft: color-mix(in oklab, var(--v9-signal) 14%, transparent);
+  --v9-signal-text: #b9ecf4;
+  --v9-glow: color-mix(in oklab, var(--v9-signal) 38%, transparent);
+  --v9-lattice: color-mix(in oklab, var(--text) 5%, transparent);
+  --v9-lattice-strong: color-mix(in oklab, var(--text) 9%, transparent);
+  --v9-edge: color-mix(in oklab, var(--text) 9%, transparent);
+  --v9-edge-strong: color-mix(in oklab, var(--text) 16%, transparent);
+  --v9-scrim: rgb(3 4 6 / 0.62);
+
+  --v9-ground: #090a0c;
+  --v9-deck: color-mix(in oklab, #0d0f12 86%, transparent);
+  --v9-float: #15181d;
+
+  --v9-elev-1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
+  --v9-elev-2: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 8px 24px -8px rgb(0 0 0 / 0.6);
+  --v9-elev-3: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 64px -16px rgb(0 0 0 / 0.72);
+
+  --v9-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --v9-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --v9-fast: 120ms;
+  --v9-base: 200ms;
+  --v9-slow: 320ms;
+  --v9-reveal: 520ms;
+
+  --v9-font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --v9-font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui,
+    sans-serif;
+  --v9-font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+
+/* ---------- Simple · day ---------- */
+:root[data-theme="day"] {
+  color-scheme: light;
+  --bg: #f2f4f6;
+  --surface: #f9fafb;
+  --surface-raised: #ffffff;
+  --surface-hover: #eaedf1;
+  --line: #e0e4e9;
+  --line-strong: #cbd1d9;
+  --text: #12151a;
+  --muted: #555c66;
+  --faint: #636a74;
+  --brand: #0f6f7d;
+  --brand-strong: #0a5560;
+  --brand-soft: rgb(15 111 125 / 0.09);
+  --accent: #c8452f;
+  --accent-hover: #b03b27;
+  --accent-soft: rgb(200 69 47 / 0.08);
+  --primary: #12151a;
+  --primary-hover: #262a31;
+  --primary-text: #ffffff;
+  --focus: #0f6f7d;
+  --overlay: rgb(20 24 30 / 0.36);
+  --shadow: 0 24px 64px -18px rgb(16 24 32 / 0.26);
+
+  --v9-signal: #0f6f7d;
+  --v9-signal-2: #5b48d6;
+  --v9-signal-text: #0b5560;
+  --v9-glow: color-mix(in oklab, var(--v9-signal) 22%, transparent);
+  --v9-lattice: color-mix(in oklab, var(--text) 6%, transparent);
+  --v9-lattice-strong: color-mix(in oklab, var(--text) 11%, transparent);
+  --v9-edge: color-mix(in oklab, var(--text) 10%, transparent);
+  --v9-edge-strong: color-mix(in oklab, var(--text) 18%, transparent);
+  --v9-scrim: rgb(20 24 30 / 0.32);
+
+  --v9-ground: #f2f4f6;
+  --v9-deck: color-mix(in oklab, #f9fafb 88%, transparent);
+  --v9-float: #ffffff;
+
+  --v9-elev-1: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 2px rgb(16 24 32 / 0.06);
+  --v9-elev-2: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 8px 24px -10px rgb(16 24 32 / 0.16);
+  --v9-elev-3: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 24px 64px -18px rgb(16 24 32 / 0.26);
+}
+
+/* ---------- Orbit · night ---------- */
+:root[data-interface-style="orbit"] {
+  --bg: #0e1418;
+  --surface: #151e23;
+  --surface-raised: #1b282d;
+  --surface-hover: #25343a;
+  --line: #29383d;
+  --line-strong: #41545a;
+  --text: #eef5f4;
+  --muted: #b1c1c2;
+  --faint: #94a7a9;
+  --brand: #7be5d0;
+  --brand-strong: #baf7e9;
+  --brand-soft: rgb(123 229 208 / 0.12);
+  --primary: #a8f1e2;
+  --primary-hover: #d1fff3;
+  --primary-text: #07372f;
+  --focus: #7be5d0;
+  --overlay: rgb(2 8 9 / 0.74);
+  --shadow: 0 24px 64px -16px rgb(0 0 0 / 0.72);
+  --orbit-light: #7be5d0;
+  --orbit-signal: #8ac9f7;
+  --orbit-edge: rgb(123 229 208 / 0.2);
+  --orbit-grid: rgb(123 229 208 / 0.035);
+  --orbit-glow: rgb(123 229 208 / 0.16);
+
+  --orbit-shell: #0b1114;
+  --orbit-pane: #111a1e;
+  --orbit-selected: #203832;
+  --orbit-hairline: #29383d;
+  --orbit-panel-header: #19252a;
+
+  --v9-signal: #7be5d0;
+  --v9-signal-2: #8ac9f7;
+  --v9-signal-text: #b9f5e9;
+  --v9-glow: color-mix(in oklab, var(--v9-signal) 40%, transparent);
+  --v9-lattice: color-mix(in oklab, #d8e8e6 4%, transparent);
+  --v9-lattice-strong: color-mix(in oklab, #d8e8e6 10%, transparent);
+  --v9-edge: color-mix(in oklab, #d8e8e6 10%, transparent);
+  --v9-edge-strong: color-mix(in oklab, #d8e8e6 19%, transparent);
+  --v9-scrim: rgb(2 8 9 / 0.66);
+
+  --v9-ground: #0e1418;
+  --v9-deck: #151e23;
+  --v9-float: #1d2a2f;
+}
+
+/* ---------- Orbit · day ---------- */
+:root[data-interface-style="orbit"][data-theme="day"] {
+  --bg: #f1f5f5;
+  --surface: #f8faf9;
+  --surface-raised: #ffffff;
+  --surface-hover: #e7efed;
+  --line: #d5e0df;
+  --line-strong: #aec1bf;
+  --text: #172627;
+  --muted: #4a6261;
+  --faint: #5e7473;
+  --brand: #00745f;
+  --brand-strong: #005a4a;
+  --brand-soft: rgb(0 116 95 / 0.09);
+  --primary: #00745f;
+  --primary-hover: #005a4a;
+  --primary-text: #f4fffb;
+  --focus: #00745f;
+  --overlay: rgb(14 30 28 / 0.34);
+  --shadow: 0 24px 64px -18px rgb(20 50 46 / 0.22);
+  --orbit-light: #007d68;
+  --orbit-signal: #236aa9;
+  --orbit-edge: rgb(0 116 95 / 0.18);
+  --orbit-grid: rgb(0 116 95 / 0.035);
+  --orbit-glow: rgb(0 116 95 / 0.09);
+
+  --orbit-shell: #f9fbfa;
+  --orbit-pane: #f1f5f5;
+  --orbit-selected: #d9eee9;
+  --orbit-hairline: #d5e0df;
+  --orbit-panel-header: #eaf1ef;
+
+  --v9-signal: #00745f;
+  --v9-signal-2: #236aa9;
+  --v9-signal-text: #005a4b;
+  --v9-glow: color-mix(in oklab, var(--v9-signal) 22%, transparent);
+  --v9-lattice: color-mix(in oklab, #172627 4%, transparent);
+  --v9-lattice-strong: color-mix(in oklab, #172627 10%, transparent);
+  --v9-edge: color-mix(in oklab, #172627 10%, transparent);
+  --v9-edge-strong: color-mix(in oklab, #172627 18%, transparent);
+  --v9-scrim: rgb(14 30 28 / 0.3);
+
+  --v9-ground: #f1f5f5;
+  --v9-deck: #f8faf9;
+  --v9-float: #ffffff;
+}
+
+/* ---------- Browser surfaces ---------- */
+::selection {
+  background: color-mix(in oklab, var(--v9-signal) 34%, transparent);
+  color: inherit;
+}
+
+:root {
+  accent-color: var(--v9-signal);
+  caret-color: var(--v9-signal);
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  caret-color: var(--v9-signal);
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--v9-signal) 80%, transparent);
+  outline-offset: 2px;
+}
+
+time,
+.tabular,
+[data-tabular] {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--v9-edge-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--v9-edge-strong) padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--v9-signal) 55%, transparent) padding-box;
+}
+
+/* ---------- Theme reveal (View Transitions) ---------- */
+:root[data-v9-transition="theme"]::view-transition-old(root),
+:root[data-v9-transition="theme"]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root[data-v9-transition="theme"]::view-transition-new(root) {
+  animation: v9-theme-reveal var(--v9-reveal) var(--v9-ease-out) both;
+}
+
+@keyframes v9-theme-reveal {
+  from {
+    clip-path: circle(0 at var(--v9-vt-x, 50%) var(--v9-vt-y, 0%));
+  }
+  to {
+    clip-path: circle(var(--v9-vt-r, 150%) at var(--v9-vt-x, 50%) var(--v9-vt-y, 0%));
+  }
+}
+
+/* ---------- Spotlight primitive ---------- */
+[data-v9-spot] {
+  position: relative;
+  isolation: isolate;
+}
+
+:root[data-interface-style="orbit"] [data-v9-spot]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    240px circle at var(--v9-mx, 50%) var(--v9-my, 50%),
+    color-mix(in oklab, var(--v9-signal) 12%, transparent),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity var(--v9-base) var(--v9-ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"]:not([data-motion="off"]):not([data-page-visible="false"]) [data-v9-spot]:not([data-run-state="running"] *):hover::after {
+    opacity: 1;
+  }
+}
+
+/* ---------- Global motion gates ---------- */
+:root[data-page-visible="false"] *,
+:root[data-page-visible="false"] *::before,
+:root[data-page-visible="false"] *::after {
+  animation-play-state: paused !important;
+}
+
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after,
+:root[data-motion="off"]::view-transition-group(*),
+:root[data-motion="off"]::view-transition-old(*),
+:root[data-motion="off"]::view-transition-new(*) {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+    transition: none !important;
+  }
+}

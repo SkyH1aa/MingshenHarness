@@ -111,6 +111,32 @@ describe("WorkspaceService file reads", () => {
     ]);
   });
 
+  it("pages a wide folder through the final entry while retaining file sizes and directory entries", async () => {
+    const root = await temporaryRoot();
+    const service = new WorkspaceService();
+    await mkdir(join(root, "nested"));
+    for (let offset = 0; offset < 259; offset += 16) {
+      await Promise.all(
+        Array.from({ length: Math.min(16, 259 - offset) }, (_, index) =>
+          writeFile(join(root, `item-${offset + index}.txt`), "abc"),
+        ),
+      );
+    }
+    const first = await service.listPage(root, ".");
+    const second = await service.listPage(root, ".", 128);
+    const last = await service.listPage(root, ".", 256);
+    expect([first.nextOffset, second.nextOffset, last.nextOffset]).toEqual([128, 256, null]);
+    expect([first.entries.length, second.entries.length, last.entries.length]).toEqual([
+      128, 128, 4,
+    ]);
+    const collected = [...first.entries, ...second.entries, ...last.entries];
+    expect(new Set(collected.map((item) => item.path)).size).toBe(260);
+    expect(collected.filter((item) => !item.directory).every((item) => item.size === 3)).toBe(true);
+    expect(await service.listPage(root, "nested")).toEqual({ entries: [], nextOffset: null });
+    await expect(service.listPage(root, "..", 0)).rejects.toThrow();
+    await expect(service.listPage(root, ".", -1)).rejects.toThrow();
+  });
+
   it("explains missing targets and invalid file or directory selections", async () => {
     const root = await temporaryRoot();
     await writeFile(join(root, "file.txt"), "hello");

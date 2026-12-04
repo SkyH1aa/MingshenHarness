@@ -1,6 +1,6 @@
 # Mingshen Harness 开发者接口
 
-适用版本：1.3.81 · Windows 10/11 x64
+适用版本：1.3.91 · Windows 10/11 x64
 
 本文说明本机 `/v1` API、随包 JavaScript SDK、CLI 和 ACP bridge。接口用于连接已经运行的 Mingshen Harness 桌面或托盘进程，不会启动独立后台服务，也不提供公网托管。
 
@@ -22,12 +22,14 @@
 
 ```json
 {
-  "version": "1.3.81",
+  "version": "1.3.91",
   "apiVersion": "v1",
   "runtimeEvents": true,
   "eventReplay": true,
   "idempotentTurns": true,
   "exactRunCancellation": true,
+  "runSteering": true,
+  "runActivity": true,
   "policy": true,
   "taskClaims": true,
   "officeReceipts": true,
@@ -35,7 +37,12 @@
   "eventRetentionBytes": 268435456,
   "limits": {
     "requestBodyBytes": 2097152,
-    "eventPageSize": 2000
+    "eventPageSize": 2000,
+    "snapshotDefaultMessagePageSize": 60,
+    "snapshotDefaultRunPageSize": 100,
+    "snapshotMessagePageSize": 100,
+    "snapshotRunPageSize": 100,
+    "snapshotMessageContentBytes": 2097152
   },
   "permissionModes": ["request_approval", "full_access"]
 }
@@ -50,8 +57,11 @@
 | `GET` | `/v1/capabilities` | 读取版本、限制和能力开关 |
 | `GET` | `/v1/events` | 回放并订阅持久运行事件 |
 | `GET` | `/v1/sessions/{id}/snapshot` | 读取会话、消息、任务、运行、接纳记录和最新游标 |
+| `GET` | `/v1/sessions/{id}/messages/{messageId}/text?offset=0` | 分段读取该会话中单条消息的原始 `parts_json` |
 | `POST` | `/v1/sessions/{id}/turns` | 幂等接纳并发送一轮请求 |
 | `GET` | `/v1/runs/{runId}` | 读取准确运行状态 |
+| `GET` | `/v1/runs/{runId}/activity` | 查看该运行的引导投递状态和当前子任务活动 |
+| `POST` | `/v1/runs/{runId}/steer` | 幂等追加文本引导，保留当前运行 |
 | `POST` | `/v1/runs/{runId}/cancel` | 请求停止准确运行 |
 | `GET` | `/v1/policy/effective` | 读取不含秘密的有效策略 |
 | `GET` / `POST` | `/v1/tasks/claims` | 查询、认领、续租、结算或人工恢复计划步骤 |
@@ -134,14 +144,18 @@ Last-Event-ID: 129
 
 此时调用会话快照，并使用返回的 `eventCursor` 继续。Token 增量、思考增量等临时事件可能没有持久 `eventId`。实时 SSE 中的 `assistant_delta`、`reasoning_delta` 没有 `id:`，也不会推进持久事件游标；客户端应实时展示它们，但仍以最后一个带 `id:` 的持久事件作为重连游标。最终助手消息、工具结果和会话快照才是权威内容，不要把临时增量的到达位置当作可回放检查点。
 
+读取速度较慢的 SSE 客户端会触发写入背压。若跟随实时事件时积压超过 4 MiB 或 4,096 条，服务端会断开该连接。客户端使用最后成功处理的持久 `id` 重连，临时增量由最终提交的消息补全。
+
 ### 会话快照
 
 `GET /v1/sessions/{id}/snapshot` 返回：
 
 - `session`
 - `messages`
+- `messagePage`（消息页边界、是否还有前后页及超大消息标记）
 - `todos`
 - `runs`
+- `runsPage`（运行页续接游标和是否还有下一页）
 - 最近请求接纳记录
 - `eventCursor`
 - `cursorExpired`
@@ -149,7 +163,21 @@ Last-Event-ID: 129
 
 快照是恢复边界。客户端应从快照渲染历史，再只消费游标之后的事件，避免重复展示旧事件。
 
+`GET /v1/sessions/{id}/snapshot` 默认返回最近最多 60 条消息，并在响应头提供 `X-Mingshen-Snapshot-Mode: paged`。可通过 `messageLimit` 指定页长，最多 100 条；单页消息内容 JSON 合计最多 2 MiB。检查 `messagePage.hasEarlier` 和 `messagePage.firstSeq`，以 `beforeSeq=<firstSeq>` 向前逐页读取；检查 `hasLater` 和 `lastSeq`，以 `afterSeq=<lastSeq>` 向后读取。两个方向参数互斥，消息按序号正序返回。上述预算用于消息正文，运行、任务及其他快照元数据另行返回。
+
+兼容性变更：旧版原生 HTTP 无参数快照可能一次返回全部消息和运行；1.3.91 无参数也始终分页，不再提供无界全量模式。原有 `messages`、`runs` 等字段保留，旧客户端必须读取 `messagePage` 和 `runsPage` 并按需续页，才能取得完整历史；忽略分页元数据的客户端只会看到当前页。历史没有被删除。SDK 和 CLI 原先已经默认请求有界页。
+
+`messagePage.firstSeq` 和 `messagePage.lastSeq` 标识当前消息页边界，`truncatedMessageIds` 标记过大的消息。读取 `GET /v1/sessions/{id}/messages/{messageId}/text?offset=0` 可恢复其原始内容。继续使用响应中的 `nextOffset` 读取下一段，最多每段 65,536 个 Unicode 字符。读取另一个会话的消息 ID 会返回 404。
+
+快照默认返回至多 100 条运行记录。`runLimit` 控制页长，若 `runsPage.hasMore` 为真，将 `runsPage.nextCursor` 原样作为下一次请求的 `runCursor`。运行记录按最近更新时间排序。活跃运行可能在翻页间改变位置，需要追踪某个任务时请查询它的准确 `runId`。请求接纳记录仍仅包含最近 100 条，并非全部历史。
+
 ### 运行与停止
+
+需要在模型工作期间补充要求时，向 `POST /v1/runs/{runId}/steer` 发送 `{"text":"保留旧格式"}`，并提供 `Idempotency-Key` 请求头。也可以在 JSON 中传 `requestId`，两处同时提供时必须一致。每条最多 8,000 个字符，同一运行最多同时等待 10 条，引导文本合计最多 32,000 个字符。服务端从运行记录确定所属会话。同键、同内容的重发沿用原 `messageId`，同键改内容或向已结束运行提交新引导会收到 `409`。
+
+HTTP `202` 表示宿主已经保存引导。通过 `GET /v1/runs/{runId}/activity` 查看 `steering.messages`，`pending` 表示排队，`delivered` 表示已接入模型请求上下文，`unapplied` 表示结束前未接入。`subagents` 列出本次运行目前可见的子任务、执行身份与活动，客户端可先检查 `runSteering`、`runActivity` 能力。
+
+运行中的子任务 `activity` 为 `preparing`（准备上下文或处理模型结果）、`waiting_model`（模型请求已发出，尚无有效流式进展）、`streaming_model`（已收到正文、思考或工具参数的有效增量）、`retrying_model`（模型请求重试期间）、`executing_tool`、`waiting_workspace_lock`、`waiting_approval` 或 `waiting_user`。会话显示正在等待用户处理但暂时无法核对具体请求时返回 `waiting_user_or_approval`；排队及结束任务沿用任务状态。若多个活动同时存在，审批、提问、工作区锁和工具依次优先于模型阶段。阶段是查询时刻的本地诊断，不代表模型已经停滞或外部副作用已结束。辅助模型调用和上下文压缩目前归入准备阶段。
 
 `GET /v1/runs/{runId}` 返回准确运行。终态为：
 
@@ -290,7 +318,7 @@ const client = new MingshenClient({
 });
 
 await client.health();
-const snapshot = await client.snapshot(sessionId);
+const snapshot = await client.snapshot(sessionId, { messageLimit: 60 });
 const accepted = await client.createTurn(
   sessionId,
   "检查当前项目并汇报真实测试结果",
@@ -307,6 +335,8 @@ for await (const envelope of client.runtimeEvents({
 ```
 
 SDK 的 `runtimeEvents()` 会从最后收到的持久 `id` 自动重连。遇到认证失败会抛出明确的认证错误；遇到 `CURSOR_EXPIRED` 会要求先取新快照。业务代码仍应保存 `runId` 和最后游标，不应只依赖进程内变量。
+
+SDK 的 `snapshot(sessionId)` 默认请求最近 60 条消息的有界页面；CLI 与原生 HTTP 无参数请求也采用同一默认值。使用 `snapshot(sessionId, { messageLimit, beforeSeq, afterSeq, runLimit, runCursor })` 调整页面，使用 `messageTextPage(sessionId, messageId, offset)` 分段读取单条消息；`runActivity(runId)` 读取运行活动，`steerRun(runId, text, requestId)` 为指定运行提交可幂等重试的引导。`runtimeEvents({ follow: false })` 在当前持久事件回放完毕后结束，适用于不持续订阅的客户端。
 
 认领方法为 `claims(query)`、`claimTask(input)`、`heartbeatTask(claimId, ownerRunId)`、`settleTask(input)` 和 `recoverTask(input)`。办公交付方法为 `receipts(query)`、`officeReceipt(deliveryId)` 和 `officeReceiptAction(input)`；最后一个方法只提交 `prepare` 或 `check`。`visual-batch` 和 `record-visual` 只存在于桌面宿主的内部视觉续接，不通过外部 SDK 接受不可信证据。所有 Promise 仍须按 HTTP 状态、返回 `code`、认领所有者及回执哈希判断，不应把网络层成功当作业务完成。
 
@@ -330,10 +360,14 @@ health
 capabilities
 sessions
 session <sessionId>
-snapshot <sessionId>
+snapshot <sessionId> [--message-limit n] [--before-seq n | --after-seq n]
+                     [--run-limit n] [--run-cursor token]
+message-text <sessionId> <messageId> [--offset n]
 new --provider <id> --model <id> [--title text] [--workspace path]
 prompt <sessionId> <text|->
 run <runId>
+activity <runId>
+steer <runId> <text|-> [--key idempotency-key]
 watch <runId> [--events]
 cancel <runId>
 policy [sessionId]
@@ -346,7 +380,7 @@ receipts [key=value ...]
 receipt '<receipt-action-json>'
 ```
 
-`claims` 与 `receipts` 执行 GET 查询；`claim`、`heartbeat`、`settle`、`recover` 和 `receipt` 分别提交对应写动作。`settle` 和 `recover` 都必须携带最近读取的正整数 `expectedVersion`；心跳后应重新读取最新 `claimVersion`，不能继续使用旧值。`receipt` 的 `prepare` 目标必须是当前会话工作区内相对路径。全局参数为 `--url`、`--token`、`--json` 和 `--ndjson`。`prompt` 可从标准输入读取 `-`。认证失败、服务未启动或 Token 已轮换时，CLI 明确失败，不会自行启动第二个服务。
+`claims` 与 `receipts` 执行 GET 查询；`claim`、`heartbeat`、`settle`、`recover` 和 `receipt` 分别提交对应写动作。`settle` 和 `recover` 都必须携带最近读取的正整数 `expectedVersion`；心跳后应重新读取最新 `claimVersion`，不能继续使用旧值。`receipt` 的 `prepare` 目标必须是当前会话工作区内相对路径。全局参数为 `--url`、`--token`、`--json` 和 `--ndjson`。`prompt` 和 `steer` 可用 `-` 从标准输入读取内容，`--key` 可传入固定幂等键。认证失败、服务未启动或 Token 已轮换时，CLI 明确失败，不会自行启动第二个服务。
 
 ## ACP bridge
 
@@ -362,7 +396,8 @@ ACP bridge 使用 newline-delimited JSON-RPC over stdio，将聊天、推理、�
 
 - 同一 ACP 会话同一时间只接受一个活动 prompt。
 - `run_completed`、`run_failed`、`run_interrupted` 和 `blocked_policy` 都会结束等待。
-- `session/cancel` 只停止该会话的活动运行。
+- `session/cancel` 只停止该会话记录的准确活动运行；该运行返回 404 时不会退回按会话停止，以免影响下一轮。
+- 游标过期时读取有界会话快照及准确运行状态，继续跟随新游标。迟到的其他运行终态不会结束当前 prompt；应用重启产生的 `runtime.recovered` 会结束对应旧运行的等待。
 - 停止请求默认最多等待 10 秒；`MINGSHEN_ABORT_TIMEOUT_MS` 可设 50 到 60000 毫秒。
 - HTTP 失败、网络异常或超时返回“远端停止未确认”，不能假报停止成功。
 - ACP 客户端请求 `full_access` 不能绕过管理策略或当前会话允许的权限模式。

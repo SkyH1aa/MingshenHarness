@@ -1,9 +1,10 @@
-import type { ActivityEvent, SessionMessage } from "../../../shared/domain";
+import type { ActivityEvent, MessagePart, SessionMessage } from "../../../shared/domain";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 import { fileChangeActivityDetail } from "./file-change-counts";
 
 interface ToolDetails {
+  call?: Extract<MessagePart, { type: "tool_call" }>;
   name?: string;
   arguments?: string;
   output?: string;
@@ -42,6 +43,7 @@ export function collectToolDetails(messages: SessionMessage[]): ToolDetailsIndex
             : undefined;
         const call: ToolOccurrence = {
           ...reversed,
+          call: part,
           messageId: message.id,
           sessionId: message.sessionId,
           createdAt,
@@ -130,14 +132,15 @@ export function toolDetailsForActivity(
 export function collectActiveToolDetails(
   activities: ActivityEvent[],
   tools: ToolDetailsIndex,
+  includeReturned = false,
 ): Set<ToolDetails> {
   const active = new Set<ToolDetails>();
   for (const activity of activities) {
-    if (activity.status !== "running") continue;
+    if (!includeReturned && activity.status !== "running") continue;
     const call = toolDetailsForActivity(activity, tools);
     // Once a result is persisted, the normal message card is the source of
     // truth. Keep it visible while a persistent command continues polling.
-    if (call && call.output === undefined) active.add(call);
+    if (call && (includeReturned || call.output === undefined)) active.add(call);
   }
   return active;
 }

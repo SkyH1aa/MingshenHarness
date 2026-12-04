@@ -188,6 +188,35 @@ describe("execution recovery enforcement", () => {
     },
   );
 
+  it("deduplicates confirmed effects for an explicit resume, while a new turn may repeat them", () => {
+    const db = openDatabase(":memory:");
+    const repo = new Repository(db);
+    const guard = new ExecutionSafetyService(repo);
+    const args = { path: "note.md", content: "saved" };
+    try {
+      guard.begin("s", "old");
+      guard.completed(
+        "s",
+        "old",
+        "written",
+        "write_file",
+        args,
+        { output: "ok", isError: false },
+        true,
+      );
+      repo.setSetting("workbench.checkpoint.s", { state: "interrupted", uncertainTools: [] });
+      guard.finish("old");
+      guard.begin("s", "resume", true);
+      expect(guard.inspect("resume")?.resolved).toBe(true);
+      expect(guard.before("resume", "write_file", args, true)?.output).toContain("NOT replayed");
+      guard.finish("resume");
+      guard.begin("s", "new-turn");
+      expect(guard.before("new-turn", "write_file", args, true)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   it("retains protection for malformed recovery records and checkpoints", () => {
     const db = openDatabase(":memory:");
     const repo = new Repository(db);

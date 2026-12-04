@@ -187,6 +187,75 @@ afterEach(() => {
 });
 
 describe("headless request-parts idempotency", () => {
+  it("routes steering once to its owning run and exposes its actual delivery status", async () => {
+    const f = fixture();
+    const held = heldResponse("Still working");
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, init) => held.respond(init.signal)),
+    );
+    const assertAccess = vi.fn(() => ({ allowed: true }));
+    f.headless.setDeveloperHandlers({ assertAccess });
+    try {
+      const { url, token } = await f.headless.start("127.0.0.1", 0);
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+      const { runId } = await f.chat.send({ sessionId: f.session.id, text: "Start a run" });
+      await held.started;
+      const route = `${url}/v1/runs/${runId}`;
+      const steer = (text: string, key: string, extra = {}) =>
+        nativeFetch(`${route}/steer?sessionId=unrelated`, {
+          method: "POST",
+          headers: { ...headers, "Idempotency-Key": key },
+          body: JSON.stringify({ text, ...extra }),
+        });
+      expect((await nativeFetch(`${url}/v1/runs/missing/activity`, { headers })).status).toBe(404);
+      expect((await steer("", "invalid")).status).toBe(400);
+      expect((await steer("guide", "key", { requestId: "different" })).status).toBe(400);
+      const receipt = await steer("Keep this suggestion", "steer-once");
+      expect(receipt.status).toBe(202);
+      const accepted = await receipt.json();
+      expect(accepted).toMatchObject({ runId, accepted: true, items: [{ status: "pending" }] });
+      expect(await (await steer("Keep this suggestion", "steer-once")).json()).toEqual(accepted);
+      expect((await steer("Different suggestion", "steer-once")).status).toBe(409);
+      expect(assertAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: f.session.id,
+          operation: "dispatch",
+          path: `/v1/runs/${runId}/steer`,
+        }),
+      );
+      const read = () =>
+        nativeFetch(`${route}/activity`, { headers }).then((response) => response.json());
+      expect(await read()).toMatchObject({
+        run: { runId },
+        steering: { accepting: true, messages: [{ id: accepted.messageId, status: "pending" }] },
+        subagents: [],
+      });
+      expect(assertAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: f.session.id,
+          operation: "diagnostic",
+          path: `/v1/runs/${runId}/activity`,
+        }),
+      );
+      expect(f.chat.stopRun(runId)).toBe(true);
+      await vi.waitFor(async () => {
+        expect(await read()).toMatchObject({
+          steering: { accepting: false, messages: [{ status: "unapplied" }] },
+        });
+      });
+      expect((await steer("Late suggestion", "new-key")).status).toBe(409);
+      expect(await (await steer("Keep this suggestion", "steer-once")).json()).toMatchObject({
+        messageId: accepted.messageId,
+        items: [{ status: "unapplied" }],
+      });
+    } finally {
+      held.complete();
+      await f.close();
+    }
+  });
+
   it("uses the ChatService host hash for request parts and rejects changed parts", async () => {
     const f = fixture();
     const held = heldResponse("Accepted once");

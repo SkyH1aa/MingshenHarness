@@ -1,0 +1,214 @@
+/* React adaptation of Inspira UI's Folder/File/TreeIndicator hierarchy.
+   unovue/inspira-ui @ cc384ec9d240bbbadb6b8e7375d20d3657f071a7, MIT.
+   Copyright (c) 2024-2026 rahulv.dev. Full license: THIRD_PARTY_NOTICES.md. */
+.file-tree--structured,
+.local-review__tree {
+  --tree-guide: color-mix(in srgb, var(--line) 78%, transparent);
+  --tree-hover: var(--surface-hover);
+  --tree-selected: var(--brand-soft);
+  min-width: 0;
+  color: var(--text);
+}
+
+.file-tree--structured {
+  padding: 6px;
+  scrollbar-gutter: stable;
+}
+
+.file-tree__canvas {
+  position: relative;
+  min-width: 0;
+}
+
+.file-tree--structured .tree-row,
+.local-review__tree .local-review__folder {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.file-tree--structured .tree-row > svg,
+.local-review__tree .local-review__folder > svg {
+  flex: 0 0 auto;
+}
+
+.file-tree--structured .tree-row:hover,
+.local-review__tree .local-review__folder:hover {
+  color: var(--text);
+  background: var(--tree-hover);
+}
+
+.file-tree--structured .tree-row[aria-selected="true"] {
+  color: var(--text);
+  background: var(--tree-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 24%, transparent);
+}
+
+.file-tree--structured .tree-row:focus-visible,
+.local-review__tree button:focus-visible {
+  z-index: 1;
+  outline: 2px solid var(--focus, var(--brand));
+  outline-offset: -2px;
+}
+
+.file-tree__guides {
+  align-self: stretch;
+  flex: 0 0 auto;
+  margin-inline-end: -6px;
+  background-image: repeating-linear-gradient(to right, transparent 0 7px, var(--tree-guide) 7px 8px, transparent 8px 16px);
+  pointer-events: none;
+}
+
+.file-tree__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tree--structured .tree-row code,
+.local-review__tree .local-review__folder small {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-tree--structured .tree-row--page {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.file-tree--structured .tree-row--error {
+  color: var(--danger);
+}
+
+.file-tree--structured .tree-row:disabled {
+  cursor: default;
+}
+
+.file-tree__empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The folder tab, hinged cover and paper fan adapt React Bits Folder for a
+   small disclosure glyph (David Haz, f6ca0448; see THIRD_PARTY_NOTICES.md). */
+.folder-glyph {
+  --folder-cover: var(--muted);
+  position: relative;
+  display: inline-block;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 17px;
+  perspective: 45px;
+  pointer-events: none;
+}
+:root[data-interface-style="orbit"] .folder-glyph { --folder-cover: var(--v9-signal, var(--brand)); }
+.folder-glyph > i {
+  position: absolute;
+  display: block;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--folder-cover) 70%, var(--surface));
+  border-radius: 2px;
+}
+.folder-glyph__back {
+  inset: 4px 1px 1px;
+  background: color-mix(in srgb, var(--folder-cover) 68%, var(--surface));
+}
+.folder-glyph__back::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -1px;
+  width: 8px;
+  height: 4px;
+  border-radius: 2px 2px 0 0;
+  background: var(--folder-cover);
+}
+.folder-glyph__paper {
+  inset: 5px 3px 2px;
+  background: var(--surface);
+  transform-origin: bottom center;
+}
+.folder-glyph > .folder-glyph__paper--2 { inset-inline: 4px 2px; }
+.folder-glyph__front--left {
+  inset: 6px 0 1px;
+  transform-origin: 50% 100%;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--folder-cover) 22%, var(--surface)), color-mix(in srgb, var(--folder-cover) 45%, var(--surface)));
+}
+.folder-glyph[data-folder-open="true"] .folder-glyph__paper--1 { transform: translate(-1px, -3px) rotate(-12deg); }
+.folder-glyph[data-folder-open="true"] .folder-glyph__paper--2 { transform: translate(1px, -2px) rotate(9deg); }
+.folder-glyph[data-folder-open="true"] .folder-glyph__front--left { transform: rotateX(-48deg) skewX(-5deg); }
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="off"]) .folder-glyph > i { transition: transform 240ms cubic-bezier(.22, 1, .36, 1); }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="off"]) :is([role="treeitem"], .session-group__header):hover .folder-glyph[data-folder-open="false"] .folder-glyph__front--left { transform: rotateX(-25deg); }
+}
+@media (forced-colors: active) {
+  .folder-glyph > i { border-color: ButtonText; background: Canvas; }
+  .folder-glyph__back::before { background: ButtonText; }
+}
+
+.local-review__tree {
+  padding: 5px 6px;
+}
+
+.file-tree__review-row {
+  display: flex;
+  min-width: 0;
+}
+
+.file-tree__review-row > .local-review__file {
+  min-width: 0;
+  flex: 1;
+  border-radius: 4px;
+}
+
+:root[data-interface-style="orbit"] :is(.file-tree--structured, .local-review__tree) {
+  --tree-guide: color-mix(in srgb, var(--v9-signal) 19%, var(--v9-edge));
+  --tree-hover: color-mix(in srgb, var(--v9-signal) 7%, var(--om-reading));
+  --tree-selected: var(--v9-signal-soft);
+}
+
+:root[data-interface-style="simple"] :is(.file-tree--structured, .local-review__tree) {
+  --tree-guide: var(--line);
+  --tree-hover: var(--simple-hover, var(--surface-hover));
+  --tree-selected: var(--simple-selected, var(--brand-soft));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-tree--structured .tree-row,
+  .local-review__tree .local-review__folder {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .file-tree--structured .tree-row[aria-selected="true"] {
+    outline: 1px solid Highlight;
+  }
+
+  .file-tree__guides {
+    background: none;
+  }
+}

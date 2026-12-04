@@ -1,0 +1,38 @@
+.workspace-preview { min-width: 0; max-width: 100%; overflow: hidden; background: var(--bg); }
+.workspace-preview__header { flex-wrap: wrap; padding-block: 5px; }
+.workspace-preview__header > div:first-child { flex: 1; }
+.workspace-preview__header small { flex-shrink: 0; color: var(--faint); font-size: 10px; white-space: nowrap; }
+.workspace-preview__actions { margin-left: auto; }
+.workspace-preview__modes, .workspace-preview__sheet-tabs { display: flex; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.workspace-preview__modes button, .workspace-preview__sheet-tabs button { padding: 4px 8px; border: 1px solid transparent; border-radius: 4px; color: var(--muted); background: transparent; font-size: 11px; white-space: nowrap; }
+.workspace-preview__modes button[aria-pressed="true"], .workspace-preview__sheet-tabs button[aria-pressed="true"] { border-color: var(--line); color: var(--text); background: var(--surface-raised); }
+.workspace-preview__body { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.workspace-preview__source { flex: 1; min-height: 160px; }
+.workspace-preview__notice { flex-shrink: 0; margin: 0; padding: 7px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.workspace-preview__notice--error { color: var(--danger); }
+.workspace-preview__notice--error p { margin-top: 0; }
+.workspace-preview__status { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; align-content: center; gap: 10px; min-height: 92px; padding: 16px; color: var(--muted); font-size: 12px; text-align: center; }
+.workspace-preview__status p { width: 100%; margin: 0; overflow-wrap: anywhere; }
+.workspace-preview__reading { min-width: 0; padding: 12px 14px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.workspace-preview__reading p { white-space: pre-wrap; }
+.workspace-preview__reading > .workspace-preview__notice { margin: -12px -14px 12px; }
+.workspace-preview__html { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 240px; }
+.workspace-preview__html iframe { display: block; flex: 1; width: 100%; min-width: 0; max-width: 100%; min-height: 240px; border: 0; background: white; }
+.workspace-preview__media { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; flex: 1; min-width: 0; min-height: 100px; padding: 12px; overflow: auto; }
+.workspace-preview__media img, .workspace-preview__media video { max-width: 100%; max-height: 70vh; object-fit: contain; }
+.workspace-preview__media audio { width: 100%; min-width: 0; }
+.workspace-preview__table-scroll { min-width: 0; max-width: 100%; overflow: auto; }
+.workspace-preview__table { width: max-content; min-width: 100%; border-collapse: collapse; color: var(--text); font-size: 11px; line-height: 1.5; }
+.workspace-preview__table th, .workspace-preview__table td { min-width: 60px; max-width: 340px; padding: 5px 8px; border: 1px solid var(--line); vertical-align: top; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-preview__table th { position: sticky; z-index: 1; top: 0; color: var(--muted); background: var(--surface-raised); font-weight: 500; }
+.workspace-preview__table th:first-child { min-width: 34px; }
+.workspace-preview__table tbody th { position: static; text-align: right; }
+.workspace-preview__sheet-tabs { flex-shrink: 0; overflow-x: auto; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.workspace-preview__pagination { display: flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 12px; padding: 5px 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.workspace-preview__pdf-page { padding: 10px; text-align: center; }
+.workspace-preview__pdf-page img { max-width: 100%; height: auto; background: white; }
+.workspace-preview__document-text { margin: 0; padding: 12px; color: var(--text); font: inherit; font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-preview__slide { margin-block: 0 18px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.workspace-preview__slide small { color: var(--muted); }
+.workspace-preview__slide h3 { margin-block: 4px 8px; font-size: 14px; }
+.workspace-preview__word > .workspace-preview__table-scroll { margin-block: 10px; }

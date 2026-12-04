@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { text as readText } from "node:stream/consumers";
 import { MingshenAuthenticationError, MingshenClient } from "./mingshen-client.mjs";
 
 const terminalStatuses = new Set(["completed", "failed", "interrupted", "blocked_policy"]);
@@ -49,10 +49,14 @@ Usage:
   mingshen-cli capabilities
   mingshen-cli sessions
   mingshen-cli session <sessionId>
-  mingshen-cli snapshot <sessionId>
+  mingshen-cli snapshot <sessionId> [--message-limit n] [--before-seq n | --after-seq n]
+                                  [--run-limit n] [--run-cursor token]
+  mingshen-cli message-text <sessionId> <messageId> [--offset n]
   mingshen-cli new --provider <id> --model <id> [--title text] [--workspace path]
   mingshen-cli prompt <sessionId> <text|-> [--key idempotency-key]
   mingshen-cli run <runId>
+  mingshen-cli activity <runId>
+  mingshen-cli steer <runId> <text|-> [--key idempotency-key]
   mingshen-cli watch <runId> [--events]
   mingshen-cli cancel <runId>
   mingshen-cli policy [sessionId]
@@ -155,9 +159,21 @@ function formatScalar(value) {
   return String(value);
 }
 
+function formatActivity({ run, steering, subagents }) {
+  const lines = [formatHuman(run)];
+  for (const message of steering?.messages ?? []) {
+    lines.push(`steering ${message.id} [${message.status}] ${message.text}`);
+    if (message.reason) lines.push(`  ${message.reason}`);
+  }
+  for (const task of subagents ?? []) {
+    lines.push(`subagent ${task.id} [${task.status}] ${task.label} (${task.activity})`);
+  }
+  return lines.join("\n");
+}
+
 async function promptText(value) {
   if (value !== "-") return required(value, "Prompt text");
-  return (await readFile(0, "utf8")).trim();
+  return required(await readText(process.stdin), "Prompt text");
 }
 
 function createClient() {
@@ -178,12 +194,14 @@ async function waitForRun(client, runId, eventsOnly) {
       signal: controller.signal,
     })) {
       write(envelope);
+      const event = envelope.event ?? envelope;
       if (
         envelope.type === "run_completed" ||
         envelope.type === "run_failed" ||
         envelope.type === "run_interrupted" ||
-        (envelope.event?.type === "runtime.status" &&
-          terminalStatuses.has(envelope.event.status))
+        (["runtime.status", "runtime.recovered"].includes(event.type) &&
+          terminalStatuses.has(event.status)) ||
+        (event.type === "runtime_run_updated" && terminalStatuses.has(event.run?.status))
       ) {
         controller.abort();
         return;
@@ -237,7 +255,22 @@ async function main() {
     return;
   }
   if (command === "snapshot") {
-    const result = await client.snapshot(required(positionals[0], "sessionId"));
+    const result = await client.snapshot(required(positionals[0], "sessionId"), {
+      messageLimit: flags.get("message-limit"),
+      beforeSeq: flags.get("before-seq"),
+      afterSeq: flags.get("after-seq"),
+      runLimit: flags.get("run-limit"),
+      runCursor: flags.get("run-cursor"),
+    });
+    write(outputMode === "text" ? formatHuman(result) : result);
+    return;
+  }
+  if (command === "message-text") {
+    const result = await client.messageTextPage(
+      required(positionals[0], "sessionId"),
+      required(positionals[1], "messageId"),
+      flags.get("offset") ?? 0,
+    );
     write(outputMode === "text" ? formatHuman(result) : result);
     return;
   }
@@ -277,6 +310,24 @@ async function main() {
   }
   if (command === "watch") {
     await waitForRun(client, required(positionals[0], "runId"), flags.has("events"));
+    return;
+  }
+  if (command === "activity") {
+    const result = await client.runActivity(required(positionals[0], "runId"));
+    write(outputMode === "text" ? formatActivity(result) : result);
+    return;
+  }
+  if (command === "steer") {
+    const result = await client.steerRun(
+      required(positionals[0], "runId"),
+      await promptText(positionals[1]),
+      flags.has("key") ? required(flags.get("key"), "--key") : undefined,
+    );
+    const receipt = result.items?.find((item) => item.id === result.messageId);
+    write(outputMode === "text" ? formatHuman({
+      runId: result.runId, messageId: result.messageId, accepted: result.accepted,
+      ...(receipt ? { status: receipt.status, reason: receipt.reason } : {}),
+    }) : result);
     return;
   }
   if (command === "cancel") {

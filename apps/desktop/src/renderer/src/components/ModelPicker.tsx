@@ -252,7 +252,9 @@ export function ModelPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={ariaLabel}
+        aria-label={
+          ariaLabel ?? (inlineProvider ? `${modelLabel}${inlineProviderLabel ?? ""}` : undefined)
+        }
         onClick={toggleOpen}
         disabled={disabled}
         title={

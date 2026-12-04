@@ -305,6 +305,7 @@ pre {
 
 .workspace-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
@@ -364,7 +365,9 @@ pre {
 
 .workspace-files {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
   min-height: 0;
 }
 
@@ -393,7 +396,9 @@ pre {
 
 .file-browser {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -453,7 +458,9 @@ pre {
 
 .editor-pane {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
   min-height: 0;
   border-top: 1px solid var(--line);
 }
@@ -955,7 +962,10 @@ pre {
 .conversation-scroll {
   min-height: 0;
   overflow: auto;
+  contain: layout style;
   scroll-behavior: auto;
+  /* Virtual measurements and explicit history navigation own scroll anchoring. */
+  overflow-anchor: none;
 }
 
 .conversation-viewport {
@@ -963,6 +973,17 @@ pre {
   display: grid;
   min-width: 0;
   min-height: 0;
+}
+
+/* The workbench grid allocates this track; the live transcript must not size the shell. */
+.app-body > .chat-view:not([data-workspace-home="true"]) > .conversation-viewport--tasks {
+  contain: size layout;
+}
+
+/* Keep the DOM and last measured height when the user reads well above a live reply. */
+.app-body .conversation-scroll .message--streaming {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 5rem;
 }
 
 .chat-scroll-controls {
@@ -2522,6 +2543,11 @@ pre {
   height: 100%;
   overflow: auto;
   background: var(--bg);
+}
+
+.setup-workbench-entry {
+  margin-inline-start: auto;
+  white-space: nowrap;
 }
 
 .setup-topbar {

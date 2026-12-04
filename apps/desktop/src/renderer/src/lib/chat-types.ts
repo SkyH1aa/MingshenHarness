@@ -3,38 +3,13 @@ export interface LiveRun {
   text: string;
   reasoning: string;
   startedAt: number;
-  textTruncated?: boolean;
-  reasoningTruncated?: boolean;
+  textChunks?: readonly string[];
+  reasoningChunks?: readonly string[];
+  textTail?: string;
+  reasoningTail?: string;
 }
 
-const MAX_LIVE_PREVIEW_UNITS = 32 * 1024;
-
-/** Keep the visible stream bounded; persisted messages retain the complete content. */
-export function appendLivePreview(
-  existing: string,
-  delta: string,
-  wasTruncated = false,
-): { text: string; truncated: boolean } {
-  if (wasTruncated) return { text: existing, truncated: true };
-  const available = Math.max(0, MAX_LIVE_PREVIEW_UNITS - existing.length);
-  if (delta.length <= available) return { text: existing + delta, truncated: false };
-  if (available === 0) {
-    const previous = existing.charCodeAt(existing.length - 1);
-    const next = delta.charCodeAt(0);
-    return {
-      text:
-        previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
-          ? existing.slice(0, -1)
-          : existing,
-      truncated: true,
-    };
-  }
-  let end = available;
-  const previous = delta.charCodeAt(end - 1);
-  const next = delta.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
-  return { text: existing + delta.slice(0, end), truncated: true };
-}
+export { LIVE_PREVIEW_MARKDOWN_UNITS as MAX_LIVE_PREVIEW_UNITS } from "../../../shared/streamed-text";
 
 export interface SessionUsage {
   inputTokens: number | null;

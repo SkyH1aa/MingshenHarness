@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1200" viewBox="0 0 1800 1200" fill="none">
+  <defs>
+    <linearGradient id="left-fold" x1="42" y1="47" x2="392" y2="1206" gradientUnits="userSpaceOnUse">
+      <stop data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+      <stop offset=".16" data-tone="violet" stop-color="#9c8bff" stop-opacity=".12" data-day-opacity=".24"/>
+      <stop offset=".43" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".28" data-day-opacity=".48"/>
+      <stop offset=".51" data-tone="blue" stop-color="#709dff" stop-opacity=".05" data-day-opacity=".13"/>
+      <stop offset=".73" data-tone="deep-violet" stop-color="#6650c4" stop-opacity=".23" data-day-opacity=".3"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="right-fold" x1="1624" y1="-8" x2="1512" y2="1278" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+      <stop offset=".2" data-tone="deep-blue" stop-color="#355ed8" stop-opacity=".25" data-day-opacity=".32"/>
+      <stop offset=".42" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".3" data-day-opacity=".5"/>
+      <stop offset=".54" data-tone="blue" stop-color="#709dff" stop-opacity=".07" data-day-opacity=".14"/>
+      <stop offset=".76" data-tone="lavender" stop-color="#c6baff" stop-opacity=".21" data-day-opacity=".25"/>
+      <stop offset="1" data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="violet-ridge" x1="-100" y1="60" x2="268" y2="1200" gradientUnits="userSpaceOnUse">
+      <stop data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+      <stop offset=".18" data-tone="violet" stop-color="#9c8bff" stop-opacity=".68" data-day-opacity=".73"/>
+      <stop offset=".37" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".94" data-day-opacity=".75"/>
+      <stop offset=".57" data-tone="lavender" stop-color="#c6baff" stop-opacity=".6" data-day-opacity=".7"/>
+      <stop offset=".76" data-tone="deep-violet" stop-color="#6650c4" stop-opacity=".55" data-day-opacity=".62"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="blue-ridge" x1="1787" y1="-53" x2="1558" y2="1273" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+      <stop offset=".19" data-tone="blue" stop-color="#709dff" stop-opacity=".73" data-day-opacity=".78"/>
+      <stop offset=".42" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".96" data-day-opacity=".85"/>
+      <stop offset=".59" data-tone="blue" stop-color="#709dff" stop-opacity=".56" data-day-opacity=".7"/>
+      <stop offset=".79" data-tone="violet" stop-color="#9c8bff" stop-opacity=".8" data-day-opacity=".72"/>
+      <stop offset="1" data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lower-film" x1="-22" y1="1164" x2="1792" y2="960" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+      <stop offset=".19" data-tone="deep-blue" stop-color="#355ed8" stop-opacity=".18" data-day-opacity=".25"/>
+      <stop offset=".43" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".24" data-day-opacity=".42"/>
+      <stop offset=".61" data-tone="violet" stop-color="#9c8bff" stop-opacity=".12" data-day-opacity=".25"/>
+      <stop offset=".87" data-tone="lavender" stop-color="#c6baff" stop-opacity=".2" data-day-opacity=".24"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lower-ridge" x1="-22" y1="1164" x2="1792" y2="960" gradientUnits="userSpaceOnUse">
+      <stop data-tone="blue" stop-color="#709dff" stop-opacity="0"/>
+      <stop offset=".16" data-tone="blue" stop-color="#709dff" stop-opacity=".68" data-day-opacity=".75"/>
+      <stop offset=".4" data-tone="ice" stop-color="#e4f2ff" stop-opacity=".9" data-day-opacity=".82"/>
+      <stop offset=".62" data-tone="violet" stop-color="#9c8bff" stop-opacity=".5" data-day-opacity=".65"/>
+      <stop offset=".8" data-tone="lavender" stop-color="#c6baff" stop-opacity=".83" data-day-opacity=".72"/>
+      <stop offset="1" data-tone="violet" stop-color="#9c8bff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="aura" x="-45%" y="-15%" width="190%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="21"/>
+    </filter>
+    <filter id="crest" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="1.5"/>
+    </filter>
+  </defs>
+  <g filter="url(#aura)" stroke-linecap="round">
+    <path d="M-172-64C78 166 293 401 332 667C373 945 235 1110-111 1313" stroke="url(#violet-ridge)" stroke-width="36" opacity=".8" data-day-opacity=".48"/>
+    <path d="M1916-80C1723 141 1536 368 1542 598C1550 857 1829 1028 1710 1298" stroke="url(#blue-ridge)" stroke-width="38" opacity=".84" data-day-opacity=".54"/>
+    <path d="M-135 1105C270 1167 585 963 920 988C1236 1012 1439 1157 1934 946" stroke="url(#lower-ridge)" stroke-width="30" opacity=".68" data-day-opacity=".45"/>
+  </g>
+  <path d="M-188-92C79 152 308 394 351 662C397 944 236 1145-117 1324L-171 1267C174 1088 317 929 291 678C265 429 61 197-224-44Z" fill="url(#left-fold)"/>
+  <path d="M-262 72C-13 278 211 513 248 732C282 936 190 1081-96 1256L-128 1201C133 1023 213 902 203 738C188 529-20 312-290 123Z" fill="url(#left-fold)" opacity=".63"/>
+  <path d="M1932-106C1705 139 1508 352 1514 590C1520 850 1791 1044 1683 1312L1750 1318C1853 1047 1578 846 1575 594C1573 382 1761 168 1972-69Z" fill="url(#right-fold)"/>
+  <path d="M1987 88C1786 335 1639 473 1630 673C1620 896 1822 1037 1822 1279L1876 1287C1879 1052 1681 876 1684 679C1685 500 1818 378 2027 128Z" fill="url(#right-fold)" opacity=".64"/>
+  <path d="M-146 1082C272 1139 581 941 923 970C1247 997 1441 1129 1943 918L1952 993C1444 1202 1228 1054 917 1026C585 996 265 1216-145 1159Z" fill="url(#lower-film)"/>
+  <g filter="url(#crest)" stroke-linecap="round">
+    <path d="M-177-73C78 165 293 400 332 667C373 945 235 1110-111 1313" stroke="url(#violet-ridge)" stroke-width="4.6"/>
+    <path d="M1916-80C1723 141 1536 368 1542 598C1550 857 1829 1028 1710 1298" stroke="url(#blue-ridge)" stroke-width="4.8"/>
+    <path d="M-135 1105C270 1167 585 963 920 988C1236 1012 1439 1157 1934 946" stroke="url(#lower-ridge)" stroke-width="4.2"/>
+  </g>
+  <g stroke-linecap="round" stroke="url(#violet-ridge)">
+    <path d="M-208-38C41 194 268 426 308 688C346 949 215 1102-120 1284" stroke-width="1.7" opacity=".85"/>
+    <path d="M-226 6C17 225 241 451 283 711C324 967 185 1110-148 1298" stroke-width="1.1" opacity=".7"/>
+    <path d="M-247 62C-4 270 212 501 248 728C282 943 189 1080-97 1257" stroke-width="2" opacity=".67"/>
+    <path d="M-273 105C-28 300 183 518 225 739C264 946 169 1074-124 1234" stroke-width=".9" opacity=".56"/>
+    <path d="M-152-111C108 132 323 369 365 641C410 938 252 1137-79 1337" stroke-width="1.2" opacity=".47"/>
+  </g>
+  <g stroke-linecap="round" stroke="url(#blue-ridge)">
+    <path d="M1891-94C1702 120 1515 350 1517 585C1520 852 1796 1044 1683 1313" stroke-width="1.8" opacity=".85"/>
+    <path d="M1952-51C1753 171 1566 394 1570 617C1576 870 1858 1021 1744 1318" stroke-width="1.2" opacity=".76"/>
+    <path d="M1983 83C1786 330 1638 471 1630 674C1621 895 1824 1038 1823 1279" stroke-width="1.8" opacity=".71"/>
+    <path d="M2017 120C1816 369 1669 500 1661 685C1652 897 1850 1049 1849 1296" stroke-width="1" opacity=".58"/>
+    <path d="M1860-140C1675 74 1484 320 1486 561C1489 844 1763 1041 1653 1326" stroke-width=".9" opacity=".46"/>
+  </g>
+  <g stroke-linecap="round" stroke="url(#lower-ridge)">
+    <path d="M-152 1084C270 1140 581 939 922 968C1247 995 1442 1129 1942 919" stroke-width="1.6" opacity=".86"/>
+    <path d="M-125 1134C269 1199 588 994 918 1018C1228 1040 1446 1179 1937 975" stroke-width="1.2" opacity=".76"/>
+    <path d="M-109 1169C284 1224 598 1028 923 1046C1229 1063 1460 1210 1950 1013" stroke-width=".9" opacity=".54"/>
+  </g>
+</svg>

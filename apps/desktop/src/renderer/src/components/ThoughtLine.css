@@ -1,0 +1,68 @@
+.thought-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  vertical-align: middle;
+  color: inherit;
+}
+
+.thought-line__glyph {
+  flex: 0 0 auto;
+  color: var(--brand, currentColor);
+}
+
+.thought-line__label {
+  min-width: 0;
+  color: inherit;
+}
+
+:root:not([data-motion="off"]):not([data-page-visible="false"])
+  .thought-line[data-working="true"][data-in-view="true"]
+  .thought-line__glyph {
+  animation: thought-line-pulse 1600ms ease-in-out infinite;
+}
+
+@supports (background-clip: text) and (color: color-mix(in srgb, black, white)) {
+  :root:not([data-motion="off"]):not([data-page-visible="false"])
+    .thought-line[data-working="true"][data-in-view="true"]
+    .thought-line__label {
+    background: linear-gradient(
+      100deg,
+      currentColor 30%,
+      color-mix(in srgb, var(--brand, currentColor) 55%, currentColor) 50%,
+      currentColor 70%
+    );
+    background-size: 250% 100%;
+    background-position: 125% 0;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: thought-line-shimmer 1800ms linear infinite;
+  }
+}
+
+@keyframes thought-line-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes thought-line-shimmer {
+  to {
+    background-position: -125% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .thought-line .thought-line__glyph,
+  .thought-line .thought-line__label {
+    animation: none !important;
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    opacity: 1;
+  }
+}

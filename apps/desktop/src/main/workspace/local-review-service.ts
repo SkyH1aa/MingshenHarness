@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { promisify } from "node:util";
-import { formatPatch, OMIT_HEADERS, type StructuredPatch, structuredPatch } from "diff";
+import { Worker } from "node:worker_threads";
 import type {
   FileChange,
   FileDiff,
@@ -22,13 +21,12 @@ import type {
 } from "../../shared/local-review";
 import type { Repository } from "../storage/repository";
 import { inspectGuardedPaths, readGuardedFile, statGuardedPath } from "./guarded-workspace-io";
+import { execFileInReviewWorker } from "./review-git-process";
 
-const exec = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 const MAX_REVIEW_FILES = 80;
-const MAX_DIFF_LINES = 4_000;
-const MAX_LINE_CHARACTERS = 2_000;
+const DIFF_PAGE_LINES = 1_000;
 const MAX_FINGERPRINT_BYTES = 16 * 1024 * 1024;
 const MAX_DIFF_INPUT_BYTES = 2_000_000;
 const MAX_DIFF_INPUT_LINES = 100_000;
@@ -45,6 +43,7 @@ const MAX_REVIEW_SUMMARY_BYTES = 8 * 1024 * 1024;
 const REVIEW_BATCH_MESSAGES = 64;
 const REVIEW_BATCH_SOURCE_BYTES = 4 * 1024 * 1024;
 const REVIEW_BATCH_SUMMARY_BYTES = 2 * 1024 * 1024;
+const DIFF_PROCESSING_BATCH_LINES = 256;
 const SESSION_PATH = /^[^:]+$/;
 
 interface GitResult {
@@ -71,6 +70,15 @@ interface SnapshotContext {
   truncated: boolean;
   runId: string | null;
   scopeIsBranch: boolean;
+  detailPaths: Set<string> | null;
+  targetsOnly: boolean;
+  legacyFiles: boolean;
+  fileOffset: number;
+  fileTotal: number;
+  fileCounts: { created: number; modified: number; deleted: number };
+  indexRevision: string | null;
+  sourceRevision: string | null;
+  signal?: AbortSignal;
 }
 
 interface ReviewSource {
@@ -80,7 +88,10 @@ interface ReviewSource {
   deletions: number;
   workingHash: string | null;
   headBlob?: string | null | undefined;
+  baseBlob?: string | null | undefined;
   countsAvailable?: boolean;
+  detailPending?: boolean;
+  diffPage?: LocalReviewFile["diffPage"];
 }
 
 interface WorkingFile {
@@ -159,135 +170,239 @@ function hashJson(value: unknown): string {
 
 function exceedsDiffLineLimit(value: Buffer): boolean {
   let lines = value.length ? 1 : 0;
-  for (const byte of value) {
-    if (byte === 10 && ++lines > MAX_DIFF_INPUT_LINES) return true;
+  for (let index = 0; index < value.length; index++) {
+    const byte = value[index];
+    if (byte !== 10 && byte !== 13) continue;
+    if (byte === 13 && value[index + 1] === 10) index++;
+    if (++lines > MAX_DIFF_INPUT_LINES) return true;
   }
   return false;
 }
 
-async function guardedTextDiff(before: Buffer, after: Buffer): Promise<string | undefined> {
-  const patch = await new Promise<StructuredPatch | undefined>((done) => {
-    structuredPatch(
-      "file",
-      "file",
-      before.toString("utf8").replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
-      after.toString("utf8").replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
-      undefined,
-      undefined,
-      {
-        context: 3,
-        timeout: DIFF_TIMEOUT_MS,
-        maxEditLength: MAX_DIFF_EDIT_LENGTH,
-        callback: done,
-      },
-    );
+const textDiffWorker = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { structuredPatch, formatPatch, OMIT_HEADERS } = require(workerData.modulePath);
+const normal = value => Buffer.from(value).toString("utf8").replaceAll("\\r\\n", "\\n").replaceAll("\\r", "\\n");
+structuredPatch("file", "file", normal(workerData.before), normal(workerData.after), undefined, undefined,
+  { context: 3, timeout: workerData.timeout, maxEditLength: workerData.maxEditLength,
+    callback: patch => parentPort.postMessage(patch ? formatPatch(patch, OMIT_HEADERS) : null) });
+`;
+
+async function guardedTextDiff(
+  before: Buffer,
+  after: Buffer,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+  const resolvedModule = require.resolve("diff");
+  const unpackedModule = resolvedModule.replace(/\.asar([\\/])/, ".asar.unpacked$1");
+  const worker = new Worker(textDiffWorker, {
+    eval: true,
+    workerData: {
+      before,
+      after,
+      modulePath: existsSync(unpackedModule) ? unpackedModule : resolvedModule,
+      timeout: DIFF_TIMEOUT_MS,
+      maxEditLength: MAX_DIFF_EDIT_LENGTH,
+    },
+    resourceLimits: { maxOldGenerationSizeMb: 128, stackSizeMb: 4 },
   });
-  return patch ? formatPatch(patch, OMIT_HEADERS) : undefined;
+  try {
+    return await new Promise<string>((done, fail) => {
+      const cancel = () => fail(signal?.reason ?? new Error("审阅已取消。"));
+      const timer = setTimeout(() => fail(new Error("逐行 diff 超过时间限制。")), 3_000);
+      const finish = (value: string | null) =>
+        value === null ? fail(new Error("逐行 diff 超过时间或变更量限制。")) : done(value);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      worker.once("message", finish);
+      worker.once("error", fail);
+      worker.once("exit", (code) =>
+        fail(new Error(`Diff worker exited before returning (${code}).`)),
+      );
+      worker.once("exit", () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+      });
+    });
+  } finally {
+    await worker.terminate().catch(() => undefined);
+  }
 }
 
-function truncateDiff(diff: FileDiff | null): { diff: FileDiff | null; truncated: boolean } {
-  if (!diff) return { diff: null, truncated: false };
-  let truncated = diff.truncated;
-  const lines = diff.lines.slice(0, MAX_DIFF_LINES).map((line) => {
-    if (line.text.length <= MAX_LINE_CHARACTERS) return line;
-    truncated = true;
-    return { ...line, text: line.text.slice(0, MAX_LINE_CHARACTERS) };
-  });
-  if (diff.lines.length > MAX_DIFF_LINES) truncated = true;
-  return { diff: { lines, truncated }, truncated };
-}
-
-function createdFileDiff(value: string): {
-  additions: number;
-  deletions: number;
-  diff: FileDiff | null;
-} {
-  const normalized = value.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  if (!normalized) return { additions: 0, deletions: 0, diff: null };
-  const lines = normalized.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  let truncated = lines.length > MAX_DIFF_LINES;
-  const visible = lines.slice(0, MAX_DIFF_LINES).map((text, index) => {
-    if (text.length > MAX_LINE_CHARACTERS) truncated = true;
+function diffPage(diff: FileDiff | null, offset: number | undefined) {
+  if (!diff) return { diff: null, diffPage: undefined };
+  if (offset === undefined) {
+    const lines = diff.lines.slice(0, 4_000).map((line) => ({
+      ...line,
+      text: line.text.slice(0, 2_000),
+    }));
     return {
-      type: "added" as const,
-      oldLine: null,
-      newLine: index + 1,
-      text: text.slice(0, MAX_LINE_CHARACTERS),
+      diff: {
+        lines,
+        truncated:
+          diff.truncated ||
+          diff.lines.length > lines.length ||
+          diff.lines.some((line) => line.text.length > 2_000),
+      },
+      diffPage: undefined,
     };
-  });
+  }
+  const totalLines = diff.lines.length;
   return {
-    additions: lines.length,
-    deletions: 0,
-    diff: { lines: visible, truncated },
+    diff: { lines: diff.lines.slice(offset, offset + DIFF_PAGE_LINES), truncated: diff.truncated },
+    diffPage: {
+      offset,
+      nextOffset: offset + DIFF_PAGE_LINES < totalLines ? offset + DIFF_PAGE_LINES : null,
+      totalLines,
+    },
   };
 }
 
-function normalizeDiff(value: FileDiff | undefined): { diff: FileDiff | null; truncated: boolean } {
-  return truncateDiff(value ?? null);
+async function visitDiffLines(value: string, visit: (line: string) => void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const newline = /\r\n|[\r\n]/g;
+  let start = 0;
+  let batchLines = 0;
+  let match = newline.exec(value);
+  while (match) {
+    visit(value.slice(start, match.index));
+    start = newline.lastIndex;
+    if (++batchLines >= DIFF_PROCESSING_BATCH_LINES) {
+      await yieldToEventLoop();
+      signal?.throwIfAborted();
+      batchLines = 0;
+    }
+    match = newline.exec(value);
+  }
+  signal?.throwIfAborted();
+  visit(value.slice(start));
 }
 
-function parseUnifiedDiff(value: string): { diff: FileDiff | null; truncated: boolean } {
+async function visitDiffJson(
+  diff: FileDiff | null,
+  visit: (chunk: string) => boolean | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  if (!diff) {
+    visit("null");
+    return;
+  }
+  if (visit("{") === false) return;
+  let first = true;
+  for (const key of Object.keys(diff) as Array<keyof FileDiff>) {
+    const value = diff[key];
+    if (value === undefined) continue;
+    if (visit(`${first ? "" : ","}${JSON.stringify(key)}:`) === false) return;
+    first = false;
+    if (key !== "lines") {
+      if (visit(JSON.stringify(value)) === false) return;
+      continue;
+    }
+    if (visit("[") === false) return;
+    for (let index = 0; index < diff.lines.length; index += DIFF_PROCESSING_BATCH_LINES) {
+      const batch = diff.lines.slice(index, index + DIFF_PROCESSING_BATCH_LINES);
+      const chunk = JSON.stringify(batch).slice(1, -1);
+      if (visit(`${index ? "," : ""}${chunk}`) === false) return;
+      await yieldToEventLoop();
+      signal?.throwIfAborted();
+    }
+    if (visit("]") === false) return;
+  }
+  visit("}");
+}
+
+async function createdFileDiff(
+  value: string,
+  signal?: AbortSignal,
+): Promise<{
+  additions: number;
+  deletions: number;
+  diff: FileDiff | null;
+}> {
   const lines: FileDiffLine[] = [];
+  await visitDiffLines(
+    value,
+    (text) => {
+      lines.push({ type: "added", oldLine: null, newLine: lines.length + 1, text });
+    },
+    signal,
+  );
+  if (lines.at(-1)?.text === "") lines.pop();
+  return {
+    additions: lines.length,
+    deletions: 0,
+    diff: lines.length
+      ? {
+          lines,
+          truncated: false,
+        }
+      : null,
+  };
+}
+
+async function parseUnifiedDiff(
+  value: string,
+  signal?: AbortSignal,
+): Promise<{ diff: FileDiff | null; truncated: boolean; additions: number; deletions: number }> {
+  const lines: FileDiffLine[] = [];
+  let additions = 0;
+  let deletions = 0;
   let oldLine = 0;
   let newLine = 0;
   let oldRemaining = 0;
   let newRemaining = 0;
   let inHunk = false;
-  let truncated = false;
+  const truncated = false;
 
-  for (const rawLine of value.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n")) {
-    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
+  const visit = (rawLine: string) => {
+    const header =
+      rawLine.startsWith("@@") && /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine);
     if (header) {
-      if (lines.length >= MAX_DIFF_LINES) {
-        truncated = true;
-        break;
-      }
       oldLine = Number(header[1]);
       oldRemaining = header[2] === undefined ? 1 : Number(header[2]);
       newLine = Number(header[3]);
       newRemaining = header[4] === undefined ? 1 : Number(header[4]);
       inHunk = true;
-      continue;
+      return;
     }
-    if (!inHunk) continue;
+    if (!inHunk) return;
 
     const marker = rawLine[0] ?? "";
     const text = rawLine.slice(1);
-    const shortened =
-      text.length > MAX_LINE_CHARACTERS ? `${text.slice(0, MAX_LINE_CHARACTERS)}` : text;
-    if (shortened !== text) truncated = true;
 
     if (marker === " " && oldRemaining > 0 && newRemaining > 0) {
-      lines.push({ type: "context", oldLine, newLine, text: shortened });
+      lines.push({ type: "context", oldLine, newLine, text });
       oldLine += 1;
       newLine += 1;
       oldRemaining -= 1;
       newRemaining -= 1;
     } else if (marker === "-" && oldRemaining > 0) {
-      lines.push({ type: "removed", oldLine, newLine: null, text: shortened });
+      lines.push({ type: "removed", oldLine, newLine: null, text });
+      deletions++;
       oldLine += 1;
       oldRemaining -= 1;
     } else if (marker === "+" && newRemaining > 0) {
-      lines.push({ type: "added", oldLine: null, newLine, text: shortened });
+      lines.push({ type: "added", oldLine: null, newLine, text });
+      additions++;
       newLine += 1;
       newRemaining -= 1;
     } else if (marker === "\\") {
-      continue;
+      return;
     } else {
       inHunk = false;
-      continue;
-    }
-    if (lines.length >= MAX_DIFF_LINES) {
-      truncated = true;
-      break;
+      return;
     }
     if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
-  }
+  };
+  await visitDiffLines(value, visit, signal);
 
   return {
     diff: lines.length ? { lines, truncated } : null,
     truncated,
+    additions,
+    deletions,
   };
 }
 
@@ -332,61 +447,63 @@ async function mapWithConcurrency<T, R>(
 }
 
 export class LocalReviewService {
+  private readonly cache = new Map<string, { source: ReviewSource; bytes: number }>();
+  private cacheBytes = 0;
   constructor(
     private readonly repository: ReviewRepository,
     private readonly worktreePath: (sessionId: string) => string | null = () => null,
   ) {}
 
-  private async git(root: string, args: string[]): Promise<GitResult> {
-    const result = await exec(
+  private async git(root: string, args: string[], signal?: AbortSignal): Promise<GitResult> {
+    const result = await execFileInReviewWorker(
       "git.exe",
       ["-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "--literal-pathspecs", ...args],
       {
         cwd: root,
         env: { ...process.env, GIT_PAGER: "cat", GIT_TERMINAL_PROMPT: "0" },
-        windowsHide: true,
         timeout: GIT_TIMEOUT_MS,
         maxBuffer: GIT_MAX_BUFFER,
+        encoding: "utf8",
+        ...(signal ? { signal } : {}),
       },
     );
     return { stdout: result.stdout, stderr: result.stderr };
   }
 
-  private async gitBuffer(root: string, args: string[]): Promise<Buffer> {
-    const result = await exec(
+  private async gitBuffer(root: string, args: string[], signal?: AbortSignal): Promise<Buffer> {
+    const result = await execFileInReviewWorker(
       "git.exe",
       ["-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false", "--literal-pathspecs", ...args],
       {
         cwd: root,
         env: { ...process.env, GIT_PAGER: "cat", GIT_TERMINAL_PROMPT: "0" },
-        windowsHide: true,
         timeout: GIT_TIMEOUT_MS,
         maxBuffer: MAX_DIFF_INPUT_BYTES,
         encoding: "buffer",
+        ...(signal ? { signal } : {}),
       },
     );
     return result.stdout;
   }
 
-  private async gitOptional(root: string, args: string[]): Promise<string | null> {
+  private async gitOptional(
+    root: string,
+    args: string[],
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     try {
-      return (await this.git(root, args)).stdout.trim() || null;
+      return (await this.git(root, args, signal)).stdout.trim() || null;
     } catch {
+      signal?.throwIfAborted();
       return null;
     }
   }
 
-  private async gitOptionalRaw(root: string, args: string[]): Promise<string | null> {
-    try {
-      const output = (await this.git(root, args)).stdout;
-      return output || null;
-    } catch {
-      return null;
-    }
-  }
-
-  private async repositoryRoot(workspacePath: string): Promise<string | null> {
-    const root = await this.gitOptional(workspacePath, ["rev-parse", "--show-toplevel"]);
+  private async repositoryRoot(
+    workspacePath: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const root = await this.gitOptional(workspacePath, ["rev-parse", "--show-toplevel"], signal);
     if (!root || !isAbsolute(root)) return null;
     const resolvedRoot = resolve(root);
     const local = relative(resolvedRoot, workspacePath);
@@ -396,24 +513,25 @@ export class LocalReviewService {
     return resolvedRoot;
   }
 
-  private async resolveCommit(root: string, revision: string): Promise<string | null> {
-    const output = await this.gitOptional(root, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "--end-of-options",
-      `${revision}^{commit}`,
-    ]);
+  private async resolveCommit(
+    root: string,
+    revision: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const output = await this.gitOptional(
+      root,
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`],
+      signal,
+    );
     return isObjectId(output) ? output.toLowerCase() : null;
   }
 
-  private async branches(root: string): Promise<string[]> {
-    const output = await this.gitOptional(root, [
-      "for-each-ref",
-      "--format=%(refname:short)",
-      "refs/heads",
-      "refs/remotes",
-    ]);
+  private async branches(root: string, signal?: AbortSignal): Promise<string[]> {
+    const output = await this.gitOptional(
+      root,
+      ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"],
+      signal,
+    );
     return output
       ? [
           ...new Set(
@@ -447,18 +565,20 @@ export class LocalReviewService {
     return statuses;
   }
 
-  private async workingStatuses(root: string, head: string | null): Promise<NameStatus[]> {
+  private async workingStatuses(
+    root: string,
+    head: string | null,
+    signal?: AbortSignal,
+  ): Promise<NameStatus[]> {
     if (!head) {
-      const indexed = (await this.gitOptionalRaw(root, ["ls-files", "-z", "--", "."])) ?? "";
-      const untracked =
-        (await this.gitOptionalRaw(root, [
-          "ls-files",
-          "--others",
-          "--exclude-standard",
-          "-z",
-          "--",
-          ".",
-        ])) ?? "";
+      const indexed = (await this.git(root, ["ls-files", "-z", "--", "."], signal)).stdout;
+      const untracked = (
+        await this.git(
+          root,
+          ["ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+          signal,
+        )
+      ).stdout;
       return [...new Set([...splitNullSeparated(indexed), ...splitNullSeparated(untracked)])]
         .filter(isSafeReviewPath)
         .map((path) => ({ changeType: "created" as const, path: normalizeGitPath(path) }));
@@ -466,29 +586,27 @@ export class LocalReviewService {
 
     const tracked = await this.parseNameStatus(
       (
-        await this.git(root, [
-          "diff",
-          "--no-ext-diff",
-          "--no-textconv",
-          "--relative",
-          "--no-renames",
-          "--name-status",
-          "-z",
-          head,
-          "--",
-          ".",
-        ])
+        await this.git(
+          root,
+          [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--relative",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            head,
+            "--",
+            ".",
+          ],
+          signal,
+        )
       ).stdout,
     );
-    const untrackedOutput =
-      (await this.gitOptionalRaw(root, [
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        ".",
-      ])) ?? "";
+    const untrackedOutput = (
+      await this.git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."], signal)
+    ).stdout;
     const statuses = new Map<string, NameStatus>();
     for (const item of tracked) statuses.set(normalizeGitPath(item.path), item);
     for (const path of splitNullSeparated(untrackedOutput)) {
@@ -502,9 +620,13 @@ export class LocalReviewService {
     return [...statuses.values()];
   }
 
-  private async readWorkingFile(root: string, path: string): Promise<WorkingFile> {
+  private async readWorkingFile(
+    root: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<WorkingFile> {
     try {
-      const metadata = await statGuardedPath(root, path);
+      const metadata = await statGuardedPath(root, path, signal ? { signal } : {});
       if (metadata.state === "missing") return { hash: "missing", buffer: null, warning: null };
       if (metadata.directory) {
         return { hash: null, buffer: null, warning: `${path} 不是普通文件。` };
@@ -512,9 +634,15 @@ export class LocalReviewService {
       if (metadata.size > MAX_FINGERPRINT_BYTES) {
         return { hash: null, buffer: null, warning: `${path} 超过 16 MiB，无法安全审阅。` };
       }
-      const file = await readGuardedFile(root, path, MAX_FINGERPRINT_BYTES);
+      const file = await readGuardedFile(
+        root,
+        path,
+        MAX_FINGERPRINT_BYTES,
+        signal ? { signal } : {},
+      );
       return { hash: file.sha256, buffer: file.buffer, warning: null };
     } catch (error) {
+      signal?.throwIfAborted();
       return { hash: null, buffer: null, warning: `${path} 无法安全读取：${String(error)}` };
     }
   }
@@ -527,7 +655,7 @@ export class LocalReviewService {
     warnings: string[],
   ): Promise<ReviewSource> {
     const root = context.root;
-    const working = await this.readWorkingFile(root, status.path);
+    const working = await this.readWorkingFile(root, status.path, context.signal);
     if (working.warning) {
       warnings.push(working.warning);
       return {
@@ -538,6 +666,24 @@ export class LocalReviewService {
         workingHash: null,
         countsAvailable: false,
       };
+    }
+    const cacheKey = working.hash
+      ? hashJson([
+          root,
+          context.gitPrefix,
+          context.headCommit,
+          context.baseCommit,
+          status.path,
+          status.changeType,
+          workingScope,
+          working.hash,
+        ])
+      : null;
+    const cached = cacheKey ? this.cache.get(cacheKey) : undefined;
+    if (cached) {
+      this.cache.delete(cacheKey as string);
+      this.cache.set(cacheKey as string, cached);
+      return cached.source;
     }
     if (status.changeType === "created" && workingScope) {
       const buffer = working.buffer;
@@ -563,81 +709,101 @@ export class LocalReviewService {
           countsAvailable: false,
         };
       }
-      const created = createdFileDiff(buffer.toString("utf8").replace(/^\uFEFF/, ""));
-      if (created.diff?.truncated) warnings.push(`${status.path} 的 diff 已截断。`);
-      return {
+      const created = await createdFileDiff(
+        buffer.toString("utf8").replace(/^\uFEFF/, ""),
+        context.signal,
+      );
+      const source: ReviewSource = {
         status,
         diff: created.diff,
         additions: created.additions,
         deletions: created.deletions,
         workingHash: working.hash,
       };
+      if (cacheKey) await this.cacheSource(cacheKey, source, context.signal);
+      return source;
     }
 
     let headBlob: string | null | undefined;
+    let baseBlob: string | null | undefined;
     try {
       let output: string;
       if (workingScope) {
         const gitPath = context.gitPrefix ? `${context.gitPrefix}/${status.path}` : status.path;
         headBlob = context.headCommit
-          ? await this.gitBlob(root, context.headCommit, gitPath)
+          ? await this.gitBlob(root, context.headCommit, gitPath, context.signal)
           : null;
         if (!headBlob) throw new Error("固定 HEAD 中没有可读取的文件对象。");
-        const kind = await this.gitOptional(root, ["cat-file", "-t", headBlob]);
-        const sizeText = await this.gitOptional(root, ["cat-file", "-s", headBlob]);
-        const size = sizeText && /^\d+$/.test(sizeText) ? Number(sizeText) : NaN;
-        if (kind !== "blob" || !Number.isSafeInteger(size) || size > MAX_DIFF_INPUT_BYTES) {
-          throw new Error("提交中的文件不是有界的普通 blob。");
-        }
-        const before = await this.gitBuffer(root, ["cat-file", "blob", headBlob]);
+        const before = await this.readDiffBlob(root, headBlob, context.signal);
         const after = working.buffer ?? Buffer.alloc(0);
         if (
-          before.length !== size ||
           after.length > MAX_DIFF_INPUT_BYTES ||
-          before.includes(0) ||
           after.includes(0) ||
-          exceedsDiffLineLimit(before) ||
           exceedsDiffLineLimit(after)
         ) {
           throw new Error("文件为二进制内容或超过逐行 diff 的大小或行数限制。");
         }
-        const bounded = await guardedTextDiff(before, after);
-        if (bounded === undefined) throw new Error("逐行 diff 超过时间或变更量限制。");
+        const bounded = await guardedTextDiff(before, after, context.signal);
         output = bounded;
       } else {
+        // Git computes branch hunks out of process. Check the fixed commit blobs,
+        // not the possibly smaller working copy, before requesting their patch.
+        const gitPath = context.gitPrefix ? `${context.gitPrefix}/${status.path}` : status.path;
+        baseBlob = context.baseCommit
+          ? await this.gitBlob(root, context.baseCommit, gitPath, context.signal)
+          : null;
+        const branchHeadBlob = context.headCommit
+          ? await this.gitBlob(root, context.headCommit, gitPath, context.signal)
+          : null;
+        headBlob = branchHeadBlob;
+        if (
+          (!baseBlob && status.changeType !== "created") ||
+          (!branchHeadBlob && status.changeType !== "deleted")
+        ) {
+          throw new Error("固定分支提交中没有可读取的文件对象。");
+        }
+        for (const blob of [baseBlob, branchHeadBlob]) {
+          if (blob) await this.readDiffBlob(root, blob, context.signal);
+        }
         output = (
-          await this.git(root, [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-renames",
-            "--relative",
-            "--unified=3",
-            ...revisionArgs,
-            "--",
-            status.path,
-          ])
+          await this.git(
+            root,
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--no-color",
+              "--no-renames",
+              "--relative",
+              "--unified=3",
+              ...revisionArgs,
+              "--",
+              status.path,
+            ],
+            context.signal,
+          )
         ).stdout;
       }
-      const parsed = parseUnifiedDiff(output);
-      const additions = parsed.diff?.lines.filter((line) => line.type === "added").length ?? 0;
-      const deletions = parsed.diff?.lines.filter((line) => line.type === "removed").length ?? 0;
+      const parsed = await parseUnifiedDiff(output, context.signal);
       if (parsed.truncated) warnings.push(`${status.path} 的 diff 已截断。`);
       const binary = !parsed.diff && /binary files|GIT binary patch/i.test(output);
       if (binary) {
         warnings.push(`${status.path} 是二进制文件，未显示逐行内容。`);
       }
-      return {
+      const source: ReviewSource = {
         status,
         diff: parsed.diff,
-        additions,
-        deletions,
+        additions: parsed.additions,
+        deletions: parsed.deletions,
         workingHash: working.hash,
         headBlob,
+        baseBlob,
         countsAvailable: !parsed.truncated && !binary,
       };
+      if (cacheKey && !binary) await this.cacheSource(cacheKey, source, context.signal);
+      return source;
     } catch (error) {
+      context.signal?.throwIfAborted();
       warnings.push(`${status.path} 的 diff 无法读取或超过大小预算。${String(error)}`);
       return {
         status,
@@ -646,19 +812,65 @@ export class LocalReviewService {
         deletions: 0,
         workingHash: working.hash,
         headBlob,
+        baseBlob,
         countsAvailable: false,
       };
     }
   }
 
-  private async gitBlob(root: string, revision: string, path: string): Promise<string | null> {
-    const output = await this.gitOptional(root, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "--end-of-options",
-      `${revision}:${path}`,
-    ]);
+  private async cacheSource(
+    key: string,
+    source: ReviewSource,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let bytes = 0;
+    await visitDiffJson(
+      source.diff,
+      (chunk) => {
+        bytes += Buffer.byteLength(chunk);
+        return bytes <= 2 * 1024 * 1024;
+      },
+      signal,
+    );
+    if (bytes > 2 * 1024 * 1024) return;
+    const previous = this.cache.get(key);
+    if (previous) this.cacheBytes -= previous.bytes;
+    this.cache.delete(key);
+    this.cache.set(key, { source, bytes });
+    this.cacheBytes += bytes;
+    while (this.cache.size > 8 || this.cacheBytes > 8 * 1024 * 1024) {
+      const oldest = this.cache.entries().next().value;
+      if (!oldest) break;
+      this.cache.delete(oldest[0]);
+      this.cacheBytes -= oldest[1].bytes;
+    }
+  }
+
+  private async readDiffBlob(root: string, blob: string, signal?: AbortSignal): Promise<Buffer> {
+    const kind = await this.gitOptional(root, ["cat-file", "-t", blob], signal);
+    const sizeText = await this.gitOptional(root, ["cat-file", "-s", blob], signal);
+    const size = sizeText && /^\d+$/.test(sizeText) ? Number(sizeText) : NaN;
+    if (kind !== "blob" || !Number.isSafeInteger(size) || size > MAX_DIFF_INPUT_BYTES) {
+      throw new Error("提交中的文件不是有界的普通 blob。");
+    }
+    const buffer = await this.gitBuffer(root, ["cat-file", "blob", blob], signal);
+    if (buffer.length !== size || buffer.includes(0) || exceedsDiffLineLimit(buffer)) {
+      throw new Error("文件为二进制内容或超过逐行 diff 的大小或行数限制。");
+    }
+    return buffer;
+  }
+
+  private async gitBlob(
+    root: string,
+    revision: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const output = await this.gitOptional(
+      root,
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}:${path}`],
+      signal,
+    );
     return isObjectId(output) ? output.toLowerCase() : null;
   }
 
@@ -674,23 +886,38 @@ export class LocalReviewService {
       source.headBlob !== undefined
         ? source.headBlob
         : context.isRepository && context.headCommit
-          ? await this.gitBlob(context.root, context.headCommit, gitPath)
+          ? await this.gitBlob(context.root, context.headCommit, gitPath, context.signal)
           : null;
     const baseBlob =
-      context.isRepository && context.baseCommit && context.scopeIsBranch
-        ? await this.gitBlob(context.root, context.baseCommit, gitPath)
-        : null;
-    return hashJson({
+      source.baseBlob !== undefined
+        ? source.baseBlob
+        : context.isRepository && context.baseCommit && context.scopeIsBranch
+          ? await this.gitBlob(context.root, context.baseCommit, gitPath, context.signal)
+          : null;
+    const prefix = JSON.stringify({
       identity,
       path: source.status.path,
       changeType: source.status.changeType,
       additions: source.additions,
       deletions: source.deletions,
-      diff: source.diff,
-      workingHash: source.workingHash,
-      headBlob,
-      baseBlob,
     });
+    const hash = createHash("sha256").update(`${prefix.slice(0, -1)},"diff":`);
+    await visitDiffJson(
+      source.diff,
+      (chunk) => {
+        hash.update(chunk);
+      },
+      context.signal,
+    );
+    hash.update(
+      JSON.stringify({
+        workingHash: source.workingHash,
+        headBlob,
+        baseBlob,
+      }).replace(/^\{/, ","),
+    );
+    context.signal?.throwIfAborted();
+    return hash.digest("hex");
   }
 
   private async buildGitSources(
@@ -708,11 +935,11 @@ export class LocalReviewService {
         context.warnings.push("没有可用于分支比较的基准或 HEAD。");
         return [];
       }
-      const mergeBase = await this.gitOptional(context.root, [
-        "merge-base",
-        context.baseCommit,
-        context.headCommit,
-      ]);
+      const mergeBase = await this.gitOptional(
+        context.root,
+        ["merge-base", context.baseCommit, context.headCommit],
+        context.signal,
+      );
       if (!isObjectId(mergeBase)) {
         context.warnings.push("所选分支与当前 HEAD 没有共同祖先。");
         return [];
@@ -720,37 +947,53 @@ export class LocalReviewService {
       context.baseCommit = mergeBase.toLowerCase();
       statuses = await this.parseNameStatus(
         (
-          await this.git(context.root, [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--relative",
-            "--name-status",
-            "-z",
-            mergeBase,
-            context.headCommit,
-            "--",
-            ".",
-          ])
+          await this.git(
+            context.root,
+            [
+              "diff",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--no-renames",
+              "--relative",
+              "--name-status",
+              "-z",
+              mergeBase,
+              context.headCommit,
+              "--",
+              ".",
+            ],
+            context.signal,
+          )
         ).stdout,
       );
       revisionArgs = [mergeBase, context.headCommit];
     } else {
-      statuses = await this.workingStatuses(context.root, context.headCommit);
+      statuses = await this.workingStatuses(context.root, context.headCommit, context.signal);
       revisionArgs = context.headCommit ? [context.headCommit] : [];
     }
 
     const sorted = statuses.sort((left, right) => left.path.localeCompare(right.path));
-    if (sorted.length > MAX_REVIEW_FILES) {
-      context.truncated = true;
-      context.warnings.push(
-        `变更文件超过 ${MAX_REVIEW_FILES} 个，仅显示前 ${MAX_REVIEW_FILES} 个文件。`,
-      );
-    }
-    return mapWithConcurrency(sorted.slice(0, MAX_REVIEW_FILES), 3, (status) =>
-      this.gitFileDiff(context, status, revisionArgs, scope === "git", context.warnings),
+    const page = this.pageSources(
+      sorted,
+      (status) => status.path,
+      (status) => status.changeType,
+      context,
     );
+    return mapWithConcurrency(page, 3, async (status) => {
+      context.signal?.throwIfAborted();
+      if (context.detailPaths && !context.detailPaths.has(status.path)) {
+        return {
+          status,
+          diff: null,
+          workingHash: null,
+          additions: 0,
+          deletions: 0,
+          countsAvailable: false,
+          detailPending: true,
+        };
+      }
+      return this.gitFileDiff(context, status, revisionArgs, scope === "git", context.warnings);
+    });
   }
 
   private normalizeSessionChangePath(
@@ -778,6 +1021,7 @@ export class LocalReviewService {
   private async reviewSummaries(
     sessionId: string,
     latestOnly: boolean,
+    signal?: AbortSignal,
   ): Promise<{ summaries: Array<Pick<RunSummary, "runId" | "fileChanges">>; truncated: boolean }> {
     const summaries: Array<Pick<RunSummary, "runId" | "fileChanges">> = [];
     let beforeSeq: number | null = null;
@@ -787,6 +1031,7 @@ export class LocalReviewService {
     let truncated = false;
 
     while (remainingMessages > 0 && remainingSourceBytes > 0) {
+      signal?.throwIfAborted();
       const batch = this.repository.getReviewSummaryBatch(sessionId, {
         beforeSeq,
         maxMessages: Math.min(REVIEW_BATCH_MESSAGES, remainingMessages),
@@ -827,7 +1072,7 @@ export class LocalReviewService {
     scope: "session" | "previous",
     context: SnapshotContext,
   ): Promise<ReviewSource[]> {
-    const result = await this.reviewSummaries(session.id, scope === "previous");
+    const result = await this.reviewSummaries(session.id, scope === "previous", context.signal);
     const summaries = result.summaries;
     if (result.truncated) {
       context.truncated = true;
@@ -859,6 +1104,7 @@ export class LocalReviewService {
     }
 
     const merged = mergeFileChanges(changes);
+    context.sourceRevision = hashJson(merged);
     const sources: ReviewSource[] = [];
     for (const change of merged) {
       const path = this.normalizeSessionChangePath(
@@ -867,7 +1113,10 @@ export class LocalReviewService {
         context.warnings,
       );
       if (!path) continue;
-      const normalized = normalizeDiff(change.diff);
+      const detailPending = Boolean(context.detailPaths && !context.detailPaths.has(path));
+      const normalized = detailPending
+        ? { diff: null, truncated: false }
+        : { diff: change.diff ?? null, truncated: Boolean(change.diff?.truncated) };
       if (normalized.truncated) context.warnings.push(`${path} 的 diff 已截断。`);
       sources.push({
         status: { changeType: change.changeType, path },
@@ -875,23 +1124,46 @@ export class LocalReviewService {
         additions: Math.max(0, change.additions),
         deletions: Math.max(0, change.deletions),
         workingHash: null,
+        detailPending,
       });
     }
     sources.sort((left, right) => left.status.path.localeCompare(right.status.path));
-    if (sources.length > MAX_REVIEW_FILES) {
-      context.truncated = true;
-      context.warnings.push(
-        `变更文件超过 ${MAX_REVIEW_FILES} 个，仅显示前 ${MAX_REVIEW_FILES} 个文件。`,
-      );
-    }
-    return mapWithConcurrency(sources.slice(0, MAX_REVIEW_FILES), 3, async (source) => {
-      const working = await this.readWorkingFile(context.root, source.status.path);
+    const page = this.pageSources(
+      sources,
+      (source) => source.status.path,
+      (source) => source.status.changeType,
+      context,
+    );
+    return mapWithConcurrency(page, 3, async (source) => {
+      context.signal?.throwIfAborted();
+      if (source.detailPending) return source;
+      const working = await this.readWorkingFile(context.root, source.status.path, context.signal);
       if (working.warning) {
         context.warnings.push(working.warning);
         return { ...source, diff: null, workingHash: null };
       }
       return { ...source, workingHash: working.hash };
     });
+  }
+
+  private pageSources<T>(
+    sorted: T[],
+    path: (value: T) => string,
+    changeType: (value: T) => LocalReviewFile["changeType"],
+    context: SnapshotContext,
+  ): T[] {
+    context.fileTotal = sorted.length;
+    context.indexRevision = hashJson(sorted.map((source) => [path(source), changeType(source)]));
+    for (const source of sorted) context.fileCounts[changeType(source)]++;
+    if (context.legacyFiles && !context.targetsOnly && sorted.length > MAX_REVIEW_FILES) {
+      context.truncated = true;
+      context.warnings.push(
+        `变更文件超过 ${MAX_REVIEW_FILES} 个，请升级客户端以逐页查看全部文件。`,
+      );
+    }
+    return context.targetsOnly
+      ? sorted.filter((source) => context.detailPaths?.has(path(source)))
+      : sorted.slice(context.fileOffset, context.fileOffset + MAX_REVIEW_FILES);
   }
 
   private sessionWorkspace(session: SessionView): string {
@@ -903,24 +1175,29 @@ export class LocalReviewService {
     return resolve(path);
   }
 
-  async get(input: LocalReviewRequest): Promise<LocalReviewSnapshot> {
+  async get(
+    input: LocalReviewRequest,
+    signal?: AbortSignal,
+    targetsOnly = false,
+  ): Promise<LocalReviewSnapshot> {
     this.validateRequest(input);
+    signal?.throwIfAborted();
     const session = this.repository.getSession(input.sessionId);
     if (!session) throw new Error("会话不存在。");
     if (session.agentMode === "chat") throw new Error("ChatAgent 不开放本地 diff 审阅。");
     const workspacePath = this.sessionWorkspace(session);
-    await inspectGuardedPaths(workspacePath, []);
-    const gitRoot = await this.repositoryRoot(workspacePath);
+    await inspectGuardedPaths(workspacePath, [], signal ? { signal } : {});
+    const gitRoot = await this.repositoryRoot(workspacePath, signal);
     const root = workspacePath;
     const gitPrefix = gitRoot ? normalizeGitPath(relative(gitRoot, workspacePath)) : "";
     const isRepository = Boolean(gitRoot);
-    const [branchOutput, branches, headCommit] = isRepository
-      ? await Promise.all([
-          this.gitOptional(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
-          this.branches(root),
-          this.resolveCommit(root, "HEAD"),
-        ])
-      : [null, [], null];
+    // Starting an async child process can still block briefly on Windows. Avoid
+    // stacking several launches in one event-loop turn before the first await.
+    const branchOutput = isRepository
+      ? await this.gitOptional(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], signal)
+      : null;
+    const branches = isRepository ? await this.branches(root, signal) : [];
+    const headCommit = isRepository ? await this.resolveCommit(root, "HEAD", signal) : null;
     const currentBranch = branchOutput && isSafeRefName(branchOutput) ? branchOutput : null;
     let baseRef = input.baseRef?.trim() || null;
     if (input.scope === "branch") {
@@ -929,7 +1206,8 @@ export class LocalReviewService {
     } else {
       baseRef = null;
     }
-    const baseCommit = isRepository && baseRef ? await this.resolveCommit(root, baseRef) : null;
+    const baseCommit =
+      isRepository && baseRef ? await this.resolveCommit(root, baseRef, signal) : null;
     if (input.scope === "branch" && baseRef && !baseCommit) {
       throw new Error("所选基准分支没有有效提交。");
     }
@@ -948,6 +1226,15 @@ export class LocalReviewService {
       truncated: false,
       runId: null,
       scopeIsBranch: input.scope === "branch",
+      detailPaths: input.detailPaths ? new Set(input.detailPaths.map(normalizeGitPath)) : null,
+      targetsOnly,
+      legacyFiles: input.fileOffset === undefined,
+      fileOffset: input.fileOffset ?? 0,
+      fileTotal: 0,
+      fileCounts: { created: 0, modified: 0, deleted: 0 },
+      indexRevision: null,
+      sourceRevision: null,
+      ...(signal ? { signal } : {}),
     };
     const sources =
       input.scope === "session" || input.scope === "previous"
@@ -960,16 +1247,22 @@ export class LocalReviewService {
       context.headCommit ?? "",
       context.runId ?? "",
     ].join(":");
-    const files = await mapWithConcurrency(sources, 4, async (source) => ({
-      path: source.status.path,
-      absolutePath: resolve(context.root, source.status.path),
-      changeType: source.status.changeType,
-      additions: source.additions,
-      deletions: source.deletions,
-      countsAvailable: source.countsAvailable !== false,
-      diff: source.diff,
-      version: await this.versionFor(context, source, identity),
-    }));
+    const files = await mapWithConcurrency(sources, 4, async (source) => {
+      signal?.throwIfAborted();
+      const page = diffPage(source.diff, input.diffOffset);
+      return {
+        path: source.status.path,
+        absolutePath: resolve(context.root, source.status.path),
+        changeType: source.status.changeType,
+        additions: source.additions,
+        deletions: source.deletions,
+        countsAvailable: source.countsAvailable !== false,
+        diff: page.diff,
+        ...(page.diffPage ? { diffPage: page.diffPage } : {}),
+        ...(source.detailPending ? { detailPending: true } : {}),
+        version: source.detailPending ? "" : await this.versionFor(context, source, identity),
+      };
+    });
 
     const current = this.repository.getSession(input.sessionId);
     if (
@@ -991,7 +1284,23 @@ export class LocalReviewService {
       baseRef: context.baseRef,
       branches: context.branches,
       generatedAt: new Date().toISOString(),
+      comparisonRevision: hashJson([
+        identity,
+        context.baseCommit,
+        context.indexRevision,
+        context.sourceRevision,
+      ]),
       files,
+      filePage: {
+        offset: context.fileOffset,
+        size: MAX_REVIEW_FILES,
+        total: context.fileTotal,
+        nextOffset:
+          context.fileOffset + MAX_REVIEW_FILES < context.fileTotal
+            ? context.fileOffset + MAX_REVIEW_FILES
+            : null,
+        counts: context.fileCounts,
+      },
       warnings: [...new Set(context.warnings)].slice(0, 20),
       truncated: context.truncated,
       runId: context.runId,
@@ -1018,11 +1327,54 @@ export class LocalReviewService {
     ) {
       throw new Error("代码审查意见总长度超过限制。");
     }
-    const snapshot = await this.get(input.request);
+    // A comment may refer to any file page and any diff page. Fetch only its
+    // authorized paths, then revalidate the exact page and file version.
+    const snapshots = new Map<string, LocalReviewSnapshot>();
+    for (const comment of input.comments) {
+      const offset = comment?.diffOffset;
+      const key = offset === undefined ? "legacy" : String(offset);
+      if (offset === undefined) {
+        if (snapshots.has(key)) continue;
+        const detailPaths = [
+          ...new Set(
+            input.comments
+              .filter((candidate) => candidate?.diffOffset === undefined)
+              .map((candidate) => candidate?.path)
+              .filter((path): path is string => typeof path === "string" && isSafeReviewPath(path)),
+          ),
+        ];
+        if (!detailPaths.length) continue;
+        const { diffOffset: _ignored, ...legacyRequest } = input.request;
+        snapshots.set(key, await this.get({ ...legacyRequest, detailPaths }, undefined, true));
+        continue;
+      }
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset % DIFF_PAGE_LINES !== 0) continue;
+      if (snapshots.has(key)) continue;
+      const detailPaths = [
+        ...new Set(
+          input.comments
+            .filter((candidate) => candidate?.diffOffset === offset)
+            .map((candidate) => candidate?.path)
+            .filter((path): path is string => typeof path === "string" && isSafeReviewPath(path)),
+        ),
+      ];
+      if (!detailPaths.length) continue;
+      snapshots.set(
+        key,
+        await this.get({ ...input.request, detailPaths, diffOffset: offset }, undefined, true),
+      );
+    }
     const stale = new Set<string>();
     const sections: string[] = [];
 
     for (const comment of input.comments) {
+      const snapshot = snapshots.get(
+        comment?.diffOffset === undefined ? "legacy" : String(comment.diffOffset),
+      );
+      if (!snapshot) {
+        stale.add(typeof comment?.path === "string" ? comment.path : "未知文件");
+        continue;
+      }
       const invalidReason = this.validateComment(comment, snapshot);
       if (invalidReason) {
         stale.add(typeof comment?.path === "string" ? comment.path : "未知文件");
@@ -1079,6 +1431,20 @@ export class LocalReviewService {
       !input.sessionId ||
       input.sessionId.length > 200 ||
       !["git", "branch", "session", "previous"].includes(input.scope) ||
+      (input.detailPaths !== undefined &&
+        (!Array.isArray(input.detailPaths) ||
+          input.detailPaths.length > MAX_COMMENTS ||
+          input.detailPaths.some((path) => typeof path !== "string" || !isSafeReviewPath(path)))) ||
+      (input.fileOffset !== undefined &&
+        (!Number.isSafeInteger(input.fileOffset) ||
+          input.fileOffset < 0 ||
+          input.fileOffset % MAX_REVIEW_FILES !== 0)) ||
+      (input.diffOffset !== undefined &&
+        (!Number.isSafeInteger(input.diffOffset) ||
+          input.diffOffset < 0 ||
+          input.diffOffset % DIFF_PAGE_LINES !== 0)) ||
+      (input.requestId !== undefined &&
+        (typeof input.requestId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(input.requestId))) ||
       (input.baseRef !== undefined &&
         input.baseRef !== null &&
         (typeof input.baseRef !== "string" || input.baseRef.length > 250))
@@ -1107,7 +1473,11 @@ export class LocalReviewService {
       comment.endLine - comment.startLine > 499 ||
       typeof comment.text !== "string" ||
       !comment.text.trim() ||
-      comment.text.length > MAX_COMMENT_CHARACTERS
+      comment.text.length > MAX_COMMENT_CHARACTERS ||
+      (comment.diffOffset !== undefined &&
+        (!Number.isSafeInteger(comment.diffOffset) ||
+          comment.diffOffset < 0 ||
+          comment.diffOffset % DIFF_PAGE_LINES !== 0))
     ) {
       return "invalid";
     }

@@ -1,0 +1,28 @@
+@supports (field-sizing: content) {
+  /* Native sizing ignores rows; retain the existing three-line floor and padding. */
+  .composer > textarea[data-composer-autosize="native"] {
+    field-sizing: content;
+    height: auto;
+    min-height: max(64px, calc(3lh + 12px));
+  }
+
+  .chat-view--quick .composer > textarea[data-composer-autosize="native"] {
+    min-height: max(74px, calc(3lh + 20px));
+  }
+
+  :root[data-interface-style="orbit"] .composer > textarea[data-composer-autosize="native"] {
+    min-height: max(88px, calc(3lh + 12px));
+  }
+
+  @media (max-height: 700px) {
+    :root[data-interface-style="orbit"] .composer > textarea[data-composer-autosize="native"] {
+      min-height: max(56px, calc(3lh + 12px));
+    }
+  }
+
+  @media (max-height: 560px) {
+    .chat-view--quick .composer > textarea[data-composer-autosize="native"] {
+      min-height: max(58px, calc(3lh + 20px));
+    }
+  }
+}

@@ -1,0 +1,145 @@
+/* Local adaptations of Inspira UI's GradientButton, InteractiveHoverButton,
+   ShimmerButton, GlowBorder and LiquidGlass (MIT, rahulv.dev).
+   Each feedback plays once on a real action; no permanent animation loop. */
+.orbit-action-effects,
+.orbit-action__replacement { display: none; }
+
+:root[data-interface-style="orbit"] .orbit-action-effects {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+:root[data-interface-style="orbit"] button[data-orbit-action] > :is(
+  .workspace-launch-action__icon,
+  strong,
+  .conversation-empty__starter-icon,
+  .conversation-empty__starter-label,
+  .orbit-starter-arrow
+) { position: relative; z-index: 1; }
+
+.orbit-action-effects__filter { position: absolute; pointer-events: none; }
+.orbit-action-effects__lens,
+.orbit-action-effects__gradient,
+.orbit-action-effects__glow,
+.orbit-action-effects__shimmer,
+.orbit-action-effects__dot { position: absolute; inset: 0; border-radius: inherit; }
+.orbit-action-effects__lens { display: none; }
+.orbit-action-effects__gradient,
+.orbit-action-effects__glow,
+.orbit-action-effects__shimmer {
+  padding: 2px;
+  opacity: 0;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.orbit-action-effects__gradient > span,
+.orbit-action-effects__track > span {
+  position: absolute;
+  inset: -100%;
+  background: conic-gradient(var(--glass-blue), var(--glass-hot-edge), var(--glass-violet), var(--glass-lilac), var(--glass-blue));
+}
+.orbit-action-effects__dot {
+  background: linear-gradient(115deg,
+    color-mix(in srgb, var(--glass-blue) 56%, var(--glass-face)),
+    color-mix(in srgb, var(--glass-violet) 56%, var(--glass-face)));
+  border-radius: 50%;
+  transform-origin: 12% 25%;
+  transform: scale(0.025);
+  opacity: 0;
+}
+.orbit-action-effects__glow {
+  background-image: radial-gradient(transparent, transparent, var(--glass-blue), var(--glass-hot-edge), var(--glass-violet), transparent, transparent);
+  background-size: 300% 300%;
+}
+.orbit-action-effects__shimmer { container-type: size; }
+.orbit-action-effects__track { position: absolute; inset: 0 auto 0 0; height: 100%; aspect-ratio: 1; }
+.orbit-action-effects__track > span {
+  background: conic-gradient(from 225deg, transparent 0, var(--glass-hot-edge) 90deg, transparent 90deg);
+}
+
+@keyframes orbit-action-flash {
+  0%, 100% { opacity: 0; }
+  15%, 80% { opacity: 1; }
+}
+@keyframes orbit-action-gradient { to { transform: rotate(360deg); } }
+@keyframes orbit-action-glow {
+  0% { opacity: 0; background-position: 0% 50%; }
+  20%, 75% { opacity: 1; }
+  100% { opacity: 0; background-position: 100% 50%; }
+}
+@keyframes orbit-action-shimmer-slide { to { transform: translateX(calc(100cqw - 100%)); } }
+@keyframes orbit-action-shimmer-spin {
+  0% { transform: rotate(0); }
+  15%, 35% { transform: rotate(90deg); }
+  65%, 85% { transform: rotate(270deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) and (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) and (forced-colors: none) {
+  :root[data-interface-style="orbit"] button[data-orbit-action]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__lens[data-glass-ready="true"] {
+    display: block;
+    backdrop-filter: var(--orbit-refraction-filter);
+    background: rgb(255 255 255 / 3%);
+    box-shadow: inset 0 1px 2px var(--glass-highlight), inset 0 -2px 3px color-mix(in srgb, var(--glass-blue) 40%, transparent);
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="gradient"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__gradient {
+    animation: orbit-action-flash 900ms ease-out 1 both;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="gradient"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__gradient > span {
+    animation: orbit-action-gradient 900ms linear 1 both;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]) .orbit-action-effects__dot {
+    transition: transform 300ms var(--v9-ease-out), opacity 180ms ease-out;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__dot {
+    transform: scale(3);
+    opacity: 1;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]) > strong {
+    transition: transform 300ms var(--v9-ease-out), opacity 200ms ease-out;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) > strong {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]) .orbit-action__replacement {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: var(--home-card-padding);
+    color: var(--glass-ink);
+    font: 600 15px/1.4 var(--v9-font-ui);
+    transform: translateX(-16px);
+    opacity: 0;
+    transition: transform 300ms var(--v9-ease-out), opacity 200ms ease-out;
+    pointer-events: none;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action__replacement {
+    transform: none;
+    opacity: 1;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) > :is(.workspace-launch-action__icon, .orbit-starter-arrow) { opacity: 0; }
+  :root[data-interface-style="orbit"] button[data-orbit-action="interactive"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__glow {
+    animation: orbit-action-glow 720ms ease-in-out 1 both;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="shimmer"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__shimmer {
+    animation: orbit-action-flash 1100ms ease-out 1 both;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="shimmer"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__track {
+    animation: orbit-action-shimmer-slide 1100ms ease-in-out 1 both;
+  }
+  :root[data-interface-style="orbit"] button[data-orbit-action="shimmer"]:has(> .orbit-action-effects[data-effects-allowed]):is(:hover, :focus-visible) .orbit-action-effects__track > span {
+    animation: orbit-action-shimmer-spin 1100ms linear 1 both;
+  }
+}
+
+.orbit-action__replacement > span { min-width: 0; overflow-wrap: anywhere; }
+.orbit-action__replacement > svg { flex: none; }

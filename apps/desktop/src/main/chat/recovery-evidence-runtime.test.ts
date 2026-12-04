@@ -372,6 +372,131 @@ describe("recovery evidence in the real tool execution path", () => {
     expect(await readFile(join(f.root, "result.txt"), "utf8")).toBe("allowed");
   });
 
+  it("records the answering channel, inspection evidence, and actual recovery result", async () => {
+    const f = await fixture();
+    f.setBarrier("interrupted-run", "2026-11-01T00:00:00.000Z");
+    f.internal.executionSafety.begin(f.session.id, "recovery");
+    await f.call("read_file", { path: "state.txt" }, { callId: "read-current" });
+    const pending = f.call("resolve_interrupted", { summary: "Checked the current file state." });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    const request = f.questions.list()[0];
+    f.questions.answer(
+      {
+        questionId: request?.id as string,
+        answers: [{ id: "recovery", selectedOptions: ["继续执行"], otherText: "" }],
+      },
+      "api",
+    );
+    expect((await pending).isError).toBe(false);
+    const events = f.repository
+      .listTrajectory(f.session.id, "recovery")
+      .filter((event) => event.type === "recovery_decision");
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => (event.payload as { result: string }).result)).toEqual([
+      "pending",
+      "released",
+    ]);
+    for (const event of events) {
+      expect(event.payload).toMatchObject({
+        questionId: request?.id,
+        source: "api",
+        inspectionSummary: "Checked the current file state.",
+        evidenceCallIds: ["read-current"],
+        affectedCallIds: expect.arrayContaining(["previous-write"]),
+        affectedRunIds: expect.arrayContaining(["recovery", "interrupted-run"]),
+        choice: "continue",
+        answeredAt: expect.any(String),
+      });
+      expect(Number.isFinite(Date.parse(event.createdAt))).toBe(true);
+    }
+    expect(f.repository.hasSetting(`workbench.recovery.${f.session.id}`)).toBe(false);
+  });
+
+  it("records a refusal and a changed state without releasing the protection", async () => {
+    const f = await fixture();
+    f.setBarrier("interrupted-run", "2026-11-01T00:00:00.000Z");
+    f.internal.executionSafety.begin(f.session.id, "recovery");
+    await f.call("read_file", { path: "state.txt" }, { callId: "read-current" });
+    const refused = f.call("resolve_interrupted", { summary: "Checked the state." });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    f.questions.answer(
+      {
+        questionId: f.questions.list()[0]?.id as string,
+        answers: [{ id: "recovery", selectedOptions: ["保持暂停"], otherText: "" }],
+      },
+      "desktop",
+    );
+    expect((await refused).isError).toBe(true);
+    const changed = f.call("resolve_interrupted", { summary: "Checked the state again." });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    f.setBarrier("another-interrupted-run", "2026-11-02T00:00:00.000Z");
+    f.questions.answer(
+      {
+        questionId: f.questions.list()[0]?.id as string,
+        answers: [{ id: "recovery", selectedOptions: ["继续执行"], otherText: "" }],
+      },
+      "desktop",
+    );
+    expect((await changed).output).toContain("RECOVERY_STATE_CHANGED");
+    const payloads = f.repository
+      .listTrajectory(f.session.id, "recovery")
+      .filter((event) => event.type === "recovery_decision")
+      .map((event) => event.payload);
+    expect(payloads).toEqual([
+      expect.objectContaining({ source: "desktop", choice: "keep_paused", result: "blocked" }),
+      expect.objectContaining({ source: "desktop", choice: "continue", result: "pending" }),
+      expect.objectContaining({ source: "desktop", choice: "continue", result: "state_changed" }),
+    ]);
+    expect(f.repository.getSetting(f.barrierKey)).toBeTruthy();
+    expect(f.confirmRunStopped).not.toHaveBeenCalled();
+  });
+
+  it("rolls back release when the final recovery audit cannot be saved", async () => {
+    const f = await fixture();
+    f.setBarrier("interrupted-run", "2026-11-01T00:00:00.000Z");
+    f.internal.executionSafety.begin(f.session.id, "recovery");
+    await f.call("read_file", { path: "state.txt" }, { callId: "read-current" });
+    const append = f.repository.appendTrajectoryEvent.bind(f.repository);
+    vi.spyOn(f.repository, "appendTrajectoryEvent").mockImplementation((event) => {
+      if (
+        event.type === "recovery_decision" &&
+        (event.payload as { result?: string }).result === "released"
+      )
+        throw new Error("fixture audit write failure");
+      return append(event);
+    });
+    const pending = f.call("resolve_interrupted", { summary: "Checked the state." });
+    const result = await f.answer(pending, "继续执行");
+    expect(result.isError).toBe(true);
+    expect(f.repository.getSetting(f.barrierKey)).toBeTruthy();
+    expect(f.repository.getSetting(`workbench.recovery.${f.session.id}`)).toBeTruthy();
+    expect(f.internal.executionSafety.inspect("recovery")?.resolved).toBe(false);
+    expect(
+      f.repository
+        .listTrajectory(f.session.id, "recovery")
+        .filter((event) => event.type === "recovery_decision")
+        .map((event) => (event.payload as { result: string }).result),
+    ).toEqual(["pending", "cleanup_failed"]);
+    expect((await f.call("write_file", { path: "blocked.txt", content: "no" })).isError).toBe(true);
+  });
+
+  it("does not begin cleanup when the accepted decision cannot be recorded", async () => {
+    const f = await fixture();
+    f.setBarrier("interrupted-run", "2026-11-01T00:00:00.000Z");
+    f.internal.executionSafety.begin(f.session.id, "recovery");
+    await f.call("read_file", { path: "state.txt" }, { callId: "read-current" });
+    const append = f.repository.appendTrajectoryEvent.bind(f.repository);
+    vi.spyOn(f.repository, "appendTrajectoryEvent").mockImplementation((event) => {
+      if (event.type === "recovery_decision") throw new Error("fixture audit write failure");
+      return append(event);
+    });
+    const pending = f.call("resolve_interrupted", { summary: "Checked the state." });
+    expect((await f.answer(pending, "继续执行")).isError).toBe(true);
+    expect(f.confirmRunStopped).not.toHaveBeenCalled();
+    expect(f.repository.getSetting(f.barrierKey)).toBeTruthy();
+    expect(f.internal.executionSafety.inspect("recovery")?.resolved).toBe(false);
+  });
+
   it("rejects fabricated, failed and other-run inspection IDs instead of showing a confirmation", async () => {
     const f = await fixture();
     f.setBarrier("interrupted-run", "2026-11-01T00:00:00.000Z");

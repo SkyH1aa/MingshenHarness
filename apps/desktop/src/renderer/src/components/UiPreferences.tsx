@@ -8,11 +8,11 @@ import {
   useState,
 } from "react";
 import {
-  DEFAULT_PROJECT_LAYOUT,
   type InterfaceStyle,
   normalizeUiPreferences,
   type ProjectLayout,
   projectLayoutKey,
+  resolveProjectLayout,
   type UiPreferences,
 } from "../../../shared/ui-preferences";
 
@@ -94,6 +94,11 @@ export function UiPreferencesProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.motion = preferences.motion;
   }, [preferences.motion]);
   useEffect(() => {
+    document.documentElement.dataset.orbitBackground = preferences.orbitStaticBackground
+      ? "static"
+      : "dynamic";
+  }, [preferences.orbitStaticBackground]);
+  useEffect(() => {
     document.documentElement.dataset.interfaceStyle = activeStyle;
   }, [activeStyle]);
   useEffect(() => {
@@ -146,14 +151,8 @@ export function useUiPreferences() {
 }
 export function useProjectLayout(workspace: string | null) {
   const context = useUiPreferences();
-  const optical = context.activeStyle === "orbit";
   const key = projectLayoutKey(workspace, context.activeStyle);
-  const layout = context.preferences.projects[key] ?? {
-    ...DEFAULT_PROJECT_LAYOUT,
-    ...(optical ? { sidebarWidth: 228, inspectorWidth: 360 } : {}),
-    mode: context.preferences.defaultLayout,
-    inspectorOpen: optical || context.preferences.defaultLayout !== "chat",
-  };
+  const layout = resolveProjectLayout(context.preferences, key, context.activeStyle);
   const setLayout = (change: Partial<ProjectLayout>) =>
     context.update((current) => ({
       ...current,

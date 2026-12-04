@@ -1,0 +1,446 @@
+/* Inspira UI's split balance track and lifted file tile, adapted to the local
+   composer. No animation engine, extra file reads or independent drop queue. */
+:root[data-interface-style] .composer .effort-control.balance-slider {
+  position: relative;
+  display: grid;
+  grid-template-rows: 16px minmax(24px, 1fr);
+  align-items: stretch;
+  gap: 0;
+  width: 176px;
+  min-width: 144px;
+  max-width: 208px;
+  height: 44px;
+  margin-block: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--surface);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+:root[data-interface-style] .chat-view--quick .composer .effort-control.balance-slider {
+  display: none;
+}
+
+.balance-slider__heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.balance-slider__heading > strong {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.balance-slider__rail {
+  position: relative;
+  display: block;
+  min-width: 0;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+}
+
+.balance-slider__track {
+  position: absolute;
+  inset: 0;
+  display: block;
+  height: 8px;
+  margin-block: auto;
+  pointer-events: none;
+}
+
+/* Only the painted beam tips. The horizontal rail owns focus and pointer capture. */
+:root[data-interface-style="simple"] .balance-slider__rail:not([aria-disabled="true"]) > .balance-slider__track {
+  transform: rotate(var(--balance-tilt, 0deg));
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-interface-style="simple"]:not([data-motion="off"]) .balance-slider__track {
+    transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+.balance-slider__track::before,
+.balance-slider__track::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  border-radius: 2px;
+}
+
+.balance-slider__track::before {
+  left: 0;
+  width: max(0px, calc(var(--balance-position) - 5px));
+  background: var(--v9-signal);
+}
+
+.balance-slider__track::after {
+  right: 0;
+  width: max(0px, calc(100% - var(--balance-position) - 5px));
+  background: color-mix(in srgb, var(--text) 18%, var(--surface));
+}
+
+.balance-slider__indicator {
+  position: absolute;
+  top: -2px;
+  left: clamp(4px, var(--balance-position), calc(100% - 4px));
+  width: 7px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--text);
+  transform: translateX(-50%);
+  box-shadow: 0 0 0 3px var(--surface);
+}
+
+.balance-slider__stop {
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  left: clamp(2px, var(--balance-stop), calc(100% - 2px));
+  width: 3px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--surface);
+  opacity: 0.8;
+  transform: translateX(-50%);
+}
+
+.balance-slider__stop[data-selected="true"] { opacity: 0; }
+
+:root[data-interface-style] .chat-view .composer .balance-slider-menu {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 152px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+:root[data-interface-style] .chat-view .composer .balance-slider-trigger {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+:root[data-interface-style] .chat-view--question .composer .balance-slider-menu { display: none; }
+.balance-slider-trigger > span {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 4px;
+}
+.balance-slider-trigger small { color: var(--muted); font-size: 11px; }
+/* Reserve the widest available label so changing level cannot rewrap the footer under a drag. */
+.balance-slider-trigger strong {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.balance-slider-trigger strong > span {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.balance-slider-trigger strong > [aria-hidden="true"] { visibility: hidden; }
+.balance-slider-trigger > svg { flex: 0 0 auto; }
+.balance-slider-trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.balance-slider-trigger:disabled { opacity: 0.55; cursor: default; }
+:root[data-interface-style] .chat-view .composer .balance-slider-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:root[data-interface-style] .chat-view .composer .balance-slider-panel {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  bottom: calc(100% + 8px);
+}
+
+:root[data-interface-style] .chat-view .composer .balance-slider-panel > .balance-slider {
+  width: 208px;
+  max-width: min(240px, calc(100vw - 40px));
+  height: 60px;
+  grid-template-rows: 16px minmax(26px, 1fr);
+  gap: 2px;
+  padding: 6px 12px;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+:root[data-interface-style="orbit"] .chat-view .composer .balance-slider-trigger {
+  border-color: color-mix(in srgb, var(--v9-signal) 42%, var(--v9-edge));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--v9-signal) 10%, var(--surface)), color-mix(in srgb, var(--v9-signal-2) 7%, var(--surface)));
+}
+
+:root[data-interface-style] .composer .balance-slider:has(.balance-slider__rail:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:root[data-interface-style] .composer .balance-slider[data-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.balance-slider__rail[aria-disabled="true"] { cursor: default; }
+
+:root[data-interface-style="orbit"] .composer .effort-control.balance-slider {
+  border-color: color-mix(in srgb, var(--v9-signal) 36%, var(--v9-edge));
+  background: color-mix(in srgb, var(--v9-signal) 5%, var(--surface));
+}
+
+:root[data-interface-style="orbit"] .balance-slider__track::after {
+  background: color-mix(in srgb, var(--v9-signal-2) 32%, var(--surface));
+}
+
+.composer-upload-glyph {
+  position: relative;
+  display: block;
+  width: 64px;
+  height: 64px;
+  flex: 0 0 auto;
+}
+
+.composer-upload-glyph__slot,
+.composer-upload-glyph__paper {
+  position: absolute;
+  inset: 10px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 6px;
+  color: var(--text);
+}
+
+.composer-upload-glyph__slot { border-style: dashed; }
+.composer-upload-glyph__paper {
+  background: var(--surface-raised);
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-interface-style] .extension-panel .composer-file-upload.extension-attachment-action {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  width: 100%;
+  min-height: 104px;
+  grid-template-columns: 64px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px dashed var(--v9-edge-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  text-align: left;
+}
+
+.composer-file-upload::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--v9-edge) 1px, transparent 1px),
+    linear-gradient(90deg, var(--v9-edge) 1px, transparent 1px);
+  background-size: 16px 16px;
+  mask-image: linear-gradient(90deg, #000, transparent 76%);
+  opacity: 0.52;
+  pointer-events: none;
+}
+
+:root[data-interface-style] .extension-panel .composer-file-upload > .composer-upload-glyph {
+  display: block;
+  width: 64px;
+  height: 64px;
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-interface-style] .extension-panel .composer-file-upload__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+:root[data-interface-style] .extension-panel .composer-file-upload__copy strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+:root[data-interface-style] .extension-panel .composer-file-upload__copy small {
+  overflow: visible;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+:root[data-interface-style="orbit"] .extension-panel .composer-file-upload {
+  border-color: color-mix(in srgb, var(--v9-signal) 55%, var(--v9-edge));
+  background: color-mix(in srgb, var(--v9-signal) 7%, var(--surface));
+}
+
+:root[data-interface-style="orbit"] .composer-upload-glyph__paper {
+  border-color: color-mix(in srgb, var(--v9-signal) 60%, var(--v9-edge));
+  color: var(--v9-signal);
+  background: var(--surface-raised);
+}
+
+:root[data-interface-style] .composer-upload-trigger > .composer-upload-glyph {
+  width: 20px;
+  height: 20px;
+}
+.composer-upload-trigger .composer-upload-glyph__slot,
+.composer-upload-trigger .composer-upload-glyph__paper {
+  inset: 1px;
+  border-radius: 4px;
+}
+.composer-upload-trigger .composer-upload-glyph__paper svg { width: 12px; height: 12px; }
+
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 122px;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  margin: 0;
+  padding: 4px 9px 4px 5px;
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact > .composer-upload-glyph {
+  width: 26px;
+  height: 26px;
+}
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact .composer-upload-glyph__slot,
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact .composer-upload-glyph__paper { inset: 3px; }
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact .composer-upload-glyph__paper svg { width: 14px; height: 14px; }
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact .composer-file-upload__copy { min-width: 0; }
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact strong {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact small { display: none; }
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact:disabled { opacity: 0.5; cursor: default; }
+:root[data-interface-style] .chat-view .composer .composer-file-upload--compact:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:root[data-interface-style="orbit"] .chat-view .composer .composer-file-upload--compact {
+  border-color: color-mix(in srgb, var(--v9-signal) 48%, var(--v9-edge));
+  background: linear-gradient(120deg, color-mix(in srgb, var(--v9-signal) 9%, var(--surface)), color-mix(in srgb, var(--v9-signal-2) 8%, var(--surface)));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface-raised) 85%, transparent);
+}
+
+:root[data-interface-style] .chat-view .drag-drop-overlay {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+  box-shadow: none;
+}
+
+:root[data-interface-style] .chat-view .drag-drop-overlay__icon {
+  width: 80px;
+  height: 80px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.drag-drop-overlay__icon .composer-upload-glyph { width: 80px; height: 80px; }
+.drag-drop-overlay__icon .composer-upload-glyph__paper { transform: translate(6px, -6px); }
+
+:root[data-interface-style] .composer .draft-attachment {
+  max-width: min(290px, 100%);
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+:root[data-interface-style] .composer .draft-attachment__icon {
+  border: 1px solid var(--v9-edge-strong);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+:root[data-interface-style] .composer .draft-attachment__copy small {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-interface-style] .composer .draft-attachment--incompatible .draft-attachment__icon {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .composer-file-upload:not(:disabled):hover .composer-upload-glyph__paper,
+  :root:not([data-motion="off"]) .composer-file-upload:not(:disabled):focus-visible .composer-upload-glyph__paper {
+    transform: translate(6px, -6px) rotate(-4deg);
+  }
+  :root:not([data-motion="off"]) .composer-upload-trigger:not(:disabled):hover .composer-upload-glyph__paper {
+    transform: translate(2px, -2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-upload-glyph__paper { transition: none; }
+  .drag-drop-overlay__icon .composer-upload-glyph__paper { transform: none; }
+}
+
+:root[data-motion="off"] .composer-upload-glyph__paper { transition: none; }
+:root[data-motion="off"] .drag-drop-overlay__icon .composer-upload-glyph__paper { transform: none; }
+
+@media (forced-colors: active) {
+  .balance-slider__track::before,
+  .balance-slider__indicator { background: Highlight; }
+  .balance-slider__track::after { background: GrayText; }
+  .composer-file-upload::before { display: none; }
+}

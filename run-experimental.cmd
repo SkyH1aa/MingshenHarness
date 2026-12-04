@@ -23,7 +23,7 @@ if not defined PNPM_CMD if exist "%USERPROFILE%\.cache\codex-runtimes\codex-prim
 
 set "PNPM_COREPACK="
 if not defined PNPM_CMD for %%P in (corepack.cmd) do if not defined PNPM_CMD if exist "%%~$PATH:P" set "PNPM_CMD=%%~$PATH:P"
-if defined PNPM_CMD echo "%PNPM_CMD%" | findstr /I /E "corepack.cmd" >nul && set "PNPM_COREPACK=1"
+if defined PNPM_CMD for %%D in ("%PNPM_CMD%") do if /I "%%~nxD"=="corepack.cmd" set "PNPM_COREPACK=1"
 if defined PNPM_CMD for %%D in ("%PNPM_CMD%") do set "PATH=%%~dpD;%PATH%"
 
 if "%~1"=="--check" (
@@ -49,34 +49,30 @@ if not defined PNPM_CMD (
 
 echo Verifying the pinned native Windows sandbox runtime...
 "%NODE_EXE%" scripts\provision-native-runtime.mjs
-if errorlevel 1 goto :error
+if not "%ERRORLEVEL%"=="0" goto :error
 
-if not exist "node_modules" (
-  echo Installing dependencies...
-  if defined PNPM_COREPACK (
-    call "%PNPM_CMD%" pnpm install
-  ) else (
-    call "%PNPM_CMD%" install
-  )
-  if errorlevel 1 goto :error
+if exist "node_modules" goto :verify_electron
+echo Installing dependencies...
+if defined PNPM_COREPACK (
+  call "%PNPM_CMD%" pnpm install
+) else (
+  call "%PNPM_CMD%" install
 )
+if not "%ERRORLEVEL%"=="0" goto :error
 
+:verify_electron
 "%NODE_EXE%" scripts\provision-electron-runtime.cjs
-if errorlevel 1 goto :error
+if not "%ERRORLEVEL%"=="0" goto :error
 
 :build
 echo Building the current Mingshen Harness experimental version...
-if defined PNPM_COREPACK (
-  call "%PNPM_CMD%" pnpm build
-) else (
-  call "%PNPM_CMD%" build
-)
-if errorlevel 1 goto :error
+"%NODE_EXE%" scripts\build-experimental-runtime.cjs "%PNPM_CMD%" "%PNPM_COREPACK%"
+if not "%ERRORLEVEL%"=="0" goto :error
 
 :launch
-echo Starting Mingshen Harness 1.3.81 experimental build...
+echo Starting Mingshen Harness 1.3.91 experimental build...
 "%NODE_EXE%" scripts\prepare-experimental-runtime.cjs --launch
-if errorlevel 1 goto :error
+if not "%ERRORLEVEL%"=="0" goto :error
 exit /b 0
 
 :error
