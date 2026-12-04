@@ -69,7 +69,7 @@ Under **Settings → Providers & models**, enter the service’s base URL and AP
 
 ## 使用 QunaAPI / Connect QunaAPI
 
-**1. 注册并充值。** 登录 [QunaAPI](https://qunaapi.com/) 后在控制台钱包中充值。可先用 10 元体验，再根据模型、分组和实际用量决定是否追加。
+**1. 注册并充值。** 登录 [QunaAPI](https://qunaapi.com/sign-up?aff=iwxD) 后在控制台钱包中充值。可先用 10 元体验，再根据模型、分组和实际用量决定是否追加。
 
 **1. Fund your account.** Sign in to QunaAPI and top up the wallet in its console. An initial ¥10 gives you a small trial budget. Check the rates for your chosen model and routing group before adding more.
 
@@ -278,11 +278,11 @@ Use `--check` to verify packaging resources, `--dir` to build an unpacked app, o
 
 ## 赞助商 / Sponsor
 
-<a href="https://qunaapi.com/"><img src="docs/images/qunaapi/qunaapi-logo.png" width="249" height="60" alt="QunaAPI" /></a>
+<a href="https://qunaapi.com/sign-up?aff=iwxD"><img src="docs/images/qunaapi/qunaapi-logo.png" width="249" height="60" alt="QunaAPI" /></a>
 
-感谢供应商 **QunaAPI** 的赞助。赞助商介绍为“ChatGPT 0.08 倍率全模型不降智！”。适用模型、分组与实际倍率以 [QunaAPI 官网](https://qunaapi.com/) 为准。
+感谢供应商 **QunaAPI** 的赞助。赞助商介绍为“ChatGPT 0.08 倍率全模型不降智！”。适用模型、分组与实际倍率以 [QunaAPI 官网](https://qunaapi.com/sign-up?aff=iwxD) 为准。
 
-Thank you to **QunaAPI** for sponsoring Mingshen Harness. The sponsor advertises a 0.08× ChatGPT rate and full model quality. Check [QunaAPI](https://qunaapi.com/) for the applicable models, routing groups and current pricing.
+Thank you to **QunaAPI** for sponsoring Mingshen Harness. The sponsor advertises a 0.08× ChatGPT rate and full model quality. Check [QunaAPI](https://qunaapi.com/sign-up?aff=iwxD) for the applicable models, routing groups and current pricing.
 
 ## 许可 / License
 
