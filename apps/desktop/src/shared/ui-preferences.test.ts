@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { normalizeUiPreferences, projectLayoutKey, resolveProjectLayout } from "./ui-preferences";
+import {
+  INTERFACE_STYLES,
+  isInterfaceStyle,
+  isSolidInterfaceStyle,
+  normalizeUiPreferences,
+  projectLayoutKey,
+  resolveProjectLayout,
+} from "./ui-preferences";
 
 describe("workspace layout preferences", () => {
   it("starts new focused projects with the navigation and conversation; other layouts open the inspector", () => {
-    for (const style of ["simple", "orbit"] as const) {
+    for (const style of INTERFACE_STYLES) {
       const key = projectLayoutKey("C:/Work/One", style);
       for (const mode of ["chat", "code", "agents"]) {
         const preferences = normalizeUiPreferences({ defaultLayout: mode });
@@ -120,12 +127,39 @@ describe("workspace layout preferences", () => {
         .composerRichPaste,
     ).toBe(true);
   });
-  it("accepts both styles and defaults old or invalid saved styles to simple", () => {
+  it("accepts all four styles and defaults old or invalid saved styles to simple", () => {
     expect(normalizeUiPreferences({}).interfaceStyle).toBe("simple");
-    expect(normalizeUiPreferences({ interfaceStyle: "simple" }).interfaceStyle).toBe("simple");
-    expect(normalizeUiPreferences({ interfaceStyle: "orbit" }).interfaceStyle).toBe("orbit");
+    for (const style of INTERFACE_STYLES) {
+      expect(normalizeUiPreferences({ interfaceStyle: style }).interfaceStyle).toBe(style);
+      expect(isInterfaceStyle(style)).toBe(true);
+      const saved = normalizeUiPreferences({ interfaceStyle: style });
+      expect(normalizeUiPreferences(JSON.parse(JSON.stringify(saved))).interfaceStyle).toBe(style);
+      expect(normalizeUiPreferences({}, style).interfaceStyle).toBe(style);
+      expect(isSolidInterfaceStyle(style)).toBe(style === "liangyi" || style === "meizi");
+    }
     for (const interfaceStyle of ["unknown", null, false, 2, {}, ["orbit"]]) {
       expect(normalizeUiPreferences({ interfaceStyle }).interfaceStyle).toBe("simple");
+      expect(isInterfaceStyle(interfaceStyle)).toBe(false);
+      expect(isSolidInterfaceStyle(interfaceStyle)).toBe(false);
+    }
+  });
+  it("keeps new solid-theme layouts independent without changing legacy project keys", () => {
+    expect(projectLayoutKey("C:/Work/A", "simple")).toBe("c:\\work\\a");
+    const keys = INTERFACE_STYLES.map((style) => projectLayoutKey("C:/Work/A", style));
+    expect(new Set(keys).size).toBe(INTERFACE_STYLES.length);
+    for (const style of ["liangyi", "meizi"] as const) {
+      expect(projectLayoutKey(null, style)).toBe(`@${style}:@unassigned`);
+      expect(projectLayoutKey("C:/Work/A", style)).toBe(projectLayoutKey("c:\\work\\a\\", style));
+      const preferences = normalizeUiPreferences({
+        interfaceStyle: style,
+        projects: { [projectLayoutKey("C:/Work/A", style)]: { sidebarWidth: 289 } },
+      });
+      expect(
+        resolveProjectLayout(preferences, projectLayoutKey("C:/Work/A", style), style).sidebarWidth,
+      ).toBe(289);
+      expect(
+        resolveProjectLayout(preferences, projectLayoutKey("C:/Work/B", style), style).sidebarWidth,
+      ).toBe(260);
     }
   });
   it("preserves the persisted style for legacy saves without overriding explicit choices", () => {

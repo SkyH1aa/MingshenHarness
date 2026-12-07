@@ -1,6 +1,6 @@
 # Mingshen Harness 开发者接口
 
-适用版本：1.3.91 · Windows 10/11 x64
+适用版本：1.4.00 正式版 · Windows 10/11 x64
 
 本文说明本机 `/v1` API、随包 JavaScript SDK、CLI 和 ACP bridge。接口用于连接已经运行的 Mingshen Harness 桌面或托盘进程，不会启动独立后台服务，也不提供公网托管。
 
@@ -22,7 +22,7 @@
 
 ```json
 {
-  "version": "1.3.91",
+  "version": "1.4.00",
   "apiVersion": "v1",
   "runtimeEvents": true,
   "eventReplay": true,
@@ -57,7 +57,7 @@
 | `GET` | `/v1/capabilities` | 读取版本、限制和能力开关 |
 | `GET` | `/v1/events` | 回放并订阅持久运行事件 |
 | `GET` | `/v1/sessions/{id}/snapshot` | 读取会话、消息、任务、运行、接纳记录和最新游标 |
-| `GET` | `/v1/sessions/{id}/messages/{messageId}/text?offset=0` | 分段读取该会话中单条消息的原始 `parts_json` |
+| `GET` | `/v1/sessions/{id}/messages/{messageId}/text?offset=0` | 分段读取单条消息的安全纯文本；附件仅返回名称与大小占位 |
 | `POST` | `/v1/sessions/{id}/turns` | 幂等接纳并发送一轮请求 |
 | `GET` | `/v1/runs/{runId}` | 读取准确运行状态 |
 | `GET` | `/v1/runs/{runId}/activity` | 查看该运行的引导投递状态和当前子任务活动 |
@@ -167,7 +167,7 @@ Last-Event-ID: 129
 
 兼容性变更：旧版原生 HTTP 无参数快照可能一次返回全部消息和运行；1.3.91 无参数也始终分页，不再提供无界全量模式。原有 `messages`、`runs` 等字段保留，旧客户端必须读取 `messagePage` 和 `runsPage` 并按需续页，才能取得完整历史；忽略分页元数据的客户端只会看到当前页。历史没有被删除。SDK 和 CLI 原先已经默认请求有界页。
 
-`messagePage.firstSeq` 和 `messagePage.lastSeq` 标识当前消息页边界，`truncatedMessageIds` 标记过大的消息。读取 `GET /v1/sessions/{id}/messages/{messageId}/text?offset=0` 可恢复其原始内容。继续使用响应中的 `nextOffset` 读取下一段，最多每段 65,536 个 Unicode 字符。读取另一个会话的消息 ID 会返回 404。
+`messagePage.firstSeq` 和 `messagePage.lastSeq` 标识当前消息页边界，`truncatedMessageIds` 标记仍超过纯文本读取预算的消息。读取 `GET /v1/sessions/{id}/messages/{messageId}/text?offset=0` 可分页查看安全纯文本；附件只显示名称与大小，不展开 `dataUrl`、提取文本或文档页图，因此不会把内部存储 JSON/Base64 当成正文。继续使用响应中的 `nextOffset` 读取下一段，最多每段 65,536 个 Unicode 字符。读取另一个会话的消息 ID 会返回 404。
 
 快照默认返回至多 100 条运行记录。`runLimit` 控制页长，若 `runsPage.hasMore` 为真，将 `runsPage.nextCursor` 原样作为下一次请求的 `runCursor`。运行记录按最近更新时间排序。活跃运行可能在翻页间改变位置，需要追踪某个任务时请查询它的准确 `runId`。请求接纳记录仍仅包含最近 100 条，并非全部历史。
 

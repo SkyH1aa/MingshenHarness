@@ -6,11 +6,16 @@ import * as runtimeLog from "../diagnostics/runtime-log";
 import type { Repository } from "../storage/repository";
 import { DATABASE_SCHEMA_VERSION } from "../storage/schema-version";
 import {
+  RUN_SETTLEMENTS_MIGRATION_SQL,
+  RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+} from "../storage/upgrade-schema-v13";
+import {
   MIGRATION_RUNTIME_V11,
   RuntimeCursorExpiredError,
   RuntimeIdempotencyConflictError,
   RuntimeNotFoundError,
   RuntimeService,
+  RuntimeValidationError,
 } from "./runtime-service";
 
 const databases: DatabaseSync[] = [];
@@ -20,7 +25,13 @@ function hash(value: string): string {
 }
 
 function fixture(
-  options: { now?: () => Date; messages?: SessionMessage[]; eventRetentionDays?: number } = {},
+  options: {
+    now?: () => Date;
+    messages?: SessionMessage[];
+    eventRetentionDays?: number;
+    eventRetentionBytes?: number;
+    settlementLedger?: boolean;
+  } = {},
 ): {
   database: DatabaseSync;
   repository: Repository;
@@ -33,7 +44,10 @@ function fixture(
     insert into sessions(id) values ('session-1'), ('session-2');
   `);
   database.exec(MIGRATION_RUNTIME_V11);
-  database.exec("pragma user_version = 11;");
+  if (options.settlementLedger) database.exec(RUN_SETTLEMENTS_MIGRATION_SQL);
+  database.exec(
+    `pragma user_version = ${options.settlementLedger ? DATABASE_SCHEMA_VERSION : 11};`,
+  );
   const sessions = new Map(
     ["session-1", "session-2"].map((id) => [
       id,
@@ -156,6 +170,13 @@ describe("RuntimeService", () => {
         runId: first.runId,
         turnId: first.turnId,
       });
+      expect(runtime.findAcceptedTurn("session-1", "turn-1")).toMatchObject({
+        runId: first.runId,
+        requestHash,
+        source: "test",
+        duplicate: true,
+      });
+      expect(runtime.findAcceptedTurn("session-1", "missing")).toBeNull();
       expect(() =>
         runtime.admitTurn({
           sessionId: "session-1",
@@ -180,8 +201,176 @@ describe("RuntimeService", () => {
     }
   });
 
+  it("commits an idempotent initial settlement row with a newly admitted turn", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+    const requestHash = hash("settled-admission");
+    const first = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "settled-turn",
+      requestHash,
+      source: "test",
+    });
+    const duplicate = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "settled-turn",
+      requestHash,
+      source: "test",
+    });
+
+    expect(duplicate).toMatchObject({
+      duplicate: true,
+      runId: first.runId,
+      turnId: first.turnId,
+    });
+    expect(
+      database
+        .prepare(
+          `select session_id, phase, intended_terminal_status,
+                  reconciliation_state, revision, started_at, updated_at
+           from run_settlements where run_id = ?`,
+        )
+        .get(first.runId),
+    ).toEqual({
+      session_id: "session-1",
+      phase: "pending_effects",
+      intended_terminal_status: "pending",
+      reconciliation_state: "active",
+      revision: 1,
+      started_at: first.createdAt,
+      updated_at: first.createdAt,
+    });
+    expect(database.prepare("select count(*) as count from run_settlements").get()?.count).toBe(1);
+  });
+
+  it("accounts for a schema-13 run implicitly created by a persisted event", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+
+    runtime.recordEvent({
+      type: "run_started",
+      sessionId: "session-1",
+      runId: "implicit-event-run",
+    });
+
+    expect(runtime.getRun("implicit-event-run")).toMatchObject({
+      sessionId: "session-1",
+      status: "running",
+    });
+    expect(
+      database
+        .prepare(
+          `select session_id, phase, intended_terminal_status,
+                  reconciliation_state, reconciliation_reason, terminal_reason,
+                  revision, needs_reconciliation_at
+           from run_settlements where run_id = ?`,
+        )
+        .get("implicit-event-run"),
+    ).toMatchObject({
+      session_id: "session-1",
+      phase: "pending_effects",
+      intended_terminal_status: "pending",
+      reconciliation_state: "needs_reconciliation",
+      reconciliation_reason: RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+      terminal_reason: RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+      revision: 1,
+      needs_reconciliation_at: expect.any(String),
+    });
+    expect(
+      database
+        .prepare("select count(*) as count from run_settlements where run_id = ?")
+        .get("implicit-event-run")?.count,
+    ).toBe(1);
+  });
+
+  it("accounts for a schema-13 run implicitly created by a persisted control", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+
+    runtime.recordControl("session-1", "implicit-control-run", "running", null);
+
+    expect(runtime.getRun("implicit-control-run")).toMatchObject({
+      sessionId: "session-1",
+      status: "running",
+    });
+    expect(
+      database
+        .prepare(
+          `select reconciliation_state, reconciliation_reason
+           from run_settlements where run_id = ?`,
+        )
+        .get("implicit-control-run"),
+    ).toEqual({
+      reconciliation_state: "needs_reconciliation",
+      reconciliation_reason: RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+    });
+  });
+
+  it("rolls back an implicit run, event and settlement when accounting cannot be persisted", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+    database.exec(`
+      create trigger fail_runtime_settlement
+      before insert on run_settlements
+      begin
+        select raise(abort, 'fixture settlement failure');
+      end;
+    `);
+
+    expect(() =>
+      runtime.recordEvent({
+        type: "run_started",
+        sessionId: "session-1",
+        runId: "failed-implicit-run",
+      }),
+    ).toThrow("fixture settlement failure");
+    expect(
+      database.prepare("select 1 from runtime_runs where id = ?").get("failed-implicit-run"),
+    ).toBeUndefined();
+    expect(
+      database.prepare("select 1 from runtime_events where run_id = ?").get("failed-implicit-run"),
+    ).toBeUndefined();
+    expect(
+      database.prepare("select 1 from run_settlements where run_id = ?").get("failed-implicit-run"),
+    ).toBeUndefined();
+  });
+
+  it("rejects cross-session events and controls before changing the run", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+    const accepted = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "cross-session",
+      requestHash: hash("cross-session"),
+      source: "test",
+    });
+    const beforeRun = runtime.getRun(accepted.runId);
+    const beforeEvents = database
+      .prepare("select count(*) as count from runtime_events where run_id = ?")
+      .get(accepted.runId)?.count;
+    const beforeSettlement = database
+      .prepare("select * from run_settlements where run_id = ?")
+      .get(accepted.runId);
+
+    expect(() =>
+      runtime.recordEvent({
+        type: "run_started",
+        sessionId: "session-2",
+        runId: accepted.runId,
+      }),
+    ).toThrow(RuntimeValidationError);
+    expect(() =>
+      runtime.recordControl("session-2", accepted.runId, "running", "wrong session"),
+    ).toThrow(RuntimeValidationError);
+
+    expect(runtime.getRun(accepted.runId)).toEqual(beforeRun);
+    expect(
+      database
+        .prepare("select count(*) as count from runtime_events where run_id = ?")
+        .get(accepted.runId)?.count,
+    ).toBe(beforeEvents);
+    expect(
+      database.prepare("select * from run_settlements where run_id = ?").get(accepted.runId),
+    ).toEqual(beforeSettlement);
+  });
+
   it("commits the accepted event with the run and acceptance or rolls all of them back", () => {
-    const { database, runtime } = fixture();
+    const { database, runtime } = fixture({ settlementLedger: true });
     const notifications: string[] = [];
     const unsubscribe = runtime.subscribe((event) => notifications.push(event.type));
     database.exec(`
@@ -203,6 +392,9 @@ describe("RuntimeService", () => {
       expect(database.prepare("select count(*) as count from runtime_runs").get()?.count).toBe(0);
       expect(database.prepare("select count(*) as count from accepted_turns").get()?.count).toBe(0);
       expect(database.prepare("select count(*) as count from runtime_events").get()?.count).toBe(0);
+      expect(database.prepare("select count(*) as count from run_settlements").get()?.count).toBe(
+        0,
+      );
       expect(notifications).toEqual([]);
     } finally {
       unsubscribe();
@@ -310,7 +502,7 @@ describe("RuntimeService", () => {
       type: "runtime.status",
       status: "completed",
       reason:
-        "Oversized runtime.status event omitted from runtime replay; use the session snapshot.",
+        "OVERSIZED_EVENT_OMITTED: runtime.status event omitted from runtime replay; use the session snapshot.",
     });
     expect((JSON.stringify(event?.event) ?? "").length).toBeLessThan(1024 * 1024);
   });
@@ -695,6 +887,24 @@ describe("RuntimeService", () => {
     );
   });
 
+  it("checks for a run at or after a timestamp with a bounded fail-closed query", () => {
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const { runtime } = fixture({ now: () => new Date(createdAt) });
+    runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "run-since",
+      requestHash: hash("run-since"),
+      source: "test",
+    });
+
+    expect(runtime.hasRunSince("session-1", "2025-12-31T23:59:59.999Z")).toBe(true);
+    expect(runtime.hasRunSince("session-1", createdAt)).toBe(true);
+    expect(runtime.hasRunSince("session-1", "2026-01-01T00:00:00.001Z")).toBe(false);
+    expect(runtime.hasRunSince("session-2", "2025-12-31T23:59:59.999Z")).toBe(false);
+    expect(runtime.hasRunSince("", createdAt)).toBe(true);
+    expect(runtime.hasRunSince("session-1", "not-a-timestamp")).toBe(true);
+  });
+
   it("replays byte-bounded pages without skipping an oversized event", () => {
     const { runtime } = fixture();
     const accepted = runtime.admitTurn({
@@ -763,6 +973,112 @@ describe("RuntimeService", () => {
       [4, now.toISOString()],
     ]);
     expect(() => runtime.listEvents({ after: firstCursor })).toThrow(RuntimeCursorExpiredError);
+  });
+
+  it("protects events for incomplete settlements from age retention", () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const { database, runtime } = fixture({
+      now: () => now,
+      eventRetentionDays: 1,
+      settlementLedger: true,
+    });
+    const incomplete = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "retention-incomplete",
+      requestHash: hash("retention-incomplete"),
+      source: "test",
+    });
+    const settled = runtime.admitTurn({
+      sessionId: "session-2",
+      idempotencyKey: "retention-settled",
+      requestHash: hash("retention-settled"),
+      source: "test",
+    });
+    database
+      .prepare(
+        `update run_settlements
+         set phase = 'queue_settled',
+             intended_terminal_status = 'completed',
+             reconciliation_state = 'settled',
+             settled_at = ?,
+             updated_at = ?
+         where run_id = ?`,
+      )
+      .run(now.toISOString(), now.toISOString(), settled.runId);
+
+    now = new Date("2026-01-03T00:00:00.000Z");
+    runtime.cleanup();
+
+    expect(
+      database
+        .prepare("select count(*) as count from runtime_events where run_id = ?")
+        .get(incomplete.runId)?.count,
+    ).toBe(1);
+    expect(
+      database
+        .prepare("select count(*) as count from runtime_events where run_id = ?")
+        .get(settled.runId)?.count,
+    ).toBe(0);
+  });
+
+  it("prunes only eligible rows when incomplete settlement evidence exceeds the byte budget", () => {
+    const { database, runtime } = fixture({
+      eventRetentionBytes: 8 * 1024 * 1024,
+      settlementLedger: true,
+    });
+    const incomplete = runtime.admitTurn({
+      sessionId: "session-1",
+      idempotencyKey: "byte-retention-incomplete",
+      requestHash: hash("byte-retention-incomplete"),
+      source: "test",
+    });
+    const settled = runtime.admitTurn({
+      sessionId: "session-2",
+      idempotencyKey: "byte-retention-settled",
+      requestHash: hash("byte-retention-settled"),
+      source: "test",
+    });
+    database
+      .prepare(
+        `update run_settlements
+         set phase = 'queue_settled',
+             intended_terminal_status = 'completed',
+             reconciliation_state = 'settled',
+             settled_at = ?,
+             updated_at = ?
+         where run_id = ?`,
+      )
+      .run(new Date().toISOString(), new Date().toISOString(), settled.runId);
+    const insert = database.prepare(
+      `insert into runtime_events(
+        session_id, run_id, seq, type, payload_json, byte_size, created_at
+      ) values(?,?,?,?,?,?,?)`,
+    );
+    const createdAt = new Date().toISOString();
+    for (let index = 0; index < 9; index += 1) {
+      insert.run(
+        "session-2",
+        settled.runId,
+        10 + index,
+        "runtime.status",
+        JSON.stringify({ type: "runtime.status", padding: "x".repeat(1024 * 1024) }),
+        1024 * 1024,
+        createdAt,
+      );
+    }
+
+    runtime.cleanup();
+
+    expect(
+      database
+        .prepare("select count(*) as count from runtime_events where run_id = ?")
+        .get(incomplete.runId)?.count,
+    ).toBe(1);
+    expect(
+      database
+        .prepare("select count(*) as count from runtime_events where run_id = ?")
+        .get(settled.runId)?.count,
+    ).toBe(0);
   });
 
   it("reports an expired cursor when retention removes the complete event log", () => {
@@ -908,6 +1224,50 @@ describe("RuntimeService", () => {
       terminalReason: "Application restarted before the run settled.",
     });
     expect(runtime.recoverInterruptedRuns()).toBe(0);
+  });
+
+  it("creates conservative accounting before restart recovery interrupts an untracked run", () => {
+    const { database, runtime } = fixture({ settlementLedger: true });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    database
+      .prepare(
+        `insert into runtime_runs (
+           id, session_id, status, source, created_at, started_at, updated_at
+         ) values (?, ?, 'running', 'legacy-event', ?, ?, ?)`,
+      )
+      .run("untracked-restart-run", "session-1", createdAt, createdAt, createdAt);
+
+    expect(runtime.recoverInterruptedRuns()).toBe(1);
+
+    expect(runtime.getRun("untracked-restart-run")).toMatchObject({
+      status: "interrupted",
+      terminalReason: "Application restarted before the run settled.",
+    });
+    expect(
+      database
+        .prepare(
+          `select phase, intended_terminal_status, reconciliation_state,
+                  reconciliation_reason, terminal_reason, needs_reconciliation_at
+           from run_settlements where run_id = ?`,
+        )
+        .get("untracked-restart-run"),
+    ).toMatchObject({
+      phase: "pending_effects",
+      intended_terminal_status: "pending",
+      reconciliation_state: "needs_reconciliation",
+      reconciliation_reason: RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+      terminal_reason: RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+      needs_reconciliation_at: expect.any(String),
+    });
+    expect(runtime.listEvents({ runId: "untracked-restart-run" }).events).toEqual([
+      expect.objectContaining({
+        type: "runtime.recovered",
+        event: expect.objectContaining({
+          status: "interrupted",
+          reason: "Application restarted before the run settled.",
+        }),
+      }),
+    ]);
   });
 
   it("persists the delegated child run on its accepted parent run", () => {

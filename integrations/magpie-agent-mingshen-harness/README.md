@@ -1,16 +1,28 @@
 # MingshenHarness 的 Magpie 连接插件 / Magpie connector for MingshenHarness
 
-插件版本：**1.3.91**；随 Mingshen Harness **1.3.91** 附带。独立 ZIP 名为 `MingshenHarness-Magpie-Agent-1.3.91.zip`。
+插件版本：**1.4.00**。本地发布包包含独立 Magpie 插件 ZIP；GitHub 附件需随 Release 上传。
 
-Connector version: **1.3.91**, bundled with Mingshen Harness **1.3.91**. The standalone ZIP is `MingshenHarness-Magpie-Agent-1.3.91.zip`.
+Connector version: **1.4.00**. The local release package includes a standalone Magpie connector ZIP; the GitHub asset must be uploaded with the Release.
+
+## 1.4.00 插件包 / Current 1.4.00 connector
+
+当前独立 ZIP 为 `apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.4.00.zip`；安装器内也包含同版副本。若 ZIP 尚未上传，请直接把本仓库的
+`integrations/magpie-agent-mingshen-harness` 目录注册给 Magpie。1.3.92 的历史 ZIP、哈希和旧安装器副本
+只属于上一正式发布，不得改标为 1.4.00。
+
+The matching 1.4.00 connector ZIP is distributed with this release. The installer
+also contains the same version. If the ZIP has not been uploaded, register this checkout's
+`integrations/magpie-agent-mingshen-harness` directory with Magpie directly. The
+historical 1.3.92 ZIP, hash and old installer copy belong to the preceding
+stable release and must not be relabeled as 1.4.00.
 
 这个本地 Agent 插件让 Magpie 在启用连接后向 MingshenHarness 提供本机网关地址、网关访问密钥和模型列表。它不改变其他应用的配置。插件使用 Magpie 的 Agent 插件接口，无需安装 Node.js 依赖。
 
 This local Agent connector lets Magpie provide its local gateway address, gateway key and model list to MingshenHarness after the connection is enabled. It does not change other applications' configuration. It uses Magpie's Agent plugin interface and requires no Node.js dependency installation.
 
-1. 启动 Magpie，在 Plugins 页面选择本插件目录安装；也可执行 `magpie plugin add "<插件目录绝对路径>"`，将尖括号和其中的文字替换为实际目录。MingshenHarness 安装包中的目录位于 `<Mingshen Harness 安装目录>\resources\magpie-agent-mingshen-harness`。
+1. 启动 Magpie，在 Plugins 页面选择本仓库的插件目录安装；也可执行 `magpie plugin add "<仓库绝对路径>\integrations\magpie-agent-mingshen-harness"`，将尖括号和其中的文字替换为实际仓库路径。
 
-   Start Magpie and install this connector directory from the Plugins page. Alternatively, run `magpie plugin add "<ABSOLUTE_PLUGIN_DIRECTORY>"`, replacing the angle brackets and their contents with the actual directory. The bundled copy is under `<Mingshen Harness installation directory>\resources\magpie-agent-mingshen-harness`; use your actual installation directory.
+   Start Magpie and install the connector directory from this checkout in the Plugins page. Alternatively, run `magpie plugin add "<CHECKOUT_ROOT>\integrations\magpie-agent-mingshen-harness"`, replacing the angle brackets and their contents with the actual checkout path.
 
 2. 在 Magpie 的 Agents 页面启用 **Mingshen Harness** 连接；也可执行 `magpie agents` 检查列表，再执行 `magpie mingshen-harness provider magpie` 打开连接。确认本机网关正在运行，并已配置可用的上游供应商和模型。
 
@@ -24,30 +36,38 @@ This local Agent connector lets Magpie provide its local gateway address, gatewa
 
    After the first import, change the context window in Magpie and wait for its connection manifest to update. Fully exit MingshenHarness, including the tray, then restart it. The app synchronizes all matching existing models without another import selection. The window is not fixed at 200K: it follows Magpie's current effective value without changing model IDs, conversation associations, names, vision support, tool support or reasoning levels. Maximum output is reduced only if it exceeds the new window and is never automatically raised. New models still require an explicit scan and import. Disable the connection in Magpie or run `magpie mingshen-harness default` to restore the pre-connection configuration; already imported providers and models are not automatically deleted.
 
-## 更新与上下文窗口 / Updates and context windows
+以下命令使用当前源码目录，并假定 Magpie CLI 已加入 PATH。**必须将 `<CHECKOUT_ROOT>` 连同尖括号替换为实际仓库绝对路径**；最终目录应直接包含 `package.json` 和 `agent.js`，不能指向 ZIP。用同一源码目录再次执行注册即可更新，不必先删除插件或供应商。
 
-请确保下载的是最新版连接插件，并核对本页版本与主程序配套说明，不要沿用旧 ZIP 或旧解压目录。用更新后的同一个插件目录重新执行 `magpie plugin add` 即可注册更新，不必先删除插件或供应商。
-
-Download the latest connector and check this page's version against the matching app release. Do not reuse an old ZIP or extraction directory. Run `magpie plugin add` again against the updated connector directory to register the update; there is no need to delete the connector or provider first.
-
-以下命令默认使用解压后的插件目录，且假定 Magpie CLI 已加入 PATH。**必须将 `<ABSOLUTE_PATH_TO_EXTRACTED_PLUGIN_DIRECTORY>` 连同尖括号替换为实际绝对路径**；该目录应直接包含 `package.json` 和 `agent.js`，不能指向 ZIP。如果使用随安装器附带的副本，请改用自己实际安装位置中的插件目录，不要猜测默认安装路径。
-
-The commands below use an extracted connector directory and assume that the Magpie CLI is on PATH. **Replace `<ABSOLUTE_PATH_TO_EXTRACTED_PLUGIN_DIRECTORY>`, including the angle brackets, with its actual absolute path.** That directory must directly contain `package.json` and `agent.js`; do not point to the ZIP. To use the bundled copy instead, use the connector directory under your actual app installation, without assuming a default installation path.
+The commands below use the current source directory and assume that the Magpie CLI is on PATH. **Replace `<CHECKOUT_ROOT>`, including the angle brackets, with the actual checkout path.** The final directory must directly contain `package.json` and `agent.js`; do not point to a ZIP. Run registration again against the same source directory to update it, without first deleting the connector or provider.
 
 ```powershell
-$pluginDirectory = '<ABSOLUTE_PATH_TO_EXTRACTED_PLUGIN_DIRECTORY>'
+$pluginDirectory = '<CHECKOUT_ROOT>\integrations\magpie-agent-mingshen-harness'
 magpie plugin add $pluginDirectory
 magpie agents
 magpie mingshen-harness provider magpie
 ```
 
-若 Magpie CLI 未加入 PATH，请通过自己实际安装位置中的 CLI 执行相同命令，不要照抄其他机器的路径。通过独立 ZIP 更新时，先解压 `MingshenHarness-Magpie-Agent-1.3.91.zip`，再将 `$pluginDirectory` 设为该目录。保留该目录供 Magpie 读取。
+若 Magpie CLI 未加入 PATH，请通过自己实际安装位置中的 CLI 执行相同命令，不要照抄其他机器的路径。保留该源码目录供 Magpie 读取；发布包中另附同版 ZIP。
 
-If the Magpie CLI is not on PATH, invoke the CLI from its actual installation location to run the same commands; do not copy another machine's path. When updating from the standalone ZIP, extract `MingshenHarness-Magpie-Agent-1.3.91.zip` first and set `$pluginDirectory` to that directory. Keep the directory available for Magpie to read.
+If the Magpie CLI is not on PATH, invoke it from its actual installation location. Keep this source directory available for Magpie. The release package also includes the matching ZIP.
 
 从源码工作区制作独立插件包时，先安装仓库依赖，再运行 `node scripts/create-magpie-plugin-zip.cjs`。脚本核验版本与 ZIP 成员，输出到 `apps/desktop/release-artifacts/`；如果同名文件内容不同，会保留已有文件并要求先处理，而不会静默覆盖。
 
-To create a standalone connector package from the source workspace, install the repository dependencies, then run `node scripts/create-magpie-plugin-zip.cjs`. The script validates versions and ZIP members and writes to `apps/desktop/release-artifacts/`. If a same-named file has different contents, it preserves the existing file and requires explicit handling rather than silently overwriting it.
+To recreate the standalone connector package from the source workspace, install the repository dependencies, then run `node scripts/create-magpie-plugin-zip.cjs`. The script validates versions and ZIP members and writes to `apps/desktop/release-artifacts/`. If a same-named file has different contents, it preserves the existing file and requires explicit handling rather than silently overwriting it. Local packaging does not mean the GitHub Release asset has been uploaded.
+
+## 历史正式版与安装器内副本 / Historical stable release and bundled copy
+
+1.3.92 的独立 ZIP、哈希及旧安装器 `resources\magpie-agent-mingshen-harness` 副本仍属于历史正式发布。
+验收历史正式版时，请按 1.3.92 发布文档核对文件名与哈希；不要把该 ZIP 或安装器内副本描述为 1.4.00，
+也不要用它替代本仓库源码试用的验收结果。
+
+The 1.3.92 standalone ZIP, hash and the old installer's
+`resources\magpie-agent-mingshen-harness` copy remain historical stable assets.
+When validating that stable release, verify the filename and hash in the 1.3.92
+release documentation. Do not describe that ZIP or installer copy as 1.4.00,
+and do not use it as evidence for the current source trial.
+
+## 更新与上下文窗口 / Updates and context windows
 
 修改 Magpie 全局或 **Mingshen Harness** Agent 的窗口后，Magpie 会随目录变化重新写入连接清单。**完全退出 Harness（包括托盘）并重新启动即可自动沿用最新窗口**，无需重新扫描导入；200K、64K、512K 等只是可选数值的例子，没有固定值。启动时以同网关、协议、鉴权和活动 Key 匹配所有已有模型，供应商改名不影响同步；不新增模型或更改连接、Key 和其他能力。首次导入和新增模型仍须手动选择。Magpie 的统一上限不扩大原本更小的窗口，更具体的单模型覆盖仍由 Magpie 决定。插件直接保留其有效窗口，不根据模型名称恢复原始值。
 
@@ -69,6 +89,6 @@ Magpie's `~/.mingshen-harness/magpie.json` contains the gateway key. Protect it 
 
 Some Magpie versions do not declare tool-call support. Import leaves that capability disabled and displays a notice. Check the model's actual capabilities, then edit it in MingshenHarness's provider settings and enable tool calls or parallel tool calls where supported.
 
-**本版既有验证。** 1.3.91 在隔离配置下执行11条真实 Magpie CLI 命令，全部退出0，覆盖重复注册、连接、断开，以及统一窗口200,000→64,000→512,000的变化。未操作真实账号或调用付费模型；Magpie GUI 和真实供应商网络请求仍未验收。扫描成功不代表上游模型已经完成连通验证。本次 README 双语及路径示例补齐仅为文档修改，不表示重新执行了 CLI 验收。
+**历史验证。** 1.3.91 在隔离配置下执行11条真实 Magpie CLI 命令，全部退出0，覆盖重复注册、连接、断开，以及统一窗口200,000→64,000→512,000的变化。未操作真实账号或调用付费模型；Magpie GUI 和真实供应商网络请求仍未验收。扫描成功不代表上游模型已经完成连通验证。此处保留历史结果，不将其作为 1.4.00 重新执行 CLI 的证明；本轮仅同步源码身份，连接协议和窗口处理逻辑不变。
 
-**Existing validation for this version.** Version 1.3.91 passed 11 real Magpie CLI commands using isolated configuration, including repeated registration, connection/disconnection and global-window changes from 200,000 to 64,000 to 512,000 tokens. No real account or paid model was used. Magpie GUI and real-provider network requests remain unverified; a successful scan is not proof of upstream connectivity. This README-only bilingual and path-example update does not represent another CLI acceptance run.
+**Historical validation.** Version 1.3.91 passed 11 real Magpie CLI commands using isolated configuration, including repeated registration, connection/disconnection and global-window changes from 200,000 to 64,000 to 512,000 tokens. No real account or paid model was used. Magpie GUI and real-provider network requests remain unverified; a successful scan is not proof of upstream connectivity. These results do not establish a CLI run for 1.4.00. This round synchronizes source identity without changing the connection protocol or context-window logic.

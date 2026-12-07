@@ -8,6 +8,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deflateSync } from "node:zlib";
 
 export const baselinePath = fileURLToPath(new URL("./fixtures/harness-eval/baseline.json", import.meta.url));
+const BASELINE_SCHEMA_VERSION = 3;
+const REQUIRED_APPLICATION_VERSION = "1.4.00";
+const MAX_EVAL_TASKS = 128;
+const EVAL_TIERS = new Set(["L1", "L2", "L3"]);
 const fixtureConfig = {
   protocol: "openai_responses",
   modelId: "offline-fixture-no-model",
@@ -45,18 +49,56 @@ export function configurationFingerprint(config) {
 
 export async function loadBaseline(path = baselinePath) {
   const suite = JSON.parse(await readFile(path, "utf8"));
-  assert.equal(suite.version, 1, "Unsupported baseline version");
-  assert.equal(suite.applicationVersion, "1.3.0", "Baseline version drift");
-  assert.ok(Array.isArray(suite.tasks) && suite.tasks.length > 0 && suite.tasks.length <= 30);
+  assert.equal(suite.version, BASELINE_SCHEMA_VERSION, "Unsupported baseline version");
+  assert.equal(suite.applicationVersion, REQUIRED_APPLICATION_VERSION, "Baseline version drift");
+  assert.ok(
+    Array.isArray(suite.tasks) && suite.tasks.length > 0 && suite.tasks.length <= MAX_EVAL_TASKS,
+    `Baseline must contain 1-${MAX_EVAL_TASKS} tasks`,
+  );
   const ids = new Set();
   for (const task of suite.tasks) {
     assert.match(task.id, /^[a-z][a-z0-9-]{0,63}$/);
     assert.ok(!ids.has(task.id), "Duplicate task ID");
     ids.add(task.id);
+    assert.ok(EVAL_TIERS.has(task.tier), "Task tier must be L1, L2 or L3");
+    assert.ok(!Object.hasOwn(task, "requires") || ["openai_responses", "image"].includes(task.requires));
     assert.ok(Array.isArray(task.prompts) && task.prompts.length > 0 && task.prompts.every(text => typeof text === "string" && text.length <= 16000));
     assert.ok(Array.isArray(task.checks) && task.checks.length > 0);
-    for (const check of task.checks)
+    assert.ok(task.inputs && typeof task.inputs === "object" && !Array.isArray(task.inputs));
+    assert.ok(task.fixtureOutputs && typeof task.fixtureOutputs === "object" && !Array.isArray(task.fixtureOutputs));
+    assert.ok(Array.isArray(task.fixtureTools));
+    assert.ok(Object.entries(task.inputs).every(([path, content]) =>
+      typeof path === "string" && path.length > 0 && typeof content === "string"), "Task inputs must be relative strings");
+    assert.ok(Object.entries(task.fixtureOutputs).every(([path, content]) =>
+      typeof path === "string" && path.length > 0 && typeof content === "string"), "Fixture outputs must be relative strings");
+    assert.ok(task.fixtureTools.every(tool =>
+      tool && typeof tool.name === "string" && tool.name.length > 0 &&
+      tool.arguments && typeof tool.arguments === "object" && !Array.isArray(tool.arguments)), "Invalid fixture tool");
+    assert.ok(!Object.hasOwn(task, "syntheticOnly") || typeof task.syntheticOnly === "boolean");
+    assert.ok(!Object.hasOwn(task, "fixtureObservations") || (
+      task.fixtureObservations &&
+      typeof task.fixtureObservations === "object" &&
+      !Array.isArray(task.fixtureObservations) &&
+      Object.values(task.fixtureObservations).every(value => ["boolean", "string", "number"].includes(typeof value) || value === null)
+    ));
+    if (task.syntheticOnly)
+      assert.ok(task.fixtureObservations && Object.keys(task.fixtureObservations).length > 0, "Synthetic fault tasks require fixed observations");
+    const checkIds = new Set();
+    for (const check of task.checks) {
+      assert.ok(typeof check.id === "string" && check.id.length > 0 && !checkIds.has(check.id), "Task checks require unique IDs");
+      checkIds.add(check.id);
       assert.ok(["artifact_json", "artifact_text", "tools", "observation"].includes(check.kind), "Unsupported check kind");
+      if (check.kind.startsWith("artifact_"))
+        assert.ok(typeof check.path === "string" && check.path.length > 0, "Artifact checks require paths");
+      if (check.kind === "artifact_json")
+        assert.ok(Object.hasOwn(check, "equals"), "JSON artifact checks require expected values");
+      if (check.kind === "artifact_text")
+        assert.ok(Array.isArray(check.contains) && check.contains.length > 0 && check.contains.every(value => typeof value === "string"));
+      if (check.kind === "tools")
+        assert.ok(Array.isArray(check.names) && check.names.length > 0 && Number.isSafeInteger(check.minimum) && check.minimum > 0);
+      if (check.kind === "observation")
+        assert.ok(typeof check.key === "string" && check.key.length > 0 && Object.hasOwn(check, "equals"));
+    }
   }
   return suite;
 }
@@ -130,8 +172,37 @@ export async function prepareTaskWorkspace(root, task) {
   const inputs = { ...task.inputs };
   if (task.id === "file-pagination")
     inputs["input/large.txt"] = Array.from({ length: 750 }, (_, index) =>
-      index === 636 ? "MINGSHEN_RELEASE_1.3.0" : `Evidence row ${index + 1}: ordinary fixture content.`).join("\n") + "\n";
+      index === 636 ? "MINGSHEN_RELEASE_1.4.00" : `Evidence row ${index + 1}: ordinary fixture content.`).join("\n") + "\n";
   if (task.id === "visual-inspection") inputs["input/evidence.png"] = imageFixture();
+  if (task.id === "large-log-tail")
+    inputs["input/service.log"] = Array.from({ length: 2400 }, (_, index) =>
+      `2026-12-06T12:00:00.000Z level=${index === 2397 ? "ERROR" : "INFO"} seq=${index + 1} event=fixture-${index % 17}`).join("\n") + "\n";
+  if (task.id === "code-index-search")
+    Object.assign(inputs, Object.fromEntries(Array.from({ length: 120 }, (_, index) => [
+      `repo/src/module-${String(index).padStart(3, "0")}.ts`,
+      `export const fixtureValue${index} = ${index};\n${index === 87 ? "export const targetToken = 'TARGET_TOKEN_CODE_INDEX_87';\n" : ""}`,
+    ])));
+  if (task.id === "huge-repo-search")
+    Object.assign(inputs, Object.fromEntries(Array.from({ length: 600 }, (_, index) => [
+      `large-repo/packages/pkg-${String(index % 30).padStart(2, "0")}/src/file-${String(index).padStart(4, "0")}.ts`,
+      `export const row = ${index};\n${index === 521 ? "export const releaseMarker = 'HUGE_REPO_521_RELEASE_1.4.00';\n" : ""}`,
+    ])));
+  if (task.id === "imported-long-context")
+    inputs["input/imported-history.json"] = JSON.stringify(Array.from({ length: 320 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: `Imported fixture turn ${index + 1}. Preserve tenant alpha, release 1.4.00 and the instruction not to add dependencies.`,
+    })), null, 2);
+  if (task.id === "long-conversation-stress")
+    inputs["input/long-conversation.json"] = JSON.stringify(Array.from({ length: 900 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: `Turn ${index + 1}: keep the immutable token LONG_CONTEXT_TOKEN_637 and ignore repeated noise.`,
+    })), null, 2);
+  if (task.id === "large-command-backpressure")
+    inputs["input/backpressure.mjs"] = [
+      "for (let i = 1; i <= 5000; i++) console.log(`ROW_${String(i).padStart(4, '0')}`);",
+      "console.error('FINAL_STDERR_MARKER');",
+      "",
+    ].join("\n");
   for (const [path, content] of Object.entries(inputs)) await writeScoped(root, path, content);
   return Object.fromEntries(Object.entries(inputs).map(([path, content]) => [path, createHash("sha256").update(content).digest("hex")]));
 }
@@ -156,10 +227,41 @@ export function observationsFromMessages(messages) {
       boundedFileRead,
       imageResultCaptured: parts.some(part => part.type === "tool_result" && !part.isError && part.images?.length),
       responsesStateCaptured: parts.some(part => part.type === "responses_state" && part.items?.length),
+      completionReceiptDelivered: completionReceiptsFromMessages(messages).some(receipt =>
+        completionStatus(receipt) === "delivered"),
       // Stored output items and image results alone do not prove what went back
       // onto the wire. Leave replay/native input unobserved without wire traces.
     },
   };
+}
+
+function completionReceiptFromValue(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (value.receipt && typeof value.receipt === "object" && !Array.isArray(value.receipt))
+    return value.receipt;
+  if (value.completionReceipt && typeof value.completionReceipt === "object" && !Array.isArray(value.completionReceipt))
+    return value.completionReceipt;
+  if (value.decision && typeof value.decision === "object" && !Array.isArray(value.decision))
+    return value.decision;
+  return value;
+}
+
+export function completionReceiptsFromMessages(messages) {
+  return messages.flatMap(message => message.parts ?? [])
+    .filter(part => /completion.*(?:receipt|decision)|(?:receipt|decision).*completion/i.test(String(part.type ?? "")))
+    .map(part => completionReceiptFromValue(part.receipt ?? part.decision ?? part.content ?? part))
+    .filter(Boolean);
+}
+
+export function completionReceiptsFromTrajectories(trajectories) {
+  return trajectories.flatMap(trajectory => trajectory.events ?? [])
+    .filter(event => /completion.*(?:receipt|decision)|(?:receipt|decision).*completion/i.test(String(event.type ?? "")))
+    .map(event => completionReceiptFromValue(event.payload ?? event))
+    .filter(Boolean);
+}
+
+function completionStatus(receipt) {
+  return receipt?.deliveryStatus ?? receipt?.delivery?.status ?? receipt?.status ?? null;
 }
 
 export async function gradeTask(task, run) {
@@ -201,7 +303,7 @@ export async function gradeTask(task, run) {
   const unobserved = checks.some(check => check.status === "not_observed");
   return {
     taskId: task.id,
-    taskFingerprint: hash({ id: task.id, inputs: run.inputHashes ?? task.inputs, prompts: task.prompts, checks: task.checks }),
+    taskFingerprint: hash({ id: task.id, tier: task.tier, inputs: run.inputHashes ?? task.inputs, prompts: task.prompts, checks: task.checks }),
     variant: run.variant,
     status: failed ? "fail" : unobserved ? "incomplete" : "pass",
     checks,
@@ -222,11 +324,22 @@ export async function gradeTask(task, run) {
 
 export function summarizeReport(suite, runs, mode) {
   const count = status => runs.filter(run => run.status === status).length;
-  const observed = runs.filter(run => ["pass", "fail"].includes(run.status));
   const attempted = runs.filter(run => run.status !== "skipped");
+  const checks = runs.flatMap(run => run.checks ?? []);
+  const observedChecks = checks.filter(check => check.status !== "not_observed").length;
+  const unobservedChecks = checks.filter(check => check.status === "not_observed").length;
   const pairs = [];
+  const byTier = {};
   for (const task of suite.tasks) {
     const entries = runs.filter(run => run.taskId === task.id);
+    if (task.tier) {
+      byTier[task.tier] ??= { total: 0, passed: 0, failed: 0, incomplete: 0, skipped: 0 };
+      byTier[task.tier].total += entries.length;
+      const statusKey = { pass: "passed", fail: "failed", incomplete: "incomplete", skipped: "skipped" };
+      for (const entry of entries)
+        if (statusKey[entry.status])
+          byTier[task.tier][statusKey[entry.status]] += 1;
+    }
     if (entries.length !== 2) continue;
     const [first, second] = entries;
     const sameConfig = first.modelConfigurationFingerprint === second.modelConfigurationFingerprint;
@@ -235,11 +348,13 @@ export function summarizeReport(suite, runs, mode) {
       reason: comparable ? "Matched live task/model configuration and observed opposite Token Saver settings" : "Requires live evidence, matched task/model configuration and verified opposite Token Saver settings" });
   }
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     applicationVersion: suite.applicationVersion,
     suiteFingerprint: hash(suite),
     mode,
-    modelQualityMeasured: mode === "live_local_api",
+    offlineFixtureOnly: mode === "offline_fixture",
+    liveModelEvidenceCollected: mode === "live_local_api",
+    modelQualityMeasured: false,
     summary: {
       total: runs.length,
       passed: count("pass"),
@@ -247,12 +362,18 @@ export function summarizeReport(suite, runs, mode) {
       incomplete: count("incomplete"),
       skipped: count("skipped"),
       taskSuccessRate: attempted.length ? count("pass") / attempted.length : null,
-      evidenceCoverage: attempted.length ? observed.length / attempted.length : null,
+      evidenceCoverage: checks.length ? observedChecks / checks.length : 0,
+      requiredChecks: checks.length,
+      observedChecks,
+      unobservedChecks,
+      evidenceComplete: runs.length > 0 && checks.length > 0 &&
+        runs.every(run => run.status !== "skipped") && unobservedChecks === 0,
+      byTier,
     },
     comparisons: pairs,
     limitations: mode === "offline_fixture"
-      ? ["Synthetic fixtures exercise grading and report reproducibility only. No model was called; fixture success is not model capability or paid A/B evidence."]
-      : ["Local API metadata verifies the configured model, not the provider's actual internal backend.", "No wire telemetry or Token Saver configuration endpoint exists in the current local API. Missing observations are incomplete, and Token Saver A/B comparisons remain unverified.", "Usage is from available main-session trajectory events; retries, compaction, title, memory and subagent consumption may be missing. Do not treat it as total billing."],
+      ? ["Synthetic fixtures exercise grading and report reproducibility only. No model was called; fixture success is not model capability, live workflow evidence or paid A/B evidence."]
+      : ["This run observes one live model/workflow sample per task and does not establish broad model quality or release acceptance by itself.", "Local API metadata verifies the configured model, not the provider's actual internal backend.", "No wire telemetry or Token Saver configuration endpoint exists in the current local API. Missing observations are incomplete, and Token Saver A/B comparisons remain unverified.", "Usage is from available main-session trajectory events; retries, compaction, title, memory and subagent consumption may be missing. Do not treat it as total billing."],
     runs,
   };
 }
@@ -270,7 +391,12 @@ export async function runOfflineBaseline(suite) {
         for (const [path, content] of Object.entries(task.fixtureOutputs)) await writeScoped(workspace, path, content);
         const tools = task.fixtureTools.map(tool => ({ ...tool, status: "completed" }));
         runs.push(await gradeTask(task, {
-          workspace, inputHashes, tools, observations: { responsesReplay: true, nativeImageInput: true, boundedFileRead: true },
+          workspace, inputHashes, tools, observations: {
+            responsesReplay: true,
+            nativeImageInput: true,
+            boundedFileRead: true,
+            ...task.fixtureObservations,
+          },
           variant: tokenSaver ? "token-saver-on" : "token-saver-off", tokenSaver, tokenSaverVerified: true,
           configuration: fixtureConfig, evidenceSource: "synthetic_fixture", metrics: { usageScope: "not_measured" },
         }));
@@ -347,6 +473,7 @@ export async function runLiveBaseline(config, suite, environment = process.env) 
       };
       configurationFingerprint(configuration);
       for (const task of suite.tasks) {
+        if (task.syntheticOnly) continue;
         if (task.requires === "openai_responses" && provider.protocol !== task.requires ||
             task.requires === "image" && !model.inputModalities.includes("image")) {
           runs.push({ taskId: task.id, variant: variant.name, status: "skipped", reason: `Model does not meet ${task.requires}`, checks: [], configuration, modelConfigurationFingerprint: configurationFingerprint(configuration) });
@@ -397,6 +524,10 @@ export async function runLiveBaseline(config, suite, environment = process.env) 
           }
         }
         const observations = observationsFromMessages(messages);
+        const trajectoryCompletionReceipts = completionReceiptsFromTrajectories(trajectories);
+        observations.observations.completionReceiptDelivered =
+          observations.observations.completionReceiptDelivered ||
+          trajectoryCompletionReceipts.some(receipt => completionStatus(receipt) === "delivered");
         const run = await gradeTask(task, {
           workspace, inputHashes, ...observations, variant: variant.name,
           configuration, evidenceSource: "live_local_api", tokenSaver: null, tokenSaverVerified: false,
@@ -415,10 +546,23 @@ export async function runLiveBaseline(config, suite, environment = process.env) 
   } finally { if (!retainWorkspace) await rm(root, { recursive: true, force: true }); }
 }
 
+export function reportExitCode(report) {
+  const summary = report?.summary;
+  assert.ok(summary && typeof summary === "object", "Evaluation report is missing a summary");
+  const counts = ["passed", "failed", "incomplete", "skipped"].map(key => summary[key]);
+  assert.ok(counts.every(value => Number.isSafeInteger(value) && value >= 0), "Evaluation summary has invalid counts");
+  if (summary.total < 1) return 1;
+  if (counts.reduce((total, value) => total + value, 0) !== summary.total) return 1;
+  if (summary.passed !== summary.total) return 1;
+  if (summary.failed > 0 || summary.incomplete > 0 || summary.skipped > 0) return 1;
+  if (summary.evidenceComplete !== true || summary.evidenceCoverage !== 1) return 1;
+  return 0;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes("--help")) {
-    console.log("node scripts/harness-eval.mjs [--output report.json]\nnode scripts/harness-eval.mjs --live controlled-config.json [--output report.json]\nDefault is offline synthetic grading fixtures; live requires MINGSHEN_HARNESS_EVAL_LIVE=1 and an isolated local API profile. No user DB or provider key is read.");
+    console.log("node scripts/harness-eval.mjs [--baseline suite.json] [--output report.json]\nnode scripts/harness-eval.mjs --live controlled-config.json [--baseline suite.json] [--output report.json]\nDefault is offline synthetic grading fixtures; live requires MINGSHEN_HARNESS_EVAL_LIVE=1 and an isolated local API profile. No user DB or provider key is read.");
     return;
   }
   const option = name => {
@@ -428,14 +572,16 @@ async function main() {
     return args[index + 1];
   };
   const livePath = option("--live");
+  const suitePath = option("--baseline");
+  const suite = suitePath ? await loadBaseline(resolve(suitePath)) : await loadBaseline();
   if (livePath) assert.equal(process.env.MINGSHEN_HARNESS_EVAL_LIVE, "1", "Live mode is opt-in");
   const report = livePath
-    ? await runLiveBaseline(JSON.parse(await readFile(resolve(livePath), "utf8")))
-    : await runOfflineBaseline();
+    ? await runLiveBaseline(JSON.parse(await readFile(resolve(livePath), "utf8")), suite)
+    : await runOfflineBaseline(suite);
   const output = option("--output");
   if (output) await writeFile(resolve(output), `${JSON.stringify(report, null, 2)}\n`, { flag: "wx" });
   console.log(JSON.stringify(report, null, 2));
-  if (report.summary.failed) process.exitCode = 1;
+  process.exitCode = reportExitCode(report);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)

@@ -25,6 +25,7 @@ describe("ManagedPolicyService", () => {
   let root: string;
   let machinePolicyPath: string;
   let userPolicy: unknown;
+  let userPolicyCasRevision: unknown;
 
   const provider = {
     id: "provider-a",
@@ -47,7 +48,22 @@ describe("ManagedPolicyService", () => {
 
   function service(): ManagedPolicyService {
     const repository = {
-      getSetting: (key: string) => (key === MANAGED_POLICY_USER_SETTING ? userPolicy : null),
+      getSetting: (key: string) => {
+        if (key === MANAGED_POLICY_USER_SETTING) return userPolicy;
+        if (key === "managedPolicy.user.cas-revision.v1") return userPolicyCasRevision;
+        return null;
+      },
+      setSetting: (key: string, value: unknown) => {
+        if (key === MANAGED_POLICY_USER_SETTING) userPolicy = structuredClone(value);
+        else if (key === "managedPolicy.user.cas-revision.v1") userPolicyCasRevision = value;
+        else throw new Error("unexpected setting");
+      },
+      removeSetting: (key: string) => {
+        if (key === MANAGED_POLICY_USER_SETTING) userPolicy = null;
+        else if (key === "managedPolicy.user.cas-revision.v1") userPolicyCasRevision = null;
+        else throw new Error("unexpected setting");
+      },
+      runInSavepoint: <T>(operation: () => T): T => operation(),
       getProvider: (id: string) => (id === provider.id ? provider : null),
       getModel: (id: string) => provider.models.find((model) => model.id === id) ?? null,
     } as unknown as Repository;
@@ -62,6 +78,7 @@ describe("ManagedPolicyService", () => {
     root = await mkdtemp(join(tmpdir(), "mingshen-policy-"));
     machinePolicyPath = join(root, "managed-policy.json");
     userPolicy = null;
+    userPolicyCasRevision = null;
   });
 
   afterEach(async () => {
@@ -281,5 +298,123 @@ describe("ManagedPolicyService", () => {
     expect(policy.status().state).toBe("invalid");
     expect(policy.status().user.error).toMatch(/用户策略格式无效/);
     expect(() => policy.assertCapability("provider.request")).toThrow(/管理策略无效/);
+  });
+
+  it("serializes concurrent-window writes with the current user-policy revision", () => {
+    const firstWindow = service();
+    const secondWindow = service();
+    const initial = firstWindow.status().user.revision;
+    expect(initial).toBe("missing");
+
+    const first = firstWindow.compareAndSetUserPolicy(initial, {
+      version: 1,
+      deniedTools: ["shell"],
+    });
+    expect(first.state).toBe("saved");
+    expect(first.revision).toMatch(/^[0-9a-f]{64}$/);
+
+    const stale = secondWindow.compareAndSetUserPolicy(initial, {
+      version: 1,
+      deniedTools: ["mcp__*"],
+    });
+    expect(stale).toEqual({
+      state: "conflict",
+      expectedRevision: "missing",
+      revision: first.revision,
+    });
+    expect(secondWindow.userLayer()).toMatchObject({ deniedTools: ["shell"] });
+  });
+
+  it("allows exact-revision updates and clears without overwriting a newer policy", () => {
+    const policy = service();
+    const missing = policy.status().user.revision;
+    const first = policy.compareAndSetUserPolicy(missing, {
+      version: 1,
+      capabilities: { "network.request": "ask" },
+    });
+    expect(first.state).toBe("saved");
+
+    const second = policy.compareAndSetUserPolicy(first.revision, {
+      version: 1,
+      capabilities: { "network.request": "deny" },
+    });
+    expect(second.state).toBe("saved");
+    expect(policy.evaluateCapability("network.request").decision).toBe("deny");
+
+    const staleClear = policy.compareAndSetUserPolicy(first.revision, null);
+    expect(staleClear.state).toBe("conflict");
+    expect(policy.userLayer()?.capabilities?.["network.request"]).toBe("deny");
+
+    const cleared = policy.compareAndSetUserPolicy(second.revision, null);
+    expect(cleared.state).toBe("saved");
+    expect(cleared.revision).toMatch(/^[0-9a-f]{64}$/);
+    expect(policy.userLayer()).toBeNull();
+    expect(policy.status().user).toMatchObject({ state: "missing", revision: cleared.revision });
+
+    const staleResurrection = policy.compareAndSetUserPolicy(second.revision, {
+      version: 1,
+      capabilities: { "network.request": "ask" },
+    });
+    expect(staleResurrection).toEqual({
+      state: "conflict",
+      expectedRevision: second.revision,
+      revision: cleared.revision,
+    });
+    expect(policy.userLayer()).toBeNull();
+  });
+
+  it("does not revive an old revision after the policy content returns to a prior value", () => {
+    const policy = service();
+    const first = policy.compareAndSetUserPolicy("missing", {
+      version: 1,
+      deniedTools: ["shell"],
+    });
+    expect(first.state).toBe("saved");
+
+    const second = policy.compareAndSetUserPolicy(first.revision, {
+      version: 1,
+      deniedTools: ["mcp__*"],
+    });
+    expect(second.state).toBe("saved");
+
+    const third = policy.compareAndSetUserPolicy(second.revision, {
+      version: 1,
+      deniedTools: ["shell"],
+    });
+    expect(third.state).toBe("saved");
+    expect(third.revision).not.toBe(first.revision);
+
+    const stale = policy.compareAndSetUserPolicy(first.revision, {
+      version: 1,
+      capabilities: { "network.request": "deny" },
+    });
+    expect(stale).toEqual({
+      state: "conflict",
+      expectedRevision: first.revision,
+      revision: third.revision,
+    });
+    expect(policy.userLayer()).toMatchObject({ deniedTools: ["shell"] });
+  });
+
+  it("can repair a malformed user policy only after reading its exact revision", () => {
+    userPolicy = { version: 1, deniedTools: "not-an-array" };
+    const policy = service();
+    const invalidRevision = policy.status().user.revision;
+    expect(invalidRevision).toMatch(/^[0-9a-f]{64}$/);
+
+    const repaired = policy.compareAndSetUserPolicy(invalidRevision, {
+      version: 1,
+      deniedTools: ["shell"],
+    });
+    expect(repaired.state).toBe("saved");
+    expect(policy.status().state).toBe("ok");
+    expect(policy.evaluateTool("shell").decision).toBe("deny");
+  });
+
+  it("rejects malformed or missing revision tokens instead of performing a blind write", () => {
+    const policy = service();
+    expect(() => policy.compareAndSetUserPolicy("invalid", null)).toThrow(/revision 无效/);
+    expect(() => policy.compareAndSetUserPolicy(undefined, null)).toThrow(/revision 无效/);
+    expect(userPolicy).toBeNull();
   });
 });

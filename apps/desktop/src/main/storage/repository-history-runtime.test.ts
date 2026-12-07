@@ -267,6 +267,28 @@ describe("persistent, invalidated tool evidence", () => {
     expect(database.prepare("pragma busy_timeout").get()?.timeout).toBe(5000);
   });
 
+  it("keeps the configured timeout when the evidence savepoint cannot be created", () => {
+    const { database, repository, session } = fixture();
+    const originalExec = database.exec.bind(database);
+    const exec = vi.spyOn(database, "exec").mockImplementation((sql) => {
+      if (sql === "savepoint tool_history_evidence;") {
+        throw new Error("Injected tool-history savepoint failure.");
+      }
+      return originalExec(sql);
+    });
+
+    expect(() => repository.toolHistoryBatch(session.id, 0)).toThrow(
+      "Injected tool-history savepoint failure.",
+    );
+    expect(database.prepare("pragma busy_timeout").get()?.timeout).toBe(5000);
+    expect(exec).not.toHaveBeenCalledWith("pragma busy_timeout = 0;");
+
+    exec.mockRestore();
+    database.exec("begin immediate");
+    database.exec("rollback");
+    repository.setSetting("synthetic.timeout.fault-injection", { recovered: true });
+  });
+
   it("advances between individually valid rows when their combined event count exceeds a batch", async () => {
     const { repository, session } = fixture(true);
     for (let row = 0; row < 2; row++)

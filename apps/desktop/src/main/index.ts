@@ -32,7 +32,7 @@ import {
   OFFICE_DELIVERY_SETTINGS_KEY,
 } from "../shared/office-delivery";
 import type { QuickChatAction, QuickChatState } from "../shared/quick-chat";
-import type { SessionBatchTarget } from "../shared/session-catalog";
+import type { SessionBatchTarget, SessionMessageAttachmentInput } from "../shared/session-catalog";
 import {
   STARTUP_PRESENTATION_CHANNELS,
   STARTUP_PRESENTATION_SETTING_KEY,
@@ -90,12 +90,15 @@ import {
   RuntimeLogService,
   recordRuntimeError,
 } from "./diagnostics/runtime-log";
-import { normalizeManagedPolicyLayer } from "./policy/managed-policy-service";
+import { registerGoalIpc } from "./goals/goal-ipc";
 import { ModelCatalogService } from "./providers/model-catalog-service";
 import { resolveRuntimeResourcePaths } from "./resource-paths";
+import { registerTeamSchedulerIpc } from "./scheduler/team-scheduler-ipc";
 import { createSessionBatchGuard } from "./sessions/session-batch-guard";
 import { completeSessionUpdate, prepareSessionArchive } from "./sessions/session-update-completion";
+import { registerRunSettlementRecoveryIpc } from "./settlement/run-settlement-recovery-ipc";
 import { scheduleStartupIndexWarmup } from "./storage/startup-index-warmup";
+import { createSessionSnapshot } from "./workspace/snapshot-actions";
 import { workspacePreviewService } from "./workspace/workspace-preview-service";
 
 const APP_ID = "com.mingshen.harness";
@@ -361,7 +364,25 @@ async function flushApplicationDrafts(
   if (failure?.status === "rejected") throw failure.reason;
 }
 
+function rendererRuntimeEvent(event: ChatStreamEvent): ChatStreamEvent {
+  if (event.type !== "user_message") return event;
+  return {
+    ...event,
+    message: {
+      ...event.message,
+      parts: event.message.parts.map((part, index) => {
+        if (part.type !== "attachment") return part;
+        const attachment = { ...part.attachment, dataUrl: "" };
+        delete attachment.extractedContent;
+        delete attachment.documentPageImages;
+        return { ...part, attachment, storedPartIndex: index };
+      }),
+    },
+  };
+}
+
 function emitRuntimeEvent(event: ChatStreamEvent): void {
+  const rendererEvent = rendererRuntimeEvent(event);
   try {
     companion?.handleChatEvent(event);
   } catch (cause) {
@@ -374,7 +395,7 @@ function emitRuntimeEvent(event: ChatStreamEvent): void {
     recordRuntimeError("quick-chat.preview", cause);
   }
   if (mainWindow && !mainWindow.isDestroyed())
-    mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, event);
+    mainWindow.webContents.send(IPC_CHANNELS.runtimeEvent, rendererEvent);
   if (
     quickChatWindow &&
     !quickChatWindow.isDestroyed() &&
@@ -383,7 +404,9 @@ function emitRuntimeEvent(event: ChatStreamEvent): void {
   )
     quickChatWindow.webContents.send(
       IPC_CHANNELS.runtimeEvent,
-      quickPreviewRevision === undefined ? event : { ...event, quickPreviewRevision },
+      quickPreviewRevision === undefined
+        ? rendererEvent
+        : { ...rendererEvent, quickPreviewRevision },
     );
 }
 
@@ -922,6 +945,14 @@ function registerIpcHandlers(): void {
               !companionWindow.isDestroyed() &&
               event.sender.id === companionWindow.webContents.id,
           );
+          const startupPowerSender = Boolean(
+            channel === IPC_CHANNELS.scenePowerGet &&
+              startupWindow &&
+              !startupWindow.isDestroyed() &&
+              event.sender.id === startupWindow.webContents.id &&
+              startupPresentation?.isTrustedSender(event.sender.id) &&
+              isRendererFrame(event, "startup.html"),
+          );
           const companionChannels: string[] = [
             COMPANION_IPC_CHANNELS.getState,
             COMPANION_IPC_CHANNELS.getPreferences,
@@ -936,6 +967,7 @@ function registerIpcHandlers(): void {
           const trusted =
             (applicationWindows().some((window) => event.sender.id === window.webContents.id) &&
               isRendererFrame(event, "index.html")) ||
+            startupPowerSender ||
             (companionSender &&
               companionChannels.includes(channel) &&
               isRendererFrame(event, "companion.html"));
@@ -953,6 +985,7 @@ function registerIpcHandlers(): void {
             IPC_CHANNELS.appInfo,
             IPC_CHANNELS.desktopState,
             IPC_CHANNELS.desktopAction,
+            IPC_CHANNELS.scenePowerGet,
             IPC_CHANNELS.policyRead,
             IPC_CHANNELS.policyAccept,
             IPC_CHANNELS.runtimeLogReport,
@@ -963,13 +996,21 @@ function registerIpcHandlers(): void {
             });
           return listener(event, ...args);
         },
-        (cause) =>
-          new Error(
+        (cause) => {
+          const localized = new Error(
             localizeError(
               cause instanceof Error ? cause.message : String(cause),
               services?.repository.getSetting("desktop.locale"),
             ),
-          ),
+          );
+          if (cause && typeof cause === "object") {
+            const structured = cause as { code?: unknown; name?: unknown };
+            if (typeof structured.code === "string")
+              (localized as Error & { code?: string }).code = structured.code;
+            if (typeof structured.name === "string") localized.name = structured.name;
+          }
+          return localized;
+        },
       ),
     );
   ipcMain.on(STARTUP_PRESENTATION_CHANNELS.skip, (event) => {
@@ -1999,6 +2040,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.sessionMessageText, (_event, input) =>
     requireServices().repository.messageTextPage(input),
   );
+  ipcMain.handle(
+    IPC_CHANNELS.sessionMessageAttachment,
+    (_event, input: SessionMessageAttachmentInput) =>
+      requireServices().repository.getSessionMessageAttachment(input),
+  );
   ipcMain.handle(IPC_CHANNELS.sessionOpened, (_event, sessionId: string | null) => {
     if (sessionId !== null && typeof sessionId !== "string") throw new Error("Invalid session ID");
     const services = requireServices();
@@ -2045,6 +2091,9 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle(IPC_CHANNELS.draftAssistPolish, (_event, input) =>
     requireServices().draftAssistService.polish(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.draftAssistGoalContract, (_event, input) =>
+    requireServices().draftAssistService.draftGoalContract(input),
   );
   ipcMain.handle(IPC_CHANNELS.draftAssistCancel, (_event, requestId: unknown) => {
     requireServices().draftAssistService.cancelRequest(requestId);
@@ -2520,6 +2569,16 @@ function registerIpcHandlers(): void {
     return requireServices().agentProfileService.list();
   });
 
+  registerRunSettlementRecoveryIpc(ipcMain.handle.bind(ipcMain), requireServices);
+  registerGoalIpc(ipcMain.handle.bind(ipcMain), () => {
+    const services = requireServices();
+    return {
+      ...services,
+      updateRunningGoal: (input) => services.chatService.updateRunningGoal(input),
+    };
+  });
+  registerTeamSchedulerIpc(ipcMain.handle.bind(ipcMain), requireServices);
+
   ipcMain.handle(IPC_CHANNELS.agentProfileSave, (_event, input) => {
     return requireServices().agentProfileService.save(input);
   });
@@ -2527,6 +2586,13 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.agentProfileRemove, (_event, id: string) => {
     requireServices().agentProfileService.remove(id);
   });
+
+  ipcMain.handle(IPC_CHANNELS.subagentModelOverrideGet, () =>
+    requireServices().agentProfileService.getSubagentModelOverride(),
+  );
+  ipcMain.handle(IPC_CHANNELS.subagentModelOverrideSet, (_event, input: unknown) =>
+    requireServices().agentProfileService.setSubagentModelOverride(input),
+  );
 
   ipcMain.handle(IPC_CHANNELS.projectInstructions, (_event, workspacePath: string) => {
     return requireServices().projectInstructionService.discover(workspacePath);
@@ -2575,6 +2641,21 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.snapshotsList, (_event, sessionId: string) => {
     return requireServices().snapshotService.list(sessionId);
   });
+  ipcMain.handle(IPC_CHANNELS.snapshotCreate, (_event, sessionId: unknown) => {
+    const current = requireServices();
+    return createSessionSnapshot(
+      current.repository,
+      current.snapshotService,
+      sessionId,
+      current.worktreeService,
+    );
+  });
+  ipcMain.handle(IPC_CHANNELS.snapshotPreferencesGet, () =>
+    requireServices().snapshotService.getPreferences(),
+  );
+  ipcMain.handle(IPC_CHANNELS.snapshotPreferencesSet, (_event, input: unknown) =>
+    requireServices().snapshotService.setPreferences(input),
+  );
 
   ipcMain.handle(IPC_CHANNELS.snapshotWorkspacesList, () =>
     requireServices().snapshotService.listWorkspaces(),
@@ -2681,9 +2762,80 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.workbenchPlanUpdate,
     (_event, input: import("../shared/workbench").PlanUpdateInput) => {
       const current = requireServices();
-      const plan = current.chatService.workbench.update(input);
+      const previous = current.chatService.workbench.state(input.sessionId).plan;
+      const mode = current.chatService.planApprovals.mode(input.sessionId);
+      const gate = current.chatService.planApprovals.gate(input.sessionId);
+      const plan = current.repository.runInSavepoint(() => {
+        const saved = current.chatService.workbench.update(
+          input,
+          false,
+          previous.reviewRequired || mode.mode === "plan" ? true : undefined,
+          false,
+        );
+        current.chatService.planApprovals.reconcile(
+          input.sessionId,
+          mode.mode === "autonomous" && gate.allowed && gate.status === "approved"
+            ? previous
+            : undefined,
+        );
+        return saved;
+      });
+      current.chatService.workbench.publishState(input.sessionId);
       if (plan.paused) current.chatService.stop(input.sessionId);
       return plan;
+    },
+  );
+  const planApprovalView = (
+    sessionId: string,
+  ): import("../shared/plan-approval").PlanApprovalView => {
+    const current = requireServices();
+    current.chatService.planApprovals.reconcile(sessionId);
+    return current.chatService.planApprovals.view(sessionId);
+  };
+  const publishPlanApproval = (sessionId: string): void => {
+    requireServices().chatService.workbench.publishState(sessionId);
+  };
+  ipcMain.handle(IPC_CHANNELS.planApprovalGet, (_event, sessionId: string) =>
+    planApprovalView(sessionId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.planModeSet,
+    (_event, input: import("../shared/plan-approval").SetPlanModeInput) => {
+      const current = requireServices();
+      const result = current.repository.runInSavepoint(() => {
+        current.chatService.planApprovals.setMode(input);
+        return planApprovalView(input.sessionId);
+      });
+      publishPlanApproval(input.sessionId);
+      return result;
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.planApprovalApprove,
+    (_event, input: import("../shared/plan-approval").ApprovePlanInput) => {
+      const current = requireServices();
+      const result = current.repository.runInSavepoint(() => {
+        current.chatService.planApprovals.approve(input);
+        current.chatService.planApprovals.setMode({
+          sessionId: input.sessionId,
+          mode: "autonomous",
+        });
+        return planApprovalView(input.sessionId);
+      });
+      publishPlanApproval(input.sessionId);
+      return result;
+    },
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.planApprovalRevoke,
+    (_event, input: import("../shared/plan-approval").RevokePlanApprovalInput) => {
+      const current = requireServices();
+      const result = current.repository.runInSavepoint(() => {
+        current.chatService.planApprovals.revoke(input);
+        return planApprovalView(input.sessionId);
+      });
+      publishPlanApproval(input.sessionId);
+      return result;
     },
   );
   ipcMain.handle(IPC_CHANNELS.workbenchResume, (_event, sessionId: string) =>
@@ -2702,7 +2854,21 @@ function registerIpcHandlers(): void {
     (_event, id: string, planId: string, revision: number, reset?: boolean) => {
       const current = requireServices();
       if (current.chatService.isSessionBusy(id)) throw new Error("请先停止任务，再绑定计划。");
-      return current.chatService.workbench.applyProjectPlan(id, planId, revision, reset);
+      const reviewRequired = current.chatService.planApprovals.mode(id).mode === "plan";
+      const plan = current.repository.runInSavepoint(() => {
+        const applied = current.chatService.workbench.applyProjectPlan(
+          id,
+          planId,
+          revision,
+          reset,
+          reviewRequired,
+          false,
+        );
+        current.chatService.planApprovals.reconcile(id);
+        return applied;
+      });
+      current.chatService.workbench.publishState(id);
+      return plan;
     },
   );
   ipcMain.handle(IPC_CHANNELS.projectPlanRemove, (_event, id: string) =>
@@ -2742,13 +2908,23 @@ function registerIpcHandlers(): void {
       normalizeModelWatchdogSettings(settings),
     );
   });
-  ipcMain.handle(IPC_CHANNELS.managedPolicyUserSet, (_event, layer: unknown) => {
-    const services = requireServices();
-    if (layer === null) {
-      services.repository.removeSetting(MANAGED_POLICY_USER_SETTING);
-      return;
+  ipcMain.handle(IPC_CHANNELS.managedPolicyUserSet, (_event, request: unknown) => {
+    if (!request || typeof request !== "object" || Array.isArray(request)) {
+      throw new Error("应用策略写入请求无效，请重新读取后再保存。");
     }
-    services.repository.setSetting(MANAGED_POLICY_USER_SETTING, normalizeManagedPolicyLayer(layer));
+    const candidate = request as Record<string, unknown>;
+    if (
+      Object.keys(candidate).some((key) => key !== "expectedRevision" && key !== "layer") ||
+      !("expectedRevision" in candidate) ||
+      !("layer" in candidate)
+    ) {
+      throw new Error("应用策略写入请求无效，请重新读取后再保存。");
+    }
+    const services = requireServices();
+    return services.managedPolicy.compareAndSetUserPolicy(
+      candidate.expectedRevision,
+      candidate.layer,
+    );
   });
   ipcMain.handle(IPC_CHANNELS.officeDeliverySettingsSet, (_event, settings: unknown) => {
     const normalized = normalizeOfficeDeliverySettings(settings);

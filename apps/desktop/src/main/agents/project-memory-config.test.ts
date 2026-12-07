@@ -33,7 +33,7 @@ describe("exclusive project memory backend", () => {
     root = await mkdtemp(join(tmpdir(), "mingshen-memory-choice-"));
     database = openDatabase(":memory:");
     repository = new Repository(database);
-    service = new SessionService(repository);
+    service = new SessionService(repository, undefined, undefined, () => true);
     providerId = repository.insertProvider({
       name: "Local fixture",
       baseUrl: "https://example.com/v1",

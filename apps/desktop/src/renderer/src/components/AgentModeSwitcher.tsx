@@ -66,7 +66,7 @@ export function AgentModeSwitcher({
       {MODES.map((mode) => {
         const Icon = mode.icon;
         const selected = value === mode.value;
-        const locked = (running || managingSessions) && !selected;
+        const locked = managingSessions && !selected;
         return (
           <button
             type="button"
@@ -76,17 +76,13 @@ export function AgentModeSwitcher({
             aria-pressed={selected}
             aria-label={en ? mode.en : mode.zh}
             title={
-              locked && managingSessions
+              locked
                 ? en
                   ? "Wait for conversation management to finish before switching modes."
                   : "请等待会话管理完成后再切换模式。"
-                : locked
-                  ? en
-                    ? "Stop the current task before switching Agent modes."
-                    : "请先停止当前任务，再切换 Agent 模式。"
-                  : en
-                    ? mode.en
-                    : mode.zh
+                : en
+                  ? mode.en
+                  : mode.zh
             }
             data-agent-mode={mode.value}
             data-testid={`agent-mode-${mode.value}`}

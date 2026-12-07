@@ -33,8 +33,8 @@ function inspectDatabase(file) {
   try {
     database.exec('pragma trusted_schema = off; pragma query_only = on;');
     const schema = database.prepare('pragma user_version').get().user_version;
-    if (!Number.isInteger(schema) || schema < 1 || schema > 12)
-      throw new Error(`Unsupported backup schema ${schema}; supported range is 1 through 12.`);
+    if (!Number.isInteger(schema) || schema < 1 || schema > 13)
+      throw new Error(`Unsupported backup schema ${schema}; supported range is 1 through 13.`);
     const integrity = database.prepare('pragma integrity_check').all();
     if (integrity.length !== 1 || integrity[0].integrity_check !== 'ok')
       throw new Error('The backup failed SQLite integrity validation.');

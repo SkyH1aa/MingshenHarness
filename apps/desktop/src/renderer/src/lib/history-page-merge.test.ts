@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SessionMessage } from "../../../shared/domain";
 import type { SessionMessagePage } from "../../../shared/session-catalog";
 import {
   appendHistoryEvent,
@@ -63,6 +64,44 @@ describe("history page merge", () => {
     const next = appendHistoryEvent(page(1, 1), event);
     expect(next.truncatedMessageIds).toEqual(["2"]);
     expect(JSON.stringify(next.messages[1]).length).toBeLessThan(1000);
+  });
+  it("keeps realtime attachments separate and never retains their base64 payload in the page", () => {
+    const event: SessionMessage = {
+      id: "2",
+      sessionId: "s",
+      seq: 2,
+      role: "user",
+      createdAt: "",
+      parts: [
+        { type: "text" as const, text: "Review the image." },
+        {
+          type: "attachment" as const,
+          attachment: {
+            name: "screen.png",
+            mimeType: "image/png",
+            size: 2_000_000,
+            kind: "image" as const,
+            dataUrl: `data:image/png;base64,${"a".repeat(3 * 1024 * 1024)}`,
+            extractedContent: { text: "derived", format: "PNG", warnings: [], truncated: false },
+          },
+        },
+      ],
+    };
+    const next = appendHistoryEvent(page(1, 1), event);
+    const rendered = next.messages[1];
+    expect(next.truncatedMessageIds).toEqual([]);
+    expect(rendered?.parts).toMatchObject([
+      { type: "text", text: "Review the image." },
+      {
+        type: "attachment",
+        storedPartIndex: 1,
+        attachment: { name: "screen.png", dataUrl: "" },
+      },
+    ]);
+    expect(JSON.stringify(next)).not.toContain("base64");
+    expect(event.parts[1]?.type === "attachment" && event.parts[1].attachment.dataUrl).toContain(
+      "base64",
+    );
   });
   it("merges in order, deduplicates, preserves question metadata and traverses back", () => {
     const current = {

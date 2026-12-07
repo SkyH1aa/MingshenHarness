@@ -299,6 +299,20 @@ const errors: Record<string, string> = {
   "快照与当前工作目录不匹配。": "Snapshot does not match this workspace.",
   "快照文件损坏。": "Snapshot file is damaged.",
   "快照 ID 无效。": "Invalid snapshot ID.",
+  "当前对话没有工作目录，无法创建文件快照。":
+    "This conversation has no workspace. A file snapshot cannot be created.",
+  "当前对话的隔离工作目录尚未建立，请先运行一次任务，再创建文件快照。":
+    "This conversation has no established isolated workspace. Run a task first, then create a file snapshot.",
+  "自动创建快照设置无效。": "Invalid automatic snapshot setting.",
+  "快照设置不可用。": "Snapshot settings are unavailable.",
+  "该工作目录正在创建或恢复快照，请等待完成后再发送。":
+    "This workspace is creating or restoring a snapshot. Wait for it to finish before sending.",
+  "该工作目录正在创建或恢复快照，请等待完成后再运行。":
+    "This workspace is creating or restoring a snapshot. Wait for it to finish before running.",
+  "该工作目录正在创建或恢复快照，本次修改尚未执行。":
+    "This workspace is creating or restoring a snapshot. This modification has not been executed.",
+  "SNAPSHOT_IN_USE: 工作目录正在运行任务、恢复快照，或存在待核实的写入保护；请完成任务或核实后重试。":
+    "SNAPSHOT_IN_USE: This workspace has an active task, snapshot operation or unresolved write protection. Finish or verify it before retrying.",
   "当前没有可撤销的 Git 变更。": "No Git changes to discard.",
   "文件状态已变化，请刷新 Git 面板后重试。": "File state changed. Refresh the Git panel and retry.",
   "此仓库正在执行恢复操作。": "A recovery operation is already running for this repository.",

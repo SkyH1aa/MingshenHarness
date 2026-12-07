@@ -34,6 +34,7 @@ import {
   QuickChatTransitionWork,
   quickChatTransitionReady,
 } from "./lib/quick-chat-transition-work";
+import { mergeSelectedSessionRunReceipt } from "./lib/run-state-snapshot";
 import { composerDrafts, useComposerDraft } from "./lib/use-composer-draft";
 import { useStopRequests } from "./lib/use-stop-requests";
 
@@ -955,7 +956,14 @@ export function QuickChatApp() {
       setError(null);
       const version = runEventVersion.current;
       const finish = transitionWork.begin();
-      const idempotencyKey = crypto.randomUUID();
+      const identity = {
+        sessionId: session.id,
+        draftRevision: `rewrite:${messageId}`,
+        rewriteMessageId: messageId,
+        rewriteText: text,
+      };
+      const requestedRuns = runStateRef.current ? { [session.id]: runStateRef.current } : {};
+      const idempotencyKey = pendingSubmissionKeys.current.acquire(identity);
       beginSubmission(session.id, idempotencyKey);
       let admittedRunId: string | undefined;
       try {
@@ -966,14 +974,36 @@ export function QuickChatApp() {
           idempotencyKey,
         });
         admittedRunId = result.runId;
+        pendingSubmissionKeys.current.release(identity);
         if (currentSessionId.current !== session.id || runEventVersion.current !== version) return;
-        setSnapshot((current) =>
-          currentSessionId.current === session.id && current?.session
-            ? { ...current, session: { ...current.session, status: "running" } }
-            : current,
+        const receipt = await window.mingshen.getSessionRunState(session.id).catch(() => null);
+        if (currentSessionId.current !== session.id || runEventVersion.current !== version) return;
+        const merged = receipt
+          ? mergeSelectedSessionRunReceipt(
+              runStateRef.current ? { [session.id]: runStateRef.current } : {},
+              requestedRuns,
+              session.id,
+              receipt,
+            )
+          : {};
+        const current = merged[session.id] ?? runStateRef.current;
+        const effective =
+          current && current.runId === result.runId
+            ? current
+            : runningState(session.id, result.runId);
+        commitRunState(effective);
+        setSnapshot((currentSnapshot) =>
+          currentSessionId.current === session.id && currentSnapshot?.session
+            ? {
+                ...currentSnapshot,
+                session: {
+                  ...currentSnapshot.session,
+                  status: runtimeSessionStatus(effective.status),
+                },
+                runState: effective,
+              }
+            : currentSnapshot,
         );
-        if (currentSessionId.current === session.id)
-          commitRunState(runningState(session.id, result.runId));
       } finally {
         endSubmission(session.id, idempotencyKey, admittedRunId);
         finish();

@@ -33,7 +33,7 @@ test('recovers a byte-identical standalone copy without touching the backup', ()
   assert.deepEqual(fs.readFileSync(output), original);
 }));
 
-for (const schema of [11, 12]) {
+for (const schema of [11, 12, 13]) {
   test(`recovers schema ${schema} without upgrading or activating it`, () => fixture(({ source, output }) => {
     const original = fs.readFileSync(source);
     const receipt = restoreDatabaseBackup(source, output);

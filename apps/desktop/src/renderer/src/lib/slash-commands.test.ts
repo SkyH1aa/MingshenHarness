@@ -11,6 +11,10 @@ describe("composer slash commands", () => {
       argument: "New title",
     });
     expect(parseBuiltinCommand("/COMPACT")).toEqual({ command: "compact", argument: "" });
+    expect(parseBuiltinCommand("/snapshot")).toEqual({ command: "snapshot", argument: "" });
+    expect(
+      slashItems("/snap", [{ id: "shadow", name: "snapshot" } as CustomCommandView], []),
+    ).toEqual([expect.objectContaining({ id: "snapshot", command: "snapshot", kind: "builtin" })]);
     expect(parseBuiltinCommand("Discuss /compact")).toBeNull();
     expect(slashItems("/foo/bar", [], [])).toBeNull();
     expect(slashItems("line\n/compact", [], [])).toBeNull();

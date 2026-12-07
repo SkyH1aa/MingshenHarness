@@ -95,7 +95,23 @@
   min-width: 0;
 }
 
-.workspace-home__signature { gap: 12px; }
+.workspace-home__signature { gap: 12px; max-width: 100%; flex-wrap: wrap; justify-content: center; }
+
+.workspace-home__scheduler-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 0;
+  border-inline-start: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px/1.4 var(--v9-font-ui);
+  cursor: pointer;
+}
+.workspace-home__scheduler-link:is(:hover, :focus-visible) { color: var(--text); }
 
 :root[data-theme] .chat-view[data-workspace-home="true"] .conversation-empty__identity {
   flex: none;

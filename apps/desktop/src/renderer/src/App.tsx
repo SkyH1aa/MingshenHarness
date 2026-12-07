@@ -90,6 +90,12 @@ import {
 import { useLocale } from "./i18n";
 import { tr } from "./i18n/index";
 import { runtimeText } from "./i18n/runtime";
+import {
+  mergeActivityEvents,
+  removeActivitySession,
+  resetActivitySession,
+} from "./lib/activity-batch";
+import { findAgentModeSession } from "./lib/agent-mode-session-selection";
 import { profileSupportsAgentMode, updateSessionLockSet } from "./lib/agent-mode-ui";
 import {
   approvalsFromSnapshot,
@@ -108,7 +114,11 @@ import { appendHistoryEvent, mergeHistoryReceipt } from "./lib/history-page-merg
 import { LivePreviewStore } from "./lib/live-preview-store";
 import { openAppChangelog } from "./lib/open-app-changelog";
 import { PendingSubmissionKeys } from "./lib/pending-submission-keys";
-import { hasBusyWorkbenchSession, mergeRunStateReceipt } from "./lib/run-state-snapshot";
+import {
+  hasBusyWorkbenchSession,
+  mergeRunStateReceipt,
+  mergeSelectedSessionRunReceipt,
+} from "./lib/run-state-snapshot";
 import {
   applyChatBatchResult,
   loadChatSessionSnapshot,
@@ -122,6 +132,12 @@ import { initialStartupProgress, loadStartupTasks } from "./lib/startup-progress
 import { composerDrafts } from "./lib/use-composer-draft";
 import { useStopRequests } from "./lib/use-stop-requests";
 import { revealThemeChange } from "./lib/v139-effects";
+import {
+  forgetVerificationSession,
+  mergeVerificationActivity,
+  type VerificationActivitiesByRun,
+  verificationActivitiesForRun,
+} from "./lib/verification-activity";
 import { visualRunState as getVisualRunState } from "./lib/visual-run-state";
 
 type Theme = "day" | "night";
@@ -237,6 +253,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   );
   const [agentMode, setAgentMode] = useState<AgentMode>(readAgentMode);
   const [surface, setSurface] = useState<AppSurface>("conversation");
+  const [dashboardEntry, setDashboardEntry] = useState<"usage" | "scheduler">("usage");
   const [imageStudioVisited, setImageStudioVisited] = useState(false);
   const [surfaceError, setSurfaceError] = useState("");
   const draftHandoff = useRef(new ComposerDraftHandoff(composerDrafts));
@@ -254,6 +271,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   }, []);
   const [workbenchSessionId, setWorkbenchSessionId] = useState<string | null>(null);
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
+  const modeSessionIds = useRef<Partial<Record<AgentMode, string>>>({});
   const [chatDesktopSidebarOpen, setChatDesktopSidebarOpen] = useState(
     () => localStorage.getItem("mingshen.chat-sidebar.desktop") !== "closed",
   );
@@ -310,6 +328,63 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   const [activitiesBySession, setActivitiesBySession] = useState<Record<string, ActivityEvent[]>>(
     {},
   );
+  const activitiesBySessionRef = useRef<Record<string, ActivityEvent[]>>({});
+  const pendingActivityEventsRef = useRef<ActivityEvent[]>([]);
+  const activityFlushFrameRef = useRef<number | null>(null);
+  const commitActivities = useCallback((next: Record<string, ActivityEvent[]>) => {
+    activitiesBySessionRef.current = next;
+    setActivitiesBySession(next);
+  }, []);
+  const flushPendingActivities = useCallback(() => {
+    if (activityFlushFrameRef.current !== null) {
+      cancelAnimationFrame(activityFlushFrameRef.current);
+      activityFlushFrameRef.current = null;
+    }
+    const pending = pendingActivityEventsRef.current;
+    pendingActivityEventsRef.current = [];
+    if (pending.length)
+      commitActivities(mergeActivityEvents(activitiesBySessionRef.current, pending));
+  }, [commitActivities]);
+  const receiveActivity = useCallback(
+    (activity: ActivityEvent) => {
+      pendingActivityEventsRef.current.push(activity);
+      if (activity.status !== "running") {
+        flushPendingActivities();
+        return;
+      }
+      if (activityFlushFrameRef.current === null) {
+        activityFlushFrameRef.current = requestAnimationFrame(flushPendingActivities);
+      }
+    },
+    [flushPendingActivities],
+  );
+  const clearSessionActivities = useCallback(
+    (sessionId: string) => {
+      pendingActivityEventsRef.current = pendingActivityEventsRef.current.filter(
+        (activity) => activity.sessionId !== sessionId,
+      );
+      commitActivities(resetActivitySession(activitiesBySessionRef.current, sessionId));
+    },
+    [commitActivities],
+  );
+  const forgetSessionActivities = useCallback(
+    (sessionId: string) => {
+      pendingActivityEventsRef.current = pendingActivityEventsRef.current.filter(
+        (activity) => activity.sessionId !== sessionId,
+      );
+      commitActivities(removeActivitySession(activitiesBySessionRef.current, sessionId));
+    },
+    [commitActivities],
+  );
+  useEffect(
+    () => () => {
+      if (activityFlushFrameRef.current !== null)
+        cancelAnimationFrame(activityFlushFrameRef.current);
+    },
+    [],
+  );
+  const [verificationActivitiesByRun, setVerificationActivitiesByRun] =
+    useState<VerificationActivitiesByRun>({});
   const [usageBySession, setUsageBySession] = useState<Record<string, SessionUsage>>({});
   const [contextsBySession, setContextsBySession] = useState<Record<string, ContextUsageView>>({});
   const contextRequestGenerations = useRef(new Map<string, number>());
@@ -490,6 +565,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
       setNewSessionOpen(false);
       setNewSessionWorkspace(null);
       setSurface("conversation");
+      modeSessionIds.current[sessionAgentMode(session)] = session.id;
       if (session.agentMode === "chat") {
         setChatSessionId(session.id);
         setAgentMode("chat");
@@ -539,7 +615,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           return false;
         }
         if (!session || session.archived) {
-          setBootError(tr("会话不存在。"));
+          setSurfaceError(tr("会话不存在。"));
           onDenied?.("unavailable");
           return false;
         }
@@ -548,7 +624,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         if (!selected) deniedNavigation(session);
         return selected;
       } catch (error) {
-        setBootError(errorMessage(error));
+        if (isCurrentSelection()) setSurfaceError(errorMessage(error));
         onDenied?.("failed");
         return false;
       }
@@ -1087,17 +1163,26 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     const currentWorkspaceSession = workspaceSessions.find(
       (session) => session.id === workbenchSessionId,
     );
-    if (currentWorkspaceSession) return;
-    const next = workspaceSessions[0] ?? null;
+    if (currentWorkspaceSession) {
+      const mode = sessionAgentMode(currentWorkspaceSession);
+      modeSessionIds.current[mode] = currentWorkspaceSession.id;
+      if (agentMode === "chat" || mode === agentMode) return;
+    }
+    const next =
+      agentMode === "chat"
+        ? (workspaceSessions.find((session) => !session.parentSessionId) ?? null)
+        : findAgentModeSession(sessions, agentMode, modeSessionIds.current[agentMode], null);
     setWorkbenchSessionId(next?.id ?? null);
-    if (agentMode !== "chat" && next) setAgentMode(sessionAgentMode(next));
   }, [agentMode, sessions, workbenchSessionId]);
 
   useEffect(() => {
     const activeChats = sessions.filter(
       (session) => session.agentMode === "chat" && !session.archived,
     );
-    if (activeChats.some((session) => session.id === chatSessionId)) return;
+    if (activeChats.some((session) => session.id === chatSessionId)) {
+      if (chatSessionId) modeSessionIds.current.chat = chatSessionId;
+      return;
+    }
     const next = activeChats[0] ?? null;
     setChatSessionId(next?.id ?? null);
   }, [chatSessionId, sessions]);
@@ -1252,6 +1337,13 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         return;
       }
 
+      if (event.type === "verification_updated") {
+        setVerificationActivitiesByRun((current) =>
+          mergeVerificationActivity(current, event.sessionId, event.runId, event.verification),
+        );
+        return;
+      }
+
       if (event.type === "session_removed") {
         liveStore.forget(event.sessionId);
         pendingSubmissionKeys.current.forgetSession(event.sessionId);
@@ -1285,11 +1377,10 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           delete next[event.sessionId];
           return next;
         });
-        setActivitiesBySession((current) => {
-          const next = { ...current };
-          delete next[event.sessionId];
-          return next;
-        });
+        forgetSessionActivities(event.sessionId);
+        setVerificationActivitiesByRun((current) =>
+          forgetVerificationSession(current, event.sessionId),
+        );
         return;
       }
 
@@ -1323,27 +1414,14 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
             status: "running",
           },
         }));
-        setActivitiesBySession((current) => ({
-          ...current,
-          [event.sessionId]: [],
-        }));
+        clearSessionActivities(event.sessionId);
         if (event.kind === "compaction") return;
         liveStore.start(event.sessionId, event.runId);
         return;
       }
 
       if (event.type === "activity") {
-        setActivitiesBySession((current) => {
-          const existing = current[event.activity.sessionId] ?? [];
-          const index = existing.findIndex((activity) => activity.id === event.activity.id);
-          const next =
-            index === -1
-              ? [...existing, event.activity]
-              : existing.map((activity) =>
-                  activity.id === event.activity.id ? event.activity : activity,
-                );
-          return { ...current, [event.activity.sessionId]: next };
-        });
+        receiveActivity(event.activity);
         return;
       }
 
@@ -1373,11 +1451,10 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           return next;
         });
         liveStore.forget(event.sessionId);
-        setActivitiesBySession((current) => {
-          const next = { ...current };
-          delete next[event.sessionId];
-          return next;
-        });
+        forgetSessionActivities(event.sessionId);
+        setVerificationActivitiesByRun((current) =>
+          forgetVerificationSession(current, event.sessionId),
+        );
         void syncPendingRequests().catch(() => undefined);
         return;
       }
@@ -1489,8 +1566,11 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
 
     return unsubscribe;
   }, [
+    clearSessionActivities,
+    forgetSessionActivities,
     liveStore,
     observeRun,
+    receiveActivity,
     receiveApprovals,
     receiveQuestions,
     commitHistoryPage,
@@ -1506,6 +1586,35 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
 
   const selectedRunState = selectedSessionId ? (runsBySession[selectedSessionId] ?? null) : null;
   const selectedLiveRun = selectedSessionId ? (liveBySession[selectedSessionId] ?? null) : null;
+  const selectedVerificationActivities = verificationActivitiesForRun(
+    verificationActivitiesByRun,
+    selectedSessionId,
+    selectedRunState?.runId ?? selectedLiveRun?.runId ?? null,
+  );
+  useEffect(() => {
+    if (!selectedSessionId || selectedRunState) return;
+    const sessionId = selectedSessionId;
+    const requestedRuns = runsBySessionRef.current;
+    let active = true;
+    void window.mingshen
+      .getSessionRunState(sessionId)
+      .then((run) => {
+        if (
+          !active ||
+          selectedSessionRef.current !== sessionId ||
+          !run ||
+          run.sessionId !== sessionId
+        )
+          return;
+        updateRunsBySession((current) =>
+          mergeSelectedSessionRunReceipt(current, requestedRuns, sessionId, run),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [selectedRunState, selectedSessionId, updateRunsBySession]);
   const selectedRuntimeActive =
     isActiveRuntimeRunStatus(selectedRunState?.status) || Boolean(selectedLiveRun);
   const backdropIdle = useMemo(
@@ -1535,6 +1644,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     ],
   );
   const ambientStyle =
+    (activeStyle === "simple" || activeStyle === "orbit") &&
     backdropIdle &&
     layoutReady &&
     preferences.motion !== "off" &&
@@ -1579,9 +1689,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           modeStartLockSessionIds.has(session.id) ||
           modePreparationSessionIds.has(session.id)),
     );
-  const activeTaskRunning =
-    sessionTaskRunning(selectedSession) ||
-    (agentMode === "chat" && sessionTaskRunning(workspaceSession));
+  const activeTaskRunning = sessionTaskRunning(selectedSession);
   const hasConfiguredModel = providers.some((provider) => provider.models.length > 0);
   const openProviderSettings = () => {
     setSettingsSection("providers");
@@ -1728,11 +1836,12 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     }
   };
 
-  const openSurface = (next: AppSurface) => {
+  const openSurface = (next: AppSurface, dashboardView: "usage" | "scheduler" = "usage") => {
     if (next !== "conversation" && !allowPlanNavigation(null)) return;
     sessionSelectionSequence.current.begin();
     setSurfaceError("");
     if (next === "image-studio") setImageStudioVisited(true);
+    if (next === "dashboard") setDashboardEntry(dashboardView);
     setSurface(next);
   };
 
@@ -1765,63 +1874,30 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     setNewSessionOpen(true);
   };
 
-  const changeAgentMode = async (next: AgentMode) => {
-    if (next === agentMode || activeTaskRunning || chatBatchBusyRef.current) return;
-    const previousUiMode = agentMode;
-    if (next === "chat") {
-      const firstChat = chatSessionId
-        ? (sessions.find((session) => session.id === chatSessionId) ?? null)
-        : (sessions.find((session) => session.agentMode === "chat" && !session.archived) ?? null);
-      if (!allowSessionNavigation(chatSessionId ?? firstChat?.id ?? null, firstChat, false)) return;
-      sessionSelectionSequence.current.begin();
-      setNewSessionOpen(false);
-      setNewSessionWorkspace(null);
-      setAgentMode("chat");
-      if (!chatSessionId) {
-        setChatSessionId(firstChat?.id ?? null);
-        if (!firstChat) void loadAllChatSessions().catch(() => undefined);
-      }
-      return;
-    }
-    if (
-      agentMode === "chat" &&
-      !allowSessionNavigation(workbenchSessionId, workspaceSession, false)
-    )
-      return;
-    const isCurrentSelection = sessionSelectionSequence.current.begin();
-    setAgentMode(next);
-    if (!workspaceSession || sessionAgentMode(workspaceSession) === next) return;
-    const currentProfile = agentProfiles.find(
-      (profile) => profile.id === workspaceSession.agentProfileId,
+  const changeAgentMode = (next: AgentMode) => {
+    if (next === agentMode || chatBatchBusyRef.current) return;
+    const target = findAgentModeSession(
+      sessionsRef.current,
+      next,
+      next === "chat"
+        ? (chatSessionId ?? modeSessionIds.current.chat)
+        : modeSessionIds.current[next],
+      currentWorkspace,
     );
-    const compatibleProfile =
-      currentProfile && profileSupportsAgentMode(currentProfile, next)
-        ? currentProfile
-        : (agentProfiles.find(
-            (profile) =>
-              profile.enabled &&
-              profile.id === "primary" &&
-              profileSupportsAgentMode(profile, next),
-          ) ??
-          agentProfiles.find(
-            (profile) => profile.enabled && profileSupportsAgentMode(profile, next),
-          ));
-    if (!compatibleProfile) {
-      setAgentMode(previousUiMode);
-      setBootError(tr("没有适用于 {0} 的 Agent 配置。", [next]));
-      return;
+    if (!allowSessionNavigation(target?.id ?? null, target, surface !== "conversation")) return;
+    sessionSelectionSequence.current.begin();
+    if (selectedSession)
+      modeSessionIds.current[sessionAgentMode(selectedSession)] = selectedSession.id;
+    setNewSessionOpen(false);
+    setNewSessionWorkspace(null);
+    setSurface("conversation");
+    if (next === "chat") {
+      setChatSessionId(target?.id ?? null);
+      if (!target) void loadAllChatSessions().catch(() => undefined);
+    } else {
+      setWorkbenchSessionId(target?.id ?? null);
     }
-    try {
-      const updated = await window.mingshen.updateSession({
-        sessionId: workspaceSession.id,
-        agentMode: next,
-        agentProfileId: compatibleProfile.id,
-      });
-      mergeSessions([updated]);
-    } catch (error) {
-      if (isCurrentSelection()) setAgentMode(previousUiMode);
-      setBootError(errorMessage(error));
-    }
+    setAgentMode(next);
   };
 
   const createWorkspaceSession = async (workspacePath: string | null) => {
@@ -1908,7 +1984,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
       setContextsBySession(withoutRemoved);
       setQueuedPromptsBySession(withoutRemoved);
       updateRunsBySession(withoutRemoved);
-      setActivitiesBySession(withoutRemoved);
+      commitActivities(withoutRemoved(activitiesBySessionRef.current));
       setWorkbenchSessionId((current) => (current && removed.has(current) ? null : current));
     }
     const archived = action === "archive" ? new Set(result.succeeded) : new Set<string>();
@@ -1969,6 +2045,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     attachments: ChatAttachmentInput[],
     draftRevision: string,
     turnOptions?: ChatTurnOptions,
+    goalId?: string,
   ) => {
     const sessionId = selectedSessionId;
     if (!sessionId) {
@@ -1978,6 +2055,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
       sessionId,
       draftRevision,
       temporaryInstruction: turnOptions?.temporaryInstruction,
+      goalId,
     };
     const idempotencyKey = pendingSubmissionKeys.current.acquire(identity);
     beginSubmission(sessionId, idempotencyKey);
@@ -1993,6 +2071,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         ...(turnOptions?.temporaryInstruction
           ? { temporaryInstruction: turnOptions.temporaryInstruction }
           : {}),
+        ...(goalId ? { goalId } : {}),
       });
       admittedRunId = result.runId;
       pendingSubmissionKeys.current.release(identity);
@@ -2032,7 +2111,14 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         throw new Error(tr("这条消息仅显示部分内容，不能编辑或重新发送。"));
       }
       updateModeStartLock(selectedSessionId, true);
-      const idempotencyKey = crypto.randomUUID();
+      const identity = {
+        sessionId: selectedSessionId,
+        draftRevision: `rewrite:${messageId}`,
+        rewriteMessageId: messageId,
+        rewriteText: text,
+      };
+      const requestedRuns = runsBySessionRef.current;
+      const idempotencyKey = pendingSubmissionKeys.current.acquire(identity);
       beginSubmission(selectedSessionId, idempotencyKey);
       let admittedRunId: string | undefined;
       try {
@@ -2043,6 +2129,26 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           idempotencyKey,
         });
         admittedRunId = result.runId;
+        pendingSubmissionKeys.current.release(identity);
+        const receipt = await window.mingshen
+          .getSessionRunState(selectedSessionId)
+          .catch(() => null);
+        if (receipt && selectedSessionRef.current === selectedSessionId) {
+          const merged = mergeSelectedSessionRunReceipt(
+            runsBySessionRef.current,
+            requestedRuns,
+            selectedSessionId,
+            receipt,
+          );
+          updateRunsBySession(() => merged);
+          updateModeStartLock(
+            selectedSessionId,
+            Boolean(
+              merged[selectedSessionId] &&
+                isActiveRuntimeRunStatus(merged[selectedSessionId].status),
+            ),
+          );
+        }
       } catch (error) {
         updateModeStartLock(selectedSessionId, false);
         throw error;
@@ -2050,7 +2156,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         endSubmission(selectedSessionId, idempotencyKey, admittedRunId);
       }
     },
-    [selectedSessionId, updateModeStartLock, beginSubmission, endSubmission],
+    [selectedSessionId, updateModeStartLock, beginSubmission, endSubmission, updateRunsBySession],
   );
 
   const openWorkspaceFromConversation = useCallback(() => {
@@ -2364,10 +2470,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
               surface={surface}
               running={activeTaskRunning}
               managingSessions={chatBatchBusy}
-              onMode={(next) => {
-                openSurface("conversation");
-                void changeAgentMode(next);
-              }}
+              onMode={changeAgentMode}
               onSurface={openSurface}
             />
             {!optical ? (
@@ -2517,6 +2620,9 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
               }
             >
               <HarnessDashboard
+                key={dashboardEntry}
+                initialView={dashboardEntry}
+                onOpenConversation={selectSession}
                 onOpenChangelog={openAppChangelog}
                 motionAllowed={Boolean(ambientStyle) && preferences.orbit3dEnabled}
               />
@@ -2541,7 +2647,16 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
             inert={surface !== "image-studio"}
           >
             <ImageStudio
-              ambientStyle={surface === "image-studio" ? ambientStyle : undefined}
+              ambientStyle={
+                surface === "image-studio" &&
+                layoutReady &&
+                preferences.motion !== "off" &&
+                !(optical && preferences.orbitStaticBackground) &&
+                (activeStyle === "simple" || optical)
+                  ? activeStyle
+                  : undefined
+              }
+              decorativeBackgrounds={activeStyle === "simple" || optical}
               webglEnabled={preferences.orbit3dEnabled}
               active={surface === "image-studio"}
               providers={providers}
@@ -2780,6 +2895,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
             agentProfiles={agentProfiles}
             extensions={extensions}
             activities={selectedSessionId ? (activitiesBySession[selectedSessionId] ?? []) : []}
+            verificationActivities={selectedVerificationActivities}
             selectedExtensionIds={
               selectedSessionId ? (sessionExtensionsBySession[selectedSessionId] ?? []) : []
             }
@@ -2851,6 +2967,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
               setSettingsOpen(true);
             }}
             onOpenWorkspace={openWorkspaceFromConversation}
+            onOpenScheduler={() => openSurface("dashboard", "scheduler")}
             {...(agentMode !== "chat" ? { onOpenPlan: openPlanFromConversation } : {})}
             onOpenFile={openFileFromConversation}
             onSyncPending={syncPendingRequests}
@@ -2905,6 +3022,11 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
                     <TaskWorkbench
                       key={selectedSession.id}
                       docked
+                      active={
+                        workspaceOpen &&
+                        surface === "conversation" &&
+                        activeWorkspaceTab === "tasks"
+                      }
                       viewRequest={taskViewRequest}
                       onEditingChange={setPlanEditing}
                       pendingDecision={

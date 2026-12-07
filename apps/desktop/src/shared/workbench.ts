@@ -1,4 +1,5 @@
 import type { SessionTodo } from "./domain";
+import type { RunPlanBinding } from "./execution-evidence";
 
 export interface SessionPlan {
   revision: number;
@@ -17,7 +18,11 @@ export interface PlanStepClaimView {
   id: string;
   sessionId: string;
   generation: number;
+  planGeneration: number;
   stepId: string;
+  planSnapshotId: string | null;
+  planSnapshotSha256: string | null;
+  planRevision: number;
   ownerSessionId: string;
   ownerRunId: string;
   agentProfileId: string | null;
@@ -61,6 +66,8 @@ export interface ExecutionCheckpoint {
   uncertainTools: Array<{ callId: string; name: string; state: "pending" | "executing" }>;
   verifiedToolCalls?: Array<{ callId: string; fingerprint: string; mutating: boolean }>;
   recoveryRequired?: boolean;
+  /** Exact immutable plan binding active when this checkpoint was last saved. */
+  planBinding?: RunPlanBinding;
 }
 
 export interface SavedProjectPlan {

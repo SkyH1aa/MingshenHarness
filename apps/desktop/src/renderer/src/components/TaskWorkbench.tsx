@@ -11,17 +11,20 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Square,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ActivityEvent, SessionTodo, SessionView } from "../../../shared/domain";
+import type { PlanApprovalView } from "../../../shared/plan-approval";
 import type { SavedProjectPlan, SessionPlan, WorkbenchState } from "../../../shared/workbench";
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
+import { latestAgentActivity } from "../lib/agent-activity";
 import type { LivePreviewStore } from "../lib/live-preview-store";
 import { planFocus, planStepState } from "../lib/plan-status";
 import { AgentWorkflowPanel } from "./AgentWorkflowPanel";
@@ -30,6 +33,7 @@ import { ExpandableText } from "./ExpandableText";
 import { OfficeDeliveryPanel } from "./OfficeDeliveryPanel";
 import { SubagentOutput } from "./SubagentOutput";
 import { useUiPreferences } from "./UiPreferences";
+import "./task-workbench-approval.css";
 
 export interface TaskWorkbenchViewRequest {
   sessionId: string | null;
@@ -54,7 +58,51 @@ function agentSessionState(session: SessionView, queued: boolean): string {
   );
 }
 
-export function TaskWorkbench({
+const approvalReasonTranslations: Record<string, string> = {
+  "计划审批记录无法读取。": "The plan approval record cannot be read.",
+  "计划审批记录缺失，不能继续执行。":
+    "The plan approval record is missing; execution cannot continue.",
+  "计划审批已撤销。": "Plan approval was revoked.",
+  "计划审批已失效。": "Plan approval was superseded.",
+  "计划模式尚未激活已批准的执行绑定。":
+    "The approved execution binding is not active in Plan mode.",
+  "计划已变更，旧审批不能用于当前计划。":
+    "The plan changed; the previous approval no longer applies.",
+  "计划模式仍需用户审批。": "Plan mode requires your approval.",
+  "计划需要用户审批后执行。": "The plan requires your approval before execution.",
+};
+
+interface TaskWorkbenchProps {
+  session: SessionView;
+  sessions: SessionView[];
+  activities: Record<string, ActivityEvent[]>;
+  liveStore: LivePreviewStore;
+  active?: boolean;
+  onSelect(id: string): void;
+  onOpenFile(path: string): void;
+  docked?: boolean;
+  viewRequest?: TaskWorkbenchViewRequest | null;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
+  onReveal?: () => void;
+  onEditingChange?: (editing: boolean) => void;
+  pendingDecision?: { label: string; detail: string } | null;
+  onReviewDecision?: () => void;
+  onDraft?: (text: string) => Promise<void> | void;
+}
+
+export function TaskWorkbench({ active = true, ...props }: TaskWorkbenchProps) {
+  if (!active)
+    return (
+      <div className="task-workbench task-workbench--inactive" aria-hidden="true">
+        <ListTodo size={16} />
+        <span>{tr("任务工作台")}</span>
+      </div>
+    );
+  return <TaskWorkbenchContent key={props.session.id} {...props} />;
+}
+
+function TaskWorkbenchContent({
   session,
   sessions,
   activities,
@@ -70,27 +118,14 @@ export function TaskWorkbench({
   pendingDecision,
   onReviewDecision,
   onDraft,
-}: {
-  session: SessionView;
-  sessions: SessionView[];
-  activities: Record<string, ActivityEvent[]>;
-  liveStore: LivePreviewStore;
-  onSelect(id: string): void;
-  onOpenFile(path: string): void;
-  docked?: boolean;
-  viewRequest?: TaskWorkbenchViewRequest | null;
-  collapsed?: boolean;
-  onToggleCollapsed?: () => void;
-  onReveal?: () => void;
-  onEditingChange?: (editing: boolean) => void;
-  pendingDecision?: { label: string; detail: string } | null;
-  onReviewDecision?: () => void;
-  onDraft?: (text: string) => Promise<void> | void;
-}) {
+}: Omit<TaskWorkbenchProps, "active">) {
   const { confirm } = useDialog();
   const orbit = useUiPreferences().activeStyle === "orbit";
   const en = useLocale() === "en";
   const [state, setState] = useState<WorkbenchState | null>(null);
+  const [planApproval, setPlanApproval] = useState<PlanApprovalView | null>(null);
+  const [approvalLoading, setApprovalLoading] = useState(true);
+  const [approvalError, setApprovalError] = useState("");
   const [tab, setTab] = useState<"plan" | "agents" | "library">("plan");
   const [library, setLibrary] = useState<SavedProjectPlan[]>([]);
   const [planName, setPlanName] = useState("");
@@ -109,11 +144,42 @@ export function TaskWorkbench({
   const [expandedAgents, setExpandedAgents] = useState<Set<string>>(new Set());
   const workbenchBody = useRef<HTMLDivElement>(null);
   const outputToReveal = useRef<string | null>(null);
-  const receivedEvent = useRef(false);
   const handledViewRequest = useRef<number | null>(null);
   const activeSessionId = useRef(session.id);
   activeSessionId.current = session.id;
   const operationPending = useRef(false);
+  const mounted = useRef(false);
+  const workbenchSequence = useRef(0);
+  const approvalSequence = useRef(0);
+  const lastMismatchedScope = useRef<string | null>(null);
+  const refreshWorkbench = useCallback(async () => {
+    if (!mounted.current) return;
+    const sequence = ++workbenchSequence.current;
+    try {
+      const next = await window.mingshen.getWorkbench(session.id);
+      if (mounted.current && sequence === workbenchSequence.current) setState(next);
+    } catch (cause) {
+      if (mounted.current && sequence === workbenchSequence.current) throw cause;
+    }
+  }, [session.id]);
+  const refreshApproval = useCallback(async () => {
+    if (!mounted.current) return;
+    const sequence = ++approvalSequence.current;
+    setApprovalLoading(true);
+    setApprovalError("");
+    try {
+      const next = await window.mingshen.getPlanApproval(session.id);
+      if (mounted.current && sequence === approvalSequence.current) setPlanApproval(next);
+    } catch (cause) {
+      if (mounted.current && sequence === approvalSequence.current)
+        setApprovalError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (mounted.current && sequence === approvalSequence.current) setApprovalLoading(false);
+    }
+  }, [session.id]);
+  const refreshPlanViews = useCallback(async () => {
+    await Promise.all([refreshWorkbench(), refreshApproval()]);
+  }, [refreshApproval, refreshWorkbench]);
   useEffect(() => {
     onEditingChange?.(editing !== null);
   }, [editing, onEditingChange]);
@@ -170,66 +236,85 @@ export function TaskWorkbench({
       alive = false;
     };
   }, [session.id]);
-  const childIds = children.map((child) => child.id).join(",");
+  const childIds = [
+    ...new Set(
+      children
+        .map((child) => child.id)
+        .filter(Boolean)
+        .sort(),
+    ),
+  ];
+  const childIdsKey = JSON.stringify(childIds);
+  const hydratedChildren = useRef(new Set<string>());
   useEffect(() => {
     if (tab !== "agents") return;
     let alive = true;
-    for (const id of childIds.split(",").filter(Boolean)) {
-      void window.mingshen
-        .getWorkbench(id)
-        .then((value) => {
-          if (alive)
-            setQueuedIds((current) => {
-              const next = new Set(current);
-              if (value.queued) next.add(id);
-              else next.delete(id);
-              return next;
-            });
-        })
-        .catch(() => {});
-      void window.mingshen
-        .getSessionRunState(id)
-        .then(async (run) => {
-          if (!run) return;
-          const trajectories = await window.mingshen.listTrajectories(id, run.runId);
-          const event = trajectories[0]?.events.filter((event) => event.type === "activity").at(-1)
-            ?.payload as { activity?: ActivityEvent } | undefined;
-          if (alive && event?.activity)
-            setRestoredActivities((current) => ({
-              ...current,
-              [id]: event.activity as ActivityEvent,
-            }));
-        })
-        .catch(() => {});
-    }
+    const pending = (JSON.parse(childIdsKey) as string[]).filter(
+      (id) => !hydratedChildren.current.has(id),
+    );
+    for (const id of pending) hydratedChildren.current.add(id);
+    void Promise.all(
+      pending.map(async (id) => {
+        void window.mingshen
+          .getWorkbench(id)
+          .then((value) => {
+            if (alive)
+              setQueuedIds((current) => {
+                const next = new Set(current);
+                if (value.queued) next.add(id);
+                else next.delete(id);
+                return next;
+              });
+          })
+          .catch(() => {});
+        void window.mingshen
+          .getSessionRunState(id)
+          .then(async (run) => {
+            if (!run) return;
+            const trajectories = await window.mingshen.listTrajectories(id, run.runId);
+            const event = trajectories[0]?.events
+              .filter((event) => event.type === "activity")
+              .at(-1)?.payload as { activity?: ActivityEvent } | undefined;
+            if (alive && event?.activity)
+              setRestoredActivities((current) => ({
+                ...current,
+                [id]: event.activity as ActivityEvent,
+              }));
+          })
+          .catch(() => {});
+      }),
+    ).catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [childIds, tab]);
+  }, [childIdsKey, tab]);
   useEffect(() => {
-    let alive = true;
-    void window.mingshen
-      .getWorkbench(session.id)
-      .then((next) => {
-        if (alive && !receivedEvent.current) setState(next);
-      })
-      .catch((cause) => {
-        if (alive) setError(String(cause));
-      });
+    mounted.current = true;
+    void refreshWorkbench().catch((cause) => {
+      if (mounted.current) setError(String(cause));
+    });
+    void refreshApproval();
     const off = window.mingshen.onRuntimeEvent((event) => {
       if (event.type === "session_removed")
         setLoadedChildren((items) => items.filter((item) => item.id !== event.sessionId));
       if (event.type === "session_updated" && event.session.parentSessionId === session.id)
-        setLoadedChildren((items) => [
-          ...items.filter((item) => item.id !== event.session.id),
-          event.session,
-        ]);
+        setLoadedChildren((items) => {
+          const index = items.findIndex((item) => item.id === event.session.id);
+          if (index === -1) return [...items, event.session];
+          if (items[index] === event.session) return items;
+          const next = [...items];
+          next[index] = event.session;
+          return next;
+        });
       if (event.type === "workbench_updated" && event.sessionId === session.id) {
-        receivedEvent.current = true;
+        workbenchSequence.current += 1;
         setState(event.state);
+        void refreshApproval();
       }
       if (event.type === "workbench_updated")
         setQueuedIds((current) => {
+          const has = current.has(event.sessionId);
+          if (has === event.state.queued) return current;
           const next = new Set(current);
           if (event.state.queued) next.add(event.sessionId);
           else next.delete(event.sessionId);
@@ -237,14 +322,44 @@ export function TaskWorkbench({
         });
     });
     return () => {
-      alive = false;
+      mounted.current = false;
+      workbenchSequence.current += 1;
+      approvalSequence.current += 1;
       off();
     };
-  }, [session.id]);
+  }, [session.id, refreshApproval, refreshWorkbench]);
   const plan = state?.plan;
+  const scopeMatches = Boolean(
+    plan &&
+      planApproval &&
+      plan.generation === planApproval.planGeneration &&
+      plan.revision === planApproval.planRevision,
+  );
+  const scopeMismatch = Boolean(plan && planApproval && !scopeMatches);
+  useEffect(() => {
+    if (!scopeMismatch) {
+      lastMismatchedScope.current = null;
+      return;
+    }
+    if (!plan || !planApproval || approvalLoading || approvalError || busy) return;
+    const scope = `${plan.generation}:${plan.revision}:${planApproval.planGeneration}:${planApproval.planRevision}`;
+    if (lastMismatchedScope.current === scope) return;
+    lastMismatchedScope.current = scope;
+    void refreshPlanViews().catch((cause) => {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+    });
+  }, [scopeMismatch, plan, planApproval, approvalLoading, approvalError, busy, refreshPlanViews]);
+  const reviewPending =
+    Boolean(plan?.reviewRequired) &&
+    !(scopeMatches && planApproval?.gate.allowed && planApproval.gate.status === "approved");
   const focus = pendingDecision
     ? { ...pendingDecision, blocked: true }
-    : planFocus(state, session.status);
+    : planFocus(
+        state && plan?.reviewRequired && !reviewPending
+          ? { ...state, plan: { ...plan, reviewRequired: false } }
+          : state,
+        session.status,
+      );
   const steps = plan?.steps ?? [];
   const activeClaims = plan?.activeClaims ?? [];
   const claimStatusText = (status: string) =>
@@ -264,7 +379,7 @@ export function TaskWorkbench({
     state?.checkpoint &&
     state.checkpoint.state !== "completed" &&
     !["running", "waiting_approval"].includes(session.status);
-  const perform = async (operation: () => Promise<unknown>) => {
+  const perform = async (operation: () => Promise<unknown>, refreshOnError = false) => {
     if (operationPending.current || busy) return;
     operationPending.current = true;
     const targetSessionId = session.id;
@@ -272,14 +387,27 @@ export function TaskWorkbench({
     setError("");
     try {
       await operation();
-      const next = await window.mingshen.getWorkbench(targetSessionId);
-      if (activeSessionId.current === targetSessionId) setState(next);
+      await refreshWorkbench();
     } catch (cause) {
-      if (activeSessionId.current === targetSessionId)
-        setError(cause instanceof Error ? cause.message : String(cause));
+      if (mounted.current && activeSessionId.current === targetSessionId) {
+        const operationError = cause instanceof Error ? cause.message : String(cause);
+        setError(operationError);
+        if (refreshOnError) {
+          try {
+            await refreshPlanViews();
+          } catch (refreshCause) {
+            if (mounted.current && activeSessionId.current === targetSessionId)
+              setError(
+                `${operationError}\n${
+                  en ? "Could not refresh the plan: " : "无法刷新计划："
+                }${refreshCause instanceof Error ? refreshCause.message : String(refreshCause)}`,
+              );
+          }
+        }
+      }
     } finally {
       operationPending.current = false;
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   const resume = () => {
@@ -308,16 +436,39 @@ export function TaskWorkbench({
     setEditRevision(plan?.revision ?? 0);
   };
   const deliveryBusy = busy || ["running", "waiting_approval"].includes(session.status);
-  if (
-    !docked &&
-    steps.length === 0 &&
-    children.length === 0 &&
-    childrenTotal === 0 &&
-    !resumable &&
-    !error &&
-    !(onDraft && session.workspacePath && !session.parentSessionId)
-  )
-    return <OfficeDeliveryPanel sessionId={session.id} busy={deliveryBusy} />;
+  const approvalStatus = planApproval?.gate.status;
+  const approvalStatusText =
+    approvalStatus === "approved"
+      ? en
+        ? "Approved"
+        : "已批准"
+      : approvalStatus === "revoked"
+        ? en
+          ? "Revoked"
+          : "已撤销"
+        : approvalStatus === "superseded"
+          ? en
+            ? "Superseded"
+            : "已失效"
+          : approvalStatus === "mismatch"
+            ? en
+              ? "Approval mismatch"
+              : "审批不匹配"
+            : planApproval?.gate.allowed
+              ? en
+                ? "Approval not required"
+                : "无需审批"
+              : en
+                ? "Approval missing"
+                : "尚未批准";
+  const approvalDisabled = busy || approvalLoading || Boolean(approvalError) || editing !== null;
+  const canApprove =
+    plan &&
+    scopeMatches &&
+    steps.length > 0 &&
+    planApproval?.gate.definitionSha256 &&
+    (planApproval.mode.mode === "plan" || plan.reviewRequired) &&
+    approvalStatus !== "approved";
   return (
     <section
       className={`task-workbench${docked ? " task-workbench--docked" : ""}${orbit ? " task-workbench--orbit" : ""}`}
@@ -336,7 +487,10 @@ export function TaskWorkbench({
             <span>
               {completed} / {steps.length}
             </span>
-            {plan?.reviewRequired ? (
+            {planApproval?.mode.mode === "plan" ? (
+              <span>{en ? "Plan mode" : "计划模式"}</span>
+            ) : null}
+            {reviewPending ? (
               <span className="task-workbench__paused">{tr("待确认沿用")}</span>
             ) : plan?.paused ? (
               <span className="task-workbench__paused">{tr("已暂停")}</span>
@@ -355,12 +509,15 @@ export function TaskWorkbench({
             <span>
               {completed}/{steps.length}
             </span>
+            {planApproval?.mode.mode === "plan" ? (
+              <span>{en ? "Plan mode" : "计划模式"}</span>
+            ) : null}
             {steps.find((step) => step.status === "in_progress") ? (
               <span className="task-workbench__current">
                 {steps.find((step) => step.status === "in_progress")?.content}
               </span>
             ) : null}
-            {plan?.reviewRequired ? (
+            {reviewPending ? (
               <span className="task-workbench__paused">{tr("待确认沿用")}</span>
             ) : plan?.paused ? (
               <span className="task-workbench__paused">{tr("已暂停")}</span>
@@ -488,6 +645,156 @@ export function TaskWorkbench({
             ) : null}
           </div>
           <div className="task-workbench__body" ref={workbenchBody} role="tabpanel">
+            {tab === "plan" ? (
+              <section
+                className="task-plan-approval"
+                aria-label={en ? "Plan approval" : "计划审批"}
+                aria-busy={approvalLoading}
+                data-testid="plan-approval"
+                data-approval-mode={planApproval?.mode.mode}
+                data-approval-status={approvalStatus}
+              >
+                <div className="task-plan-approval__summary" role="status">
+                  <strong>
+                    {planApproval
+                      ? planApproval.mode.mode === "plan"
+                        ? en
+                          ? "Plan mode"
+                          : "计划模式"
+                        : en
+                          ? "Autonomous mode"
+                          : "自主模式"
+                      : en
+                        ? "Plan approval"
+                        : "计划审批"}
+                  </strong>
+                  <span>
+                    {planApproval
+                      ? approvalStatusText
+                      : approvalLoading
+                        ? en
+                          ? "Loading"
+                          : "正在读取"
+                        : en
+                          ? "Unavailable"
+                          : "不可用"}
+                  </span>
+                </div>
+                <div className="task-plan-approval__actions">
+                  {planApproval?.mode.mode === "autonomous" ? (
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      data-testid="enter-plan-mode"
+                      disabled={approvalDisabled}
+                      onClick={() =>
+                        void perform(async () => {
+                          await window.mingshen.setPlanMode({
+                            sessionId: session.id,
+                            mode: "plan",
+                          });
+                          await refreshApproval();
+                        }, true)
+                      }
+                    >
+                      <ListTodo aria-hidden="true" size={13} />
+                      {en ? "Enter Plan" : "进入计划模式"}
+                    </button>
+                  ) : null}
+                  {planApproval && (planApproval.mode.mode === "plan" || plan?.reviewRequired) ? (
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      data-testid="approve-plan"
+                      disabled={approvalDisabled || !canApprove}
+                      onClick={() => {
+                        const definitionSha256 = planApproval.gate.definitionSha256;
+                        if (!plan || !definitionSha256) return;
+                        void perform(async () => {
+                          await window.mingshen.approvePlan({
+                            sessionId: session.id,
+                            expectedGeneration: plan.generation,
+                            expectedRevision: plan.revision,
+                            expectedDefinitionSha256: definitionSha256,
+                          });
+                          await refreshApproval();
+                        }, true);
+                      }}
+                    >
+                      <Check aria-hidden="true" size={13} />
+                      {en ? "Approve plan" : "批准计划"}
+                    </button>
+                  ) : null}
+                  {planApproval?.approval?.status === "approved" ? (
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      data-testid="revoke-plan-approval"
+                      disabled={approvalDisabled}
+                      onClick={() => {
+                        const approvalKey = planApproval.approval?.approvalKey;
+                        if (!approvalKey) return;
+                        void perform(async () => {
+                          await window.mingshen.revokePlanApproval({
+                            sessionId: session.id,
+                            expectedApprovalKey: approvalKey,
+                          });
+                          await refreshApproval();
+                        }, true);
+                      }}
+                    >
+                      <X aria-hidden="true" size={13} />
+                      {en ? "Revoke approval" : "撤销批准"}
+                    </button>
+                  ) : null}
+                  {approvalError || scopeMismatch || (!plan && !approvalLoading) ? (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      data-testid="retry-plan-approval"
+                      disabled={approvalLoading || busy}
+                      aria-label={en ? "Refresh plan and approval" : "刷新计划和审批"}
+                      title={en ? "Refresh plan and approval" : "刷新计划和审批"}
+                      onClick={() => {
+                        setError("");
+                        void refreshPlanViews().catch((cause) => {
+                          if (mounted.current)
+                            setError(cause instanceof Error ? cause.message : String(cause));
+                        });
+                      }}
+                    >
+                      <RefreshCw aria-hidden="true" size={13} />
+                    </button>
+                  ) : null}
+                </div>
+                {planApproval?.gate.reason ? (
+                  <p className="task-plan-approval__reason" data-testid="plan-approval-reason">
+                    {en
+                      ? (approvalReasonTranslations[planApproval.gate.reason] ??
+                        runtimeText(planApproval.gate.reason))
+                      : planApproval.gate.reason}
+                  </p>
+                ) : null}
+                {plan && steps.length === 0 && planApproval?.mode.mode === "plan" ? (
+                  <p className="task-plan-approval__reason">
+                    {en ? "Add a plan step before approval." : "请先添加计划步骤，再进行审批。"}
+                  </p>
+                ) : null}
+                {scopeMismatch ? (
+                  <p className="task-plan-approval__reason" data-testid="plan-scope-mismatch">
+                    {en
+                      ? "Plan and approval are out of sync. Refresh before approving."
+                      : "计划与审批版本不一致，请刷新后批准。"}
+                  </p>
+                ) : null}
+                {approvalError ? (
+                  <p className="task-plan-approval__error" role="alert">
+                    {en ? "Could not load plan approval: " : "无法读取计划审批："}
+                    {runtimeText(approvalError)}
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
             {tab === "plan" && !editing && focus ? (
               <div className="task-focus" data-blocked={focus.blocked}>
                 <div>
@@ -692,7 +999,7 @@ export function TaskWorkbench({
                       step,
                       session,
                       plan?.paused ?? false,
-                      plan?.reviewRequired,
+                      reviewPending,
                     );
                     return (
                       <li
@@ -869,12 +1176,10 @@ export function TaskWorkbench({
             ) : (
               <ul className="agent-task-tree">
                 {[session, ...children].map((child) => {
-                  const activity =
-                    [...(activities[child.id] ?? [])]
-                      .reverse()
-                      .find((item) => item.status === "running") ??
-                    activities[child.id]?.at(-1) ??
-                    restoredActivities[child.id];
+                  const activity = latestAgentActivity(
+                    activities[child.id],
+                    restoredActivities[child.id],
+                  );
                   const status = agentSessionState(child, queuedIds.has(child.id));
                   const isChild = child.id !== session.id;
                   const open = expandedAgents.has(child.id);

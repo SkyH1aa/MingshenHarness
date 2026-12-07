@@ -10,16 +10,28 @@ export function appendHistoryEvent(
   page: SessionMessagePage,
   message: SessionMessage,
 ): SessionMessagePage {
-  const parts = JSON.stringify(message.parts);
+  const pageMessage = message.parts.some((part) => part.type === "attachment")
+    ? {
+        ...message,
+        parts: message.parts.map((part, index) => {
+          if (part.type !== "attachment") return part;
+          const attachment = { ...part.attachment, dataUrl: "" };
+          delete attachment.extractedContent;
+          delete attachment.documentPageImages;
+          return { ...part, storedPartIndex: index, attachment };
+        }),
+      }
+    : message;
+  const parts = JSON.stringify(pageMessage.parts);
   const oversized =
     parts.length > 2 * 1024 * 1024 ||
     (parts.length > 512 * 1024 && new TextEncoder().encode(parts).length > 2 * 1024 * 1024);
   const preview = oversized
     ? {
-        ...message,
+        ...pageMessage,
         parts: [{ type: "text" as const, text: "此消息超过显示预算，原文保留，可按需分段查看。" }],
       }
-    : message;
+    : pageMessage;
   return mergeHistoryPage(
     page,
     {

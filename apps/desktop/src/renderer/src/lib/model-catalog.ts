@@ -1,5 +1,45 @@
 import type { ModelConfig, ProviderView } from "../../../shared/domain";
 
+const normalizeSearch = (value: string) => value.normalize("NFKC").toLowerCase();
+
+export function filterCatalogProviders(
+  providers: ProviderView[],
+  query: string,
+  discovered?: ReadonlyMap<string, readonly string[]>,
+): ProviderView[] {
+  const search = normalizeSearch(query).trim();
+  if (!search) return providers;
+  const terms = search.split(/\s+/);
+  return providers.flatMap((provider) => {
+    const name = normalizeSearch(provider.name);
+    const modelTerms = terms.filter((term) => !name.includes(term));
+    if (!modelTerms.length) return [provider];
+    const models = provider.models.filter((model) => {
+      const fields = `${normalizeSearch(model.displayName)}\n${normalizeSearch(model.modelId)}`;
+      return modelTerms.every((term) => fields.includes(term));
+    });
+    const hasDiscoveredMatch = discovered
+      ?.get(provider.id)
+      ?.some((id) => includesTerms(id, modelTerms));
+    return models.length || hasDiscoveredMatch ? [{ ...provider, models }] : [];
+  });
+}
+
+function includesTerms(id: string, terms: string[]) {
+  const field = normalizeSearch(id);
+  return terms.every((term) => field.includes(term));
+}
+
+export function filterDiscoveredModels(ids: string[], providerName: string, query: string) {
+  if (!query.trim()) return ids;
+  const name = normalizeSearch(providerName);
+  const terms = normalizeSearch(query)
+    .trim()
+    .split(/\s+/)
+    .filter((term) => !name.includes(term));
+  return terms.length ? ids.filter((id) => includesTerms(id, terms)) : ids;
+}
+
 export function orderCatalogProviders<T extends { id: string }>(
   providers: readonly T[],
   providerOrder: readonly string[],

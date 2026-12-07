@@ -8,13 +8,25 @@ const experimentalReceiptPlugins =
     ? [
         createRequire(import.meta.url)(
           resolve(__dirname, "../../scripts/build-experimental-runtime.cjs"),
-        ).experimentalBuildReceiptPlugin(resolve(__dirname, "../..")),
+        ).experimentalBuildStagePlugin(resolve(__dirname, "../..")),
       ]
     : [];
 
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    build: {
+      rolldownOptions: {
+        input: {
+          index: resolve(__dirname, "src/main/index.ts"),
+          "task-scheduler-worker": resolve(
+            __dirname,
+            "src/main/scheduler/task-scheduler-worker.ts",
+          ),
+        },
+        output: { entryFileNames: "[name].js" },
+      },
+    },
   },
   preload: {
     build: {

@@ -280,6 +280,8 @@ function pointerFixture(t, options = {}) {
     events, rect, original,
     now: () => now,
     advance: (ms) => { now += ms; },
+    setVisibility: (value) => { context.document.visibilityState = value; },
+    setFocus: (value) => { context.document.hasFocus = () => value; },
     cleanupCalls: () => cleanupCalls,
     pins: () => Object.keys(context).filter((key) => key.startsWith('__desktopSmokePointer_')),
     replace: () => { candidate = { ...original }; },
@@ -328,6 +330,21 @@ test('a hover-induced layout move is repointed only before the single actual pre
   assert.deepEqual(fixture.pins(), []);
 });
 
+test('a native visibility transition receives bounded settle grace and rechecks the moved target', async (t) => {
+  let transitioned = false;
+  const fixture = pointerFixture(t, { onSend(event, state) {
+    if (event.type !== 'mouseMoved' || transitioned) return;
+    transitioned = true;
+    state.rect.top += 4;
+    state.setVisibility('visible');
+  } });
+  await pointerClick(fixture.renderer, pointerTarget);
+  assert.equal(pressEvents(fixture).length, 1);
+  assert.equal(fixture.events.filter((event) => event.type === 'mouseReleased').length, 1);
+  assert.deepEqual(fixture.events.slice(-2).map((event) => [event.x, event.y]), [[30, 39], [30, 39]]);
+  assert.deepEqual(fixture.pins(), []);
+});
+
 for (const mode of ['blocked', 'replaced', 'disabled', 'disconnected']) {
   test(`an ${mode} target never receives a press and the original 2000ms deadline is retained`, async (t) => {
     const fixture = pointerFixture(t, { blocked: mode === 'blocked', onSend(event, state) {
@@ -344,13 +361,14 @@ for (const mode of ['blocked', 'replaced', 'disabled', 'disconnected']) {
   });
 }
 
-test('a final sample reaching the deadline cannot send a late press', async (t) => {
+test('a final stable sample at the deadline still completes the verified pointer click', async (t) => {
   const fixture = pointerFixture(t, { onSend(event, state) {
     if (event.type === 'mouseMoved') state.advance(1920);
   } });
-  await assert.rejects(pointerClick(fixture.renderer, pointerTarget), /did not settle within 2000ms/);
+  await pointerClick(fixture.renderer, pointerTarget);
   assert.equal(fixture.now(), 2000);
-  assert.equal(pressEvents(fixture).length, 0);
+  assert.equal(pressEvents(fixture).length, 1);
+  assert.equal(fixture.events.filter((event) => event.type === 'mouseReleased').length, 1);
   assert.deepEqual(fixture.pins(), []);
 });
 

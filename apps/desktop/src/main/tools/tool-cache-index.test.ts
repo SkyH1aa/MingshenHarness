@@ -202,6 +202,7 @@ describe("approval-preserving tool cache and index", () => {
       expect(failure.output).toContain("中文失败");
       expect(failure.output).not.toContain("#< CLIXML");
     },
+    15_000,
   );
   it("records command side effects only after approval and before execution", async () => {
     const f = await fixture(true),

@@ -8,6 +8,8 @@ import { transformWithOxc } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPANION_IPC_CHANNELS } from "../../shared/desktop-companion";
 import { IPC_CHANNELS } from "../../shared/ipc";
+import { registerGoalIpc } from "../goals/goal-ipc";
+import { registerTeamSchedulerIpc } from "../scheduler/team-scheduler-ipc";
 import { consumeReportedIpcConsoleError, instrumentIpcHandler } from "./ipc-diagnostics";
 import { installRuntimeLog, RuntimeLogService } from "./runtime-log";
 
@@ -44,7 +46,7 @@ const ast = parse(Lang.TypeScript, source).root();
 type Handler = (...args: unknown[]) => unknown;
 
 async function registrationFixture(
-  options: { trusted?: boolean; consent?: boolean; quick?: boolean } = {},
+  options: { trusted?: boolean; consent?: boolean; quick?: boolean; startup?: boolean } = {},
 ) {
   const assignment = ast
     .findAll({ rule: { kind: "assignment_expression" } })
@@ -58,10 +60,16 @@ async function registrationFixture(
     originalHandle: (channel: string, handler: Handler) => handlers.set(channel, handler),
     instrumentIpcHandler,
     applicationWindows: () => [{ webContents: { id: 1 } }],
-    isRendererFrame: () => options.trusted !== false,
+    isRendererFrame: (event: { sender: { id: number } }, page: string) =>
+      options.trusted !== false &&
+      (options.startup && event.sender.id === 2 ? page === "startup.html" : page === "index.html"),
     quickChatWindow: options.quick ? { isDestroyed: () => false, webContents: { id: 1 } } : null,
     quickChat: { permitsIpc: () => false },
     companionWindow: null,
+    startupWindow: options.startup ? { isDestroyed: () => false, webContents: { id: 2 } } : null,
+    startupPresentation: options.startup
+      ? { isTrustedSender: (senderId: number) => senderId === 2 }
+      : null,
     COMPANION_IPC_CHANNELS,
     IPC_CHANNELS,
     desktop: { state: () => ({ accepted: options.consent !== false }) },
@@ -88,6 +96,33 @@ async function registrationFixture(
     if (!channel) throw new Error("Unknown IPC channel");
     if (registration.range().start.index <= (assignment?.range().end.index ?? Infinity))
       throw new Error(`Uninstrumented IPC registration: ${channel}`);
+    channels.add(channel);
+  }
+  const delegated = ast
+    .findAll({ rule: { kind: "call_expression" } })
+    .filter((node) =>
+      ["registerGoalIpc", "registerTeamSchedulerIpc"].includes(
+        node.field("function")?.text() ?? "",
+      ),
+    );
+  expect(delegated).toHaveLength(2);
+  for (const registration of delegated) {
+    expect(registration.range().start.index).toBeGreaterThan(
+      assignment?.range().end.index ?? Infinity,
+    );
+    // Exercise the real call site: delegated routes must receive the instrumented registrar.
+    const compiled = await transformWithOxc(registration.text(), "ipc-delegation.ts");
+    runInNewContext(compiled.code, {
+      ipcMain,
+      registerGoalIpc,
+      registerTeamSchedulerIpc,
+      requireServices: () => {
+        throw new Error("Registration must not resolve services");
+      },
+    });
+  }
+  for (const channel of handlers.keys()) {
+    expect(channels.has(channel)).toBe(false);
     channels.add(channel);
   }
   return { ipcMain, handlers, channels };
@@ -119,6 +154,10 @@ describe("central IPC diagnostics", () => {
       IPC_CHANNELS.runtimeLogExport,
       IPC_CHANNELS.chatSend,
       IPC_CHANNELS.chatStopRequest,
+      IPC_CHANNELS.agentTeamSave,
+      IPC_CHANNELS.schedulerTasksList,
+      IPC_CHANNELS.goalsList,
+      IPC_CHANNELS.goalCreate,
     ])
       expect(registration.channels.has(channel)).toBe(true);
   });
@@ -134,11 +173,50 @@ describe("central IPC diagnostics", () => {
     registration.ipcMain.handle(IPC_CHANNELS.imageStudioGenerate, listener);
     await expect(
       registration.handlers.get(IPC_CHANNELS.imageStudioGenerate)?.({ sender: { id: 1 } }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code });
     expect(listener).not.toHaveBeenCalled();
     expect((await f.read()).entries).toMatchObject([
       { source: "ipc.security", context: { operation: IPC_CHANNELS.imageStudioGenerate, code } },
     ]);
+  });
+
+  it("limits startup-window trust to its live scene-power read", async () => {
+    const registration = await registrationFixture({ startup: true, consent: false });
+    const scenePower = vi.fn(() => ({ revision: 1, allowed: true, backdropBudget: "full" }));
+    registration.ipcMain.handle(IPC_CHANNELS.scenePowerGet, scenePower);
+    const startupEvent = { sender: { id: 2 }, senderFrame: {} };
+    await expect(
+      registration.handlers.get(IPC_CHANNELS.scenePowerGet)?.(startupEvent),
+    ).resolves.toEqual({
+      revision: 1,
+      allowed: true,
+      backdropBudget: "full",
+    });
+    expect(scenePower).toHaveBeenCalledOnce();
+
+    const desktopAction = vi.fn();
+    registration.ipcMain.handle(IPC_CHANNELS.desktopAction, desktopAction);
+    await expect(
+      registration.handlers.get(IPC_CHANNELS.desktopAction)?.(startupEvent),
+    ).rejects.toMatchObject({ code: "IPC_UNTRUSTED_SENDER" });
+    expect(desktopAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps delegated Goal operations behind the trusted-sender and consent wrapper", async () => {
+    for (const [options, code] of [
+      [{ trusted: false }, "IPC_UNTRUSTED_SENDER"],
+      [{ consent: false }, "IPC_CONSENT_REQUIRED"],
+    ] as const) {
+      const registration = await registrationFixture(options);
+      for (const channel of [IPC_CHANNELS.goalsList, IPC_CHANNELS.goalCreate]) {
+        const listener = vi.fn();
+        registration.ipcMain.handle(channel, listener);
+        await expect(
+          registration.handlers.get(channel)?.({ sender: { id: 1 } }),
+        ).rejects.toMatchObject({ code });
+        expect(listener).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it("preserves results and localized errors while observing structured failures without response content", async () => {

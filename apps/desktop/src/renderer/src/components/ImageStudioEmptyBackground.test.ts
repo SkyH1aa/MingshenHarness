@@ -25,17 +25,20 @@ describe("ImageStudioEmptyBackground", () => {
   );
 
   it("uses actual studio entries and removes all background renderers for real canvases", () => {
-    expect(studioSource).toContain("const emptyStudioEntry = active && loaded && !currentDocument");
+    expect(studioSource).toContain(
+      "const emptyStudioEntry = decorativeBackgrounds && active && loaded && !currentDocument",
+    );
     expect(studioSource).toContain(
       "enterStudioBackground(backgroundEntry.current, emptyStudioEntry)",
     );
     expect(studioSource).toMatch(
-      /!currentDocument\s*\?\s*\(\s*<ImageStudioEmptyBackground\s+mode=\{emptyBackground\}\s+enabled=\{effectsIdle\}\s+webglEnabled=\{webglEnabled\}/,
+      /decorativeBackgrounds && !currentDocument\s*\?\s*\(\s*<ImageStudioEmptyBackground\s+mode=\{emptyBackground\}\s+enabled=\{emptyEffectsActive\}\s+webglEnabled=\{webglEnabled\}/,
     );
-    expect(studioSource).toContain("effectsIdle && !currentDocument ? <ImageStudioTrail");
+    expect(studioSource).toContain("emptyEffectsActive ? <ImageStudioTrail");
     expect(studioSource).toContain('data-testid="image-canvas-new"');
     expect(studioSource).toContain('data-testid="image-canvas-import"');
     expect(appSource).toContain("webglEnabled={preferences.orbit3dEnabled}");
+    expect(appSource).toContain('decorativeBackgrounds={activeStyle === "simple" || optical}');
   });
 
   it("retains the selected static spiral without a canvas when 3D is off", () => {

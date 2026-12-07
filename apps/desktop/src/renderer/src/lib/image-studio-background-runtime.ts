@@ -10,11 +10,12 @@ import { mountImageStudioDriftWall } from "./image-studio-drift-wall";
 import type { FlowState } from "./orbit-flow-lifecycle";
 
 /** CSS/WAAPI owns gallery movement; no per-frame React state or geometry allocation. */
-export function mountStudioGallery(
+function createGalleryMotion(
   layer: HTMLElement,
   mode: "infinite-spiral" | "orbit-images" | "spiral-3d",
   enabled: boolean,
-): () => void {
+  ownsRendererLabel: boolean,
+) {
   const items = Array.from(layer.querySelectorAll<HTMLElement>("[data-studio-art-index]"));
   let animations: Animation[] = [];
   let state: FlowState = "paused";
@@ -51,22 +52,38 @@ export function mountStudioGallery(
       animation.currentTime = progress + phase * STUDIO_BACKGROUND_DURATION;
       animations.push(animation);
     });
-    layer.dataset.backgroundRenderer = animations.length ? "compositor" : "static";
+    if (ownsRendererLabel)
+      layer.dataset.backgroundRenderer = animations.length ? "compositor" : "static";
     sync();
   };
   layout();
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(layout) : null;
   observer?.observe(layer);
-  const disposeFlow = mountImageStudioDriftWall(layer, enabled, (next) => {
-    state = next;
-    sync();
-  });
+  return {
+    setState(next: FlowState) {
+      if (state === next) return;
+      state = next;
+      sync();
+    },
+    dispose() {
+      disposed = true;
+      observer?.disconnect();
+      for (const animation of animations) animation.cancel();
+      animations = [];
+    },
+  };
+}
+
+export function mountStudioGallery(
+  layer: HTMLElement,
+  mode: "infinite-spiral" | "orbit-images" | "spiral-3d",
+  enabled: boolean,
+): () => void {
+  const motion = createGalleryMotion(layer, mode, enabled, true);
+  const disposeFlow = mountImageStudioDriftWall(layer, enabled, motion.setState);
   return () => {
-    disposed = true;
     disposeFlow();
-    observer?.disconnect();
-    for (const animation of animations) animation.cancel();
-    animations = [];
+    motion.dispose();
   };
 }
 
@@ -137,37 +154,40 @@ export function mountStudioSpiral3d(layer: HTMLElement, enabled: boolean): () =>
   let state: FlowState = "paused";
   let loading = false;
   let renderer: { update: (state: FlowState) => void; dispose: () => void } | undefined;
-  const disposeFallback = mountStudioGallery(layer, "spiral-3d", false);
+  const fallback = createGalleryMotion(layer, "spiral-3d", enabled, false);
+  let webglVisible = false;
+  const present = (visible: boolean) => {
+    if (disposed) return;
+    webglVisible = visible && state === "running";
+    fallback.setState(webglVisible ? "paused" : state);
+    layer.dataset.backgroundRenderer = webglVisible
+      ? "webgl"
+      : state === "paused"
+        ? "static-fallback"
+        : "compositor-fallback";
+  };
   const disposeFlow = mountImageStudioDriftWall(layer, enabled, (next) => {
     state = next;
+    present(webglVisible);
     renderer?.update(next === "running" ? next : "paused");
-    if (next !== "running") {
-      layer.dataset.backgroundRenderer = "static-fallback";
-      if (next === "economy") {
-        layer.dataset.backgroundState = "paused";
-        layer.dataset.backgroundReason = "power-limited";
-      }
-    }
     if (disposed || next !== "running" || renderer || loading) return;
     loading = true;
     void import("./image-studio-spiral3d")
       .then(({ createStudioSpiral3d }) => {
         if (disposed || state !== "running") return;
-        renderer = createStudioSpiral3d(layer, state);
+        renderer = createStudioSpiral3d(layer, state, present);
         renderer?.update(state);
       })
-      .catch(() => {
-        layer.dataset.backgroundRenderer = "static-fallback";
-      })
+      .catch(() => present(false))
       .finally(() => {
         loading = false;
       });
   });
   return () => {
     disposed = true;
-    disposeFallback();
     disposeFlow();
     renderer?.dispose();
+    fallback.dispose();
   };
 }
 

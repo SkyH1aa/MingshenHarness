@@ -17,7 +17,9 @@ export function mountOrbitFlow(
   el: HTMLElement,
   onState?: (state: FlowState, powerSource: ScenePowerSource) => void,
   ownsPointerGesture?: (event: PointerEvent) => boolean,
+  options?: { pauseOnInteraction?: boolean },
 ): () => void {
+  const pauseOnInteraction = options?.pauseOnInteraction !== false;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const flatMaterial = window.matchMedia(
     "(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)",
@@ -53,7 +55,7 @@ export function mountOrbitFlow(
     setState(!eligible() || interacting ? "paused" : budget === "economy" ? "economy" : "running");
   };
   const pauseForInteraction = () => {
-    if (disposed) return;
+    if (disposed || !pauseOnInteraction) return;
     interacting = true;
     if (timer !== undefined) window.clearTimeout(timer);
     refresh();
@@ -89,10 +91,12 @@ export function mountOrbitFlow(
   document.addEventListener("visibilitychange", refresh);
   reducedMotion.addEventListener("change", refresh);
   flatMaterial.addEventListener("change", refresh);
-  window.addEventListener("scroll", pauseForInteraction, { capture: true, passive: true });
-  window.addEventListener("input", pauseForInteraction, { capture: true, passive: true });
-  window.addEventListener("keydown", pauseForInteraction, { passive: true });
-  window.addEventListener("pointerdown", pointerDown, { passive: true });
+  if (pauseOnInteraction) {
+    window.addEventListener("scroll", pauseForInteraction, { capture: true, passive: true });
+    window.addEventListener("input", pauseForInteraction, { capture: true, passive: true });
+    window.addEventListener("keydown", pauseForInteraction, { passive: true });
+    window.addEventListener("pointerdown", pointerDown, { passive: true });
+  }
 
   try {
     const bridge = window.mingshen ?? window.startupPresentation;

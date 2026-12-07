@@ -79,7 +79,7 @@ function fixture() {
   const request = (id: string, sessionId = session.id): ApprovalRequest => ({
     id,
     sessionId,
-    runId: "run",
+    runId: `run-${sessionId}`,
     toolCallId: id,
     toolName: "run_command",
     summary: "Read",

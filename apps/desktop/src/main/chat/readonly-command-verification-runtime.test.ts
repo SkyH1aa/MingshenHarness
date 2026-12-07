@@ -14,9 +14,30 @@ import { ToolRegistry } from "../tools/tool-registry";
 import { ChatService } from "./chat-service";
 
 const cleanups: Array<() => Promise<void>> = [];
+const timingStartedAt = Date.now();
+
+function traceTiming(label: string): void {
+  console.error(`[readonly-runtime-timing] ${label} +${Date.now() - timingStartedAt}ms`);
+}
+
+function traceAsyncMethod(target: object, name: string): void {
+  const record = target as Record<string, (...args: unknown[]) => unknown>;
+  const method = record[name];
+  if (typeof method !== "function") throw new Error(`Missing trace target: ${name}`);
+  record[name] = async (...args) => {
+    traceTiming(`${name}:start`);
+    try {
+      return await method.apply(target, args);
+    } finally {
+      traceTiming(`${name}:done`);
+    }
+  };
+}
 
 afterEach(async () => {
+  traceTiming("afterEach:start");
   for (const cleanup of cleanups.splice(0)) await cleanup();
+  traceTiming("afterEach:done");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -45,6 +66,7 @@ function response(call?: { name: string; arguments: Record<string, unknown> }): 
 }
 
 async function fixture(mode: "code" | "work") {
+  traceTiming(`fixture:start:${mode}`);
   const root = await mkdtemp(join(tmpdir(), "mingshen-read-verification-"));
   const database = openDatabase(":memory:");
   const repository = new Repository(database);
@@ -87,7 +109,17 @@ async function fixture(mode: "code" | "work") {
   const hostCommands = new HostCommandService();
   const hostRun = vi.spyOn(hostCommands, "run");
   const registry = new ToolRegistry(undefined, undefined, hostCommands);
-  const execute = vi.spyOn(registry, "execute");
+  const registryExecute = registry.execute.bind(registry);
+  const execute = vi
+    .spyOn(registry, "execute")
+    .mockImplementation(async (name, argumentsValue, context) => {
+      traceTiming(`registry.execute:start:${name}`);
+      try {
+        return await registryExecute(name, argumentsValue, context);
+      } finally {
+        traceTiming(`registry.execute:done:${name}`);
+      }
+    });
   const events: ChatStreamEvent[] = [];
   const chat = new ChatService({
     repository,
@@ -120,16 +152,31 @@ async function fixture(mode: "code" | "work") {
   // The test observes verification dispatch without running unrelated project checks.
   vi.spyOn(internal, "runPostEditChecks").mockResolvedValue("");
   const verification = vi.spyOn(internal, "runVerification").mockResolvedValue("");
+  for (const method of [
+    "availableTools",
+    "memoryPrompt",
+    "drainCoordinationVerification",
+    "drainParentVerification",
+    "executeToolCall",
+    "performToolCall",
+    "runPluginHooks",
+  ])
+    traceAsyncMethod(chat, method);
   chat.setModelRetrySettings({ maxRetries: 0 });
   cleanups.push(async () => {
+    traceTiming(`fixture:cleanup:start:${mode}`);
     await chat.shutdown();
+    traceTiming(`fixture:cleanup:chat-shutdown:${mode}`);
     database.close();
+    traceTiming(`fixture:cleanup:database-closed:${mode}`);
     const temp = resolve(await realpath(tmpdir()));
     const target = resolve(await realpath(root));
     if (!target.toLowerCase().startsWith(`${temp}${sep}`.toLowerCase()))
       throw new Error(`Fixture path escaped the temporary directory: ${target}`);
     await rm(target, { recursive: true, force: true });
+    traceTiming(`fixture:cleanup:done:${mode}`);
   });
+  traceTiming(`fixture:done:${mode}`);
   return { root, repository, session, chat, internal, events, execute, hostRun, verification };
 }
 
@@ -137,8 +184,11 @@ describe("read-only command verification through a normal chat turn", () => {
   it.each(["code", "work"] as const)(
     "%s reads a real file without launching a shell or starting project verification",
     async (mode) => {
+      traceTiming(`test:start:${mode}`);
       const f = await fixture(mode);
+      traceTiming(`test:fixture-ready:${mode}`);
       await writeFile(join(f.root, "sample.txt"), "readonly-sentinel\n");
+      traceTiming(`test:file-ready:${mode}`);
       let requests = 0;
       vi.stubGlobal(
         "fetch",
@@ -155,9 +205,26 @@ describe("read-only command verification through a normal chat turn", () => {
         }),
       );
       const { runId } = await f.chat.send({ sessionId: f.session.id, text: "Read sample.txt" });
+      traceTiming(`test:send-returned:${mode}`);
+      const trace = setInterval(() => {
+        const recent = f.events.slice(-8).map((event) => {
+          if ("toolName" in event)
+            return `${event.type}:${event.toolName}:${"status" in event ? event.status : "unknown"}`;
+          if ("type" in event) return event.type;
+          return "event";
+        });
+        traceTiming(
+          `test:poll:${mode}:requests=${requests}:execute=${f.execute.mock.calls.length}:events=${recent.join(",")}`,
+        );
+      }, 1000);
       const completion = f.internal.runPromises.get(runId);
       if (!completion) throw new Error("Run completion missing");
-      await completion;
+      try {
+        await completion;
+      } finally {
+        clearInterval(trace);
+      }
+      traceTiming(`test:completion:${mode}`);
       expect(f.events).toContainEqual(expect.objectContaining({ type: "run_completed", runId }));
       expect(f.events.filter((event) => event.type === "run_failed")).toEqual([]);
       const result = f.repository
@@ -177,6 +244,7 @@ describe("read-only command verification through a normal chat turn", () => {
       expect(f.hostRun).not.toHaveBeenCalled();
       expect(f.verification).not.toHaveBeenCalled();
       expect(requests).toBe(2);
+      traceTiming(`test:done:${mode}`);
     },
   );
 

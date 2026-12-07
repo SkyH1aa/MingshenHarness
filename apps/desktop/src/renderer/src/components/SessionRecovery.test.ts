@@ -236,14 +236,21 @@ function workbenchFixture() {
   let selected = a;
   const api = {
     getWorkbench: vi.fn(async (id: string) => checkpoint(`plan-${id}`)),
+    getPlanApproval: vi.fn(async () => ({
+      planGeneration: 1,
+      planRevision: 2,
+      mode: { mode: "autonomous" },
+      gate: { allowed: true, status: "not_required" },
+      approval: null,
+    })),
     listSessionPage: vi.fn(async () => ({ sessions: [], nextCursor: null, total: 0 })),
     onRuntimeEvent: vi.fn(() => () => {}),
     resumeTask: vi.fn(async (_id: string) => {}),
     restoreSnapshot: vi.fn(async () => {}),
   };
   vi.stubGlobal("window", { mingshen: api });
-  const f = controls(() =>
-    TaskWorkbench({
+  const f = controls(() => {
+    const boundary = TaskWorkbench({
       session: selected,
       sessions: [a, b],
       activities: {},
@@ -251,9 +258,17 @@ function workbenchFixture() {
       onSelect: vi.fn(),
       onOpenFile: vi.fn(),
       docked: true,
-    }),
-  );
-  return { ...f, api, switchSession: () => (selected = b) };
+    });
+    return typeof boundary.type === "function" ? boundary.type(boundary.props) : boundary;
+  });
+  return {
+    ...f,
+    api,
+    switchSession: () => {
+      hooks.reset();
+      selected = b;
+    },
+  };
 }
 beforeEach(() => {
   hooks.reset();

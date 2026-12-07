@@ -2,13 +2,13 @@
 
 # Mingshen Harness
 
-**1.3.91 发布版 / Release · Windows 10/11 x64 · 简体中文 / English**
+**1.4.00 正式版 / Stable release · Windows 10/11 x64 · 简体中文 / English**
 
-**[下载 Windows x64 安装版 / Download for Windows x64](https://github.com/SkyH1aa/MingshenHarness/releases)**
+**[历史稳定版下载 / Stable release downloads](https://github.com/SkyH1aa/MingshenHarness/releases)** · [从源码启动 / Run from source](run-experimental.cmd)
 
-1.3.91 在顶部提供 Harness 首页，展示本机模型请求的 Token 用量。项目树支持单击预览文件，对话可展开步骤、工具、终端和测试记录。光轨采用日间朱红橙、夜间深色青紫反光，三个 Agent 和工作面集中在顶部 Dock。简约的空对话首页保留全幅小方块，已有消息的阅读面使用纯色中心与渐隐动效两翼。版本变化与检查范围见[发布说明](docs/RELEASE_1.3.91.md)和[验证记录](docs/VALIDATION_1.3.91.md)。
+1.4.00 正式版新增目标与验收标准、证据关联、完成判定、持久验证记录和 schema 13 持久结算账本，并保留智能体团队、调度面板、四种主题与长会话预算。从 1.4.00 起，自动更新直接读取 GitHub Releases；更早版本仍通过发布 SQL 桥接到 1.4.00。当前构建、更新分流与验证范围见[发布说明](docs/RELEASE_1.4.00.md)。
 
-Version 1.3.91 adds a dashboard for local model usage, single-click project file previews and expandable steps, tools, terminals and test records in conversations. Orbit has vermilion and amber accents by day, cyan and violet at night, and a single top dock for the three agents and workspaces. Simple keeps full-field small cubes on an empty home, then provides a solid reading center with fading animated sides once messages exist. See the [release notes](docs/RELEASE_1.3.91.md) and [validation scope](docs/VALIDATION_1.3.91.md).
+Version 1.4.00 adds goals and acceptance criteria, evidence links, completion decisions, durable verification records and the schema 13 settlement ledger, while retaining Agent Teams, the scheduler, four interface styles and long-conversation budgets. Starting with 1.4.00, automatic update checks read GitHub Releases directly; earlier clients use the SQL bridge to reach 1.4.00. See the [release notes](docs/RELEASE_1.4.00.md) for package and validation details.
 
 Mingshen Harness 是本地优先的 AI 编程、办公和对话工作台。连接自己的模型供应商，就能在一个工作区中修改代码、审阅变更、制作 Office 文档，或与模型单独对话。由新哲文院算法社维护，发布者为 Ming。
 
@@ -16,14 +16,16 @@ Mingshen Harness is a local-first desktop workspace for coding, office work and 
 
 [下载安装 / Downloads](https://github.com/SkyH1aa/MingshenHarness/releases) · [快速开始 / Quick start](#quick-start) · [QunaAPI](#qunaapi) · [Magpie](#使用-magpie-模型) · [开发与构建 / Development](#development) · [文档 / Docs](#docs)
 
+<!-- stable-screenshots:start -->
 <a href="docs/images/product-1.3.91/simple-conversation.webp"><img src="docs/images/product-1.3.91/simple-conversation.webp" width="100%" alt="简约主题的对话阅读界面 / Conversation reading in the Simple theme" /></a>
 
 <a href="docs/images/product-1.3.91/orbit-workspace.webp"><img src="docs/images/product-1.3.91/orbit-workspace.webp" width="49%" alt="光轨夜间对话首页 / Orbit conversation home at night" /></a>
 <a href="docs/images/product-1.3.91/usage-dashboard.webp"><img src="docs/images/product-1.3.91/usage-dashboard.webp" width="49%" alt="Harness Token 用量首页 / Harness token usage dashboard" /></a>
 
-简约对话的纯色阅读面与两侧小方块、光轨夜间对话首页，以及日间 Token 用量首页。截图中的对话、项目与用量为演示数据。点击图片查看原图。
+以上为 1.3.91 实拍：简约对话的纯色阅读面与两侧小方块、光轨夜间对话首页，以及日间 Token 用量首页，不是 1.4.00 新功能的验收截图。对话、项目与用量均为隔离配置中的演示数据。点击图片查看原图。
 
-Simple's solid conversation reading surface and small cubes at the sides, Orbit's night conversation home, and the day token usage dashboard. Conversations, projects and usage in these screenshots are demonstration data. Click an image for full size.
+These are actual 1.3.91 screenshots, not acceptance screenshots of the new 1.4.00 features: Simple's reading surface, Orbit's night conversation home and the day usage dashboard. All conversations, projects and usage are demonstration data from an isolated profile. Click an image for full size.
+<!-- stable-screenshots:end -->
 
 <a id="quick-start"></a>
 
@@ -31,15 +33,29 @@ Simple's solid conversation reading surface and small cubes at the sides, Orbit'
 
 ### 安装与更新 / Install and update
 
-在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 选择 1.3.91 的 Windows x64 附件。安装版已包含桌面运行时，日常使用不需要安装 Node.js 或 pnpm。附件是否已公开，以 Releases 实际列表为准。
+本地 1.4.00 交付包含 Windows 安装器、安装器更新 ZIP 和 Magpie 连接插件 ZIP。GitHub Release 附件需在正式发布时上传；尚未上传前，公开下载入口仍显示仓库已有附件。
 
-Choose the 1.3.91 Windows x64 assets on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases). The installer includes the desktop runtime; normal use needs neither Node.js nor pnpm. The assets actually listed on Releases determine public download availability.
+The 1.4.00 installer, update ZIP and Magpie connector ZIP are packaged locally; publication is tracked separately.
+
+| 本地制品 / Local artifact | 用途 / Purpose |
+| --- | --- |
+| `MingshenHarness-1.4.00-x64.exe` | Windows x64 安装器 / Windows x64 installer |
+| `MingshenHarness-1.4.00-x64.zip` | 自动更新使用的同版安装器 ZIP，不是便携版 / Installer ZIP for automatic updates, not a portable app |
+| `MingshenHarness-Magpie-Agent-1.4.00.zip` | 配套 Magpie 连接插件 / Matching Magpie connector |
+
+Starting with 1.4.00, automatic update checks read the public GitHub stable Release API. The transition from the preceding stable version remains bridged through `supabase/publish-release-1.4.00.sql`; clients on 1.4.00 and later do not need new SQL release rows.
+
+<!-- stable-downloads:start -->
+以下是保留的 **1.3.92 上一正式版资产**，与本次 1.4.00 本地制品分开保存。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 查看已上传附件；安装版已包含桌面运行时，日常使用不需要安装 Node.js 或 pnpm。
+
+The **1.3.92 previous stable release assets** remain listed below, separate from the locally packaged 1.4.00 artifacts. Check [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) for uploaded attachments. The installer includes the desktop runtime; normal use needs neither Node.js nor pnpm.
 
 | 附件 / Asset | 用途 / Purpose |
 | --- | --- |
-| `MingshenHarness-1.3.91-x64.exe` | Windows 当前用户安装器，首次安装或手动升级时运行。 / Per-user Windows installer for first installation or manual upgrades. |
-| `MingshenHarness-1.3.91-x64.zip` | 更新服务使用的安装器 ZIP，不是便携版；校验值与字节数见配套 `.zip.sha256` 和 `.zip.json`。 / Installer ZIP for the update service, not a portable app; matching `.zip.sha256` and `.zip.json` record its hash and byte size. |
-| `MingshenHarness-Magpie-Agent-1.3.91.zip` | 可独立安装到 Magpie 的配套连接插件；不使用 Magpie 时无需下载。 / Matching connector for Magpie; unnecessary when using other providers. |
+| `MingshenHarness-1.3.92-x64.exe` | Windows 当前用户安装器，首次安装或手动升级时运行。 / Per-user Windows installer for first installation or manual upgrades. |
+| `MingshenHarness-1.3.92-x64.zip` | 更新服务使用的安装器 ZIP，不是便携版；校验值与字节数见配套 `.zip.sha256` 和 `.zip.json`。 / Installer ZIP for the update service, not a portable app; matching `.zip.sha256` and `.zip.json` record its hash and byte size. |
+| `MingshenHarness-Magpie-Agent-1.3.92.zip` | 可独立安装到 Magpie 的配套连接插件；不使用 Magpie 时无需下载。 / Matching connector for Magpie; unnecessary when using other providers. |
+<!-- stable-downloads:end -->
 
 升级前先保存工作并完全退出旧程序，包括 Windows 托盘中的实例。建议先备份本地数据，不要通过删除配置或历史目录来升级。
 
@@ -51,9 +67,9 @@ Save your work and fully exit the old app, including its Windows tray instance, 
 
 On first start, review the agreements and user guide. Without a configured model, select **Explore workspace** on the connection screen to view the home, themes and local pages without a key. Creating a Code/Work/Chat session then opens provider settings.
 
-打开 **设置 → 外观与语言 → 界面风格** 选择简约或光轨，再点“重载并应用”；日间／夜间可直接切换。常驻背景、局部动效、透明度和 3D 各自遵循显示及电源偏好，关闭动效或选择静态背景会保留静止画面。完整行为见下方工作台说明。
+打开 **设置 → 外观与语言 → 界面风格** 选择简约、光轨、两仪或魅紫，再点“重载并应用”；日间／夜间可直接切换。两仪日白夜黑，魅紫日粉夜紫，二者无动态背景。简约与光轨的背景、局部动效、透明度和 3D 各自遵循显示及电源偏好；关闭动效或选择静态背景会保留静止画面。完整行为见下方工作台说明。
 
-Open **Settings → Appearance & language → Interface style**, choose Simple or Orbit, then use **Reload & apply**. Day/night switches immediately. Persistent backgrounds, local effects, transparency and 3D follow their respective display and power preferences; turning motion off or selecting a static background retains a still image. The workspace section below describes the behavior in detail.
+Open **Settings → Appearance & language → Interface style**, choose Simple, Orbit, Liangyi or Meizi, then use **Reload & apply**. Day/night switches immediately. Liangyi uses white/black and Meizi pink/dark violet, both without animated backgrounds. Simple and Orbit backgrounds, local effects, transparency and 3D retain their display and power preferences; motion-off or static-background retains a still image. The workspace section below describes the behavior in detail.
 
 在 **设置 → 供应商与模型** 中填写供应商的 Base URL、API Key 和协议，拉取模型列表并添加所需模型。已有本地配置可以使用“导入本地模型”，预览后按需勾选。模型服务和费用由所选供应商提供。
 
@@ -64,6 +80,10 @@ Under **Settings → Providers & models**, enter the service’s base URL and AP
 | **CodeAgent** | 选择工作文件夹，查阅代码、编辑文件、运行测试和审阅 diff。 | Choose a project folder to inspect code, edit files, run tests and review diffs. |
 | **WorkAgent** | 在工作文件夹中分析资料、制作 Word、Excel、PowerPoint 或 PDF，并查看交付检查结果。 | Analyze source materials, prepare Office documents or PDFs and inspect delivery checks in a project folder. |
 | **ChatAgent** | 独立分组对话，可上传文档和图片，并按会话决定是否联网。 | Chat in independent groups, attach documents or images and choose web access for each conversation. |
+
+顶部三种模式分别导航到各自最近访问的独立会话，其他对话运行时仍可切换和发送，不改变原会话模式、草稿或停止目标。Code／Work 的完整工作区自动快照默认开启，可在「设置 → 运行轨迹」关闭；空闲时也可用 `/snapshot` 手动创建，现有工作区保护仍生效。
+
+Top-level modes navigate to separate last-visited conversations while other work continues, preserving each conversation's mode, draft and stop target. Full-workspace automatic snapshots are on by default for Code/Work and can be disabled in **Settings → Run traces**. Idle conversations can also run `/snapshot` manually without bypassing workspace protection.
 
 <a id="qunaapi"></a>
 
@@ -114,13 +134,19 @@ The app appends the endpoint to the base URL and supplies the authentication pre
 
 ## 使用 Magpie 模型 / Use Magpie models
 
-**请使用配套的 Magpie 连接插件。** 本版连接插件为 `1.3.91`，独立文件名为 `MingshenHarness-Magpie-Agent-1.3.91.zip`。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对附件版本；安装包内也包含同版副本。
+1.4.00 安装包与独立 Magpie 连接插件 ZIP 均已本地打包，安装包内插件与独立 ZIP 同版。以下标记块保留上一正式版身份；安装步骤和连接协议适用于当前版本。
 
-**Use the matching Magpie connector.** This release uses connector `1.3.91`, packaged separately as `MingshenHarness-Magpie-Agent-1.3.91.zip`. Check the asset version on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases); the app installer also includes the matching copy.
+The 1.4.00 installer and standalone Magpie connector ZIP are packaged locally; both contain the matching connector version. The marked block below retains the previous stable identity. The installation steps and connection protocol apply to the current release.
 
-**1. 准备连接。** 在 Magpie 配置上游模型，启动本机网关并保持运行。解压插件 ZIP，选中包含 `package.json` 和 `agent.js` 的文件夹。使用随包副本时，安装目录中的路径为 `resources\magpie-agent-mingshen-harness`，源码位置为 [integrations/magpie-agent-mingshen-harness](integrations/magpie-agent-mingshen-harness/)。
+<!-- stable-magpie:start -->
+配套连接插件为 `1.3.92`，独立文件名为 `MingshenHarness-Magpie-Agent-1.3.92.zip`；安装器也附带同版副本。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对实际附件版本。
 
-**1. Prepare the connection.** Configure upstream models in Magpie and start its local gateway. Keep the gateway running while using its models. Extract the connector ZIP and locate the folder containing `package.json` and `agent.js`. The bundled copy is under `resources\magpie-agent-mingshen-harness` inside the installation directory.
+The matching connector is `1.3.92`, distributed as `MingshenHarness-Magpie-Agent-1.3.92.zip` and bundled with the installer. Check actual asset versions on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases).
+<!-- stable-magpie:end -->
+
+**1. 准备连接。** 在 Magpie 配置上游模型，启动本机网关并保持运行。可安装当前插件 ZIP，或选择包含 `package.json` 和 `agent.js` 的 [插件源码目录](integrations/magpie-agent-mingshen-harness/)；使用历史正式版 ZIP 时，按对应版本文档解压后选择目录。
+
+**1. Prepare the connection.** Configure upstream models in Magpie and start its local gateway. Keep the gateway running while using its models. Install the current connector ZIP or select the [connector source directory](integrations/magpie-agent-mingshen-harness/) containing `package.json` and `agent.js`.
 
 **2. 在 Magpie 中安装。** 打开 **Plugins** 安装该本地目录，然后在 **Agents → Mingshen Harness** 启用连接。也可以使用以下 PowerShell 命令，将引号内的路径替换为实际解压目录。升级插件可使用同一组命令。
 
@@ -146,29 +172,33 @@ magpie mingshen-harness provider magpie
 
 **Workspace home.** With no conversation selected, create a session or open provider and model settings from the home screen. CodeAgent and WorkAgent use the workspace-folder flow; ChatAgent creates a separate conversation directly. Empty sessions show the selected model, plus the folder for Code and Work. Each mode offers relevant starters for code analysis and fixes, Word / Excel / PowerPoint, or questions and research. Choosing a starter appends editable text to the current draft and focuses the composer. It preserves existing text and attachments and waits for you to send. Starters such as online research do not enable network access or change session permissions; execution retains the current configuration.
 
-**查看 Token 用量。** 两个主题都可以从顶部的「首页」选择最近七天、三十天或自定日期，查看每日用量、峰值日、最近一次请求和全部历史累计。每日统计使用有时间戳的本地模型请求。早期记录只有累计值时，首页会单列无日期请求，并将已知值计入历史总计。首页和「设置 → 关于」都可打开可检索的双语更新日志。
+**智能体团队与调度。** Code／Work 主会话的模型行下方提供「智能体团队」。打开配置，新建团队并从已有 Agent／SubAgent 中添加 1–8 名成员，设置全队规则、个人职责和规则；「保存并启用」应用到当前对话，普通 SubAgent 入口继续保留。运行使用发送时的团队快照，编辑规则影响后续发送；配置或选择改变后，旧队列项会被阻断，需删除该项并按新配置重新加入队列，不静默套用新规则。首页可打开「调度面板」，以收件箱、舰队、流程图、分支、成员、耗时、工具网络、交接、泳道、事件线路和工作负载查看真实任务。列表先读摘要，选择后才读取有界详情；返回对话继续使用原有审批和停止入口。[使用手册](docs/USER_GUIDE.md#智能体团队与调度)
 
-**View token usage.** Open **Dashboard** in either style and choose seven days, thirty days or a custom range. Inspect daily totals, the peak day, the most recent request and lifetime usage. Daily figures use timestamped local requests. Earlier undated requests appear separately and their known usage contributes to the lifetime total. Open the searchable bilingual changelog from Dashboard or **Settings → About**.
+**Agent Teams and scheduling.** Below the model row in a root Code/Work conversation, open **Agent teams**, create a team and choose 1–8 existing Agent/SubAgent profiles. Set team rules and each member's role and rules, then **Save and enable** for this conversation. Ordinary SubAgent delegation remains available. A run uses the captured team revision; edits affect later sends. A configuration or selection change blocks an older queued item: remove it and enqueue it again under the new configuration; its rules are never silently replaced. Open **Task scheduler** from Home for the inbox, fleet, flowchart, branches, crew, timing, tool network, handoffs, lanes, event routes and workload views. Lists load summaries first and bounded detail on selection; return to the conversation for its existing approval and stop controls. [User guide](docs/USER_GUIDE.en.md#agent-teams-and-scheduler)
 
-**工作台外观。** 光轨日间使用朱红与橙色，夜间使用深石墨底色和青紫强调色。反光卡片与金属按钮响应指针和键盘。空对话从标题和模型信息进入输入区，下方是起始任务。简约使用纸墨层次、细分隔线和纸面卡片。两种主题都为正文、Diff 与审批保留稳定的阅读面。[界面设计](DESIGN.md)
+**查看 Token 用量。** 四种主题都可以从顶部的「首页」选择最近七天、三十天或自定日期，查看每日用量、峰值日、最近一次请求和全部历史累计。每日统计使用有时间戳的本地模型请求。早期记录只有累计值时，首页会单列无日期请求，并将已知值计入历史总计。首页和「设置 → 关于」都可打开可检索的双语更新日志。
 
-**Workbench appearance.** Orbit combines vermilion and amber by day and charcoal, cyan and violet by night. Reflective cards and metal buttons provide pointer and keyboard feedback. An empty conversation places its title and model above the composer, followed by starter actions. Simple uses paper surfaces and fine rules. Conversation text, diffs and approvals retain dedicated reading surfaces in both styles. [Design guide](DESIGN.md)
+**View token usage.** Open **Dashboard** in any style and choose seven days, thirty days or a custom range. Inspect daily totals, the peak day, the most recent request and lifetime usage. Daily figures use timestamped local requests. Earlier undated requests appear separately and their known usage contributes to the lifetime total. Open the searchable bilingual changelog from Dashboard or **Settings → About**.
+
+**工作台外观。** 光轨日间使用朱红与橙色，夜间使用深石墨底色和青紫强调色。反光卡片与金属按钮响应指针和键盘。空对话从标题和模型信息进入输入区，下方是起始任务。简约使用纸墨层次、细分隔线和纸面卡片。两仪日白夜黑，魅紫日粉夜紫，使用纯色表面与局部交互反馈。四种主题都为正文、Diff 与审批保留稳定的阅读面。[界面设计](DESIGN.md)
+
+**Workbench appearance.** Orbit combines vermilion and amber by day and charcoal, cyan and violet by night. Reflective cards and metal buttons provide pointer and keyboard feedback. An empty conversation places its title and model above the composer, followed by starter actions. Simple uses paper surfaces and fine rules. Liangyi uses white/black and Meizi pink/dark violet with solid surfaces and local interaction feedback. Conversation text, diffs and approvals retain dedicated reading surfaces in all four styles. [Design guide](DESIGN.md)
 
 **键盘与显示偏好。** 顶部 Dock 支持 Tab、左右方向键、Home 和 End。起始任务、文件预览与输入控件支持键盘操作。局部反馈、标题与独立 3D 仍遵守各自的关闭动效、系统偏好和可见性门。光轨常驻 2D 层在系统减少动效、减少透明度、高对比、强制颜色或隐藏窗口时降为精简预算，显式关闭动效或选择静态背景才停止循环。简约 Cubes 在减少动效或隐藏时降档，在减少透明度、高对比或强制颜色时静止；关闭动效同样停止。Chromium 仍可能进一步节流或暂停隐藏窗口的显示帧回调。阅读面和控件保留实色、系统色与焦点环。
 
 **Keyboard and display preferences.** Use Tab, the arrow keys, Home and End to move through the dock. Starter tasks, file previews and input controls support keyboard operation. Local feedback, titles and separate 3D scenes retain their own motion, preference and visibility gates. Orbit's persistent 2D layer uses an economy budget for reduced motion/transparency, contrast, forced colors or a hidden window; explicit motion-off or static-background stops its loop. Simple Cubes reduces its budget for reduced motion or hidden state and stays static for reduced transparency, high contrast or forced colors; motion-off also stops it. Chromium may further throttle or suspend display-frame callbacks in hidden windows. Reading surfaces and controls retain solid/system colors and focus rings.
 
-**背景。** 光轨在应用外壳独立挂载一次 Web Threads、Ghost Fibers 或 Aero Shards，叠加稀疏粒子；会话键稳定选择场景，工作区无会话时使用工作台键，快捷 Chat 选择光轨时也独立挂载一层。切换工作面、繁忙、长历史、输入、滚动或打开浮层不会暂停该层，也不随流式消息重挂。场景普通／精简预算分别以 60／30Hz 为目标，粒子分别以 30／24Hz 为目标，共用显示帧时钟。几何与色板缓存，运动按真实间隔推进；持续受压先减少线段或粒子，不追补迟到帧。简约使用同一时钟绘制响应鼠标的灰阶 Cubes，完整预算且确认接电时目标 60Hz，受限时目标 30Hz并减少活动格数；两档方块间距均固定为 62 个 CSS 像素，窗口缩放或预算切换不放大方块。空工作区和空对话首页显示全幅 Cubes；当前对话从第一条消息出现起，中间始终使用日间纯白或夜间纯黑阅读底色，两边保留小方块动效。两翼以静态渐隐衔接阅读面，仅边缘过渡，中央文字区域保持完全不透明，不增加新的动画循环。已有内容的对话在运行、等待确认、完成、中断和重新打开历史时均保留阅读面；切到空会话恢复无此遮罩的全幅，不取决于后台其他会话是否运行。Quick Chat 不变。目标调度不等于实际帧率或零掉帧保证，实测见[验证记录](docs/VALIDATION_1.3.91.md)。
+**背景。** 光轨在应用外壳独立挂载一次 Web Threads、Ghost Fibers 或 Aero Shards，叠加稀疏粒子；会话键稳定选择场景，工作区无会话时使用工作台键，快捷 Chat 选择光轨时也独立挂载一层。切换工作面、繁忙、长历史、输入、滚动或打开浮层不会暂停该层，也不随流式消息重挂。场景普通／精简预算分别以 60／30Hz 为目标，粒子分别以 30／24Hz 为目标，共用显示帧时钟。几何与色板缓存，运动按真实间隔推进；持续受压先减少线段或粒子，不追补迟到帧。简约使用同一时钟绘制响应鼠标的灰阶 Cubes，完整预算且确认接电时目标 60Hz，受限时目标 30Hz并减少活动格数；两档方块间距均固定为 62 个 CSS 像素，窗口缩放或预算切换不放大方块。空工作区和空对话首页显示全幅 Cubes；当前对话从第一条消息出现起，中间始终使用日间纯白或夜间纯黑阅读底色，两边保留小方块动效。两翼以静态渐隐衔接阅读面，仅边缘过渡，中央文字区域保持完全不透明，不增加新的动画循环。已有内容的对话在运行、等待确认、完成、中断和重新打开历史时均保留阅读面；切到空会话恢复无此遮罩的全幅，不取决于后台其他会话是否运行。Quick Chat 不变。目标调度不等于实际帧率或零掉帧保证；本版性能数据必须在最终冻结实验构建上重新取证，见[实验版检查清单](docs/RELEASE_CHECKLIST_1.4.00.md)。
 
-**Backgrounds.** Orbit mounts one independent shell backdrop: Web Threads, Ghost Fibers or Aero Shards with sparse particles. Conversation keys select a stable scene; the no-session workspace uses a workbench key, and Quick Chat mounts its own single layer when Orbit is selected. Workspace switches, busy states, long history, typing, scrolling and overlays do not pause it, and token updates do not remount it. Normal/economy scenes target 60/30 Hz and particles target 30/24 Hz on one shared display-frame clock. Geometry and palettes are cached, motion uses real elapsed time, and sustained pressure reduces segments or particles before cadence without replaying late frames. Simple uses the same clock for pointer-responsive grayscale Cubes, targeting 60 Hz with a full budget and confirmed AC, or 30 Hz with fewer active cells when constrained. Both budgets retain 62 CSS pixel spacing, so window resizing and budget changes do not enlarge the cubes. The no-session workspace and empty-conversation home use the full field. From the first message onward, a conversation keeps a pure-white day or pure-black night reading center with animated small cubes on both sides. Static fades connect the side fields to the reading surface only at its edges; the central text area stays fully opaque, with no additional animation loop. Running, pending confirmation, completion, interruption and reopening history all retain that reading surface. Selecting an empty conversation restores the unmasked full field regardless of background activity in other sessions. Quick Chat is unchanged. Scheduling targets are not measured frame rates or a zero-drop guarantee. [Measured performance](docs/VALIDATION_1.3.91.md)
+**Backgrounds.** Orbit mounts one independent shell backdrop: Web Threads, Ghost Fibers or Aero Shards with sparse particles. Conversation keys select a stable scene; the no-session workspace uses a workbench key, and Quick Chat mounts its own single layer when Orbit is selected. Workspace switches, busy states, long history, typing, scrolling and overlays do not pause it, and token updates do not remount it. Normal/economy scenes target 60/30 Hz and particles target 30/24 Hz on one shared display-frame clock. Geometry and palettes are cached, motion uses real elapsed time, and sustained pressure reduces segments or particles before cadence without replaying late frames. Simple uses the same clock for pointer-responsive grayscale Cubes, targeting 60 Hz with a full budget and confirmed AC, or 30 Hz with fewer active cells when constrained. Both budgets retain 62 CSS pixel spacing, so window resizing and budget changes do not enlarge the cubes. The no-session workspace and empty-conversation home use the full field. From the first message onward, a conversation keeps a pure-white day or pure-black night reading center with animated small cubes on both sides. Static fades connect the side fields to the reading surface only at its edges; the central text area stays fully opaque, with no additional animation loop. Running, pending confirmation, completion, interruption and reopening history all retain that reading surface. Selecting an empty conversation restores the unmasked full field regardless of background activity in other sessions. Quick Chat is unchanged. Scheduling targets are not measured frame rates or a zero-drop guarantee. Version 1.4.00 performance measurements are tied to the exact build in the [validation record](docs/VALIDATION_1.4.00.md).
 
-**可读的标题动效。** 从首句起循环十一对短语，每次新效果开始推进一句，不等待整袋结束。H1保留当句全文且不使用`aria-live`播报，隐藏占位为全部句子预留尺寸；真实会话名不被替换。简约Video Text只播首句一次，之后从React Bits Tech／Blur随机袋轮换；光轨从Inspira打字机和React Bits Stroke／Particle随机袋轮换，每段完成后停留650ms，不连播同种。字效分别为局部字形轮廓／裁切、模糊／位移、SVG描边填充、Canvas采样聚字，不是完整上游演示。选区、IME、草稿、运行、隐藏及显示／能耗门暂停不推进，日夜切换清理后重启同效果。
+**可读的标题动效。** 从首句起循环十一对短语，每次新效果开始推进一句，不等待整袋结束。H1保留当句全文且不使用`aria-live`播报，隐藏占位为全部句子预留尺寸；真实会话名不被替换。简约Video Text只播首句一次，之后从React Bits Tech／Blur随机袋轮换；光轨从Inspira打字机和React Bits Stroke／Particle随机袋轮换，每段完成后停留650ms，不连播同种。两仪／魅紫只有标题使用折叠、分片、模糊、打字、乱序和解密六种有界DOM／CSS效果，保留纯色无动态背景，不加载视频或粒子。局部字效不是完整上游演示；选区、IME、草稿、当前会话运行、隐藏及适用显示门暂停不推进，纯色标题不因其他会话运行而暂停。
 
-**Readable title motion.** Eleven paired phrases advance whenever a new effect starts, not only after a complete bag. H1 retains the complete current phrase with `aria-live` off; hidden sizing copies reserve all phrases, while the real session name remains separate. Simple plays Video Text once on the first phrase, then shuffles React Bits Tech/Blur. Orbit shuffles Inspira typewriter and React Bits Stroke/Particle, holding 650ms after completion without adjacent repeats. The bounded glyph clips/outlines, blur/offset, SVG dash/fill and Canvas sampling are local adaptations, not complete demos. Selection, IME, draft, run, hidden and display/power gates pause without phrase advancement; palette changes dispose/restart the same effect.
+**Readable title motion.** Eleven paired phrases advance whenever a new effect starts, not only after a complete bag. H1 retains the complete current phrase with `aria-live` off; hidden sizing copies reserve all phrases, while the real session name remains separate. Simple plays Video Text once on the first phrase, then shuffles React Bits Tech/Blur. Orbit shuffles Inspira typewriter and React Bits Stroke/Particle, holding 650ms after completion without adjacent repeats. Liangyi and Meizi animate only the title through six bounded DOM/CSS effects: fold, split, blur, typing, shuffle and decryption. Their backgrounds stay solid, with no video or particles. Local effects are not complete upstream demos. Selection, IME, drafts, the current run, hidden state and applicable display gates pause without advancing; other conversations' runs do not pause a solid-style title.
 
-**原子标记与签名。** 空会话首次显示有15%机会出现Haiming笔迹，选择回执按会话写入当前窗口sessionStorage，重载不重新抽取；没有会话的首页不自动显示。点击原子Logo可用菜单查看、重播或隐藏，不靠概率寻找入口。笔迹为原创七段SVG路径，不携带上游Lastoria字体或远程字库；系统限制存储时仅保留最近256个内存回执。签名动效仍服从运行、可见性与显示／电源门。
+**原子标记与签名。** 空会话首次显示有15%机会出现Haiming笔迹，选择回执按会话写入当前窗口sessionStorage，重载不重新抽取；没有会话的首页不自动显示。所有主题都可点击空首页原子Logo的菜单查看、重播或隐藏，不靠概率寻找入口。显示或重播时以原创七段SVG路径完成一次约1.9秒书写，随后静止；不因其他会话繁忙、关闭3D或电源未知而跳过书写，关闭／减少动效、隐藏窗口及显示保护仍有效。不携带上游Lastoria字体或远程字库；系统限制存储时仅保留最近256个内存回执。
 
-**Atom mark and signature.** First display of an empty conversation has a 15% Haiming-signature chance. Per-conversation receipts in the window's sessionStorage survive reload without rerolling; the no-session home does not show it automatically. Click the atom Logo to show, replay or hide it from a keyboard-accessible menu. Seven original SVG pen paths use no upstream Lastoria or remote font. Storage-restricted windows retain at most 256 fallback receipts in memory. Run, visibility and display/power gates still govern drawing.
+**Atom mark and signature.** First display of an empty conversation has a 15% Haiming-signature chance. Per-conversation receipts in the window's sessionStorage survive reload without rerolling; the no-session home does not show it automatically. Every style offers show, replay and hide through the empty home's keyboard-accessible atom-logo menu. Showing or replaying draws seven original SVG pen paths once over about 1.9 seconds, then stays static. Background work, disabled 3D and unknown power do not by themselves skip the drawing; motion-off, reduced-motion, hidden-window and display protections still apply. No upstream Lastoria or remote font is used. Storage-restricted windows retain at most 256 fallback receipts in memory.
 
 **视频文字、启动与CTX。** 简约首句Video Text仅在可见空闲的full或确认AC economy下播放一次本地原创2.5秒片段，3.4秒硬上限后释放；运行、历史、快捷Chat、电池／unknown不解码，播放中转为受限状态清源且不重播。启动Multi Step Loader跟随真实初始化，就绪即结束；原子Electric Logo用最多5秒的有界2D短弧，不等待它播完，首次协议五秒阅读不变。CTX双弧只显示已知实际占用，CountUp对真实百分比与token作360ms局部过渡，首值不从0伪造；运行、来源切换或减少动效立即显示真实值，未知为“—”。
 
@@ -252,9 +282,9 @@ pnpm test
 pnpm build
 ```
 
-运行 `--check` 检查打包资源，`--dir` 生成解包程序，省略参数生成当前用户安装器和更新 ZIP。本地构建产物位于 `apps/desktop/release-artifacts/`，名称为 `MingshenHarness-1.3.91-x64.exe` 和 `MingshenHarness-1.3.91-x64.zip`。更新服务必须使用同一次构建的 ZIP 大小及 SHA-256；本地打包不会自动上传附件或执行发布 SQL。
+`--check` 检查打包资源，`--dir` 生成解包程序，省略参数生成当前用户安装器和更新 ZIP。产物位于 `apps/desktop/release-artifacts/`，按当前版本命名为 `MingshenHarness-<version>-x64.exe` 和 `MingshenHarness-<version>-x64.zip`。更新服务必须使用同一次构建的 ZIP 大小及 SHA-256；打包不会自动上传附件或执行发布 SQL。
 
-Use `--check` to verify packaging resources, `--dir` to build an unpacked app, or run the command without arguments to produce the per-user installer and update ZIP. `MingshenHarness-1.3.91-x64.exe` and `MingshenHarness-1.3.91-x64.zip` are written under `apps/desktop/release-artifacts/`. The update service must use the size and SHA-256 of that exact build's ZIP. Local packaging neither uploads assets nor executes the release SQL.
+`--check` verifies resources, `--dir` builds an unpacked app, and no arguments produces the installer/update ZIP. Files under `apps/desktop/release-artifacts/` use `MingshenHarness-<version>-x64.exe` and `MingshenHarness-<version>-x64.zip`. Update metadata must use the exact build's ZIP size and SHA-256. Packaging neither uploads assets nor executes SQL.
 
 ```powershell
 .\package-win.cmd --check
@@ -274,7 +304,11 @@ Use `--check` to verify packaging resources, `--dir` to build an unpacked app, o
 | [工作站模板 / Templates](docs/WORKSTATION_TEMPLATES.md) · [办公交付 / Office delivery](docs/OFFICE_DELIVERY.md) | 选择模板、检查交付物 / Choose a workflow and check its deliverables |
 | 协议 / Terms · [中文](docs/TERMS_OF_SERVICE.md) · [English](docs/TERMS_OF_SERVICE.en.md) | 隐私 / Privacy · [中文](docs/PRIVACY_POLICY.md) · [English](docs/PRIVACY_POLICY.en.md) |
 | [项目交接 / Contributor guide](AGENT.md) · [界面设计 / Design](DESIGN.md) | 代码结构、设计约定与构建说明 / Project layout, design and build conventions |
-| [发布检查 / Release checklist](docs/RELEASE_CHECKLIST_1.3.91.md) | 源码复验、安装包核对与更新发布步骤 / Source verification, package inspection and update publication steps |
+| [1.4.00 发布说明 / 1.4.00 release notes](docs/RELEASE_1.4.00.md) | 本版功能、制品与更新边界 / Release scope, artifacts and update boundary |
+| [1.4.00 发布核对 / 1.4.00 release verification](docs/RELEASE_CHECKLIST_1.4.00.md) | 源码、迁移、性能、动效与桌面检查 / Source, migration, performance, motion and desktop checks |
+<!-- stable-architecture:start -->
+| [1.3.92 团队与调度架构 / 1.3.92 teams and scheduler architecture](docs/AGENT_TEAMS_ARCHITECTURE_1.3.92.md) | T3 Code、WorkBuddy和组件来源核对及历史架构 / Historical architecture and source boundaries |
+<!-- stable-architecture:end -->
 
 ## 赞助商 / Sponsor
 

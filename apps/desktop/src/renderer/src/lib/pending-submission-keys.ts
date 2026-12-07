@@ -2,6 +2,9 @@ export interface PendingSubmissionIdentity {
   sessionId: string;
   draftRevision: string;
   temporaryInstruction?: string | undefined;
+  goalId?: string | undefined;
+  rewriteMessageId?: string | undefined;
+  rewriteText?: string | undefined;
 }
 
 interface PendingSubmission {
@@ -14,12 +17,15 @@ export function submissionSignature(input: PendingSubmissionIdentity): string {
     input.sessionId,
     input.draftRevision,
     input.temporaryInstruction?.trim() ?? "",
+    input.goalId ?? "",
+    input.rewriteMessageId ?? "",
+    input.rewriteText?.trim() ?? "",
   ]);
 }
 
 /**
  * Keeps one uncertain renderer submission per session until the host confirms
- * acceptance. Editing the draft changes its revision and therefore the key.
+ * acceptance. Editing the draft or rewrite payload changes its signature.
  */
 export class PendingSubmissionKeys {
   private readonly submissions = new Map<string, PendingSubmission>();

@@ -150,7 +150,7 @@ function continuationFixture() {
     markPreparing: vi.fn((runId: string) => runtimeRun(runId, session.id, "preparing")),
     transitionRun: vi.fn((runId: string, status: RuntimeRunStatus, reason: string | null) => {
       transitions.push({ runId, status, reason });
-      return runtimeRun(runId, session.id, status);
+      return { ...runtimeRun(runId, session.id, status), terminalReason: reason };
     }),
     getRun: vi.fn((runId: string) => runtimeRun(runId, session.id, "accepted")),
     recordPolicyDenial: vi.fn((runId: string) => runtimeRun(runId, session.id, "blocked_policy")),
@@ -174,6 +174,7 @@ function continuationFixture() {
       ...session,
       ...patch,
     })),
+    runInSavepoint: vi.fn(<T>(operation: () => T): T => operation()),
     getSetting: vi.fn(() => settings),
     getModel: vi.fn(() => model),
     getProvider: vi.fn(() => provider),
@@ -313,10 +314,13 @@ describe("Office delivery ChatService runtime", () => {
     });
     expect(fixture.events).toContainEqual(
       expect.objectContaining({
-        type: "run_failed",
+        type: "runtime_run_updated",
         sessionId: "session-1",
-        runId: "run-visual",
-        error: cleanupFailure.message,
+        run: expect.objectContaining({
+          runId: "run-visual",
+          status: "failed",
+          terminalReason: cleanupFailure.message,
+        }),
       }),
     );
   });

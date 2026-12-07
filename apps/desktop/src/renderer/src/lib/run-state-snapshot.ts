@@ -44,3 +44,16 @@ export function mergeRunStateReceipt(
   }
   return next;
 }
+
+/** Backfill one selected session without overwriting an event that arrived while loading. */
+export function mergeSelectedSessionRunReceipt(
+  current: RunsBySession,
+  requested: RunsBySession,
+  sessionId: string,
+  received: SessionRunState,
+): Record<string, SessionRunState> {
+  if (received.sessionId !== sessionId) return { ...current };
+  const scopedIds = new Set(Object.keys(current));
+  scopedIds.add(sessionId);
+  return mergeRunStateReceipt(current, requested, scopedIds, [received]);
+}

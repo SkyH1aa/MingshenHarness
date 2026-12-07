@@ -21,6 +21,7 @@ import {
   Globe2,
   HardDrive,
   Image,
+  ImageOff,
   ListPlus,
   LoaderCircle,
   Music2,
@@ -93,6 +94,8 @@ import {
   type RunSteeringMessage,
 } from "../../../shared/run-steering";
 import type { SessionMessagePage, SessionQuestionMarker } from "../../../shared/session-catalog";
+import { isSolidInterfaceStyle } from "../../../shared/ui-preferences";
+import type { VerificationActivityView } from "../../../shared/verification-activity";
 import { getLocale, tr, useLocale } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 import {
@@ -129,7 +132,6 @@ import {
   toolOutcomeForToolCall,
   toolOutcomeHasRisk,
   toolOutcomeInlineLabel,
-  toolOutcomeStatusLabel,
 } from "../lib/format";
 import { HistorySendIntent } from "../lib/history-send-intent";
 import { type LivePreviewStore, useLivePreview } from "../lib/live-preview-store";
@@ -138,6 +140,7 @@ import {
   latestTranscriptTurnIds,
   orderedExecutionParts,
 } from "../lib/orbit-transcript";
+import { elapsedSecondsBetween } from "../lib/run-elapsed";
 import {
   type BuiltinCommand,
   parseBuiltinCommand,
@@ -153,6 +156,7 @@ import { useLocalSendPreparation } from "../lib/use-stop-requests";
 import { visualRunState } from "../lib/visual-run-state";
 import { summarizeWorkflowFailures, workflowPreview } from "../lib/workflow-summary";
 import { AgentQuestionPanel } from "./AgentQuestionPanel";
+import { AgentTeamControls } from "./AgentTeamControls";
 import {
   ChainOfThought,
   ChainOfThoughtContent,
@@ -180,6 +184,7 @@ import { useDialog } from "./DialogProvider";
 import { ExpandableText } from "./ExpandableText";
 import { ExtensionPicker } from "./ExtensionPicker";
 import { FileChangeCounts } from "./FileChangeCounts";
+import { GoalControl } from "./GoalControl";
 import { LargeMessageSource } from "./LargeMessageSource";
 import { LiveStreamOverflow } from "./LiveStreamOverflow";
 import { MarkdownLite } from "./MarkdownLite";
@@ -191,9 +196,11 @@ import { QueuedPromptTray } from "./QueuedPromptTray";
 import { ReasoningOptionWheel } from "./ReasoningOptionWheel";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { RunSteeringTray } from "./RunSteeringTray";
+import { SolidReasoningMenu } from "./SolidReasoningMenu";
 import { LiveThoughtStatus, ThoughtLine } from "./ThoughtLine";
 import { ToolCallDetails } from "./ToolCallDetails";
 import { useUiPreferences } from "./UiPreferences";
+import { VerificationActivityTrail } from "./VerificationActivityTrail";
 import { VirtualConversation, type VirtualConversationHandle } from "./VirtualConversation";
 import { WorkbenchField } from "./WorkbenchField";
 import { WorkflowLinkedText } from "./WorkflowLinkedText";
@@ -234,6 +241,7 @@ interface ChatViewProps {
   sessions: SessionView[];
   allActivities: Record<string, ActivityEvent[]>;
   activities: ActivityEvent[];
+  verificationActivities?: VerificationActivityView[];
   approval: ApprovalRequest | null;
   question: QuestionRequest | null;
   creatingSession?: boolean;
@@ -246,6 +254,7 @@ interface ChatViewProps {
     attachments: ChatAttachmentInput[],
     draftRevision: string,
     options?: ChatTurnOptions,
+    goalId?: string,
   ) => Promise<void>;
   onRewriteMessage: (messageId: string, text: string) => Promise<void>;
   onModePreparationChange: (sessionId: string, preparing: boolean) => void;
@@ -277,11 +286,37 @@ interface ChatViewProps {
     section?: "permissions" | "context" | "extensions" | "mcp" | "project" | "providers",
   ) => void;
   onOpenWorkspace: () => void;
+  onOpenScheduler?: (() => void) | undefined;
   onOpenPlan?: () => void;
   onOpenFile: (path: string) => void;
   onSyncPending: () => Promise<void>;
   onApprovalDecision: (decision: ApprovalDecision) => Promise<void>;
   onQuestionAnswer: (input: QuestionAnswer) => Promise<void>;
+}
+
+interface RunElapsedDurationProps {
+  startedAt: number | null;
+  endedAt: number | null;
+  showRunningLabel?: boolean;
+}
+
+export function RunElapsedDuration({
+  startedAt,
+  endedAt,
+  showRunningLabel = false,
+}: RunElapsedDurationProps) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (startedAt === null || endedAt !== null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [endedAt, startedAt]);
+
+  if (startedAt === null) return null;
+  const duration = formatDuration(elapsedSecondsBetween(startedAt, endedAt ?? now));
+  return <>{showRunningLabel ? tr("已运行 {0}", [duration]) : duration}</>;
 }
 
 type ToolDetail = NonNullable<ReturnType<typeof toolDetailsForMessage>>;
@@ -556,6 +591,7 @@ export function ChatView({
   usage,
   context,
   activities,
+  verificationActivities = [],
   approval,
   question,
   creatingSession = false,
@@ -584,6 +620,7 @@ export function ChatView({
   onImportExtensions,
   onOpenSettings,
   onOpenWorkspace,
+  onOpenScheduler,
   onOpenPlan,
   onOpenFile,
   onSyncPending,
@@ -684,6 +721,13 @@ export function ChatView({
   const composerActionRef = useRef(false);
   const [temporaryInstruction, setTemporaryInstruction] = useState("");
   const temporaryInstructionRef = useRef("");
+  const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
+  const selectGoal = useCallback((goalId: string | null) => {
+    setSelectedGoalId(goalId);
+  }, []);
+  useEffect(() => {
+    if (session?.id) setSelectedGoalId(null);
+  }, [session?.id]);
   const updateTemporaryInstruction = (value: string) => {
     temporaryInstructionRef.current = value;
     setTemporaryInstruction(value);
@@ -691,7 +735,9 @@ export function ChatView({
   const [sendingStartedAt, setSendingStartedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [memoryResult, setMemoryResult] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
+  const [snapshotNotice, setSnapshotNotice] = useState<{ sessionId: string; text: string } | null>(
+    null,
+  );
   const [approvalFeedback, setApprovalFeedback] = useState("");
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -971,14 +1017,6 @@ export function ChatView({
   }, [slashIndex]);
 
   const restoredNotificationDraftRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!running && !sending) {
-      return;
-    }
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running, sending]);
-
   useEffect(() => {
     setFollowingOutput(true);
     if (!session?.id) return;
@@ -1578,7 +1616,7 @@ export function ChatView({
   };
 
   const simpleBackdropEligible =
-    appearanceReady && !compact && !orbit && preferences.motion !== "off";
+    appearanceReady && !compact && activeStyle === "simple" && preferences.motion !== "off";
   const flowEligible =
     backdropIdle &&
     appearanceReady &&
@@ -1609,6 +1647,7 @@ export function ChatView({
         {simpleBackdropEligible ? <WorkbenchField kind="simple" /> : null}
         <WorkspaceLaunchpad
           mode={homeMode}
+          interfaceStyle={activeStyle}
           compact={compact}
           sceneEnabled={flowEligible}
           creating={creatingSession}
@@ -1616,6 +1655,7 @@ export function ChatView({
           hasModels={providers.some((provider) => provider.models.length > 0)}
           onNew={onNewSession}
           onModels={() => onOpenSettings("providers")}
+          onOpenScheduler={onOpenScheduler}
         />
       </main>
     );
@@ -1704,6 +1744,7 @@ export function ChatView({
         preparedAttachments,
         submitted.revision,
         submittedInstruction ? { temporaryInstruction: submittedInstruction } : undefined,
+        selectedGoalId ?? undefined,
       );
       submittedToRun = true;
       if (
@@ -1980,6 +2021,21 @@ export function ChatView({
     setError(null);
     try {
       switch (command) {
+        case "snapshot": {
+          setSnapshotNotice(null);
+          if (!session.workspacePath)
+            throw new Error(tr("当前对话没有工作目录，无法创建文件快照。"));
+          const snapshot = await window.mingshen.createSnapshot(session.id);
+          if (selectedSessionIdRef.current === session.id) {
+            setSnapshotNotice({
+              sessionId: session.id,
+              text: tr("已创建完整文件快照，包含 {0} 个文件。可在设置的文件快照中查看或恢复。", [
+                snapshot.fileCount,
+              ]),
+            });
+          }
+          break;
+        }
         case "remember":
         case "forget":
         case "memory":
@@ -2329,25 +2385,16 @@ export function ChatView({
     0,
     reasoningLevels.indexOf(reasoningChoice.level ?? reasoningLevels[0] ?? ""),
   );
-  const startedAt =
+  const elapsedStartedAt =
     sending && !running
       ? sendingStartedAt
       : runState
         ? Date.parse(runState.startedAt)
         : (live?.startedAt ?? sendingStartedAt);
-  const elapsedSeconds =
-    startedAt !== null && startedAt !== undefined
-      ? Math.max(
-          0,
-          Math.floor(
-            ((!running && !sending && runState
-              ? Date.parse(runState.completedAt ?? session.updatedAt)
-              : now) -
-              startedAt) /
-              1000,
-          ),
-        )
-      : null;
+  const elapsedEndedAt =
+    running || sending
+      ? null
+      : Date.parse(runState?.completedAt ?? session.updatedAt ?? "") || Date.now();
   const liveFileChanges = new Map<string, FileChange>();
   for (const change of activities
     .map((activity) => activity.fileChange)
@@ -2487,35 +2534,46 @@ export function ChatView({
     !historyLoading &&
     !historyError;
   const optionsLabel = getLocale() === "en" ? "More composer options" : "更多输入选项";
-  const effortControl =
-    orbit && !compact ? (
-      <ReasoningOptionWheel
-        key={`${session.id}:${session.providerId}:${session.modelId}`}
-        levels={reasoningLevels}
-        value={reasoningIndex}
-        valueLabel={reasoningChoice.level ?? tr("不设置")}
-        disabled={running || sending || reasoningChoice.changingModel}
-        collapsible={!inlineEffort}
-        onChange={(index) => void changeReasoningIndex(index)}
-      />
-    ) : (
-      <BalanceSlider
-        key={`${session.id}:${session.providerId}:${session.modelId}`}
-        levels={reasoningLevels}
-        value={reasoningIndex}
-        valueLabel={reasoningChoice.level ?? tr("不设置")}
-        disabled={running || reasoningChoice.changingModel}
-        collapsible={!inlineEffort && !compact}
-        onChange={(index) => void changeReasoningIndex(index)}
-      />
-    );
+  const effortControl = isSolidInterfaceStyle(activeStyle) ? (
+    <SolidReasoningMenu
+      key={`${session.id}:${session.providerId}:${session.modelId}`}
+      levels={reasoningLevels}
+      value={reasoningIndex}
+      valueLabel={reasoningChoice.level ?? tr("不设置")}
+      disabled={running || sending || reasoningChoice.changingModel}
+      collapsible={!inlineEffort && !compact}
+      onChange={(index) => void changeReasoningIndex(index)}
+    />
+  ) : orbit && !compact ? (
+    <ReasoningOptionWheel
+      key={`${session.id}:${session.providerId}:${session.modelId}`}
+      levels={reasoningLevels}
+      value={reasoningIndex}
+      valueLabel={reasoningChoice.level ?? tr("不设置")}
+      disabled={running || sending || reasoningChoice.changingModel}
+      collapsible={!inlineEffort}
+      onChange={(index) => void changeReasoningIndex(index)}
+    />
+  ) : (
+    <BalanceSlider
+      key={`${session.id}:${session.providerId}:${session.modelId}`}
+      levels={reasoningLevels}
+      value={reasoningIndex}
+      valueLabel={reasoningChoice.level ?? tr("不设置")}
+      disabled={running || reasoningChoice.changingModel}
+      collapsible={!inlineEffort && !compact}
+      onChange={(index) => void changeReasoningIndex(index)}
+    />
+  );
   const sessionHome = showHome ? (
     <EmptySessionHome
       mode={homeMode}
+      interfaceStyle={activeStyle}
       compact={compact}
       session={session}
       model={selectedModel?.displayName}
       sceneEnabled={flowEligible}
+      onOpenScheduler={onOpenScheduler}
       disabled={interactionBlocked || !draftState.ready}
       onStarter={applyStarterPrompt}
     />
@@ -2633,12 +2691,18 @@ export function ChatView({
                 onOpenFile={onOpenFile}
               />
             ) : null}
-            {!historyPage?.hasLater && displayedActivities.length > 0 ? (
+            {!historyPage?.hasLater &&
+            (displayedActivities.length > 0 || verificationActivities.length > 0) ? (
               <>
                 <ActivityTrail
-                  key={live?.runId ?? displayedActivities[0]?.runId}
+                  key={
+                    live?.runId ??
+                    displayedActivities[0]?.runId ??
+                    verificationActivities[0]?.commandId
+                  }
                   orbit={orbit}
                   activities={displayedActivities}
+                  verifications={verificationActivities}
                   toolDetails={toolDetails}
                   messages={messages}
                   onOpenFile={onOpenFile}
@@ -2696,8 +2760,14 @@ export function ChatView({
                 {!running && !sending ? (
                   <span>{runtimeStatus ? runtimeRunStatusLabel(runtimeStatus) : tr("已完成")}</span>
                 ) : null}
-                {elapsedSeconds !== null ? (
-                  <span>{tr("已运行 {0}", [formatDuration(elapsedSeconds)])}</span>
+                {elapsedStartedAt !== null && elapsedStartedAt !== undefined ? (
+                  <span>
+                    <RunElapsedDuration
+                      startedAt={elapsedStartedAt}
+                      endedAt={elapsedEndedAt}
+                      showRunningLabel
+                    />
+                  </span>
                 ) : null}
               </div>
             ) : null}
@@ -2735,6 +2805,7 @@ export function ChatView({
       {!compact && showHome && !orbit ? (
         <SessionStarterActions
           mode={homeMode}
+          interfaceStyle={activeStyle}
           compact={false}
           disabled={interactionBlocked || !draftState.ready}
           onStarter={applyStarterPrompt}
@@ -2809,6 +2880,30 @@ export function ChatView({
             label={tr("上下文压缩未完成，原始记录已保留")}
             text={runtimeText(context.error ?? "")}
             tone="error"
+          />
+        ) : null}
+        {!compact ? (
+          <GoalControl
+            sessionId={session.id}
+            selectedGoalId={selectedGoalId}
+            runId={runState?.runId ?? null}
+            runStatus={runState?.status ?? null}
+            onSelectedGoalIdChange={selectGoal}
+            allowRunningTargetEdit={Boolean(
+              runState?.runId &&
+                isActiveRuntimeRunStatus(runState.status) &&
+                !interactionBlocked &&
+                !sending &&
+                !localPreparation.current &&
+                !pendingSubmission,
+            )}
+            disabled={
+              interactionBlocked ||
+              running ||
+              sending ||
+              Boolean(localPreparation.current) ||
+              pendingSubmission
+            }
           />
         ) : null}
         {question ? (
@@ -3033,6 +3128,23 @@ export function ChatView({
               </button>
             ) : null}
           </div>
+          {!compact && !chatMode && !session.parentSessionId ? (
+            <AgentTeamControls
+              key={session.id}
+              sessionId={session.id}
+              profiles={agentProfiles}
+              mode={effectiveSessionAgentMode}
+              running={running}
+              queuedPromptCount={queuedPrompts.length}
+              interfaceStyle={activeStyle}
+              disabled={
+                interactionBlocked ||
+                sending ||
+                Boolean(localPreparation.current) ||
+                pendingSubmission
+              }
+            />
+          ) : null}
           {!compact ? (
             <fieldset
               className="composer-options"
@@ -3557,7 +3669,11 @@ export function ChatView({
                   onSettings={() => onOpenSettings("context")}
                   onCompact={() => void executeBuiltin("compact")}
                 />
-                {elapsedSeconds !== null ? <span>{formatDuration(elapsedSeconds)}</span> : null}
+                {elapsedStartedAt !== null && elapsedStartedAt !== undefined ? (
+                  <span>
+                    <RunElapsedDuration startedAt={elapsedStartedAt} endedAt={elapsedEndedAt} />
+                  </span>
+                ) : null}
               </div>
             </div>
             <div className="composer__footer-right">
@@ -3706,11 +3822,17 @@ export function ChatView({
             )}
           </div>
         ) : null}
+        {snapshotNotice?.sessionId === session.id ? (
+          <p className="quiet-copy" role="status">
+            {snapshotNotice.text}
+          </p>
+        ) : null}
         {error ? <ExpandableText className="composer-error" text={error} tone="error" /> : null}
       </div>
       {!compact && showHome && orbit ? (
         <SessionStarterActions
           mode={homeMode}
+          interfaceStyle={activeStyle}
           compact={false}
           disabled={interactionBlocked || !draftState.ready}
           onStarter={applyStarterPrompt}
@@ -3881,6 +4003,7 @@ export const ConversationHistory = memo(function ConversationHistory({
 export const ActivityTrail = memo(function ActivityTrail({
   orbit,
   activities,
+  verifications,
   toolDetails,
   messages,
   onOpenFile,
@@ -3888,6 +4011,7 @@ export const ActivityTrail = memo(function ActivityTrail({
 }: {
   orbit: boolean;
   activities: ActivityEvent[];
+  verifications: readonly VerificationActivityView[];
   toolDetails: ReturnType<typeof collectToolDetails>;
   messages: SessionMessage[];
   onOpenFile: (path: string) => void;
@@ -3920,6 +4044,7 @@ export const ActivityTrail = memo(function ActivityTrail({
         ) : null}
       </ChainOfThoughtHeader>
       <ChainOfThoughtContent className="workflow-live__steps">
+        <VerificationActivityTrail activities={verifications} />
         {hiddenCount ? (
           <button
             type="button"
@@ -3984,7 +4109,9 @@ export const ActivityTrail = memo(function ActivityTrail({
                     <FileChangeCounts {...change} classPrefix="activity-row" />
                   </button>
                 ) : receipt?.call ? (
-                  <span className="activity-row__title">{runtimeText(activity.title)}</span>
+                  <span className="activity-row__title" title={runtimeText(activity.title)}>
+                    {runtimeText(activity.title)}
+                  </span>
                 ) : (
                   <ExpandableText
                     className="activity-disclosure"
@@ -3995,25 +4122,21 @@ export const ActivityTrail = memo(function ActivityTrail({
                     tone={failed ? "error" : undefined}
                   />
                 )}
-                {activity.durationMs !== null ? (
-                  <span className="activity-row__duration">
-                    {activity.durationMs < 1000
-                      ? `${Math.max(0, Math.round(activity.durationMs))} ms`
-                      : formatDuration(activity.durationMs / 1000)}
-                  </span>
-                ) : null}
-                {toolOutcome ? (
+                <span className="activity-row__meta">
+                  {activity.durationMs !== null ? (
+                    <span className="activity-row__duration">
+                      {activity.durationMs < 1000
+                        ? `${Math.max(0, Math.round(activity.durationMs))} ms`
+                        : formatDuration(activity.durationMs / 1000)}
+                    </span>
+                  ) : null}
                   <span
-                    className="activity-row__duration"
-                    title={toolOutcomeDetailLines(toolOutcome).join("\n")}
+                    className={`activity-row__outcome${orbit ? " orbit-execution-state" : ""}`}
+                    title={toolOutcome ? outcomeDetails : undefined}
+                    data-outcome-status={toolOutcome?.status}
                   >
-                    {outcomeLabel}
-                  </span>
-                ) : null}
-                {orbit ? (
-                  <span className="orbit-execution-state">
                     {toolOutcome
-                      ? toolOutcomeStatusLabel(toolOutcome)
+                      ? outcomeLabel
                       : tr(
                           activity.status === "completed"
                             ? "完成"
@@ -4022,30 +4145,30 @@ export const ActivityTrail = memo(function ActivityTrail({
                               : "运行中",
                         )}
                   </span>
-                ) : null}
-                {change?.diff ? (
-                  <button
-                    className={
-                      diffExpanded
-                        ? "activity-row__diff-toggle activity-row__diff-toggle--open"
-                        : "activity-row__diff-toggle"
-                    }
-                    type="button"
-                    aria-label={
-                      diffExpanded
-                        ? tr("\u6536\u8D77\u4FEE\u6539\u9884\u89C8")
-                        : tr("\u5C55\u5F00\u4FEE\u6539\u9884\u89C8")
-                    }
-                    aria-expanded={diffExpanded}
-                    onClick={() =>
-                      setExpandedDiffId((currentId) =>
-                        currentId === activity.id ? null : activity.id,
-                      )
-                    }
-                  >
-                    <ChevronDown aria-hidden="true" size={13} />
-                  </button>
-                ) : null}
+                  {change?.diff ? (
+                    <button
+                      className={
+                        diffExpanded
+                          ? "activity-row__diff-toggle activity-row__diff-toggle--open"
+                          : "activity-row__diff-toggle"
+                      }
+                      type="button"
+                      aria-label={
+                        diffExpanded
+                          ? tr("\u6536\u8D77\u4FEE\u6539\u9884\u89C8")
+                          : tr("\u5C55\u5F00\u4FEE\u6539\u9884\u89C8")
+                      }
+                      aria-expanded={diffExpanded}
+                      onClick={() =>
+                        setExpandedDiffId((currentId) =>
+                          currentId === activity.id ? null : activity.id,
+                        )
+                      }
+                    >
+                      <ChevronDown aria-hidden="true" size={13} />
+                    </button>
+                  ) : null}
+                </span>
               </div>
               {receipt?.call ? (
                 <ToolCallDetails
@@ -4320,21 +4443,30 @@ function attachmentIcon(kind: AttachmentKind) {
 
 function MessageAttachments({
   attachments,
+  sessionId,
+  messageId,
   onOpenFile,
   allowLocalFiles,
 }: {
-  attachments: ChatAttachmentInput[];
+  attachments: Array<{ attachment: ChatAttachmentInput; storedPartIndex?: number }>;
+  sessionId: string;
+  messageId: string;
   onOpenFile: (path: string) => void;
   allowLocalFiles: boolean;
 }) {
   return (
     <fieldset className="message-attachments" aria-label={tr("\u6D88\u606F\u9644\u4EF6")}>
-      {attachments.map((attachment) => {
+      {attachments.map(({ attachment, storedPartIndex }, index) => {
         const Icon = attachmentIcon(attachment.kind);
         const content = (
           <>
             {attachment.kind === "image" ? (
-              <img src={attachment.dataUrl} alt="" />
+              <MessageAttachmentImage
+                attachment={attachment}
+                sessionId={sessionId}
+                messageId={messageId}
+                {...(storedPartIndex === undefined ? {} : { storedPartIndex })}
+              />
             ) : (
               <span className="message-attachment__icon" aria-hidden="true">
                 <Icon size={15} />
@@ -4352,7 +4484,7 @@ function MessageAttachments({
             className="message-attachment"
             type="button"
             title={tr("\u6253\u5F00\u6587\u4EF6")}
-            key={`${attachment.name}:${attachment.size}:${attachment.dataUrl.slice(0, 32)}`}
+            key={`${attachment.name}:${attachment.size}:${storedPartIndex ?? index}`}
             onClick={() => {
               if (!attachment.path) {
                 return;
@@ -4365,13 +4497,86 @@ function MessageAttachments({
         ) : (
           <div
             className="message-attachment"
-            key={`${attachment.name}:${attachment.size}:${attachment.dataUrl.slice(0, 32)}`}
+            key={`${attachment.name}:${attachment.size}:${storedPartIndex ?? index}`}
           >
             {content}
           </div>
         );
       })}
     </fieldset>
+  );
+}
+
+function MessageAttachmentImage({
+  attachment,
+  sessionId,
+  messageId,
+  storedPartIndex,
+}: {
+  attachment: ChatAttachmentInput;
+  sessionId: string;
+  messageId: string;
+  storedPartIndex?: number;
+}) {
+  const [dataUrl, setDataUrl] = useState(attachment.dataUrl);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const previewRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (dataUrl || storedPartIndex === undefined) return;
+    let cancelled = false;
+    let requested = false;
+    const load = () => {
+      if (requested || cancelled) return;
+      requested = true;
+      setLoadFailed(false);
+      void window.mingshen
+        .getSessionMessageAttachment({ sessionId, messageId, partIndex: storedPartIndex })
+        .then((stored) => {
+          if (!cancelled) setDataUrl(stored.dataUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setLoadFailed(true);
+        });
+    };
+    const element = previewRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") {
+      load();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          load();
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "160px" },
+    );
+    observer.observe(element);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [dataUrl, messageId, sessionId, storedPartIndex]);
+
+  return (
+    <span
+      className="message-attachment__preview"
+      ref={previewRef}
+      data-load-state={loadFailed ? "error" : dataUrl ? "loaded" : "loading"}
+      title={loadFailed ? tr("附件预览加载失败") : undefined}
+    >
+      {loadFailed ? (
+        <ImageOff aria-hidden="true" size={15} />
+      ) : dataUrl ? (
+        <img src={dataUrl} alt="" onError={() => setLoadFailed(true)} />
+      ) : (
+        <Image aria-hidden="true" size={15} />
+      )}
+    </span>
   );
 }
 
@@ -4431,12 +4636,18 @@ const MessageRow = memo(function MessageRow({
     .map((part) => part.text)
     .join("\n\n");
   const error = message.parts.find((part) => part.type === "error");
-  const attachments = message.parts
-    .filter(
-      (part): part is Extract<(typeof message.parts)[number], { type: "attachment" }> =>
-        part.type === "attachment",
-    )
-    .map((part) => part.attachment);
+  const attachments = message.parts.flatMap((part) =>
+    part.type === "attachment"
+      ? [
+          {
+            attachment: part.attachment,
+            ...(part.storedPartIndex === undefined
+              ? {}
+              : { storedPartIndex: part.storedPartIndex }),
+          },
+        ]
+      : [],
+  );
   const toolCalls = message.parts.filter(
     (part): part is Extract<(typeof message.parts)[number], { type: "tool_call" }> =>
       part.type === "tool_call",
@@ -4555,6 +4766,18 @@ const MessageRow = memo(function MessageRow({
         )}
         {editing ? (
           <div className="user-message-editor">
+            {attachments.length > 0 ? (
+              <>
+                <MessageAttachments
+                  attachments={attachments}
+                  sessionId={message.sessionId}
+                  messageId={message.id}
+                  onOpenFile={onOpenFile}
+                  allowLocalFiles={allowLocalFiles}
+                />
+                <p>{tr("原附件会保留并随本次重发。")}</p>
+              </>
+            ) : null}
             <textarea
               ref={editRef}
               value={editDraft}
@@ -4613,6 +4836,8 @@ const MessageRow = memo(function MessageRow({
             {attachments.length > 0 ? (
               <MessageAttachments
                 attachments={attachments}
+                sessionId={message.sessionId}
+                messageId={message.id}
                 onOpenFile={onOpenFile}
                 allowLocalFiles={allowLocalFiles}
               />

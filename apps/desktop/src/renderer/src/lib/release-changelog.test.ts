@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import en from "../../../../../../docs/CHANGELOG.en.md?raw";
 import zh from "../../../../../../docs/CHANGELOG.md?raw";
+import appServicesSource from "../../../main/app-services.ts?raw";
+import chatServiceSource from "../../../main/chat/chat-service.ts?raw";
+import toolOutcomeEvidenceServiceSource from "../../../main/verification/tool-outcome-evidence-service.ts?raw";
 import { APP_VERSION } from "../../../shared/release";
 import {
   loadChangelogDocuments,
@@ -18,16 +21,16 @@ describe("source-backed release changelog", () => {
     expect(chinese.entries[0]?.version).toBe(APP_VERSION);
     expect(english.entries[0]?.version).toBe(APP_VERSION);
     expect(chinese.introduction).toBe(
-      "发布版本：1.3.91 · 发布文档：2026-12-04。安装包、更新 ZIP 与 Magpie 插件使用同一版本；公开下载以 Releases 实际上传的附件为准。",
+      "当前版本：1.4.00 实验候选 · 2026-12-06。本轮只交付源码实验候选；不生成或发布安装器、更新 ZIP、独立 Magpie 插件 ZIP 或发布 SQL。",
     );
     expect(english.introduction).toBe(
-      "Release version: 1.3.91 · Release documentation: 2026-12-04. The installer, update ZIP and Magpie connector share this version; public downloads are limited to assets actually uploaded to Releases.",
+      "Current version: 1.4.00 experimental candidate · 2026-12-06. This round delivers source only and does not generate or publish an installer, update ZIP, standalone Magpie connector ZIP or release SQL.",
     );
     expect(chinese.entries[0]?.preview).toBe(
-      "本版更新工作台、审查、协作运行时与双主题体验。实际检查结果、环境条件及尚未验证的安装路径见验证记录；源码检查和本地打包不代替 Windows 安装、升级与卸载验收。",
+      "本版在源码中接通目标、验收标准、证据关联、完成判定、持久验证运行与崩溃恢复设置页的界面、IPC 和服务链路，并同步 schema 13 与随包接口身份；目标绑定运行的 commandexit／testresult 工具结果证据生产 writer 也已接通。该接线仍需通过根目录实验入口完成真实事件流、桌面故障注入和性能验收，当前不宣布正式发布。",
     );
     expect(english.entries[0]?.preview).toBe(
-      "This release updates the workbench, review, collaboration runtime and both interface styles. See the validation record for actual checks, conditions and unverified installation paths. Source checks and local packaging do not replace Windows install, upgrade and uninstall acceptance.",
+      "This version connects the source path for goals, acceptance criteria, evidence links, completion decisions, durable verification and crash-recoverable settlement through the Settings interface, IPC and services, alongside schema 13 and matching bundled identities. A production writer for goal-bound commandexit / testresult tool-outcome evidence is also connected. Real-event-flow, desktop fault-injection and performance acceptance through the root experimental launcher remain required; this is not declared a GA release.",
     );
     const paired = pairChangelogDocuments({ "zh-CN": zh, en });
     expect(paired.introductions).toEqual({
@@ -45,6 +48,27 @@ describe("source-backed release changelog", () => {
     expect(
       paired.entries.find((entry) => entry.version === "1.3.81")?.translations["zh-CN"]?.markdown,
     ).toContain("1.3.8_2");
+  });
+
+  it("matches the wired production path for goal-bound tool outcome evidence", () => {
+    const chinesePreview = parseChangelogDocument(zh).entries[0]?.preview ?? "";
+    const englishPreview = parseChangelogDocument(en).entries[0]?.preview ?? "";
+
+    expect(chinesePreview).toContain("工具结果证据生产 writer 也已接通");
+    expect(englishPreview).toContain(
+      "A production writer for goal-bound commandexit / testresult tool-outcome evidence is also connected.",
+    );
+    expect(`${chinesePreview}\n${englishPreview}`).not.toMatch(
+      /no production writer|without a production writer|没有生产 writer|生产 writer 尚未接通/i,
+    );
+
+    expect(appServicesSource).toContain(
+      "const toolOutcomeEvidenceService = new ToolOutcomeEvidenceService(",
+    );
+    expect(appServicesSource).toContain("new SqliteToolOutcomeEvidenceStore(database)");
+    expect(appServicesSource).toMatch(/toolOutcomeEvidenceService,\s+executionEvidenceStore,/);
+    expect(chatServiceSource).toContain("this.options.toolOutcomeEvidenceService?.produce({");
+    expect(toolOutcomeEvidenceServiceSource).toContain("this.store.persist(records);");
   });
 
   it("preserves Markdown, legacy order and fenced headings", () => {

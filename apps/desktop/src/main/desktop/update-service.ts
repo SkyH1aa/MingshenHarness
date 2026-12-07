@@ -15,12 +15,59 @@ import {
 const RELEASE_RPC =
   "https://jgezpvmlnhycxslqbwcx.supabase.co/rest/v1/rpc/mingshen_get_latest_release";
 const ZIP_RELEASE_RPC = `${RELEASE_RPC}_v2`;
+const GITHUB_LATEST_RELEASE =
+  "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest";
+const GITHUB_RELEASE_DOWNLOAD_PREFIX = "/skyh1aa/mingshenharness/releases/download/";
 const PUBLIC_KEY = "sb_publishable_B29ClgwZagW32Ow5x6VdKQ_IL65F7dl";
 const PERIOD = 24 * 60 * 60 * 1000;
+const MAX_RELEASE_JSON_BYTES = 512 * 1024;
+const UPDATE_ZIP_NAME = /^MingshenHarness-(\d{1,3}\.\d{1,3}\.\d{1,3})-x64\.zip$/;
+
+async function readBoundedResponse(
+  response: Response,
+  limit: number,
+  label: string,
+): Promise<string> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > limit) {
+    await response.body?.cancel();
+    throw new Error(`${label} exceeds the ${limit}-byte limit.`);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error(`${label} response is empty.`);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new Error(`${label} exceeds the ${limit}-byte limit.`);
+      }
+      chunks.push(part.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export function parseVersion(version: string): number[] {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version))
     throw new Error("Invalid release version (expected x.x.x, up to three digits per part).");
   return version.split(".").map(Number);
+}
+export function isVersionAtLeast(candidate: string, minimum: string): boolean {
+  const current = parseVersion(candidate);
+  const floor = parseVersion(minimum);
+  for (let i = 0; i < 3; i++)
+    if (current[i] !== floor[i]) return (current[i] ?? 0) > (floor[i] ?? 0);
+  return true;
+}
+export function usesGitHubReleases(version: string): boolean {
+  return isVersionAtLeast(version, "1.4.00");
 }
 export function isNewerVersion(candidate: string, installed: string): boolean {
   const next = parseVersion(candidate);
@@ -69,6 +116,71 @@ export function parseRelease(input: unknown): ReleaseMetadata | null {
     packageSize: size as number | null,
   };
 }
+export function parseGitHubRelease(input: unknown): ReleaseMetadata {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new Error("Invalid GitHub release metadata.");
+  const release = input as Record<string, unknown>;
+  if (release.draft !== false || release.prerelease !== false)
+    throw new Error("GitHub update checks require a published stable release.");
+  if (
+    typeof release.published_at !== "string" ||
+    !Number.isFinite(Date.parse(release.published_at))
+  )
+    throw new Error("Invalid GitHub release date.");
+  const tagName = typeof release.tag_name === "string" ? release.tag_name : null;
+  const tagVersion = tagName ? /^[vV]?(\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(tagName)?.[1] : null;
+  if (!tagVersion) throw new Error("Invalid GitHub release tag.");
+  parseVersion(tagVersion);
+  if (!Array.isArray(release.assets) || release.assets.length > 200)
+    throw new Error("Invalid GitHub release assets.");
+  const updates = release.assets.flatMap((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const asset = value as Record<string, unknown>;
+    return typeof asset.name === "string" && UPDATE_ZIP_NAME.test(asset.name) ? [asset] : [];
+  });
+  if (updates.length !== 1)
+    throw new Error("GitHub release must contain exactly one version-matched x64 update ZIP.");
+  const asset = updates[0];
+  if (!asset) throw new Error("GitHub release asset is missing.");
+  const assetName = asset.name as string;
+  const version = UPDATE_ZIP_NAME.exec(assetName)?.[1];
+  if (!version || version !== tagVersion)
+    throw new Error("GitHub release tag and update ZIP version do not match.");
+  if (asset.state !== "uploaded") throw new Error("GitHub update ZIP is not fully uploaded.");
+  if (
+    typeof asset.size !== "number" ||
+    !Number.isSafeInteger(asset.size) ||
+    asset.size <= 0 ||
+    asset.size > MAX_UPDATE_BYTES
+  )
+    throw new Error("Invalid GitHub update ZIP size (maximum 2 GiB).");
+  if (typeof asset.digest !== "string" || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest))
+    throw new Error("GitHub update ZIP must publish a SHA-256 digest.");
+  if (typeof asset.browser_download_url !== "string")
+    throw new Error("GitHub update ZIP has no download URL.");
+  const url = new URL(asset.browser_download_url);
+  const releasePath = url.pathname.toLowerCase();
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.origin !== "https://github.com" ||
+    !releasePath.startsWith(GITHUB_RELEASE_DOWNLOAD_PREFIX) ||
+    releasePath !== `${GITHUB_RELEASE_DOWNLOAD_PREFIX}${tagName}/${assetName}`.toLowerCase() ||
+    url.search ||
+    url.hash
+  )
+    throw new Error("Invalid GitHub update ZIP URL.");
+  return {
+    version,
+    downloadUrl: url.href,
+    notes: typeof release.body === "string" ? release.body.slice(0, 8000) : "",
+    publishedAt: release.published_at,
+    packageFormat: "zip",
+    packageSha256: asset.digest.slice("sha256:".length).toLowerCase(),
+    packageSize: asset.size,
+  };
+}
 export interface UpdateRuntime {
   cacheDirectory: string;
   fetchPackage: typeof fetch;
@@ -105,7 +217,10 @@ export class UpdateService {
     private readonly fetcher: typeof fetch = fetch,
     private readonly runtime?: UpdateRuntime,
     private readonly managedPolicy?: ManagedPolicyService,
-  ) {}
+    private readonly applicationVersion = APP_VERSION,
+  ) {
+    this.value = { ...this.value, currentVersion: applicationVersion };
+  }
   private assertNetwork(operation: string, approved?: boolean): void {
     this.managedPolicy?.assertOperational(operation);
     this.managedPolicy?.assertCapability("network.request", { approved: approved === true });
@@ -172,7 +287,7 @@ export class UpdateService {
     if (this.operation || this.installer || this.canceling || this.value.state === "installing")
       return this.status();
     const release = this.value.release;
-    if (!this.runtime || !release || !isNewerVersion(release.version, APP_VERSION))
+    if (!this.runtime || !release || !isNewerVersion(release.version, this.applicationVersion))
       throw new Error("No newer release is available for download.");
     if (release.packageFormat !== "zip" || !release.packageSha256)
       throw new Error(
@@ -406,45 +521,13 @@ export class UpdateService {
     this.value = { ...this.value, state: "checking", error: null };
     this.emit(this.status(), false);
     try {
-      const request: RequestInit = {
-        method: "POST",
-        headers: { apikey: PUBLIC_KEY, "Content-Type": "application/json" },
-        body: "{}",
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      };
-      this.assertNetwork("更新检查", approved);
-      let response = await this.fetcher(ZIP_RELEASE_RPC, request);
-      if (response.status === 404) {
-        await response.body?.cancel();
-        this.assertNetwork("更新检查（兼容回退）", approved);
-        response = await this.fetcher(RELEASE_RPC, request);
-      }
-      if (!response.ok)
-        throw new Error(`Update check: HTTP ${response.status} ${response.statusText}`);
-      if (!response.body) throw new Error("Empty release response.");
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const part = await reader.read();
-          if (part.done) break;
-          size += part.value.byteLength;
-          if (size > 32_768) {
-            await reader.cancel();
-            throw new Error("Release metadata exceeds size limit.");
-          }
-          chunks.push(part.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const text = Buffer.concat(chunks).toString("utf8");
-      const release = parseRelease(JSON.parse(text));
-      const available = release !== null && isNewerVersion(release.version, APP_VERSION);
+      const release = usesGitHubReleases(this.applicationVersion)
+        ? await this.fetchLatestGitHubRelease(approved)
+        : await this.fetchLatestSqlRelease(approved);
+      const available =
+        release !== null && isNewerVersion(release.version, this.applicationVersion);
       this.value = {
-        currentVersion: APP_VERSION,
+        currentVersion: this.applicationVersion,
         state: available ? "available" : "current",
         checkedAt: new Date().toISOString(),
         release,
@@ -464,5 +547,49 @@ export class UpdateService {
       this.emit(this.status(), false);
     }
     return this.status();
+  }
+
+  private async fetchLatestSqlRelease(approved: boolean): Promise<ReleaseMetadata | null> {
+    const request: RequestInit = {
+      method: "POST",
+      headers: { apikey: PUBLIC_KEY, "Content-Type": "application/json" },
+      body: "{}",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    };
+    this.assertNetwork("更新检查", approved);
+    let response = await this.fetcher(ZIP_RELEASE_RPC, request);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      this.assertNetwork("更新检查（兼容回退）", approved);
+      response = await this.fetcher(RELEASE_RPC, request);
+    }
+    if (!response.ok)
+      throw new Error(`Update check: HTTP ${response.status} ${response.statusText}`);
+    return parseRelease(
+      JSON.parse(await readBoundedResponse(response, 32_768, "Release metadata")),
+    );
+  }
+
+  private async fetchLatestGitHubRelease(approved: boolean): Promise<ReleaseMetadata> {
+    this.assertNetwork("GitHub Releases 更新检查", approved);
+    const response = await this.fetcher(GITHUB_LATEST_RELEASE, {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": `MingshenHarness-Updater/${this.applicationVersion}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok)
+      throw new Error(`GitHub update check: HTTP ${response.status} ${response.statusText}`);
+    const releaseInput = JSON.parse(
+      await readBoundedResponse(response, MAX_RELEASE_JSON_BYTES, "GitHub release metadata"),
+    ) as unknown;
+    return parseGitHubRelease(releaseInput);
   }
 }

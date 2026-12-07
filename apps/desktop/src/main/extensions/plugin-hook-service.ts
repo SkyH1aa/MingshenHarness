@@ -1222,7 +1222,11 @@ export class PluginHookService {
     requestApproval: HookApproval,
     context: PluginHookInvocationContext = {},
     additionalExtensionIds: readonly string[] = [],
-    options: { policyApproved?: boolean; beforeEffect?: () => Promise<void> } = {},
+    options: {
+      policyApproved?: boolean;
+      beforeEffect?: () => Promise<void>;
+      beforeAction?: () => Promise<void>;
+    } = {},
   ): Promise<HookExecutionResult[]> {
     if (event === "Interrupt")
       return this.runInterrupt(session, runId, signal, context, additionalExtensionIds, options);
@@ -1378,6 +1382,8 @@ export class PluginHookService {
             });
             signal.throwIfAborted();
           }
+          await options.beforeAction?.();
+          signal.throwIfAborted();
           const result = await this.mcpService.callTool(server.id, action.tool, input, signal, {
             approved: true,
           });
@@ -1511,6 +1517,8 @@ export class PluginHookService {
           });
           signal.throwIfAborted();
         }
+        await options.beforeAction?.();
+        signal.throwIfAborted();
         const result = await runHookCommand(
           command,
           session.workspacePath,

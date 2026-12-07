@@ -8,7 +8,11 @@ import type {
   SessionMessage,
 } from "../../shared/domain";
 import { recordRuntimeError } from "../diagnostics/runtime-log";
-import { estimateModelInputTokens, streamModelTurn } from "../providers/model-stream";
+import {
+  estimateModelInputTokens,
+  estimateTextTokens,
+  streamModelTurn,
+} from "../providers/model-stream";
 import type { ProviderService } from "../providers/provider-service";
 import { SessionService } from "../sessions/session-service";
 import { openDatabase } from "../storage/database";
@@ -361,6 +365,7 @@ describe("context compaction", () => {
         const original = f.repository.getMessages(f.session.id);
         await f.service.prepare({ ...f.input, model: large, manual: true });
         expect(summaryOutputLimit(bodies[0] ?? {})).toBe(30000);
+        expect(JSON.stringify(bodies[0])).toContain("40000 tokens (20% of the main model");
         expect(JSON.stringify(bodies[0])).toContain("30000 tokens (15%");
         expect(JSON.stringify(bodies[0])).toContain("200000-token context window");
         expect(summaryTokenTarget(bodies[0] ?? {})).toBeLessThanOrEqual(30000);
@@ -380,6 +385,7 @@ describe("context compaction", () => {
           runId: "narrower-main",
         });
         expect(summaryOutputLimit(bodies.at(-1) ?? {})).toBe(15000);
+        expect(JSON.stringify(bodies.at(-1))).toContain("20000 tokens (20% of the main model");
         expect(JSON.stringify(bodies.at(-1))).toContain("15000 tokens (15%");
         expect(JSON.stringify(bodies.at(-1))).toContain("100000-token context window");
 
@@ -595,6 +601,7 @@ describe("context compaction", () => {
       expect(bodies.slice(0, 5).every((body) => body.model === "current")).toBe(true);
       const fallbackRequests = bodies.filter((body) => body.model === "backup-after-output-limit");
       expect(fallbackRequests).toHaveLength(1);
+      expect(JSON.stringify(fallbackRequests[0])).toContain("4000 tokens (20% of the main model");
       expect(fallbackRequests.map(summaryHistoryFragment).join("")).toBe(
         serializedTextHistory(original.slice(0, 2)),
       );
@@ -833,6 +840,54 @@ describe("context compaction", () => {
     },
   );
 
+  it("rebudgets a saved summary after switching to a smaller main window without consuming the current prompt", async () => {
+    const f = fixture();
+    const older = f.repository.getMessages(f.session.id);
+    const anchor = older[1];
+    if (!anchor) throw new Error("Missing source anchor");
+    const previous = {
+      id: "larger-window-summary",
+      createdAt: anchor.createdAt,
+      throughId: anchor.id,
+      throughSeq: anchor.seq,
+      summary: "旧约束必须继续保留。".repeat(115),
+    };
+    const input = { ...f.input, model: { ...f.model, contextWindow: 5000 } };
+    const key = `context.checkpoint.${f.session.id}`;
+    f.repository.setSetting(key, previous);
+    const shorter = "保留原约束，继续当前任务。";
+    const bodies: string[] = [];
+    let reject = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, options: RequestInit) => {
+        bodies.push(String(options.body));
+        return response("openai_responses", reject ? "" : shorter);
+      }),
+    );
+    try {
+      expect(estimateTextTokens(previous.summary)).toBeGreaterThan(1000);
+      await expect(f.service.prepare(input)).rejects.toThrow();
+      expect(f.repository.getSetting(key)).toEqual(previous);
+      reject = false;
+      const context = await f.service.prepare({ ...input, runId: "retry-smaller-window" });
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toContain("旧约束");
+      expect(bodies[1]).toContain("1000 tokens (20%");
+      expect(bodies[1]).not.toContain("CURRENT_USER_INSTRUCTION");
+      expect(context.at(-1)).toEqual(older[2]);
+      expect(f.repository.getSetting(key)).toMatchObject({
+        throughId: anchor.id,
+        throughSeq: anchor.seq,
+        summary: shorter,
+      });
+      expect(f.service.state(f.session.id)?.summaryTokens).toBe(estimateTextTokens(shorter));
+      expect(f.repository.getMessages(f.session.id)).toEqual(older);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it("rebases a custom-model summary before its reserved output exceeds the segment budget", async () => {
     const f = fixture();
     const cheap = f.addModel("cheap-summary");
@@ -1014,6 +1069,7 @@ describe("context compaction", () => {
         expect(summary.tools).toEqual(normal.tools);
         expect(JSON.stringify(summary)).toContain(source[0]?.id);
         expect(JSON.stringify(summary)).toContain("chronological logical-message index");
+        expect(summaryUserText(summary)).toContain("4000 tokens (20% of the main model");
         expect(JSON.stringify(summary)).toContain("Test system");
         expect(JSON.stringify(summary)).not.toContain("History fragment");
         if (protocol === "openai_responses") {
@@ -1041,6 +1097,18 @@ describe("context compaction", () => {
         expect(summary.temperature).toBe(0.25);
         expect(summary.top_p).toBe(0.9);
         expect(JSON.stringify(result)).toContain("CURRENT_USER_INSTRUCTION");
+        const context = f.service.state(session.id);
+        const summaryTokens = estimateTextTokens("Short verified summary with user constraints.");
+        expect(context?.summaryTokens).toBe(summaryTokens);
+        expect(context?.usedTokens).toBeGreaterThan(summaryTokens);
+        expect((await f.service.restore(session.id))?.summaryTokens).toBe(summaryTokens);
+        const legacyView = { ...context };
+        delete legacyView.summaryTokens;
+        f.repository.setSetting(`context.view.${session.id}`, legacyView);
+        expect(await f.service.restore(session.id)).toMatchObject({
+          summaryTokens,
+          restored: true,
+        });
         expect(f.repository.getMessages(session.id)).toEqual(originals);
       } finally {
         f.database.close();

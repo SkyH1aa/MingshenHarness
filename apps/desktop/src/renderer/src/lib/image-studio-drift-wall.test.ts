@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import appSource from "../App.tsx?raw";
 import studioSource from "../components/ImageStudio.tsx?raw";
 import {
   createDriftWallColumns,
@@ -97,7 +98,7 @@ describe("image studio Drift Wall", () => {
     );
   });
 
-  it("keeps a static layer without subscribing or scheduling while the workbench is busy", () => {
+  it("keeps an explicitly disabled layer static without subscribing or scheduling", () => {
     mount(false);
     expect(layer.dataset).toMatchObject({ driftState: "paused", driftReason: "workbench-active" });
     expect(flow.mounts).not.toHaveBeenCalled();
@@ -169,12 +170,22 @@ describe("image studio Drift Wall", () => {
   it("keeps the wall behind original create and trail entries and removes it for real canvases", () => {
     const source = studioSource;
     expect(source).toMatch(
-      /!currentDocument\s*\?\s*\(\s*<ImageStudioEmptyBackground\s+mode=\{emptyBackground\}\s+enabled=\{effectsIdle\}/,
+      /decorativeBackgrounds && !currentDocument\s*\?\s*\(\s*<ImageStudioEmptyBackground\s+mode=\{emptyBackground\}\s+enabled=\{emptyEffectsActive\}/,
     );
-    expect(source).toContain(
-      "effectsIdle && !currentDocument ? <ImageStudioTrail host={viewportRef} /> : null",
-    );
+    expect(source).toContain("emptyEffectsActive ? <ImageStudioTrail host={viewportRef} /> : null");
     expect(source).toContain('data-testid="image-canvas-new"');
     expect(source).toContain('data-testid="image-canvas-import"');
+  });
+
+  it("does not turn background conversations or generation jobs into a studio ambient lock", () => {
+    const gate = studioSource.split("const emptyEffectsActive = Boolean(")[1]?.split(");")[0];
+    expect(gate).toContain("ambientStyle");
+    expect(gate).toContain("active");
+    expect(gate).toContain("!currentDocument");
+    expect(gate).not.toMatch(/busy|Generation|effectsIdle|backdropIdle/);
+    const studio = appSource.split("<ImageStudio\n")[1]?.split("/>")[0];
+    expect(studio).toContain('surface === "image-studio"');
+    expect(studio).not.toContain('surface === "image-studio" ? ambientStyle');
+    expect(studio).toContain('preferences.motion !== "off"');
   });
 });

@@ -144,6 +144,50 @@ describe("Workspace conversation creation", () => {
     expect(service.list()).toHaveLength(2);
   });
 
+  it("fails closed when a user-facing session removal has no settlement guard", () => {
+    const session = service.create({
+      providerId,
+      modelId,
+      workspacePath: null,
+      permissionMode: "request_approval",
+      reasoningLevel: null,
+    });
+
+    expect(() => service.remove(session.id)).toThrow("结算保护配置");
+    expect(repository.getSession(session.id)).not.toBeNull();
+  });
+
+  it("refuses direct removal while settlement is incomplete and allows a settled session", () => {
+    const protectedSession = service.create({
+      providerId,
+      modelId,
+      title: "Protected",
+      workspacePath: null,
+      permissionMode: "request_approval",
+      reasoningLevel: null,
+    });
+    const removableSession = service.create({
+      providerId,
+      modelId,
+      title: "Removable",
+      workspacePath: null,
+      permissionMode: "request_approval",
+      reasoningLevel: null,
+    });
+    const guarded = new SessionService(
+      repository,
+      undefined,
+      undefined,
+      (sessionId) => sessionId !== protectedSession.id,
+    );
+
+    expect(() => guarded.remove(protectedSession.id)).toThrow("未完成的运行结算");
+    expect(repository.getSession(protectedSession.id)).not.toBeNull();
+
+    guarded.remove(removableSession.id);
+    expect(repository.getSession(removableSession.id)).toBeNull();
+  });
+
   it("selects a compatible Agent profile when creating a shortcut in another workspace mode", () => {
     const primary = repository.getAgentProfile("primary");
     if (!primary) throw new Error("Expected the built-in primary Agent profile.");

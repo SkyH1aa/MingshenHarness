@@ -129,34 +129,35 @@
 }
 
 :root[data-interface-style="orbit"] .image-studio [data-inspira-card] {
-  border-color: color-mix(in srgb, #69d7ed 20%, var(--line));
-  background: linear-gradient(145deg, color-mix(in srgb, var(--surface-raised) 93%, #c5f6ff), color-mix(in srgb, var(--surface) 96%, #c9c4ff));
-  box-shadow: inset 0 1px #ffffff26, 0 2px 6px #0000000a;
+  border-color: var(--line);
+  background: var(--om-card-material);
+  box-shadow: var(--om-rim), 0 5px 12px -8px var(--om-shadow);
 }
 
 :root[data-interface-style="orbit"] .image-studio .image-studio-card__glare {
   background:
-    radial-gradient(ellipse at var(--studio-pointer-x) var(--studio-pointer-y), #b2d8ffa6, #7e8dff40 28%, transparent 66%),
-    linear-gradient(128deg, #4ca1ff26, transparent 42%, #a57aff33 74%, transparent);
+    radial-gradient(ellipse at var(--studio-pointer-x) var(--studio-pointer-y), color-mix(in srgb, var(--orbit-reflector) 32%, transparent), color-mix(in srgb, var(--orbit-accent-secondary) 8%, transparent) 28%, transparent 66%),
+    linear-gradient(128deg, color-mix(in srgb, var(--orbit-accent) 8%, transparent), transparent 42%, color-mix(in srgb, var(--orbit-accent-secondary) 6%, transparent) 74%, transparent);
 }
 
 :root[data-interface-style="orbit"] .image-studio [data-card-active="true"] {
-  border-color: color-mix(in srgb, var(--v9-signal) 64%, var(--line));
-  box-shadow: inset 0 1px #dcecff8c, 0 12px 26px #14173538;
+  border-color: color-mix(in srgb, var(--orbit-accent) 64%, var(--line));
+  box-shadow: var(--om-rim), 0 12px 26px -16px var(--om-shadow);
 }
 
 :root[data-interface-style="orbit"] .image-studio .image-studio-card__direction {
-  background: linear-gradient(135deg, #639fff42, #ae80ff24 42%, transparent 72%);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--orbit-accent) 10%, transparent), color-mix(in srgb, var(--orbit-accent-secondary) 6%, transparent) 42%, transparent 72%);
 }
 
-:root[data-interface-style="orbit"][data-theme="day"] .image-studio .image-studio-card__glare {
-  background:
-    radial-gradient(ellipse at var(--studio-pointer-x) var(--studio-pointer-y), #ffffffcc, #589be84d 32%, transparent 68%),
-    linear-gradient(128deg, #4e9bfa2e, transparent 40%, #a476ed38 76%, transparent);
+:root[data-interface-style="orbit"] .image-studio [data-inspira-card].image-asset--selected {
+  border-color: var(--orbit-accent);
+  background: var(--om-selected-material);
+  box-shadow: var(--om-rim), inset 0 0 0 1px color-mix(in srgb, var(--orbit-accent) 22%, transparent), 0 5px 12px -8px var(--om-shadow);
 }
 
-:root[data-interface-style="orbit"][data-theme="day"] .image-studio .image-studio-card__direction {
-  background: linear-gradient(135deg, #76a8fa52, #aa8be82e 44%, transparent 76%);
+:root[data-interface-style="orbit"] .image-studio [data-inspira-card].image-canvas-project--unavailable {
+  border-color: color-mix(in srgb, var(--danger) 44%, var(--line));
+  background: var(--om-reading);
 }
 
 :root[data-interface-style="simple"] .image-studio [data-inspira-card] {

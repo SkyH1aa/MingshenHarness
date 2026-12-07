@@ -3,7 +3,7 @@ import type { SessionMessageTextPage } from "../../../shared/session-catalog";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 
-/** Displays the stored message parts in bounded, read-only pages. */
+/** Displays message text in bounded, read-only pages without attachment payloads. */
 export function LargeMessageSource({
   sessionId,
   messageId,
@@ -37,8 +37,8 @@ export function LargeMessageSource({
         if (event.currentTarget.open && !page && !loading) void load(0, [0]);
       }}
     >
-      <summary>{tr("查看完整原文（分段）")}</summary>
-      <p>{tr("按原始存储格式分段显示，只读。")}</p>
+      <summary>{tr("查看完整文本（分段）")}</summary>
+      <p>{tr("显示消息文本；附件保持独立，不展开内部数据。")}</p>
       {error ? <p role="alert">{error}</p> : null}
       {page ? (
         <>

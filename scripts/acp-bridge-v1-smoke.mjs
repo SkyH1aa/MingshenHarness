@@ -283,7 +283,7 @@ async function waitFor(predicate, label, timeoutMs = 2_000) {
 
 try {
   const initialized = await rpc("initialize", { protocolVersion: 1 });
-  assert.equal(initialized.agentInfo.version, "1.3.91");
+  assert.equal(initialized.agentInfo.version, "1.4.00");
   assert.deepEqual(initialized.permissionCapabilities.availableModes, ["request_approval"]);
   const session = await rpc("session/new", { cwd: process.cwd() });
   assert.deepEqual(
@@ -632,7 +632,7 @@ try {
         ok: true,
         passed: [
           "ACP advertises only policy-derived permission modes",
-          "ACP version is 1.3.91",
+          "ACP version is 1.4.00",
           "ACP resumes the v1 event stream using its persisted cursor",
           "transient runtime deltas are forwarded without advancing the reconnect cursor",
           "an ignored external-session event still advances the global reconnect cursor",

@@ -8,6 +8,7 @@ const WINDOWS_POWERSHELL = process.env.SystemRoot
   : "powershell.exe";
 const WORKER_START_TIMEOUT_MS = 20_000;
 const REQUEST_TIMEOUT_MS = 10 * 60_000;
+const RECOVERY_TIMEOUT_MS = 30_000;
 const WORKER_STOP_TIMEOUT_MS = 5_000;
 const WORKER_IDLE_TIMEOUT_MS = 10_000;
 const MAX_PROTOCOL_LINE_CHARS = 64 * 1024 * 1024;
@@ -1890,6 +1891,7 @@ class GuardedIoWorker {
 
   async send(request: object, signal: AbortSignal, timeoutMs: number): Promise<GuardResponse> {
     if (signal.aborted) throw abortError();
+    if (this.stopPromise) throw new Error("受保护文件服务正在关闭，请求未发送。");
     if (timeoutMs <= 0) throw new Error("受保护文件操作超过整体期限。");
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -1928,6 +1930,7 @@ class GuardedIoWorker {
   }
 
   scheduleIdleStop(timeoutMs = WORKER_IDLE_TIMEOUT_MS): void {
+    if (this.stopPromise || this.closed) return;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
@@ -1951,6 +1954,10 @@ class GuardedIoWorker {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    // Requests must leave the serialized queue even when transport shutdown
+    // later times out. The global failure latch remains set until the native
+    // process is confirmed closed, so no later request can bypass the guard.
+    this.rejectPending(new Error("受保护文件服务正在关闭，请求已取消。"));
     try {
       await this.child.stop(WORKER_STOP_TIMEOUT_MS);
     } catch {
@@ -1965,6 +1972,7 @@ class GuardedIoWorker {
     }
     const waiter = this.pending.shift();
     if (!waiter) {
+      if (this.stopPromise || this.closed) return;
       this.failProtocol("受保护文件守护进程返回了多余的输出。");
       return;
     }
@@ -1974,6 +1982,9 @@ class GuardedIoWorker {
 
   private nextLine(timeoutMs: number, signal: AbortSignal): Promise<string> {
     if (signal.aborted) return Promise.reject(abortError());
+    if (this.stopPromise) {
+      return Promise.reject(new Error("受保护文件服务正在关闭，请求未发送。"));
+    }
     const queued = this.lines.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closed) return Promise.reject(new Error(this.stderr || "受保护文件守护进程已退出。"));
@@ -2370,7 +2381,7 @@ export async function writeGuardedFile(
           expectedHash: expectedHash.toLowerCase(),
           replacementHash,
         },
-        { timeoutMs: 5_000, idleTimeoutMs: 100 },
+        { timeoutMs: RECOVERY_TIMEOUT_MS, idleTimeoutMs: 100 },
       );
       recoveryState = recovery.state;
     } catch (recoveryError) {
@@ -2440,8 +2451,18 @@ export async function stopGuardedWorkspaceIo(): Promise<void> {
   shutdownPromise = (async () => {
     const active = worker;
     worker = null;
-    if (active) await active.stop();
+    let stopFailure: unknown;
+    if (active) {
+      try {
+        await active.stop();
+      } catch (error) {
+        stopFailure = error;
+      }
+    }
+    // stopOnce rejects protocol waiters before waiting for native closure, so
+    // this drain is bounded by the same explicit worker stop timeout.
     await requestTail;
+    if (stopFailure) throw stopFailure;
   })()
     .then(() => {
       if (stoppingEpoch === shutdownEpoch) shuttingDown = false;

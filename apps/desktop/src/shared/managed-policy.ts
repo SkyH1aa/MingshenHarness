@@ -70,6 +70,22 @@ export interface ManagedPolicyLayerStatus {
   error?: string;
 }
 
+export interface ManagedPolicyUserWriteRequest {
+  expectedRevision: string;
+  layer: ManagedPolicyLayer | null;
+}
+
+export type ManagedPolicyUserWriteResult =
+  | {
+      state: "saved";
+      revision: string;
+    }
+  | {
+      state: "conflict";
+      expectedRevision: string;
+      revision: string;
+    };
+
 export interface ManagedPolicyStatus {
   state: "ok" | "invalid";
   machine: ManagedPolicyLayerStatus;

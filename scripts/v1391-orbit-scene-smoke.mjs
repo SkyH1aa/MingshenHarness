@@ -775,7 +775,7 @@ try {
   await presentation.apply();
   await waitFor(renderer, "Boolean(window.mingshen?.getAppInfo)");
   identity.version = await renderer.evaluate("window.mingshen.getAppInfo().then(info=>info.version)");
-  assert.equal(identity.version, "1.3.91");
+  assert.equal(identity.version, "1.4.00");
   buildObservation.before = await captureRendererBuild(renderer, {
     isVerified: () => rendererVerified,
     verify: async () => {
@@ -1105,7 +1105,7 @@ try {
   const functionalFailure = failure ?? null;
   const writeResult = (file = "result.json", functionalOnly = false) => writeFile(join(evidence, file), JSON.stringify({
     success: functionalOnly ? functionalSuccess : functionalSuccess && cleanup === "removed",
-    functionalSuccess, functionalFailure, version: "1.3.91", packaged: Boolean(packaged), stage, identity,
+    functionalSuccess, functionalFailure, version: "1.4.00", packaged: Boolean(packaged), stage, identity,
     mainVerified, rendererVerified, startupVerified, startupIdentity, networkGuardInstalled, buildObservation,
     exit, actualPower: power, nativePowerObservation, nativeEconomyObservation, simulatedPower, powerEvents, captures, snapshots, gateChecks, placementChecks, viewportChecks,
     flow: flowProbes.map((probe) => ({ thresholds: probe.thresholds, checks: probe.checks, captures: probe.captures, recordings: probe.recordings })),

@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { validateComposerDraftId } from "../../shared/composer-draft";
-import type { ChatStreamEvent, HeadlessServerStatus, ShareLinkResult } from "../../shared/domain";
+import type {
+  ChatStreamEvent,
+  HeadlessServerStatus,
+  MessagePart,
+  SessionMessage,
+  ShareLinkResult,
+} from "../../shared/domain";
 import { APP_VERSION } from "../../shared/release";
 import { MAX_RUN_STEERING_TEXT_CHARS } from "../../shared/run-steering";
 import { RUNTIME_TERMINAL_STATUSES } from "../../shared/runtime";
@@ -64,6 +70,7 @@ const SHARE_TTL_MS = 24 * 60 * 60 * 1000;
 const SERVER_CLOSE_GRACE_MS = 1_000;
 const MAX_PENDING_RUNTIME_STREAM_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_RUNTIME_STREAM_EVENTS = 4_096;
+const LEGACY_MESSAGE_PAGE_LIMIT = 100;
 const SAFE_READONLY_V1_PATHS = new Set([
   "/v1/capabilities",
   "/v1/policy/effective",
@@ -173,6 +180,33 @@ function optionalIntegerParameter(url: URL, name: string, minimum: number): numb
     );
   }
   return value;
+}
+
+function projectHeadlessMessagePart(part: MessagePart): MessagePart {
+  if (part.type === "attachment") {
+    return {
+      type: "attachment",
+      ...(part.storedPartIndex === undefined ? {} : { storedPartIndex: part.storedPartIndex }),
+      attachment: {
+        name: part.attachment.name,
+        mimeType: part.attachment.mimeType,
+        size: part.attachment.size,
+        kind: part.attachment.kind,
+        dataUrl: "",
+      },
+    };
+  }
+  if (part.type === "tool_result" && part.images?.length) {
+    return {
+      ...part,
+      images: part.images.map((image) => ({
+        mimeType: image.mimeType,
+        ...(image.alt === undefined ? {} : { alt: image.alt }),
+        dataUrl: "",
+      })),
+    };
+  }
+  return part;
 }
 
 function developerRouteResult(httpStatus: number, value: unknown): DeveloperRouteResult {
@@ -1288,7 +1322,7 @@ export class HeadlessServerService {
       return;
     }
     if (request.method === "GET" && action === "message") {
-      json(response, 200, this.repository.getMessages(sessionId));
+      json(response, 200, this.readHeadlessMessages(sessionId));
       return;
     }
     if (request.method === "GET" && action === "children") {
@@ -1411,6 +1445,38 @@ ${rendered || "<p>会话没有消息。</p>"}</main></body></html>`,
     );
   }
 
+  private readHeadlessMessages(sessionId: string): SessionMessage[] {
+    const latest = this.repository.messagePage({
+      sessionId,
+      limit: LEGACY_MESSAGE_PAGE_LIMIT,
+    });
+    const pages = [latest];
+    let page = latest;
+    while (page.hasEarlier) {
+      if (page.firstSeq === null) {
+        throw new Error("Message history pagination became inconsistent.");
+      }
+      const beforeSeq = page.firstSeq;
+      page = this.repository.messagePage({
+        sessionId,
+        beforeSeq,
+        limit: LEGACY_MESSAGE_PAGE_LIMIT,
+        totalHint: latest.total,
+      });
+      if (page.firstSeq === null || page.firstSeq >= beforeSeq) {
+        throw new Error("Message history pagination did not advance.");
+      }
+      pages.push(page);
+    }
+    return pages
+      .reverse()
+      .flatMap((entry) => entry.messages)
+      .map((message) => ({
+        ...message,
+        parts: message.parts.map(projectHeadlessMessagePart),
+      }));
+  }
+
   private openApiDocument(): Record<string, unknown> {
     return {
       openapi: "3.1.0",
@@ -1436,14 +1502,14 @@ ${rendered || "<p>会话没有消息。</p>"}</main></body></html>`,
           get: {
             summary: "Get session, messages, todos, runs and latest event cursor",
             description:
-              "Snapshots always use bounded pages. By default they include up to 60 recent messages (2 MiB of message content) and 100 runs. Pass messageLimit (maximum 100), beforeSeq or afterSeq to navigate messages, and inspect messagePage.hasEarlier/hasLater. Run pages use runLimit and runCursor, supplied by runsPage.nextCursor, ordered by last update. Concurrent updates can move runs between pages; query an exact run by ID when needed. The messagePage metadata lists oversized messages; fetch their parts JSON through the message text endpoint. Clients of older releases that assumed an unpaged snapshot must follow these page markers to retrieve the complete history.",
+              "Snapshots always use bounded pages. By default they include up to 60 recent messages (2 MiB of rendered page content) and 100 runs. Pass messageLimit (maximum 100), beforeSeq or afterSeq to navigate messages, and inspect messagePage.hasEarlier/hasLater. Run pages use runLimit and runCursor, supplied by runsPage.nextCursor, ordered by last update. Concurrent updates can move runs between pages; query an exact run by ID when needed. Attachment parts retain only safe metadata and a stored-part index; payloads are not included in snapshot pages. The messagePage metadata lists messages that still exceed the text budget, and the message text endpoint reads their safe text with attachment placeholders. Clients of older releases that assumed an unpaged snapshot must follow these page markers to retrieve the complete history.",
           },
         },
         "/v1/sessions/{id}/messages/{messageId}/text": {
           get: {
-            summary: "Read a bounded segment of a message's stored parts JSON",
+            summary: "Read a bounded segment of a message's safe text",
             description:
-              "Use offset and the returned nextOffset to read all Unicode-character segments of a message reported in truncatedMessageIds.",
+              "Use offset and the returned nextOffset to read all Unicode-character segments of a message reported in truncatedMessageIds. Attachment payloads and extracted document data are not returned; attachments are represented only by a name and size placeholder.",
           },
         },
         "/v1/sessions/{id}/turns": {

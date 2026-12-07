@@ -1,4 +1,5 @@
 import type { ModelReference } from "./domain";
+import type { AcceptanceCriterionInput } from "./goal";
 
 export const MAX_TEMPORARY_INSTRUCTION_CHARS = 4_000;
 export const MAX_PROJECT_TONE_INSTRUCTION_CHARS = 2_000;
@@ -31,6 +32,21 @@ export interface DraftPolishInput {
 export interface DraftPolishResult {
   text: string;
   draftRevision: string;
+  model: ModelReference;
+  modelDisplayName: string;
+}
+
+export interface GoalContractDraftInput {
+  requestId?: string;
+  sessionId: string;
+  objective: string;
+  constraints?: string[];
+}
+
+export interface GoalContractDraftResult {
+  objective: string;
+  constraints: string[];
+  acceptanceCriteria: AcceptanceCriterionInput[];
   model: ModelReference;
   modelDisplayName: string;
 }

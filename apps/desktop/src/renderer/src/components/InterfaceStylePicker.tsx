@@ -1,8 +1,10 @@
 import { Check, LoaderCircle, RotateCw } from "lucide-react";
 import { useState } from "react";
-import type { InterfaceStyle } from "../../../shared/ui-preferences";
+import { INTERFACE_STYLES, isSolidInterfaceStyle } from "../../../shared/ui-preferences";
 import { useLocale } from "../i18n";
+import { interfaceStyleCopy } from "../lib/interface-style-copy";
 import { requestInterfaceReload } from "../lib/use-composer-draft";
+import { SolidActionButton } from "./SolidActionButton";
 import { useUiPreferences } from "./UiPreferences";
 
 export function InterfaceStylePicker() {
@@ -12,10 +14,7 @@ export function InterfaceStylePicker() {
   const [error, setError] = useState("");
   const pending = preferences.interfaceStyle !== activeStyle;
   const english = locale === "en";
-  const styles: { id: InterfaceStyle; name: string }[] = [
-    { id: "simple", name: english ? "Simple" : "简约" },
-    { id: "orbit", name: english ? "Light Trails" : "光轨" },
-  ];
+  const styles = INTERFACE_STYLES.map((id) => ({ id, name: interfaceStyleCopy(id, english).name }));
   const apply = async () => {
     setError("");
     const unsavedMessage = english
@@ -66,7 +65,7 @@ export function InterfaceStylePicker() {
               }}
             />
             <span
-              className={`interface-style-thumbnail${style.id === "orbit" ? " interface-style-thumbnail--orbit" : ""}`}
+              className={`interface-style-thumbnail interface-style-thumbnail--${style.id}`}
               aria-hidden="true"
             >
               <span className="interface-style-thumbnail__bar" />
@@ -131,19 +130,36 @@ export function InterfaceStylePicker() {
               ? "Your choice is saved automatically. Apply when your work is ready."
               : "选择将自动保存，处理好当前工作后即可应用。"}
           </p>
-          <button
-            className="btn btn--primary interface-style-apply"
-            type="button"
-            disabled={!ready || applying}
-            onClick={() => void apply()}
-          >
-            {applying ? (
-              <LoaderCircle size={15} className="spin" aria-hidden="true" />
-            ) : (
-              <RotateCw size={15} aria-hidden="true" />
-            )}
-            {english ? "Reload and apply" : "重载并应用"}
-          </button>
+          {isSolidInterfaceStyle(activeStyle) ? (
+            <SolidActionButton
+              variant="organic"
+              className="interface-style-apply"
+              label={english ? "Reload and apply" : "重载并应用"}
+              icon={
+                applying ? (
+                  <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                ) : (
+                  <RotateCw size={15} aria-hidden="true" />
+                )
+              }
+              disabled={!ready || applying}
+              onClick={() => void apply()}
+            />
+          ) : (
+            <button
+              className="btn btn--primary interface-style-apply"
+              type="button"
+              disabled={!ready || applying}
+              onClick={() => void apply()}
+            >
+              {applying ? (
+                <LoaderCircle size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <RotateCw size={15} aria-hidden="true" />
+              )}
+              {english ? "Reload and apply" : "重载并应用"}
+            </button>
+          )}
         </div>
       ) : null}
       {error ? (

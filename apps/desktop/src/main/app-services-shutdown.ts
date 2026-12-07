@@ -5,6 +5,7 @@ export interface AppServicesShutdownStep {
 
 export interface AppServicesShutdownInput {
   steps: readonly AppServicesShutdownStep[];
+  flushDeliveries?: () => void;
   stopWorkspaceIo: () => unknown;
   cleanupPlugins: () => { errors: readonly string[] } | Promise<{ errors: readonly string[] }>;
   closeDatabase: () => unknown;
@@ -26,6 +27,11 @@ function startStep(step: AppServicesShutdownStep): Promise<unknown> {
 
 export async function runAppServicesShutdown(input: AppServicesShutdownInput): Promise<void> {
   const failures: ShutdownFailure[] = [];
+  try {
+    input.flushDeliveries?.();
+  } catch (error) {
+    failures.push({ scope: "delivery.flush", error });
+  }
   const stepResults = await Promise.allSettled(input.steps.map(startStep));
 
   for (const [index, result] of stepResults.entries()) {

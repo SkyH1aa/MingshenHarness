@@ -31,11 +31,13 @@ export async function resizeOwnedSmokeViewport({ main, renderer, pid, nonceExpre
       const before=window.getBounds(),content=window.getContentBounds(),workArea=screen.getDisplayMatching(before).workArea;
       const maxWidth=workArea.width-(before.width-content.width),maxHeight=workArea.height-(before.height-content.height);
       if(maxWidth<800||maxHeight<600)throw new Error('Display cannot fit the native product minimum');
-      window.setContentSize(Math.min(Math.max(800,${width}),maxWidth),Math.min(Math.max(600,${height}),maxHeight));
+      const applied={width:Math.min(Math.max(800,${width}),maxWidth),height:Math.min(Math.max(600,${height}),maxHeight)};
+      window.setContentSize(applied.width,applied.height);
       const fitted=window.getBounds();
       window.setPosition(Math.round(workArea.x+(workArea.width-fitted.width)/2),Math.round(workArea.y+(workArea.height-fitted.height)/2));` : ''}
     const bounds=window.getBounds(),display=screen.getDisplayMatching(bounds);
     return{pid:process.pid,windowId:window.id,url:window.webContents.getURL(),requested:{width:${width},height:${height}},
+      ${resize ? 'applied,' : ''}
       workArea:display.workArea,scaleFactor:display.scaleFactor,webContentsId:window.webContents.id,zoomFactor:window.webContents.getZoomFactor(),
       content:window.getContentBounds(),contentSize:window.getContentSize(),layout:window.contentView.getBounds(),bounds};
   })()`);
@@ -48,8 +50,16 @@ export async function resizeOwnedSmokeViewport({ main, renderer, pid, nonceExpre
     return native;
   };
   const initial = await inspectNative(true);
+  const chromeWidth = Math.max(0, initial.bounds.width - initial.content.width);
+  const chromeHeight = Math.max(0, initial.bounds.height - initial.content.height);
+  const targetViewport = {
+    width: Math.min(Math.max(800, width), initial.workArea.width - chromeWidth),
+    height: Math.min(Math.max(600, height), initial.workArea.height - chromeHeight),
+  };
   const deadline = Date.now() + 5000;
   const samples = [];
+  const corrections = [];
+  let lastBoundsRequest;
   let native;
   let viewport;
   let previous;
@@ -69,10 +79,50 @@ export async function resizeOwnedSmokeViewport({ main, renderer, pid, nonceExpre
     attempts++;
     samples.push({ before, viewport, after: native, aligned, stableSamples });
     if (samples.length > 8) samples.shift();
-    if (stableSamples >= 2) break;
+    const matchesTarget = viewport.width === targetViewport.width && viewport.height === targetViewport.height;
+    if (aligned && stableSamples >= 2 && !matchesTarget) {
+      if (corrections.length >= 4)
+        throw new Error(`Native viewport could not reach the requested CSS dimensions ${q(targetViewport)}: ${q({ corrections, samples })}`);
+      const maxWidth = native.workArea.width;
+      const maxHeight = native.workArea.height;
+      const nextWidth = Math.min(maxWidth, Math.max(1,
+        (lastBoundsRequest?.width ?? targetViewport.width) + (lastBoundsRequest ? targetViewport.width - viewport.width : 0)));
+      const nextHeight = Math.min(maxHeight, Math.max(1,
+        (lastBoundsRequest?.height ?? targetViewport.height) + (lastBoundsRequest ? targetViewport.height - viewport.height : 0)));
+      if (nextWidth === native.bounds.width && nextHeight === native.bounds.height)
+        throw new Error(`Native viewport correction is blocked by display bounds: ${q({ targetViewport, viewport, native })}`);
+      const correction = await main.evaluate(`(async()=>{
+        if(process.pid!==${pid})throw new Error('Native viewport correction PID changed');
+        const {BrowserWindow,screen}=process.getBuiltinModule('module').createRequire(${q(resolve('apps/desktop/package.json'))})('electron');
+        const windows=BrowserWindow.getAllWindows().filter(window=>!window.isDestroyed()&&window.webContents.getURL()===${q(url)});
+        if(windows.length!==1)throw new Error('Native viewport correction requires one exact renderer URL');
+        const window=windows[0];
+        if(window.id!==${windowId})throw new Error('Native viewport correction window identity changed');
+        if(await window.webContents.executeJavaScript(${q(nonceExpression)})!==${q(nonce)})throw new Error('Native viewport correction renderer nonce changed');
+        const before=window.getContentSize();
+        if(before[0]!==${native.contentSize[0]}||before[1]!==${native.contentSize[1]})throw new Error('Native viewport changed before correction');
+        const minimumSize=window.getMinimumSize();
+        window.setMinimumSize(1,1);
+        const workArea=screen.getDisplayMatching(window.getBounds()).workArea;
+        const requestedBounds={x:Math.round(workArea.x+(workArea.width-${nextWidth})/2),y:Math.round(workArea.y+(workArea.height-${nextHeight})/2),width:${nextWidth},height:${nextHeight}};
+        try{window.setBounds(requestedBounds)}finally{window.setMinimumSize(minimumSize[0],minimumSize[1])}
+        const bounds=window.getBounds(),content=window.getContentBounds();
+        return{pid:process.pid,windowId:window.id,requestedBounds,minimumSizeBefore:minimumSize,before,contentSize:window.getContentSize(),content,bounds};
+      })()`);
+      assert.equal(correction.pid, pid);
+      assert.equal(correction.windowId, windowId);
+      corrections.push({ beforeViewport: viewport, targetViewport, ...correction });
+      lastBoundsRequest = { width: nextWidth, height: nextHeight };
+      stableSamples = 0;
+      previous = undefined;
+      await new Promise(done => setTimeout(done, 40));
+      continue;
+    }
+    if (stableSamples >= 2 && matchesTarget) break;
     await new Promise(done => setTimeout(done, 40));
   } while (Date.now() < deadline);
-  assert.ok(stableSamples >= 2, `Actual viewport and native local layout must match in two stable samples: ${q(samples)}`);
+  assert.ok(stableSamples >= 2 && viewport.width === targetViewport.width && viewport.height === targetViewport.height,
+    `Actual viewport and native local layout must match the requested CSS dimensions in two stable samples: ${q({ targetViewport, corrections, samples })}`);
   assert.equal(viewport.width, native.layout.width, 'Actual innerWidth must match native local layout width');
   assert.equal(viewport.height, native.layout.height, 'Actual innerHeight must match native local layout height');
   assert.ok(viewport.devicePixelRatio > 0);
@@ -80,7 +130,9 @@ export async function resizeOwnedSmokeViewport({ main, renderer, pid, nonceExpre
     native.bounds.x + native.bounds.width <= native.workArea.x + native.workArea.width &&
     native.bounds.y + native.bounds.height <= native.workArea.y + native.workArea.height,
   'Actual native window must fit the display work area');
-  return { ...native, viewport, stabilization: { attempts, stableSamples, samples }, boundary: 'Native BrowserWindow content size is clamped to the actual display and product minimum. Two stable before/renderer/after samples strictly match inner dimensions to the owned content View local layout; screen-coordinate content bounds and actual work-area fit are recorded independently. Native DPR is not emulated; requested sub-minimum sizes are not mobile-viewport coverage.' };
+  return { ...native, viewport, targetViewport, corrections,
+    stabilization: { attempts, stableSamples, samples },
+    boundary: 'Native BrowserWindow content size is clamped to the actual display and product minimum, then calibrated against the measured renderer CSS viewport. Two stable before/renderer/after samples strictly match inner dimensions to the owned content View local layout and the available requested dimensions; screen-coordinate content bounds and actual work-area fit are recorded independently. Native DPR is not emulated; requested sub-minimum sizes are not mobile-viewport coverage.' };
 }
 
 export async function captureNativeSmokeScreenshot(renderer) {

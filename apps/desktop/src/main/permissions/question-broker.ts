@@ -13,6 +13,8 @@ interface PendingQuestion {
   reject: (error: Error) => void;
   signal: AbortSignal;
   abortHandler: () => void;
+  settling: boolean;
+  settled: boolean;
 }
 
 export class QuestionBroker {
@@ -34,6 +36,33 @@ export class QuestionBroker {
     this.onChange?.(this.state());
   }
 
+  private detach(id: string, pending: PendingQuestion): void {
+    if (this.pending.get(id) === pending) this.pending.delete(id);
+    pending.signal.removeEventListener("abort", pending.abortHandler);
+  }
+
+  private callbackFailure(cause: unknown, fallback: string): Error {
+    return cause instanceof Error ? cause : new Error(fallback, { cause });
+  }
+
+  private settlementCallbackFailure(request: QuestionRequest): Error | null {
+    let failure: unknown;
+    let failed = false;
+    try {
+      this.changed();
+    } catch (cause) {
+      failure = cause;
+      failed = true;
+    }
+    try {
+      this.onResolved?.(request);
+    } catch (cause) {
+      if (!failed) failure = cause;
+      failed = true;
+    }
+    return failed ? this.callbackFailure(failure, "问题结算通知失败。") : null;
+  }
+
   list(): QuestionRequest[] {
     return [...this.pending.values()].map(({ request }) => request);
   }
@@ -46,16 +75,37 @@ export class QuestionBroker {
     if (signal.aborted) {
       return Promise.reject(new Error("问题已取消。"));
     }
+    if (this.pending.has(request.id)) {
+      return Promise.reject(new Error("问题请求已存在。"));
+    }
     return new Promise((resolve, reject) => {
+      let pending: PendingQuestion;
       const abortHandler = () => {
-        this.pending.delete(request.id);
-        this.changed();
-        this.onResolved?.(request);
-        reject(new Error("问题已取消。"));
+        if (pending.settled) return;
+        pending.settled = true;
+        this.detach(request.id, pending);
+        const callbackError = this.settlementCallbackFailure(request);
+        reject(callbackError ?? new Error("问题已取消。"));
       };
-      this.pending.set(request.id, { request, resolve, reject, signal, abortHandler });
-      signal.addEventListener("abort", abortHandler, { once: true });
-      this.changed();
+      pending = {
+        request,
+        resolve,
+        reject,
+        signal,
+        abortHandler,
+        settling: false,
+        settled: false,
+      };
+      try {
+        this.pending.set(request.id, pending);
+        signal.addEventListener("abort", abortHandler, { once: true });
+        this.changed();
+      } catch (cause) {
+        if (pending.settled) return;
+        pending.settled = true;
+        this.detach(request.id, pending);
+        reject(this.callbackFailure(cause, "问题请求状态通知失败。"));
+      }
     });
   }
 
@@ -66,15 +116,20 @@ export class QuestionBroker {
       if ((this.answered.get(answer.questionId) ?? 0) > Date.now()) return;
       throw new Error("问题不存在或已经回答。");
     }
+    if (pending.settling) throw new Error("问题正在处理。");
     const normalized = normalizeQuestionAnswer(pending.request, answer);
-    this.pending.delete(answer.questionId);
-    pending.signal.removeEventListener("abort", pending.abortHandler);
+    pending.settling = true;
+    pending.settled = true;
+    this.detach(answer.questionId, pending);
     for (const [id, expiresAt] of this.answered)
       if (expiresAt <= Date.now()) this.answered.delete(id);
     this.answered.set(answer.questionId, Date.now() + 60_000);
-    pending.resolve({ ...normalized, source, answeredAt: new Date().toISOString() });
-    this.changed();
-    this.onResolved?.(pending.request);
+    const callbackError = this.settlementCallbackFailure(pending.request);
+    if (!callbackError) {
+      pending.resolve({ ...normalized, source, answeredAt: new Date().toISOString() });
+    } else {
+      pending.reject(callbackError);
+    }
   }
 
   cancelSession(sessionId: string): void {
@@ -82,11 +137,11 @@ export class QuestionBroker {
       if (pending.request.sessionId !== sessionId) {
         continue;
       }
-      this.pending.delete(id);
-      pending.signal.removeEventListener("abort", pending.abortHandler);
-      pending.reject(new Error("问题已取消。"));
-      this.changed();
-      this.onResolved?.(pending.request);
+      if (pending.settled) continue;
+      pending.settled = true;
+      this.detach(id, pending);
+      const callbackError = this.settlementCallbackFailure(pending.request);
+      pending.reject(callbackError ?? new Error("问题已取消。"));
     }
   }
 }

@@ -70,8 +70,10 @@ content budget is 2 MiB. Read its `messagePage.firstSeq`, `lastSeq` and
 `truncatedMessageIds` to find earlier pages and oversized messages. Runs have
 their own `runsPage.nextCursor`; pass it as `runCursor` for the next run page.
 `messageTextPage(sessionId, messageId, offset)` retrieves an oversized message's
-stored parts JSON in Unicode-character segments, returning `text`, `offset`,
-`nextOffset` and `totalCharacters`. These bounds apply to the versioned snapshot;
+readable text in Unicode-character segments, returning `text`, `offset`,
+`nextOffset` and `totalCharacters`. Attachment payloads and extracted document
+data are never expanded into this text; attachments appear only as name-and-size
+placeholders. These bounds apply to the versioned snapshot;
 the legacy raw HTTP request without pagination parameters keeps its full-snapshot
 behavior. `runtimeEvents({ follow: false })` ends after the current replay.
 

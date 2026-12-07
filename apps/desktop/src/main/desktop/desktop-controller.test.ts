@@ -193,14 +193,16 @@ describe("Desktop consent and tray lifecycle", () => {
         resolve(process.cwd(), "..", "..", "docs", `${documentFiles[document]}.md`),
         "utf8",
       );
-      expect(source).toContain(`协议修订号：${POLICY_VERSION}；当前适用软件版本：${APP_VERSION}`);
+      expect(source).toContain(
+        `协议修订号：${POLICY_VERSION}；当前适用实验候选版本：${APP_VERSION}`,
+      );
       expect(
         await readFile(
           resolve(process.cwd(), "..", "..", "docs", `${documentFiles[document]}.en.md`),
           "utf8",
         ),
       ).toContain(
-        `Policy revision: ${POLICY_VERSION}. Current application version: ${APP_VERSION}.`,
+        `Policy revision: ${POLICY_VERSION}. Current experimental candidate version: ${APP_VERSION}.`,
       );
     }
     await controller.policy("manual");

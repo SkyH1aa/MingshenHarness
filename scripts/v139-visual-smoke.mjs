@@ -247,7 +247,7 @@ try {
   assert.equal(resolve(identity.appPath).toLowerCase(), resolve(packaged ? join(dirname(executable), 'resources', 'app.asar') : 'apps/desktop').toLowerCase());
   if (packaged) assert.equal(identity.isPackaged, true);
   await wait('Boolean(window.mingshen?.getAppInfo)');
-  assert.equal(await renderer.evaluate('window.mingshen.getAppInfo().then(info=>info.version)'), '1.3.91');
+  assert.equal(await renderer.evaluate('window.mingshen.getAppInfo().then(info=>info.version)'), '1.4.00');
   await renderer.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   stage = 'first-run agreement';
   await wait('Boolean(document.querySelector(".policy-consents"))');
@@ -305,7 +305,7 @@ try {
     console.log(`PASS: ${style} day/night, compact bounds, focus, motion off and reduced motion`);
   }
   assert.deepEqual(errors, []);
-  await writeFile(join(evidence, 'result.json'), JSON.stringify({ version: '1.3.91', packaged: Boolean(packaged), identity, captures, exceptions: errors }, null, 2));
+  await writeFile(join(evidence, 'result.json'), JSON.stringify({ version: '1.4.00', packaged: Boolean(packaged), identity, captures, exceptions: errors }, null, 2));
   console.log(`Screenshots: ${evidence}`);
 } catch (error) {
   console.error(`FAILED at ${stage}:`, error);

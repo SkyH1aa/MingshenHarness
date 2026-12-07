@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionTodo } from "../../shared/domain";
+import type { SessionPlan } from "../../shared/workbench";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
-import { SessionWorkbenchService } from "./session-workbench-service";
+import { persistedPlanPrompt, SessionWorkbenchService } from "./session-workbench-service";
 
 function fixture() {
   const db = openDatabase(":memory:");
@@ -29,6 +30,86 @@ const step = (id: string, dependsOn: string[] = []): SessionTodo => ({
   priority: "medium",
   updatedAt: "",
   dependsOn,
+});
+
+describe("persisted plan prompt review policies", () => {
+  const plan: SessionPlan = {
+    revision: 4,
+    generation: 2,
+    paused: true,
+    reviewRequired: true,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    steps: [step("pending")],
+    breakpoints: ["pending"],
+  };
+
+  it("defaults to legacy model review and keeps its recovery instructions", () => {
+    const prompt = persistedPlanPrompt(plan);
+
+    expect(prompt).toBe(persistedPlanPrompt(plan, "legacy"));
+    expect(prompt).toContain("call review_plan with the supplied revision");
+    expect(prompt).toContain("action keep or discard, and a factual reason");
+    expect(prompt).toContain("Do not ask the user just to perform plan housekeeping");
+    expect(prompt).not.toContain("requires explicit user approval");
+    expect(JSON.parse(prompt.split("\n").at(-1) ?? "")).toMatchObject({
+      revision: 4,
+      generation: 2,
+      reviewRequired: true,
+      breakpoints: ["pending"],
+      steps: [expect.objectContaining({ id: "pending" })],
+    });
+  });
+
+  it.each([
+    { label: "with a pending review", currentPlan: plan },
+    {
+      label: "after the plan has been cleared",
+      currentPlan: { ...plan, reviewRequired: false, steps: [], breakpoints: [] },
+    },
+  ])("requires user approval $label", ({ currentPlan }) => {
+    const prompt = persistedPlanPrompt(currentPlan, "user_approval");
+
+    expect(prompt).toContain("requires explicit user approval in the task workbench");
+    expect(prompt).toContain("before external effects or starting a step");
+    expect(prompt).toContain("review_plan may organize the old plan but cannot grant approval");
+    expect(prompt).not.toContain("call review_plan with the supplied revision");
+    expect(JSON.parse(prompt.split("\n").at(-1) ?? "")).toMatchObject({
+      reviewRequired: Boolean(currentPlan.reviewRequired),
+      steps: currentPlan.steps,
+    });
+  });
+
+  it.each([true, false])(
+    "assigns parent review to the parent session (local reviewRequired=%s)",
+    (reviewRequired) => {
+      const prompt = persistedPlanPrompt({ ...plan, reviewRequired }, "parent_review");
+
+      expect(prompt).toContain("previous plan requires review in the parent session");
+      expect(prompt).toContain("The parent must review its own plan");
+      expect(prompt).toContain("before this session can start steps or perform external effects");
+      expect(prompt).toContain("Local inspection remains available where permitted");
+      expect(prompt).not.toContain("call review_plan with the supplied revision");
+    },
+  );
+
+  it("allows an eligible step when a review-required plan is already approved", () => {
+    const prompt = persistedPlanPrompt(plan, "approved");
+
+    expect(prompt).toContain("The current plan has user approval");
+    expect(prompt).toContain("start an eligible step with begin_plan_step");
+    expect(prompt).toContain("Progress updates do not require another approval");
+    expect(prompt).toContain("changes to the approved plan definition do");
+    expect(prompt).not.toContain("call review_plan with the supplied revision");
+    expect(prompt).not.toContain("requires explicit user approval");
+  });
+
+  it("retains normal continuation guidance for an approved plan without pending review", () => {
+    const prompt = persistedPlanPrompt({ ...plan, reviewRequired: false }, "approved");
+
+    expect(prompt).toContain("For continuation, preserve step IDs");
+    expect(prompt).not.toContain("requires explicit user approval");
+    expect(prompt).not.toContain("call review_plan with the supplied revision");
+  });
 });
 
 describe("persistent structured plans", () => {
@@ -253,9 +334,13 @@ describe("persistent structured plans", () => {
       expect(bound.breakpoints).toEqual(["b"]);
       const reset = f.service.applyProjectPlan(target.id, saved.id, 1, true);
       expect(reset.steps.every((item) => item.status === "pending")).toBe(true);
+      f.emit.mockClear();
+      const needsReview = f.service.applyProjectPlan(target.id, saved.id, 2, false, true, false);
+      expect(needsReview.reviewRequired).toBe(true);
+      expect(f.emit).not.toHaveBeenCalled();
       expect(() => f.service.applyProjectPlan(target.id, saved.id, 0)).toThrow();
       f.repository.updateSession(target.id, { workspacePath: "C:\\Other" });
-      expect(() => f.service.applyProjectPlan(target.id, saved.id, 2)).toThrow("同一项目");
+      expect(() => f.service.applyProjectPlan(target.id, saved.id, 3)).toThrow("同一项目");
       f.service.removeProjectPlan(saved.id);
       expect(f.service.listProjectPlans(null)).toEqual([]);
     } finally {

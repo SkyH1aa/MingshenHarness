@@ -19,6 +19,8 @@ import {
   type ManagedPolicyExecutionMode,
   type ManagedPolicyLayer,
   type ManagedPolicyPermissionMode,
+  type ManagedPolicyUserWriteRequest,
+  type ManagedPolicyUserWriteResult,
 } from "../../../shared/managed-policy";
 import { isVisionTextModel } from "../../../shared/model-capabilities";
 import type { ModelWatchdogSettings } from "../../../shared/model-watchdog";
@@ -55,7 +57,9 @@ export interface RuntimeGovernanceSnapshot {
 export interface RuntimeGovernanceAdapter {
   load(): Promise<RuntimeGovernanceSnapshot>;
   saveWatchdog(settings: ModelWatchdogSettings): Promise<ModelWatchdogSettings>;
-  saveManagedUserPolicy(layer: ManagedPolicyLayer | null): Promise<void>;
+  saveManagedUserPolicy(
+    request: ManagedPolicyUserWriteRequest,
+  ): Promise<ManagedPolicyUserWriteResult>;
   saveOfficeDelivery(settings: OfficeDeliverySettings): Promise<OfficeDeliverySettings>;
 }
 
@@ -264,9 +268,30 @@ export function RuntimeGovernanceSettings({
     setBusy("policy");
     setPolicyNotice(null);
     try {
-      await adapterRef.current.saveManagedUserPolicy(layer);
+      const expectedRevision = snapshot?.managedPolicy.effective.status.user.revision;
+      if (!expectedRevision)
+        throw new Error(
+          localized(
+            "当前应用策略 revision 不可用，请重新加载。",
+            "The current application-policy revision is unavailable. Reload and try again.",
+          ),
+        );
+      const saved = await adapterRef.current.saveManagedUserPolicy({
+        expectedRevision,
+        layer,
+      });
       const refreshed = await adapterRef.current.load();
       applySnapshot(refreshed);
+      if (saved.state === "conflict") {
+        setPolicyNotice({
+          error: true,
+          text: localized(
+            "应用策略已被其他窗口或后台操作更新，本次未覆盖。已载入最新配置，请重新确认后再保存。",
+            "Application policy changed in another window or background operation. This save was not applied. The latest settings are loaded; review and save again.",
+          ),
+        });
+        return;
+      }
       setPolicyNotice({
         error: false,
         text: clear

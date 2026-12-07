@@ -3,7 +3,11 @@ import { STUDIO_BACKGROUND_FPS } from "./image-studio-backgrounds";
 import type { FlowState } from "./orbit-flow-lifecycle";
 
 /** NxUI / Harsh Jadhav Componentry (MIT): bounded helical planes, wrapped travel and curved cards. */
-export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState) {
+export function createStudioSpiral3d(
+  layer: HTMLElement,
+  initialState: FlowState,
+  present: (visible: boolean) => void,
+) {
   const canvas = document.createElement("canvas");
   canvas.className = "image-studio-scene__canvas";
   layer.appendChild(canvas);
@@ -17,7 +21,7 @@ export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState
     });
   } catch {
     canvas.remove();
-    layer.dataset.backgroundRenderer = "static-fallback";
+    present(false);
     return undefined;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
@@ -63,6 +67,12 @@ export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState
     scene.add(plane);
     return plane;
   });
+  let presented = false;
+  function setPresented(visible: boolean) {
+    if (presented === visible) return;
+    presented = visible;
+    present(visible);
+  }
   function draw() {
     if (disposed || contextLost || state === "paused" || !readyTextures) return;
     const aspect = Math.max(layer.clientWidth, 1) / Math.max(layer.clientHeight, 1);
@@ -84,7 +94,7 @@ export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState
     });
     renderer.render(scene, camera);
     layer.dataset.backgroundPaints = String(++paints);
-    layer.dataset.backgroundRenderer = "webgl";
+    setPresented(true);
   }
   const resize = () => {
     if (disposed) return;
@@ -112,7 +122,7 @@ export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState
     if (frame) window.cancelAnimationFrame(frame);
     frame = 0;
     last = 0;
-    layer.dataset.backgroundRenderer = "static-fallback";
+    setPresented(false);
   };
   const restoreContext = () => {
     if (disposed) return;
@@ -129,6 +139,7 @@ export function createStudioSpiral3d(layer: HTMLElement, initialState: FlowState
     update(next: FlowState) {
       state = next;
       if (next === "paused") {
+        setPresented(false);
         if (frame) window.cancelAnimationFrame(frame);
         frame = 0;
         last = 0;

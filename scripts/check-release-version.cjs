@@ -7,13 +7,42 @@ const { parse: parseYaml } = desktopRequire('yaml');
 
 // Historical release notes, migration fixtures and third-party dependencies have
 // their own versions. This checks current release surfaces and first-party runtime.
-const CURRENT_RELEASE = '1.3.91';
-const releaseVersions = text => text.match(/(?<![\d.])1\.[0-3]\.\d+(?:[_-]\d+)?(?!\d)/g) || [];
+const CURRENT_RELEASE = '1.4.00';
+const STABLE_RELEASE = '1.3.92';
+const EXPERIMENTAL_RELEASE = false;
+const PUBLIC_HISTORY_RELEASES = new Set(['1.3.91', STABLE_RELEASE]);
+const releaseVersions = text =>
+  text.match(/(?<![\d.])1\.[0-4]\.\d+(?:[_-]\d+)?(?!\d)/g) || [];
 const currentHeaderFiles = [
-  'README.md', 'docs/LOCAL_MODEL_IMPORT.md', 'docs/LOCAL_PLUGINS.md',
-  'docs/RELEASE_1.3.91.md', 'docs/VALIDATION_1.3.91.md', 'docs/RELEASE_CHECKLIST_1.3.91.md',
-  'docs/USER_GUIDE.md', 'docs/USER_GUIDE.en.md', 'docs/CHANGELOG.md', 'docs/CHANGELOG.en.md',
-  'apps/desktop/resources/sdk/plugin-dev/README.md', 'integrations/magpie-agent-mingshen-harness/README.md',
+  'README.md',
+  'DESIGN.md',
+  'docs/LOCAL_MODEL_IMPORT.md',
+  'docs/LOCAL_PLUGINS.md',
+  `docs/RELEASE_${CURRENT_RELEASE}.md`,
+  `docs/RELEASE_CHECKLIST_${CURRENT_RELEASE}.md`,
+  `docs/VALIDATION_${CURRENT_RELEASE}.md`,
+  'docs/USER_GUIDE.md',
+  'docs/USER_GUIDE.en.md',
+  'docs/CHANGELOG.md',
+  'docs/CHANGELOG.en.md',
+  'docs/TERMS_OF_SERVICE.md',
+  'docs/TERMS_OF_SERVICE.en.md',
+  'docs/PRIVACY_POLICY.md',
+  'docs/PRIVACY_POLICY.en.md',
+  'docs/DISCLAIMER.md',
+  'docs/DISCLAIMER.en.md',
+  'docs/RUNTIME_GOVERNANCE.md',
+  'docs/DEVELOPER_API.md',
+  'docs/DOCUMENT_TOOLS.md',
+  'docs/GITHUB_OAUTH_SETUP.md',
+  'docs/OFFICE_DELIVERY.md',
+  'docs/LOCAL_HISTORY_IMPORT.md',
+  'docs/PROVIDER_CACHING.md',
+  'docs/SUPABASE_DEPLOY.md',
+  'docs/SYSTEM_PROMPTS.md',
+  'docs/WORKSTATION_TEMPLATES.md',
+  'apps/desktop/resources/sdk/plugin-dev/README.md',
+  'integrations/magpie-agent-mingshen-harness/README.md',
 ];
 const fixedFiles = [
   ...currentHeaderFiles,
@@ -42,6 +71,8 @@ const historicComments = new Map([
   ['apps/desktop/src/renderer/src/orbit-workbench.css', ['1.3.3', /^\s*\/\* 1\.3\.3 Orbit enterprise workbench:/]],
   ['apps/desktop/src/renderer/src/components/InteractiveTerminal.tsx', ['1.3.9', /^\s*\/\/ 1\.3\.9 Lattice Signal terminal surfaces:/]],
   ['apps/desktop/src/renderer/src/lib/v139-effects.ts', ['1.3.9', /^\s*\* 1\.3\.9 Lattice Signal runtime effects\./]],
+  ['apps/desktop/src/renderer/src/v139/simple-material.css', ['1.3.91', /^\/\* Simple 1\.3\.91: the Folio paper and graphite materials across the workbench\./]],
+  ['apps/desktop/src/renderer/src/v139/orbit-material.css', ['1.3.91', /^\/\* Orbit 1\.3\.91: vermilion enamel by day, cyan\/violet titanium by night\./]],
   ...['tokens', 'shell', 'sidebar', 'overlays', 'studio', 'chat'].map(name => [
     `apps/desktop/src/renderer/src/v139/${name}.css`,
     ['1.3.9', /^\s*(?:\/\*)?\s*MingshenHarness 1\.3\.9 (?:· )?Lattice Signal/],
@@ -52,6 +83,38 @@ const historicPackagedDocuments = new Set([
   'COMPANION_ANIMATION_ASSET_GUIDE_1.3.5.md',
   'COMPANION_VIDEO_PROMPTS_1.3.5.md',
 ]);
+const currentBodyVersionClaims = [
+  [
+    'docs/DEVELOPER_API.md',
+    /"version"\s*:\s*"([^"]+)"/,
+    'capability response version',
+  ],
+  [
+    'docs/LOCAL_MODEL_IMPORT.md',
+    /当前发布版 \*\*([0-9.]+)\*\* 随包提供同版本 Magpie 连接插件源码/,
+    'bundled Magpie release version',
+  ],
+  [
+    'docs/USER_GUIDE.md',
+    /当前发布版 ([0-9.]+) 随包提供 Magpie 连接插件源码/,
+    'bundled Magpie guide version',
+  ],
+  [
+    'docs/USER_GUIDE.en.md',
+    /The current ([0-9.]+) release bundles the Magpie connector source/,
+    'bundled Magpie guide version',
+  ],
+  [
+    'docs/LOCAL_MODEL_IMPORT.md',
+    /本版定向检查见 \[([0-9.]+) 检查清单\]/,
+    'current validation checklist',
+  ],
+  [
+    'docs/SYSTEM_PROMPTS.md',
+    /"app_version"\s*:\s*"([^"]+)"/,
+    'runtime context example version',
+  ],
+];
 
 function walk(root, directory) {
   const base = path.join(root, directory);
@@ -84,6 +147,27 @@ function auditReleaseFiles(files) {
     for (const version of releaseVersions(header))
       assert.equal(version, CURRENT_RELEASE, `${file}: stale current version header`);
   }
+  function bodyVersionIsCurrent(file, pattern, detail) {
+    const match = pattern.exec(read(file));
+    assert.ok(match, `${file}: missing ${detail}`);
+    assert.equal(match[1], CURRENT_RELEASE, `${file}: stale ${detail}`);
+  }
+  const readme = read('README.md');
+  const stableReadmeLines = new Set();
+  for (const section of ['screenshots', 'downloads', 'architecture', 'magpie']) {
+    const begin = `<!-- stable-${section}:start -->`;
+    const end = `<!-- stable-${section}:end -->`;
+    const lines = readme.split(/\r?\n/);
+    const starts = lines.flatMap((line, index) => line === begin ? [index] : []);
+    const ends = lines.flatMap((line, index) => line === end ? [index] : []);
+    assert.equal(starts.length, 1, `README.md: missing or duplicate stable ${section} start`);
+    assert.equal(ends.length, 1, `README.md: missing or duplicate stable ${section} end`);
+    assert.ok(starts[0] < ends[0], `README.md: invalid stable ${section} bounds`);
+    for (let index = starts[0] + 1; index < ends[0]; index++) {
+      assert.ok(!stableReadmeLines.has(index), 'README.md: overlapping historical sections');
+      stableReadmeLines.add(index);
+    }
+  }
   const rootPackage = JSON.parse(read('package.json'));
   const desktopPackage = JSON.parse(read('apps/desktop/package.json'));
   const plugin = JSON.parse(read('integrations/magpie-agent-mingshen-harness/package.json'));
@@ -111,12 +195,25 @@ function auditReleaseFiles(files) {
   includes('apps/desktop/resources/sdk/mingshen-acp.mjs', `process.env.MINGSHEN_VERSION || "${CURRENT_RELEASE}"`);
   includes('integrations/magpie-agent-mingshen-harness/agent.js', `export const pluginVersion = "${CURRENT_RELEASE}";`);
   includes('integrations/magpie-agent-mingshen-harness/agent.js', `连接插件 ${CURRENT_RELEASE}`);
-  includes('integrations/magpie-agent-mingshen-harness/README.md', `MingshenHarness-Magpie-Agent-${CURRENT_RELEASE}.zip`);
-  includes('README.md', `MingshenHarness-Magpie-Agent-${CURRENT_RELEASE}.zip`);
-  includes('README.md', `MingshenHarness-${CURRENT_RELEASE}-x64.exe`);
+  includes('integrations/magpie-agent-mingshen-harness/README.md', `插件版本：**${CURRENT_RELEASE}**`);
+  includes(
+    'integrations/magpie-agent-mingshen-harness/README.md',
+    `The matching ${CURRENT_RELEASE} connector ZIP is distributed with this release.`,
+  );
+  includes('README.md', `**${CURRENT_RELEASE} 正式版 / Stable release`);
+  includes('README.md', `docs/RELEASE_${CURRENT_RELEASE}.md`);
+  includes(
+    'README.md',
+    `The ${CURRENT_RELEASE} installer, update ZIP and Magpie connector ZIP are packaged locally; publication is tracked separately.`,
+  );
+  includes('README.md', `MingshenHarness-Magpie-Agent-${STABLE_RELEASE}.zip`);
+  includes('README.md', `MingshenHarness-${STABLE_RELEASE}-x64.exe`);
+  includes('README.md', `MingshenHarness-${STABLE_RELEASE}-x64.zip`);
   for (const file of currentHeaderFiles) firstLinesContain(file, CURRENT_RELEASE);
+  for (const [file, pattern, detail] of currentBodyVersionClaims)
+    bodyVersionIsCurrent(file, pattern, detail);
   const handoffVersion = /^.*适用工作区版本：([^。\s]+)。/m.exec(read('AGENT.md'))?.[1];
-  assert.equal(handoffVersion, CURRENT_RELEASE, 'Stale current version in AGENT.md');
+  assert.equal(handoffVersion, CURRENT_RELEASE, 'AGENT.md must identify the current release');
   includes('package-win.cmd', `Building Mingshen Harness ${CURRENT_RELEASE} Windows installer`);
   includes('run-experimental.cmd', `Starting Mingshen Harness ${CURRENT_RELEASE} experimental build`);
   includes('apps/desktop/electron-builder.yml', 'artifactName: MingshenHarness-${version}-${arch}.${ext}');
@@ -135,10 +232,16 @@ function auditReleaseFiles(files) {
         file === 'integrations/magpie-agent-mingshen-harness/agent.js' ||
         file.startsWith('apps/desktop/src/') || file.startsWith('apps/desktop/resources/sdk/'))) continue;
     for (const [index, line] of content.split(/\r?\n/).entries()) {
-      const matches = releaseVersions(line);
+      // Prior measured performance remains linked to its exact historical report.
+      const scanned = file === 'README.md' ? line.replaceAll(`docs/VALIDATION_${STABLE_RELEASE}.md`, '') : line;
+      const matches = releaseVersions(scanned);
       for (const version of matches) {
         const history = historicComments.get(file);
-        if (version !== CURRENT_RELEASE && !(history?.[0] === version && history[1].test(line)))
+        const stableReadme =
+          file === 'README.md' &&
+          PUBLIC_HISTORY_RELEASES.has(version) &&
+          stableReadmeLines.has(index);
+        if (version !== CURRENT_RELEASE && !stableReadme && !(history?.[0] === version && history[1].test(line)))
           throw new Error(`Stale first-party version ${version}: ${file}:${index + 1}`);
       }
     }
@@ -159,4 +262,12 @@ if (require.main === module) {
   }
 }
 
-module.exports = { CURRENT_RELEASE, auditReleaseFiles, checkReleaseVersion, collectReleaseFiles };
+module.exports = {
+  CURRENT_RELEASE,
+  STABLE_RELEASE,
+  EXPERIMENTAL_RELEASE,
+  PUBLIC_HISTORY_RELEASES,
+  auditReleaseFiles,
+  checkReleaseVersion,
+  collectReleaseFiles,
+};

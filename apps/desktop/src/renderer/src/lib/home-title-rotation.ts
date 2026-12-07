@@ -1,13 +1,55 @@
+import { mountSolidHomeTitleVisual, type SolidHomeTitleEffect } from "./home-solid-title-visuals";
 import { type HomeTitleVisualKind, mountHomeTitleVisual } from "./home-title-visuals";
 import { mountHomeTypewriter } from "./home-typewriter";
 import { type FlowState, mountOrbitFlow } from "./orbit-flow-lifecycle";
 
-export type HomeTitleStyle = "simple" | "orbit";
-export type HomeTitleEffect = HomeTitleVisualKind | "typewriter";
+export type HomeTitleStyle = "simple" | "orbit" | "solid";
+export type HomeTitleEffect = HomeTitleVisualKind | SolidHomeTitleEffect | "typewriter";
 const choices: Record<HomeTitleStyle, readonly HomeTitleEffect[]> = {
   simple: ["tech", "blur"],
   orbit: ["typewriter", "stroke", "particle"],
+  solid: ["fold", "split", "blur", "text-type", "shuffle", "decrypted"],
 };
+
+/** Start on the product's original phrase, then visit every phrase in shuffled bags. */
+export function createHomeTitleCopyBag(count: number, random = Math.random) {
+  const length = Math.max(1, Math.trunc(count));
+  let first = true;
+  let last = 0;
+  let remaining: number[] = [];
+  const shuffle = (items: number[]) => {
+    for (let index = items.length - 1; index > 0; index--) {
+      const value = random();
+      const target = Math.floor(
+        Math.max(0, Math.min(0.999999999, Number.isFinite(value) ? value : 0)) * (index + 1),
+      );
+      const left = items[index];
+      const right = items[target];
+      if (left !== undefined && right !== undefined) [items[index], items[target]] = [right, left];
+    }
+    return items;
+  };
+  return {
+    next() {
+      if (first) {
+        first = false;
+        remaining = shuffle(Array.from({ length: length - 1 }, (_, index) => index + 1));
+        return 0;
+      }
+      if (!remaining.length) {
+        remaining = shuffle(Array.from({ length }, (_, index) => index));
+        if (remaining.length > 1 && remaining[0] === last) {
+          const left = remaining[0];
+          const right = remaining[1];
+          if (left !== undefined && right !== undefined)
+            [remaining[0], remaining[1]] = [right, left];
+        }
+      }
+      last = remaining.shift() ?? 0;
+      return last;
+    },
+  };
+}
 
 /** Every bag covers the actual theme's effects, without repeating across its boundary. */
 export function createHomeTitleEffectBag(style: HomeTitleStyle, random = Math.random) {
@@ -62,6 +104,13 @@ export function mountHomeTitleRotation(
   let advanceOnStart = false;
   let selecting = false;
   const root = document.documentElement;
+  const solid = () =>
+    root.dataset.interfaceStyle === "liangyi" || root.dataset.interfaceStyle === "meizi";
+  const currentStyle = (): HomeTitleStyle =>
+    solid() ? "solid" : root.dataset.interfaceStyle === "orbit" ? "orbit" : "simple";
+  const copies = solid() ? createHomeTitleCopyBag(titles.length) : undefined;
+  copies?.next();
+  let visible = typeof IntersectionObserver !== "function";
   let palette = root.dataset.theme;
   let disposed = false;
   let composing = false;
@@ -113,14 +162,17 @@ export function mountHomeTitleRotation(
       !selecting &&
       !reading &&
       !flat.matches &&
+      (!solid() || visible) &&
       !document.hidden &&
       root.dataset.pageVisible !== "false" &&
       root.dataset.motion !== "off" &&
       (root.dataset.interfaceStyle !== "orbit" || root.dataset.orbitBackground !== "static") &&
-      (root.dataset.interfaceStyle === "simple" || root.dataset.interfaceStyle === "orbit") &&
+      (solid() ||
+        root.dataset.interfaceStyle === "simple" ||
+        root.dataset.interfaceStyle === "orbit") &&
       (!run || run === "idle" || run === "completed") &&
       !view.querySelector<HTMLTextAreaElement>(".composer textarea")?.value.trim() &&
-      (flow === "running" || (flow === "economy" && power === "ac"))
+      (solid() || flow === "running" || (flow === "economy" && power === "ac"))
     );
   };
   const schedule = (delay: number, action: () => void) => {
@@ -142,7 +194,7 @@ export function mountHomeTitleRotation(
   };
   const start = () => {
     if (!allowed() || running || timer !== undefined) return;
-    const nextStyle = root.dataset.interfaceStyle as HomeTitleStyle;
+    const nextStyle = currentStyle();
     if (nextStyle !== style) {
       style = nextStyle;
       bag = createHomeTitleEffectBag(style);
@@ -168,7 +220,7 @@ export function mountHomeTitleRotation(
     }
     if (advanceOnStart) {
       advanceOnStart = false;
-      titleIndex = (titleIndex + 1) % titles.length;
+      titleIndex = solid() && copies ? copies.next() : (titleIndex + 1) % titles.length;
       title = titles[titleIndex] ?? initialTitle;
       copy.dataset.titleCopyIndex = String(titleIndex);
       options.onTitleChange?.(title, titleIndex);
@@ -198,10 +250,11 @@ export function mountHomeTitleRotation(
       advanceOnStart = true;
       schedule(650, start);
     };
-    const cleanup =
-      selection.effect === "typewriter"
+    const cleanup = solid()
+      ? mountSolidHomeTitleVisual(copy, title, selection.effect as SolidHomeTitleEffect, complete)
+      : selection.effect === "typewriter"
         ? mountHomeTypewriter(copy, title, true, { onCycle: complete, active: allowed })
-        : mountHomeTitleVisual(copy, title, selection.effect, complete);
+        : mountHomeTitleVisual(copy, title, selection.effect as HomeTitleVisualKind, complete);
     if (current === epoch && running) cleanupEffect = cleanup;
     else cleanup();
   };
@@ -215,7 +268,7 @@ export function mountHomeTitleRotation(
       settle();
       return;
     }
-    if (style && style !== root.dataset.interfaceStyle) settle();
+    if (style && style !== currentStyle()) settle();
     if (copy.dataset.titleEffect === "video") {
       if (video?.dataset.videoTextState === "settled") {
         videoFinished = true;
@@ -276,17 +329,31 @@ export function mountHomeTitleRotation(
   document.addEventListener("selectionchange", refresh);
   document.addEventListener("visibilitychange", refresh);
   flat.addEventListener("change", refresh);
-  const unmountFlow = mountOrbitFlow(copy, (state, source) => {
-    flow = state;
-    power = source;
-    refresh();
-  });
+  const viewportObserver =
+    solid() && typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => {
+          if (disposed) return;
+          const entry = entries.find((item) => item.target === copy);
+          if (!entry) return;
+          visible = entry.isIntersecting && entry.intersectionRatio > 0;
+          refresh();
+        })
+      : undefined;
+  viewportObserver?.observe(copy);
+  const unmountFlow = solid()
+    ? undefined
+    : mountOrbitFlow(copy, (state, source) => {
+        flow = state;
+        power = source;
+        refresh();
+      });
   refresh();
   return () => {
     if (disposed) return;
     disposed = true;
     settle();
-    unmountFlow();
+    unmountFlow?.();
+    viewportObserver?.disconnect();
     rootObserver.disconnect();
     runObserver.disconnect();
     videoObserver.disconnect();

@@ -97,7 +97,9 @@ export function RuntimeHistorySettings({
           <div>
             <h3>{tr("\u8FD0\u884C\u8F68\u8FF9\u4E0E\u6587\u4EF6\u5FEB\u7167")}</h3>
             <p>
-              {tr("每轮 Agent 运行记录真实事件；首次获授权且可能修改工作区时尝试创建本地快照。")}
+              {tr(
+                "每轮 Agent 运行记录真实事件；可设置首次修改前的自动快照，或用 /snapshot 手动创建。",
+              )}
             </p>
           </div>
         </div>

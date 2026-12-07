@@ -181,6 +181,19 @@ export function ContextMeter({
                   <dt>{tr("自动压缩阈值")}</dt>
                   <dd>85%</dd>
                 </div>
+                {valid && typeof context.summaryTokens === "number" ? (
+                  <div>
+                    <dt>{tr("其中：历史摘要（估算）")}</dt>
+                    <dd>
+                      {context.summaryTokens.toLocaleString()} tokens ·{" "}
+                      {((context.summaryTokens / model.contextWindow) * 100).toLocaleString(
+                        undefined,
+                        { maximumFractionDigits: 1 },
+                      )}
+                      %
+                    </dd>
+                  </div>
+                ) : null}
                 <div>
                   <dt>{tr("当前模型")}</dt>
                   <dd>

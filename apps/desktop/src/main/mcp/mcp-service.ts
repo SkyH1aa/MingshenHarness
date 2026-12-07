@@ -64,6 +64,13 @@ interface HttpConnection {
   nextId: number;
 }
 
+interface InitializationOperation {
+  controller: AbortController;
+  promise: Promise<void>;
+  waiters: number;
+  settled: boolean;
+}
+
 interface PluginMcpSaveInput extends McpServerSaveInput {
   id: string;
 }
@@ -361,7 +368,7 @@ function builtinReadOnly(server: McpServerView, tool: McpToolSummary): boolean {
 export class McpService {
   private readonly stdioConnections = new Map<string, StdioConnection>();
   private readonly httpConnections = new Map<string, HttpConnection>();
-  private readonly initializations = new WeakMap<object, Promise<void>>();
+  private readonly initializations = new WeakMap<object, InitializationOperation>();
   private readonly workspaceFingerprints = new Map<string, string>();
   private readonly toolMetadata = new Map<string, McpToolMetadata>();
   private readonly toolOutcomes = new ToolOutcomeService();
@@ -1272,6 +1279,7 @@ export class McpService {
   async disconnect(serverId: string): Promise<void> {
     const connection = this.stdioConnections.get(serverId);
     if (connection) {
+      this.cancelInitialization(connection, new Error("MCP connection closed."));
       for (const pending of connection.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(new Error("MCP connection closed."));
@@ -1287,11 +1295,16 @@ export class McpService {
       }
       this.stdioConnections.delete(serverId);
     }
-    this.httpConnections.delete(serverId);
+    const httpConnection = this.httpConnections.get(serverId);
+    if (httpConnection) {
+      this.cancelInitialization(httpConnection, new Error("MCP connection closed."));
+      this.httpConnections.delete(serverId);
+    }
   }
 
   dispose(): void {
-    for (const serverId of this.stdioConnections.keys()) {
+    const serverIds = new Set([...this.stdioConnections.keys(), ...this.httpConnections.keys()]);
+    for (const serverId of serverIds) {
       void this.disconnect(serverId);
     }
   }
@@ -1532,7 +1545,7 @@ export class McpService {
     signal?: AbortSignal,
   ): Promise<unknown> {
     const connection = this.stdioConnections.get(server.id) ?? this.connectStdio(server);
-    await this.initializeStdio(connection);
+    await this.initializeStdio(connection, signal);
     return await this.sendStdio(connection, method, params, signal);
   }
 
@@ -1608,32 +1621,87 @@ export class McpService {
     return connection;
   }
 
-  private async initializeStdio(connection: StdioConnection): Promise<void> {
+  private async initializeStdio(connection: StdioConnection, signal?: AbortSignal): Promise<void> {
     const record = connection as StdioConnection & { initialized?: boolean };
     if (record.initialized) {
+      signal?.throwIfAborted();
       return;
     }
-    const pending = this.initializations.get(connection);
-    if (pending) return await pending;
-    const initializing = (async () => {
-      await this.sendStdio(connection, "initialize", {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "Mingshen Harness", version: this.appVersion },
-      });
-      this.writeStdio(connection, {
-        jsonrpc: "2.0",
-        method: "notifications/initialized",
-        params: {},
-      });
-      record.initialized = true;
-    })();
-    this.initializations.set(connection, initializing);
-    try {
-      await initializing;
-    } finally {
-      this.initializations.delete(connection);
+    await this.runInitialization(
+      record,
+      async (initializationSignal) => {
+        await this.sendStdio(
+          connection,
+          "initialize",
+          {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: {},
+            clientInfo: { name: "Mingshen Harness", version: this.appVersion },
+          },
+          initializationSignal,
+        );
+        initializationSignal.throwIfAborted();
+        this.writeStdio(connection, {
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+          params: {},
+        });
+        record.initialized = true;
+      },
+      signal,
+    );
+  }
+
+  private async runInitialization(
+    key: object,
+    initialize: (signal: AbortSignal) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    let operation = this.initializations.get(key);
+    if (!operation) {
+      const controller = new AbortController();
+      const created: InitializationOperation = {
+        controller,
+        promise: Promise.resolve(),
+        waiters: 0,
+        settled: false,
+      };
+      created.promise = Promise.resolve().then(() => initialize(controller.signal));
+      void created.promise.then(
+        () => this.finishInitialization(key, created),
+        () => this.finishInitialization(key, created),
+      );
+      operation = created;
+      this.initializations.set(key, operation);
     }
+
+    operation.waiters++;
+    try {
+      await awaitAbortable(operation.promise, signal);
+    } finally {
+      operation.waiters--;
+      if (operation.waiters === 0 && !operation.settled) {
+        if (this.initializations.get(key) === operation) {
+          this.initializations.delete(key);
+        }
+        operation.controller.abort(signal?.reason);
+      }
+    }
+  }
+
+  private finishInitialization(key: object, operation: InitializationOperation): void {
+    operation.settled = true;
+    if (this.initializations.get(key) === operation) {
+      this.initializations.delete(key);
+    }
+  }
+
+  private cancelInitialization(key: object, reason: Error): void {
+    const operation = this.initializations.get(key);
+    if (!operation) return;
+    this.initializations.delete(key);
+    operation.controller.abort(reason);
   }
 
   private sendStdio(
@@ -1668,14 +1736,18 @@ export class McpService {
       const timer = setTimeout(() => {
         cancel(`MCP stdio request timed out: ${method}`);
       }, connection.timeoutMs);
-      connection.pending.set(id, {
-        resolve: (value) => finish(null, value),
-        reject: (error) => finish(error),
-        timer,
-      });
-      signal?.addEventListener("abort", abort, { once: true });
-      this.writeStdio(connection, { jsonrpc: "2.0", id, method, params });
-      if (signal?.aborted) abort();
+      try {
+        connection.pending.set(id, {
+          resolve: (value) => finish(null, value),
+          reject: (error) => finish(error),
+          timer,
+        });
+        signal?.addEventListener("abort", abort, { once: true });
+        this.writeStdio(connection, { jsonrpc: "2.0", id, method, params });
+        if (signal?.aborted) abort();
+      } catch (cause) {
+        finish(cause instanceof Error ? cause : new Error("MCP stdio request failed.", { cause }));
+      }
     });
   }
 
@@ -1727,28 +1799,33 @@ export class McpService {
     return connection;
   }
 
-  private async initializeHttp(server: McpServerView): Promise<void> {
+  private async initializeHttp(server: McpServerView, signal?: AbortSignal): Promise<void> {
     const record = this.httpConnection(server.id) as HttpConnection & { initialized?: boolean };
     if (record.initialized) {
+      signal?.throwIfAborted();
       return;
     }
-    const pending = this.initializations.get(record);
-    if (pending) return await pending;
-    const initializing = (async () => {
-      await this.httpRequest(server, "initialize", {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "Mingshen Harness", version: this.appVersion },
-      });
-      await this.httpRequest(server, "notifications/initialized", {}, true);
-      record.initialized = true;
-    })();
-    this.initializations.set(record, initializing);
-    try {
-      await initializing;
-    } finally {
-      this.initializations.delete(record);
-    }
+    await this.runInitialization(
+      record,
+      async (initializationSignal) => {
+        await this.httpRequest(
+          server,
+          "initialize",
+          {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: {},
+            clientInfo: { name: "Mingshen Harness", version: this.appVersion },
+          },
+          false,
+          initializationSignal,
+        );
+        initializationSignal.throwIfAborted();
+        await this.httpRequest(server, "notifications/initialized", {}, true, initializationSignal);
+        initializationSignal.throwIfAborted();
+        record.initialized = true;
+      },
+      signal,
+    );
   }
 
   private async httpRequest(
@@ -1760,7 +1837,7 @@ export class McpService {
   ): Promise<unknown> {
     const connection = this.httpConnection(server.id);
     if (!notification && method !== "initialize") {
-      await this.initializeHttp(server);
+      await this.initializeHttp(server, signal);
     }
     signal?.throwIfAborted();
     const secrets = this.secretConfig(server.id);
@@ -1812,6 +1889,27 @@ export class McpService {
     }
     return payload.result;
   }
+}
+
+function awaitAbortable(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (failed: boolean, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", abort);
+      if (failed) reject(error);
+      else resolve();
+    };
+    const abort = () => finish(true, signal.reason ?? new Error("MCP initialization cancelled."));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      () => finish(false),
+      (error) => finish(true, error),
+    );
+    if (signal.aborted) abort();
+  });
 }
 
 function compactRecord(value: Record<string, string> | undefined): Record<string, string> {

@@ -1,0 +1,1036 @@
+{
+  "schemaVersion": 1,
+  "description": "Static, manually reviewed labels for the synthetic local code-index benchmark.",
+  "queries": [
+    {
+      "id": "exact-001",
+      "query": "addTask",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "addTask" }]
+    },
+    {
+      "id": "exact-002",
+      "query": "findTask",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "findTask" }]
+    },
+    {
+      "id": "exact-003",
+      "query": "notifyTaskAdded",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "notifyTaskAdded" }]
+    },
+    {
+      "id": "exact-004",
+      "query": "publishTaskEvent",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "publishTaskEvent" }]
+    },
+    {
+      "id": "exact-005",
+      "query": "createTaskRegistry",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "createTaskRegistry" }]
+    },
+    {
+      "id": "exact-006",
+      "query": "registerTask",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "registerTask" }]
+    },
+    {
+      "id": "exact-007",
+      "query": "routeTask",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "routeTask" }]
+    },
+    {
+      "id": "exact-008",
+      "query": "resolveWorkspaceRoute",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "resolveWorkspaceRoute" }]
+    },
+    {
+      "id": "exact-009",
+      "query": "createRouteKey",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "createRouteKey" }]
+    },
+    {
+      "id": "exact-010",
+      "query": "WorkspaceRouter",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "WorkspaceRouter" }]
+    },
+    {
+      "id": "exact-011",
+      "query": "createGoal",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "createGoal" }]
+    },
+    {
+      "id": "exact-012",
+      "query": "evaluateGoal",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "evaluateGoal" }]
+    },
+    {
+      "id": "exact-013",
+      "query": "completeGoal",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "completeGoal" }]
+    },
+    {
+      "id": "exact-014",
+      "query": "summarizeGoalEvidence",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "summarizeGoalEvidence" }]
+    },
+    {
+      "id": "exact-015",
+      "query": "GoalBudget",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "GoalBudget" }]
+    },
+    {
+      "id": "exact-016",
+      "query": "DashboardPanel",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "DashboardPanel" }]
+    },
+    {
+      "id": "exact-017",
+      "query": "buildDashboardStats",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "buildDashboardStats" }]
+    },
+    {
+      "id": "exact-018",
+      "query": "TaskSummaryCard",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "TaskSummaryCard" }]
+    },
+    {
+      "id": "exact-019",
+      "query": "PipelineService",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "PipelineService" }]
+    },
+    {
+      "id": "exact-020",
+      "query": "process_document",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "process_document" }]
+    },
+    {
+      "id": "exact-021",
+      "query": "normalize_document",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "normalize_document" }]
+    },
+    {
+      "id": "exact-022",
+      "query": "publish_pipeline_result",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "publish_pipeline_result" }]
+    },
+    {
+      "id": "exact-023",
+      "query": "QueueWorker",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "QueueWorker" }]
+    },
+    {
+      "id": "exact-024",
+      "query": "DispatchJob",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "DispatchJob" }]
+    },
+    {
+      "id": "exact-025",
+      "query": "CompleteJob",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "CompleteJob" }]
+    },
+    {
+      "id": "exact-026",
+      "query": "CacheEngine",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "CacheEngine" }]
+    },
+    {
+      "id": "exact-027",
+      "query": "evict_cache_entry",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "evict_cache_entry" }]
+    },
+    {
+      "id": "exact-028",
+      "query": "ControllerService",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "java",
+      "expected": [{ "path": "src/controllers/ControllerService.java", "name": "ControllerService" }]
+    },
+    {
+      "id": "exact-029",
+      "query": "routeControllerRequest",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "routeControllerRequest" }
+      ]
+    },
+    {
+      "id": "exact-030",
+      "query": "validateControllerPayload",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "validateControllerPayload" }
+      ]
+    },
+    {
+      "id": "exact-031",
+      "query": "execute_native_runner",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "execute_native_runner" }]
+    },
+    {
+      "id": "exact-032",
+      "query": "normalize_native_runner",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "normalize_native_runner" }]
+    },
+    {
+      "id": "exact-033",
+      "query": "NativeBridge",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "NativeBridge" }]
+    },
+    {
+      "id": "exact-034",
+      "query": "build_bridge_payload",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "build_bridge_payload" }]
+    },
+    {
+      "id": "exact-035",
+      "query": "ModelPanel",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "csharp",
+      "expected": [{ "path": "src/models/ModelPanel.cs", "name": "ModelPanel" }]
+    },
+    {
+      "id": "exact-036",
+      "query": "LoadModelStatus",
+      "operation": "symbols",
+      "category": "exact-symbol",
+      "language": "csharp",
+      "expected": [{ "path": "src/models/ModelPanel.cs", "name": "LoadModelStatus" }]
+    },
+    {
+      "id": "partial-001",
+      "query": "Registry",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "TaskRegistry" }]
+    },
+    {
+      "id": "partial-002",
+      "query": "Task",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "TaskRecord" }]
+    },
+    {
+      "id": "partial-003",
+      "query": "Route",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "createRouteKey" }]
+    },
+    {
+      "id": "partial-004",
+      "query": "Goal",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "GoalBudget" }]
+    },
+    {
+      "id": "partial-005",
+      "query": "Dashboard",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "DashboardPanel" }]
+    },
+    {
+      "id": "partial-006",
+      "query": "Pipeline",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "PipelineService" }]
+    },
+    {
+      "id": "partial-007",
+      "query": "Document",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "process_document" }]
+    },
+    {
+      "id": "partial-008",
+      "query": "Queue",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "QueueWorker" }]
+    },
+    {
+      "id": "partial-009",
+      "query": "Job",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "DispatchJob" }]
+    },
+    {
+      "id": "partial-010",
+      "query": "Cache",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "CacheEngine" }]
+    },
+    {
+      "id": "partial-011",
+      "query": "Controller",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "java",
+      "expected": [{ "path": "src/controllers/ControllerService.java", "name": "ControllerService" }]
+    },
+    {
+      "id": "partial-012",
+      "query": "Payload",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "validateControllerPayload" }
+      ]
+    },
+    {
+      "id": "partial-013",
+      "query": "Native",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "NativeBridge" }]
+    },
+    {
+      "id": "partial-014",
+      "query": "Bridge",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "build_bridge_payload" }]
+    },
+    {
+      "id": "partial-015",
+      "query": "Model",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "csharp",
+      "expected": [{ "path": "src/models/ModelPanel.cs", "name": "ModelPanel" }]
+    },
+    {
+      "id": "partial-016",
+      "query": "Panel",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "DashboardPanel" }]
+    },
+    {
+      "id": "partial-017",
+      "query": "Worker",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "QueueWorker" }]
+    },
+    {
+      "id": "partial-018",
+      "query": "Engine",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "CacheEngine" }]
+    },
+    {
+      "id": "partial-019",
+      "query": "Service",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "PipelineService" }]
+    },
+    {
+      "id": "partial-020",
+      "query": "Event",
+      "operation": "symbols",
+      "category": "partial-identifier",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "publishTaskEvent" }]
+    },
+    {
+      "id": "reference-001",
+      "query": "addTask",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "addTask" }]
+    },
+    {
+      "id": "reference-002",
+      "query": "createTaskRegistry",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "createTaskRegistry" }]
+    },
+    {
+      "id": "reference-003",
+      "query": "routeTask",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "routeTask" }]
+    },
+    {
+      "id": "reference-004",
+      "query": "createRouteKey",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "createRouteKey" }]
+    },
+    {
+      "id": "reference-005",
+      "query": "evaluateGoal",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "evaluateGoal" }]
+    },
+    {
+      "id": "reference-006",
+      "query": "summarizeGoalEvidence",
+      "operation": "references",
+      "category": "reference",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "summarizeGoalEvidence" }]
+    },
+    {
+      "id": "reference-007",
+      "query": "buildDashboardStats",
+      "operation": "references",
+      "category": "reference",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "buildDashboardStats" }]
+    },
+    {
+      "id": "reference-008",
+      "query": "TaskSummaryCard",
+      "operation": "references",
+      "category": "reference",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "TaskSummaryCard" }]
+    },
+    {
+      "id": "reference-009",
+      "query": "normalize_document",
+      "operation": "references",
+      "category": "reference",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "normalize_document" }]
+    },
+    {
+      "id": "reference-010",
+      "query": "publish_pipeline_result",
+      "operation": "references",
+      "category": "reference",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "publish_pipeline_result" }]
+    },
+    {
+      "id": "reference-011",
+      "query": "create_pipeline",
+      "operation": "references",
+      "category": "reference",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "create_pipeline" }]
+    },
+    {
+      "id": "reference-012",
+      "query": "DispatchJob",
+      "operation": "references",
+      "category": "reference",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "DispatchJob" }]
+    },
+    {
+      "id": "reference-013",
+      "query": "BuildQueueMessage",
+      "operation": "references",
+      "category": "reference",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "BuildQueueMessage" }]
+    },
+    {
+      "id": "reference-014",
+      "query": "evict_cache_entry",
+      "operation": "references",
+      "category": "reference",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "evict_cache_entry" }]
+    },
+    {
+      "id": "reference-015",
+      "query": "validateControllerPayload",
+      "operation": "references",
+      "category": "reference",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "validateControllerPayload" }
+      ]
+    },
+    {
+      "id": "reference-016",
+      "query": "executeControllerRoute",
+      "operation": "references",
+      "category": "reference",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "executeControllerRoute" }
+      ]
+    },
+    {
+      "id": "reference-017",
+      "query": "execute_native_runner",
+      "operation": "references",
+      "category": "reference",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "execute_native_runner" }]
+    },
+    {
+      "id": "reference-018",
+      "query": "normalize_native_runner",
+      "operation": "references",
+      "category": "reference",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "normalize_native_runner" }]
+    },
+    {
+      "id": "reference-019",
+      "query": "send_native_bridge",
+      "operation": "references",
+      "category": "reference",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "send_native_bridge" }]
+    },
+    {
+      "id": "reference-020",
+      "query": "load_model_profile",
+      "operation": "references",
+      "category": "reference",
+      "language": "csharp",
+      "expected": [{ "path": "src/models/ModelPanel.cs", "name": "load_model_profile" }]
+    },
+    {
+      "id": "caller-001",
+      "query": "addTask",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "addTask" }]
+    },
+    {
+      "id": "caller-002",
+      "query": "createTaskRegistry",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/task-registry.ts", "name": "createTaskRegistry" }]
+    },
+    {
+      "id": "caller-003",
+      "query": "routeTask",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "routeTask" }]
+    },
+    {
+      "id": "caller-004",
+      "query": "createRouteKey",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "createRouteKey" }]
+    },
+    {
+      "id": "caller-005",
+      "query": "evaluateGoal",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "evaluateGoal" }]
+    },
+    {
+      "id": "caller-006",
+      "query": "summarizeGoalEvidence",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/features/goal-service.ts", "name": "summarizeGoalEvidence" }]
+    },
+    {
+      "id": "caller-007",
+      "query": "buildDashboardStats",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "buildDashboardStats" }]
+    },
+    {
+      "id": "caller-008",
+      "query": "normalize_document",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "normalize_document" }]
+    },
+    {
+      "id": "caller-009",
+      "query": "publish_pipeline_result",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "publish_pipeline_result" }]
+    },
+    {
+      "id": "caller-010",
+      "query": "BuildQueueMessage",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "BuildQueueMessage" }]
+    },
+    {
+      "id": "caller-011",
+      "query": "DispatchJob",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "go",
+      "expected": [{ "path": "src/workers/queue.go", "name": "DispatchJob" }]
+    },
+    {
+      "id": "caller-012",
+      "query": "evict_cache_entry",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "evict_cache_entry" }]
+    },
+    {
+      "id": "caller-013",
+      "query": "validateControllerPayload",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "validateControllerPayload" }
+      ]
+    },
+    {
+      "id": "caller-014",
+      "query": "execute_native_runner",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "execute_native_runner" }]
+    },
+    {
+      "id": "caller-015",
+      "query": "send_native_bridge",
+      "operation": "callers",
+      "category": "caller-graph",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "send_native_bridge" }]
+    },
+    {
+      "id": "callee-001",
+      "query": "registerTask",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "typescript",
+      "expected": [
+        { "path": "src/core/task-registry.ts", "name": "createTaskRegistry" },
+        { "path": "src/core/task-registry.ts", "name": "addTask" }
+      ]
+    },
+    {
+      "id": "callee-002",
+      "query": "resolveWorkspaceRoute",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "typescript",
+      "expected": [{ "path": "src/core/workspace-router.ts", "name": "routeTask" }]
+    },
+    {
+      "id": "callee-003",
+      "query": "completeGoal",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "typescript",
+      "expected": [
+        { "path": "src/features/goal-service.ts", "name": "evaluateGoal" },
+        { "path": "src/features/goal-service.ts", "name": "summarizeGoalEvidence" }
+      ]
+    },
+    {
+      "id": "callee-004",
+      "query": "DashboardPanel",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "tsx",
+      "expected": [{ "path": "src/ui/DashboardPanel.tsx", "name": "buildDashboardStats" }]
+    },
+    {
+      "id": "callee-005",
+      "query": "process_document",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "python",
+      "expected": [
+        { "path": "src/services/pipeline.py", "name": "normalize_document" },
+        { "path": "src/services/pipeline.py", "name": "publish_pipeline_result" }
+      ]
+    },
+    {
+      "id": "callee-006",
+      "query": "bootstrap_pipeline",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "create_pipeline" }]
+    },
+    {
+      "id": "callee-007",
+      "query": "ScheduleQueuedJobs",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "go",
+      "expected": [
+        { "path": "src/workers/queue.go", "name": "DispatchJob" },
+        { "path": "src/workers/queue.go", "name": "BuildQueueMessage" }
+      ]
+    },
+    {
+      "id": "callee-008",
+      "query": "maintain_cache",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "rust",
+      "expected": [{ "path": "src/engines/cache.rs", "name": "evict_cache_entry" }]
+    },
+    {
+      "id": "callee-009",
+      "query": "routeControllerRequest",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "java",
+      "expected": [
+        {
+          "path": "src/controllers/ControllerService.java",
+          "name": "validateControllerPayload"
+        },
+        { "path": "src/controllers/ControllerService.java", "name": "executeControllerRoute" }
+      ]
+    },
+    {
+      "id": "callee-010",
+      "query": "execute_native_runner",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "normalize_native_runner" }]
+    },
+    {
+      "id": "callee-011",
+      "query": "run_native_workload",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "c",
+      "expected": [{ "path": "src/native/native_runner.c", "name": "execute_native_runner" }]
+    },
+    {
+      "id": "callee-012",
+      "query": "prepare_native_bridge",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "send_native_bridge" }]
+    },
+    {
+      "id": "callee-013",
+      "query": "send_native_bridge",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "cpp",
+      "expected": [{ "path": "src/native/native_bridge.cpp", "name": "build_bridge_payload" }]
+    },
+    {
+      "id": "callee-014",
+      "query": "LoadModelStatus",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "csharp",
+      "expected": [{ "path": "src/models/ModelPanel.cs", "name": "load_model_profile" }]
+    },
+    {
+      "id": "callee-015",
+      "query": "publish_document",
+      "operation": "callees",
+      "category": "callee-graph",
+      "language": "python",
+      "expected": [{ "path": "src/services/pipeline.py", "name": "publish_pipeline_result" }]
+    },
+    {
+      "id": "ambiguous-001",
+      "query": "TaskRegistry",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "typescript",
+      "expected": [
+        { "path": "src/core/task-registry.ts", "name": "TaskRegistry" },
+        { "path": "src/core/legacy-registry.ts", "name": "TaskRegistrySnapshot" }
+      ]
+    },
+    {
+      "id": "ambiguous-002",
+      "query": "Service",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "mixed",
+      "expected": [
+        { "path": "src/services/pipeline.py", "name": "PipelineService" },
+        { "path": "src/controllers/ControllerService.java", "name": "ControllerService" }
+      ]
+    },
+    {
+      "id": "ambiguous-003",
+      "query": "Controller",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "java",
+      "expected": [
+        { "path": "src/controllers/ControllerService.java", "name": "ControllerService" },
+        { "path": "src/controllers/ControllerService.java", "name": "ControllerAudit" }
+      ]
+    },
+    {
+      "id": "ambiguous-004",
+      "query": "Cache",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "rust",
+      "expected": [
+        { "path": "src/engines/cache.rs", "name": "CacheEngine" },
+        { "path": "src/engines/cache.rs", "name": "CachePolicy" }
+      ]
+    },
+    {
+      "id": "ambiguous-005",
+      "query": "Bridge",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "cpp",
+      "expected": [
+        { "path": "src/native/native_bridge.cpp", "name": "NativeBridge" },
+        { "path": "src/native/native_bridge.cpp", "name": "build_bridge_payload" }
+      ]
+    },
+    {
+      "id": "ambiguous-006",
+      "query": "Pipeline",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "python",
+      "expected": [
+        { "path": "src/services/pipeline.py", "name": "PipelineService" },
+        { "path": "src/services/pipeline_legacy.py", "name": "LegacyPipelineService" }
+      ]
+    },
+    {
+      "id": "ambiguous-007",
+      "query": "Model",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "csharp",
+      "expected": [
+        { "path": "src/models/ModelPanel.cs", "name": "ModelPanel" },
+        { "path": "src/models/ModelPanel.cs", "name": "ModelState" }
+      ]
+    },
+    {
+      "id": "ambiguous-008",
+      "query": "Registry",
+      "operation": "symbols",
+      "category": "ambiguous-name",
+      "language": "typescript",
+      "expected": [
+        { "path": "src/core/task-registry.ts", "name": "TaskRegistry" },
+        { "path": "src/core/legacy-registry.ts", "name": "LegacyTaskRegistry" }
+      ]
+    },
+    {
+      "id": "negative-001",
+      "query": "definitelyMissingSymbol",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "typescript",
+      "expected": []
+    },
+    {
+      "id": "negative-002",
+      "query": "nonexistent_route_matrix",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "typescript",
+      "expected": []
+    },
+    {
+      "id": "negative-003",
+      "query": "zz_absent_worker",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "go",
+      "expected": []
+    },
+    {
+      "id": "negative-004",
+      "query": "missing_controller_payload",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "java",
+      "expected": []
+    },
+    {
+      "id": "negative-005",
+      "query": "phantom_cache_token",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "rust",
+      "expected": []
+    },
+    {
+      "id": "negative-006",
+      "query": "UnknownDashboardWidget",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "tsx",
+      "expected": []
+    },
+    {
+      "id": "negative-007",
+      "query": "legacy_native_runner_v0",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "c",
+      "expected": []
+    },
+    {
+      "id": "negative-008",
+      "query": "unmapped_pipeline_guard",
+      "operation": "symbols",
+      "category": "negative",
+      "language": "python",
+      "expected": []
+    }
+  ]
+}

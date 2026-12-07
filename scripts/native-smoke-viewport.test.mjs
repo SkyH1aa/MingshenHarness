@@ -95,6 +95,82 @@ test('native resize executes one owned mutation and revalidates the live native 
   assert.deepEqual(actions, ['show', 'focus', ['content-size', 800, 600], ['position', 454, 234]]);
 });
 
+test('native resize calibrates DPI-rounded content to the exact requested CSS viewport', async () => {
+  const workArea = { x: 0, y: 0, width: 1707, height: 1067 };
+  const actions = [];
+  let size = [800, 600];
+  let minimumSize = [800, 600];
+  let resizeCount = 0;
+  const window = {
+    id: 7, isDestroyed: () => false, isFullScreen: () => false,
+    isMaximized: () => false, isMinimized: () => false,
+    show: () => {}, focus: () => {},
+    getBounds: () => ({ x: 450, y: 230, width: size[0], height: size[1] }),
+    getContentBounds: () => ({ x: 450, y: 230, width: size[0], height: size[1] }),
+    getContentSize: () => [...size],
+    getMinimumSize: () => [...minimumSize],
+    setMinimumSize: (...value) => { actions.push(['minimum-size', ...value]); minimumSize = value; },
+    contentView: { getBounds: () => ({ x: 0, y: 0, width: size[0], height: size[1] }) },
+    setContentSize: (width, height) => {
+      actions.push(['content-size', width, height]);
+      resizeCount++;
+      size = [width, height + 2];
+    },
+    setBounds: bounds => { actions.push(['bounds', bounds.width, bounds.height]); size = [bounds.width, bounds.height]; },
+    setPosition: (...position) => actions.push(['position', ...position]),
+    webContents: { id: 9, getURL: () => url, getZoomFactor: () => 1,
+      executeJavaScript: async expression => {
+        assert.equal(expression, 'globalThis.__fixtureNonce');
+        return 'fixture-nonce';
+      } },
+  };
+  const renderer = {
+    send: async () => {},
+    evaluate: async expression => {
+      if (expression === 'location.href') return url;
+      if (expression === 'globalThis.__fixtureNonce') return 'fixture-nonce';
+      return { width: size[0], height: size[1], devicePixelRatio: 1.5 };
+    },
+  };
+  const main = { evaluate: async expression => JSON.parse(JSON.stringify(await runInNewContext(expression, {
+    process: {
+      pid: 123,
+      getBuiltinModule: name => {
+        assert.equal(name, 'module');
+        return {
+          createRequire: () => dependency => {
+            assert.equal(dependency, 'electron');
+            return {
+              BrowserWindow: { getAllWindows: () => [window] },
+              screen: { getDisplayMatching: () => ({ workArea, scaleFactor: 1.5 }) },
+            };
+          },
+        };
+      },
+    },
+  }))) };
+
+  const result = await resizeOwnedSmokeViewport({ main, renderer, pid: 123,
+    nonceExpression: 'globalThis.__fixtureNonce', width: 800, height: 600 });
+
+  assert.deepEqual(result.viewport, { width: 800, height: 600, devicePixelRatio: 1.5 });
+  assert.deepEqual(result.targetViewport, { width: 800, height: 600 });
+  assert.equal(result.corrections.length, 1);
+  assert.deepEqual(result.corrections[0].requestedBounds, { x: 454, y: 234, width: 800, height: 600 });
+  assert.deepEqual(result.corrections[0].minimumSizeBefore, [800, 600]);
+  assert.equal(result.stabilization.stableSamples, 2);
+  assert.deepEqual(actions.filter(action => action[0] === 'content-size'), [
+    ['content-size', 800, 600],
+  ]);
+  assert.deepEqual(actions.filter(action => action[0] === 'bounds'), [['bounds', 800, 600]]);
+  assert.deepEqual(actions.filter(action => action[0] === 'minimum-size'), [
+    ['minimum-size', 1, 1],
+    ['minimum-size', 800, 600],
+  ]);
+  assert.deepEqual(minimumSize, [800, 600]);
+  assert.equal(resizeCount, 1);
+});
+
 test('native resize replaces its initial DPI snapshot and waits for two stable layout samples', async () => {
   const stale = nativeSample({ content: { x: 450, y: 230, width: 801, height: 600 },
     contentSize: [801, 600], layout: { x: 0, y: 0, width: 801, height: 600 } });
@@ -126,7 +202,7 @@ test('native resize rejects even a persistent one-pixel local layout mismatch', 
   let clock = 0;
   t.mock.method(Date, 'now', () => clock += 1000);
   const run = fixture({ samples: [nativeSample({ layout: { x: 0, y: 0, width: 801, height: 600 } })] });
-  await assert.rejects(run.resize(), /Actual viewport and native local layout must match in two stable samples/);
+  await assert.rejects(run.resize(), /Actual viewport and native local layout must match the requested CSS dimensions in two stable samples/);
 });
 
 test('native resize does not accept a matching intermediate layout during a transition', async () => {

@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   type LucideIcon,
   MessageSquarePlus,
+  Network,
   Presentation,
   Search,
   Table2,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import type { AgentMode, SessionView } from "../../../shared/domain";
+import { type InterfaceStyle, isSolidInterfaceStyle } from "../../../shared/ui-preferences";
 import { tr, useLocale } from "../i18n/index";
 import { getHomeHeroTitles } from "../lib/home-hero-copy";
 import { mountHomeTitleRotation } from "../lib/home-title-rotation";
@@ -26,8 +28,10 @@ import { HomeBrand } from "./HomeBrand";
 import { HomeVideoText } from "./HomeVideoText";
 import { OrbitActionEffects } from "./OrbitActionEffects";
 import { OrbitScene } from "./OrbitScene";
+import { SolidActionButton } from "./SolidActionButton";
 import "../v139/home-title.css";
 import "../v139/home-title-visuals.css";
+import "../v139/home-solid-title-visuals.css";
 
 type Starter = { label: string; prompt: string; icon: LucideIcon; kind?: string };
 
@@ -95,6 +99,9 @@ function HomeHeading({
   videoEnabled,
   videoIdentity,
   sessionIdentity,
+  onOpenScheduler,
+  interfaceStyle = "simple",
+  foregroundEnabled = true,
 }: {
   title: string;
   mode: AgentMode;
@@ -102,6 +109,9 @@ function HomeHeading({
   videoEnabled: boolean;
   videoIdentity: string;
   sessionIdentity?: string;
+  onOpenScheduler?: (() => void) | undefined;
+  interfaceStyle?: InterfaceStyle;
+  foregroundEnabled?: boolean;
 }) {
   const locale = useLocale();
   const titles = getHomeHeroTitles(locale);
@@ -109,12 +119,14 @@ function HomeHeading({
   const semanticCopy = useRef<HTMLSpanElement>(null);
   const titleCopy = useRef<HTMLSpanElement>(null);
   const titleSize = useRef<HTMLSpanElement>(null);
-  const active = useRef(videoEnabled);
+  const titleEnabled = isSolidInterfaceStyle(interfaceStyle) ? foregroundEnabled : videoEnabled;
+  const active = useRef(titleEnabled);
   useLayoutEffect(() => {
     if (compact || !titleCopy.current) return;
     return mountHomeTitleRotation(titleCopy.current, title, true, {
       titles: getHomeHeroTitles(locale),
-      active: () => active.current,
+      active: () =>
+        active.current && document.documentElement.dataset.interfaceStyle === interfaceStyle,
       onTitleChange: (next, index) => {
         if (titleSize.current) titleSize.current.textContent = next;
         if (semanticCopy.current) semanticCopy.current.textContent = next;
@@ -124,11 +136,11 @@ function HomeHeading({
         }
       },
     });
-  }, [compact, title, locale]);
+  }, [compact, title, locale, interfaceStyle]);
   useLayoutEffect(() => {
-    active.current = videoEnabled;
+    active.current = titleEnabled;
     titleCopy.current?.dispatchEvent(new Event("home-title-refresh"));
-  }, [videoEnabled]);
+  }, [titleEnabled]);
   const modeLetters = Array.from(
     new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(workspaceModes[mode]),
   );
@@ -142,11 +154,7 @@ function HomeHeading({
             <BrandMark className="conversation-empty__mark" size={32} />
           </span>
         ) : (
-          <HomeBrand
-            key={sessionIdentity ?? videoIdentity}
-            sessionIdentity={sessionIdentity}
-            enabled={videoEnabled}
-          />
+          <HomeBrand key={sessionIdentity ?? videoIdentity} sessionIdentity={sessionIdentity} />
         )}
         {!compact && (
           <span className="workspace-home__wordmark">
@@ -167,6 +175,17 @@ function HomeHeading({
             </span>
           </span>
         )}
+        {!compact && onOpenScheduler ? (
+          <button
+            className="workspace-home__scheduler-link"
+            type="button"
+            data-testid="home-open-scheduler"
+            onClick={onOpenScheduler}
+          >
+            <Network size={14} aria-hidden="true" />
+            {locale === "en" ? "Task scheduler" : "调度面板"}
+          </button>
+        ) : null}
       </div>
       <h1
         ref={heading}
@@ -192,7 +211,7 @@ function HomeHeading({
           <span className="workspace-home__title-gradient" ref={titleCopy}>
             {title}
           </span>
-          {!compact && (
+          {!compact && !isSolidInterfaceStyle(interfaceStyle) && (
             <HomeVideoText
               key={videoIdentity}
               title={title}
@@ -215,6 +234,8 @@ export function WorkspaceLaunchpad({
   hasModels,
   onNew,
   onModels,
+  onOpenScheduler,
+  interfaceStyle = "simple",
 }: {
   mode: AgentMode;
   compact: boolean;
@@ -224,6 +245,8 @@ export function WorkspaceLaunchpad({
   hasModels: boolean;
   onNew: () => void;
   onModels: () => void;
+  onOpenScheduler?: (() => void) | undefined;
+  interfaceStyle?: InterfaceStyle;
 }) {
   const chat = mode === "chat";
   const NewIcon = creating ? LoaderCircle : chat ? MessageSquarePlus : FolderPlus;
@@ -254,46 +277,73 @@ export function WorkspaceLaunchpad({
         key={`workspace:${mode}`}
         compact={compact}
         videoEnabled={sceneEnabled && !creating && !locked}
+        foregroundEnabled={!creating && !locked}
         videoIdentity={`workspace:${mode}`}
+        onOpenScheduler={onOpenScheduler}
+        interfaceStyle={interfaceStyle}
         mode={mode}
         title={tr("从一句目标开始")}
       />
       <div className="workspace-launchpad__actions">
-        <button
-          className="workspace-launch-action"
-          data-prism-glass=""
-          data-orbit-action="gradient"
-          type="button"
-          onClick={onNew}
-          disabled={creating || locked}
-          aria-busy={creating}
-        >
-          <OrbitActionEffects variant="gradient" />
-          <span className="workspace-launch-action__icon" aria-hidden="true">
-            <NewIcon className={creating ? "spin" : undefined} size={22} />
-          </span>
-          <strong>{tr(chat ? "新建对话" : "新建会话")}</strong>
-          <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-        </button>
-        <button
-          className="workspace-launch-action"
-          data-prism-glass=""
-          data-orbit-action="interactive"
-          type="button"
-          disabled={creating || locked}
-          onClick={onModels}
-        >
-          <OrbitActionEffects variant="interactive" />
-          <span className="workspace-launch-action__icon" aria-hidden="true">
-            <Cable size={22} />
-          </span>
-          <strong>{tr(hasModels ? "配置模型" : "连接模型供应商")}</strong>
-          <span className="orbit-action__replacement" aria-hidden="true">
-            <span>{tr(hasModels ? "配置模型" : "连接模型供应商")}</span>
-            <ArrowUpRight size={16} />
-          </span>
-          <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-        </button>
+        {isSolidInterfaceStyle(interfaceStyle) ? (
+          <>
+            <SolidActionButton
+              className="workspace-launch-action"
+              label={tr(chat ? "新建对话" : "新建会话")}
+              icon={
+                <NewIcon className={creating ? "spin" : undefined} size={19} aria-hidden="true" />
+              }
+              onClick={onNew}
+              disabled={creating || locked}
+              aria-busy={creating}
+            />
+            <SolidActionButton
+              className="workspace-launch-action"
+              label={tr(hasModels ? "配置模型" : "连接模型供应商")}
+              icon={<Cable size={19} aria-hidden="true" />}
+              onClick={onModels}
+              disabled={creating || locked}
+            />
+          </>
+        ) : (
+          <>
+            <button
+              className="workspace-launch-action"
+              data-prism-glass=""
+              data-orbit-action="gradient"
+              type="button"
+              onClick={onNew}
+              disabled={creating || locked}
+              aria-busy={creating}
+            >
+              <OrbitActionEffects variant="gradient" />
+              <span className="workspace-launch-action__icon" aria-hidden="true">
+                <NewIcon className={creating ? "spin" : undefined} size={22} />
+              </span>
+              <strong>{tr(chat ? "新建对话" : "新建会话")}</strong>
+              <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
+            </button>
+            <button
+              className="workspace-launch-action"
+              data-prism-glass=""
+              data-orbit-action="interactive"
+              type="button"
+              disabled={creating || locked}
+              onClick={onModels}
+            >
+              <OrbitActionEffects variant="interactive" />
+              <span className="workspace-launch-action__icon" aria-hidden="true">
+                <Cable size={22} />
+              </span>
+              <strong>{tr(hasModels ? "配置模型" : "连接模型供应商")}</strong>
+              <span className="orbit-action__replacement" aria-hidden="true">
+                <span>{tr(hasModels ? "配置模型" : "连接模型供应商")}</span>
+                <ArrowUpRight size={16} />
+              </span>
+              <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -304,11 +354,13 @@ export function SessionStarterActions({
   compact,
   disabled,
   onStarter,
+  interfaceStyle = "simple",
 }: {
   mode: AgentMode;
   compact: boolean;
   disabled: boolean;
   onStarter: (text: string) => void;
+  interfaceStyle?: InterfaceStyle;
 }) {
   return (
     <fieldset
@@ -317,23 +369,34 @@ export function SessionStarterActions({
       disabled={disabled}
       aria-label={tr("常用起始任务")}
     >
-      {starters[mode].map(({ icon: Icon, label, prompt, kind }, index) => (
-        <button
-          type="button"
-          key={label}
-          data-prism-glass={compact ? undefined : ""}
-          data-orbit-action={!compact && index === 0 ? "shimmer" : undefined}
-          data-starter-kind={kind}
-          onClick={() => onStarter(tr(prompt))}
-        >
-          {!compact && index === 0 ? <OrbitActionEffects variant="shimmer" /> : null}
-          <span className="conversation-empty__starter-icon" aria-hidden="true">
-            <Icon size={21} />
-          </span>
-          <span className="conversation-empty__starter-label">{tr(label)}</span>
-          <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
-        </button>
-      ))}
+      {starters[mode].map(({ icon: Icon, label, prompt, kind }, index) =>
+        isSolidInterfaceStyle(interfaceStyle) ? (
+          <SolidActionButton
+            key={label}
+            label={tr(label)}
+            icon={<Icon size={19} aria-hidden="true" />}
+            data-starter-kind={kind}
+            disabled={disabled}
+            onClick={() => onStarter(tr(prompt))}
+          />
+        ) : (
+          <button
+            type="button"
+            key={label}
+            data-prism-glass={compact ? undefined : ""}
+            data-orbit-action={!compact && index === 0 ? "shimmer" : undefined}
+            data-starter-kind={kind}
+            onClick={() => onStarter(tr(prompt))}
+          >
+            {!compact && index === 0 ? <OrbitActionEffects variant="shimmer" /> : null}
+            <span className="conversation-empty__starter-icon" aria-hidden="true">
+              <Icon size={21} />
+            </span>
+            <span className="conversation-empty__starter-label">{tr(label)}</span>
+            <ArrowUpRight className="orbit-starter-arrow" size={16} aria-hidden="true" />
+          </button>
+        ),
+      )}
     </fieldset>
   );
 }
@@ -346,6 +409,8 @@ export function EmptySessionHome({
   sceneEnabled,
   disabled,
   onStarter,
+  onOpenScheduler,
+  interfaceStyle = "simple",
 }: {
   mode: AgentMode;
   compact: boolean;
@@ -354,6 +419,8 @@ export function EmptySessionHome({
   sceneEnabled: boolean;
   disabled: boolean;
   onStarter: (text: string) => void;
+  onOpenScheduler?: (() => void) | undefined;
+  interfaceStyle?: InterfaceStyle;
 }) {
   const title = tr("从一句目标开始");
   const folder =
@@ -369,8 +436,11 @@ export function EmptySessionHome({
         mode={mode}
         compact={compact}
         videoEnabled={sceneEnabled && !disabled}
+        foregroundEnabled={!disabled}
         videoIdentity={session.id}
         sessionIdentity={session.id}
+        onOpenScheduler={onOpenScheduler}
+        interfaceStyle={interfaceStyle}
       />
       {compact ? (
         <p>{tr("可以回答问题、分析资料，也可以联网查找最新信息。")}</p>
@@ -389,7 +459,13 @@ export function EmptySessionHome({
         </div>
       )}
       {compact ? (
-        <SessionStarterActions mode={mode} compact disabled={disabled} onStarter={onStarter} />
+        <SessionStarterActions
+          mode={mode}
+          compact
+          disabled={disabled}
+          onStarter={onStarter}
+          interfaceStyle={interfaceStyle}
+        />
       ) : null}
     </div>
   );

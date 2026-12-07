@@ -1,0 +1,22 @@
+.solid-action-button { position: relative; isolation: isolate; display: inline-flex; min-height: 36px; max-width: 100%; align-items: center; justify-content: center; gap: 7px; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); background: var(--surface-raised); font: 600 12px/1.4 var(--v9-font-ui); text-align: center; cursor: pointer; }
+.solid-action-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.solid-action-button:disabled { opacity: .55; cursor: default; }
+.solid-action-button--interactive { overflow: hidden; }
+.solid-action-button__dot { position: relative; z-index: -1; flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); transition: transform 280ms var(--v9-ease-out); }
+.solid-action-button__front, .solid-action-button__back { display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: transform 280ms var(--v9-ease-out), opacity 180ms ease; }
+.solid-action-button__front { min-width: 0; overflow-wrap: anywhere; }
+.solid-action-button__back { position: absolute; inset: 0; padding: 8px 14px; color: var(--primary-text); opacity: 0; transform: translateX(24px); pointer-events: none; }
+.solid-action-button--interactive:is(:hover, :focus-visible):not(:disabled) .solid-action-button__dot { transform: scale(100); }
+.solid-action-button--interactive:is(:hover, :focus-visible):not(:disabled) .solid-action-button__front { opacity: 0; transform: translateX(20px); }
+.solid-action-button--interactive:is(:hover, :focus-visible):not(:disabled) .solid-action-button__back { opacity: 1; transform: translateX(0); }
+.solid-action-button--organic { gap: 0; height: 38px; min-height: 38px; padding: 0; border: 0; color: var(--primary-text); background: transparent; }
+.solid-action-button__organic-label { display: inline-flex; height: 100%; min-width: 0; align-items: center; padding: 8px 12px; border-radius: 6px 0 0 6px; background: var(--primary); overflow-wrap: anywhere; }
+.solid-action-button__wall { flex: 0 0 18px; width: 18px; height: 100%; fill: var(--primary); }
+.solid-action-button__organic-tail { display: inline-flex; align-self: stretch; margin-left: -10px; transition: transform 240ms var(--v9-ease-out); }
+.solid-action-button__organic-tail > span { display: grid; min-width: 26px; padding-right: 9px; place-items: center; border-radius: 0 6px 6px 0; background: var(--primary); }
+.solid-action-button__organic-tail > span > svg { transition: transform 240ms var(--v9-ease-out); }
+.solid-action-button--organic:is(:hover, :focus-visible):not(:disabled) .solid-action-button__organic-tail { transform: translateX(3px); }
+.solid-action-button--organic:is(:hover, :focus-visible):not(:disabled) .solid-action-button__organic-tail > span > svg { transform: rotate(12deg); }
+@media (prefers-reduced-motion: reduce) { .solid-action-button :is(.solid-action-button__dot, .solid-action-button__front, .solid-action-button__back, .solid-action-button__organic-tail, .solid-action-button__organic-tail > span > svg) { transition: none; } }
+:root[data-motion="off"] .solid-action-button :is(.solid-action-button__dot, .solid-action-button__front, .solid-action-button__back, .solid-action-button__organic-tail, .solid-action-button__organic-tail > span > svg) { transition: none; }
+@media (forced-colors: active) { .solid-action-button { border: 1px solid ButtonText; color: ButtonText; background: ButtonFace; } .solid-action-button__dot, .solid-action-button__wall { display: none; } .solid-action-button__organic-label, .solid-action-button__organic-tail > span { color: ButtonText; background: ButtonFace; } .solid-action-button--interactive:is(:hover, :focus-visible):not(:disabled) .solid-action-button__front { color: Highlight; opacity: 1; transform: none; } .solid-action-button__back { display: none; } }

@@ -324,15 +324,16 @@ describe("bounded history reads", () => {
     expect(page.messages[0]?.parts).toEqual(JSON.parse(exact.partsJson));
   });
 
-  it("reassembles Unicode JSON from bounded character pages without cutting emoji", () => {
+  it("reassembles Unicode message text from bounded character pages without cutting emoji", () => {
     const message = insertMessage(1, "user", `${"a".repeat(65_520)}${"中😀".repeat(80_000)}`);
+    const originalText = JSON.parse(message.partsJson)[0].text as string;
     let offset = 0;
     let reconstructed = "";
     let pages = 0;
     for (;;) {
       const part = repository.messageTextPage({ sessionId, messageId: message.id, offset });
       expect(part.offset).toBe(offset);
-      expect(part.totalCharacters).toBe(Array.from(message.partsJson).length);
+      expect(part.totalCharacters).toBe(Array.from(originalText).length);
       expect(Array.from(part.text).length).toBeLessThanOrEqual(65_536);
       reconstructed += part.text;
       pages++;
@@ -341,14 +342,285 @@ describe("bounded history reads", () => {
       offset = part.nextOffset;
     }
     expect(pages).toBeGreaterThan(1);
-    expect(reconstructed).toBe(message.partsJson);
-    expect(JSON.parse(reconstructed)).toEqual(JSON.parse(message.partsJson));
+    expect(reconstructed).toBe(originalText);
     const pastEnd = repository.messageTextPage({
       sessionId,
       messageId: message.id,
-      offset: Array.from(message.partsJson).length + 1,
+      offset: Array.from(originalText).length + 1,
     });
     expect(pastEnd).toMatchObject({ text: "", nextOffset: null });
+  });
+
+  it("keeps large attachment messages editable and loads each attachment only on demand", () => {
+    const imageBytes = Buffer.alloc(2 * 1024 * 1024, 0x5a);
+    const imageData = `data:image/png;base64,${imageBytes.toString("base64")}`;
+    const message = repository.appendMessage({
+      sessionId,
+      role: "user",
+      parts: [
+        { type: "text", text: "Please inspect these screenshots." },
+        {
+          type: "attachment",
+          attachment: {
+            name: "screen.png",
+            mimeType: "image/png",
+            size: 2 * 1024 * 1024,
+            kind: "image",
+            dataUrl: imageData,
+          },
+        },
+        {
+          type: "attachment",
+          attachment: {
+            name: "notes.txt",
+            mimeType: "text/plain",
+            size: 4,
+            kind: "file",
+            dataUrl: "data:text/plain;base64,dGVzdA==",
+          },
+        },
+      ],
+    });
+
+    const page = repository.messagePage({ sessionId });
+    expect(page.truncatedMessageIds).toEqual([]);
+    const rendered = page.messages.find((item) => item.id === message.id);
+    expect(rendered?.parts).toEqual([
+      { type: "text", text: "Please inspect these screenshots." },
+      {
+        type: "attachment",
+        storedPartIndex: 1,
+        attachment: {
+          name: "screen.png",
+          mimeType: "image/png",
+          size: 2 * 1024 * 1024,
+          kind: "image",
+          dataUrl: "",
+        },
+      },
+      {
+        type: "attachment",
+        storedPartIndex: 2,
+        attachment: {
+          name: "notes.txt",
+          mimeType: "text/plain",
+          size: 4,
+          kind: "file",
+          dataUrl: "",
+        },
+      },
+    ]);
+    expect(JSON.stringify(page)).not.toContain(imageData);
+    expect(
+      repository.getSessionMessageAttachment({ sessionId, messageId: message.id, partIndex: 1 }),
+    ).toEqual({ dataUrl: imageData });
+    expect(() =>
+      repository.getSessionMessageAttachment({ sessionId, messageId: message.id, partIndex: 0 }),
+    ).toThrow("Message attachment not found.");
+    expect(() =>
+      repository.getSessionMessageAttachment({ sessionId, messageId: "missing", partIndex: 1 }),
+    ).toThrow("Message not found in this session.");
+    expect(() =>
+      repository.getSessionMessageAttachment({ sessionId, messageId: message.id, partIndex: 2 }),
+    ).toThrow("Message attachment payload is invalid.");
+
+    const safeText = repository.messageTextPage({ sessionId, messageId: message.id, offset: 0 });
+    expect(safeText.text).toBe(
+      "Please inspect these screenshots.\n\n[附件] screen.png（2097152 bytes）\n\n[附件] notes.txt（4 bytes）",
+    );
+    expect(safeText.text).not.toContain("base64");
+  });
+
+  it("separates attachments from legacy messages serialized inside a text part", () => {
+    const imageBytes = Buffer.alloc(2 * 1024 * 1024, 0x5a);
+    const imageData = `data:image/png;base64,${imageBytes.toString("base64")}`;
+    const legacyParts = JSON.stringify([
+      { type: "text", text: "Please inspect this screenshot." },
+      {
+        type: "attachment",
+        attachment: {
+          kind: "image",
+          size: 1,
+          dataUrl: imageData,
+        },
+      },
+    ]);
+    const storedParts = JSON.stringify([{ type: "text", text: legacyParts }]);
+    const id = `${sessionId}-serialized-attachment`;
+    database
+      .prepare(
+        "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, sessionId, 1, "user", storedParts, "2026-01-01T00:00:00.000Z");
+
+    const page = repository.messagePage({ sessionId });
+    expect(page.truncatedMessageIds).toEqual([]);
+    expect(page.messages.find((message) => message.id === id)?.parts).toEqual([
+      { type: "text", text: "Please inspect this screenshot." },
+      {
+        type: "attachment",
+        storedPartIndex: 1,
+        attachment: {
+          name: "attachment-2.png",
+          mimeType: "image/png",
+          size: imageBytes.length,
+          kind: "image",
+          dataUrl: "",
+        },
+      },
+    ]);
+    expect(JSON.stringify(page)).not.toContain(imageData);
+    expect(repository.getMessage(sessionId, id)?.parts).toEqual([
+      { type: "text", text: "Please inspect this screenshot." },
+      {
+        type: "attachment",
+        attachment: {
+          name: "attachment-2.png",
+          mimeType: "image/png",
+          size: imageBytes.length,
+          kind: "image",
+          dataUrl: imageData,
+        },
+      },
+    ]);
+    expect(
+      repository.getSessionMessageAttachment({ sessionId, messageId: id, partIndex: 1 }),
+    ).toEqual({
+      dataUrl: imageData,
+    });
+    expect(repository.messageTextPage({ sessionId, messageId: id, offset: 0 }).text).toBe(
+      `Please inspect this screenshot.\n\n[附件] attachment-2.png（${imageBytes.length} bytes）`,
+    );
+    expect(database.prepare("select parts_json from messages where id=?").get(id)).toEqual({
+      parts_json: storedParts,
+    });
+  });
+
+  it("preserves document content and local paths for model requests while paging only metadata", () => {
+    const attachment = {
+      name: "notes.txt",
+      mimeType: "text/plain",
+      size: 999_999,
+      kind: "file" as const,
+      dataUrl: "data:text/plain;base64,dGVzdA==",
+      path: "C:/synthetic-fixture/notes.txt",
+      extractedContent: {
+        text: "test",
+        format: "text",
+        warnings: [],
+        truncated: false,
+        parserVersion: 1,
+      },
+    };
+    const message = repository.appendMessage({
+      sessionId,
+      role: "user",
+      parts: [{ type: "attachment", attachment }],
+    });
+    expect(repository.getMessage(sessionId, message.id)?.parts).toEqual([
+      { type: "attachment", attachment: { ...attachment, size: 4 } },
+    ]);
+    const page = repository.messagePage({ sessionId });
+    expect(page.messages.find((item) => item.id === message.id)?.parts).toEqual([
+      {
+        type: "attachment",
+        storedPartIndex: 0,
+        attachment: {
+          name: attachment.name,
+          mimeType: attachment.mimeType,
+          size: 4,
+          kind: attachment.kind,
+          path: attachment.path,
+          dataUrl: "",
+        },
+      },
+    ]);
+    expect(page.truncatedMessageIds).toEqual([]);
+    expect(JSON.stringify(page)).not.toContain(attachment.dataUrl);
+    expect(JSON.stringify(page)).not.toContain("extractedContent");
+  });
+
+  it("normalizes legacy direct attachment parts while preserving JSON message text", () => {
+    const legacyPayload = "image/png;base64,YWJj";
+    const legacyId = `${sessionId}-legacy-attachment`;
+    const storedParts = [
+      { type: "text", text: "Legacy screenshot request" },
+      {
+        type: "attachment",
+        attachment: { size: 999_999, kind: "image", dataUrl: "", data: legacyPayload },
+      },
+    ];
+    const storedJson = JSON.stringify(storedParts);
+    database
+      .prepare(
+        "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+      )
+      .run(legacyId, sessionId, 1, "user", storedJson, "2026-01-01T00:00:00.000Z");
+
+    const ordinaryJson = JSON.stringify([
+      {
+        type: "attachment",
+        attachment: { size: 999_999, kind: "image", dataUrl: legacyPayload },
+      },
+    ]);
+    const jsonTextId = `${sessionId}-json-text`;
+    database
+      .prepare(
+        "insert into messages (id, session_id, seq, role, parts_json, created_at) values (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        jsonTextId,
+        sessionId,
+        2,
+        "user",
+        JSON.stringify([{ type: "text", text: ordinaryJson }]),
+        "2026-01-01T00:00:00.000Z",
+      );
+
+    const page = repository.messagePage({ sessionId });
+    expect(page.truncatedMessageIds).toEqual([]);
+    expect(page.messages.find((item) => item.id === legacyId)?.parts).toEqual([
+      { type: "text", text: "Legacy screenshot request" },
+      {
+        type: "attachment",
+        storedPartIndex: 1,
+        attachment: {
+          name: "attachment-2.png",
+          mimeType: "image/png",
+          size: 3,
+          kind: "image",
+          dataUrl: "",
+        },
+      },
+    ]);
+    expect(JSON.stringify(page.messages.find((item) => item.id === legacyId)?.parts)).not.toContain(
+      legacyPayload,
+    );
+    expect(repository.getMessage(sessionId, legacyId)?.parts).toEqual([
+      { type: "text", text: "Legacy screenshot request" },
+      {
+        type: "attachment",
+        attachment: {
+          name: "attachment-2.png",
+          mimeType: "image/png",
+          size: 3,
+          kind: "image",
+          dataUrl: "data:image/png;base64,YWJj",
+        },
+      },
+    ]);
+    expect(
+      repository.getSessionMessageAttachment({ sessionId, messageId: legacyId, partIndex: 1 }),
+    ).toEqual({ dataUrl: "data:image/png;base64,YWJj" });
+    expect(repository.messageTextPage({ sessionId, messageId: legacyId, offset: 0 }).text).toBe(
+      "Legacy screenshot request\n\n[附件] attachment-2.png（3 bytes）",
+    );
+    expect(page.messages.find((item) => item.id === jsonTextId)?.parts).toEqual([
+      { type: "text", text: ordinaryJson },
+    ]);
+    expect(database.prepare("select parts_json from messages where id=?").get(legacyId)).toEqual({
+      parts_json: storedJson,
+    });
   });
 
   it("samples questions by ordinal without returning oversized titles", () => {

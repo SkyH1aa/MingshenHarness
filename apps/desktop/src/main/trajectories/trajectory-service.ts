@@ -1,6 +1,11 @@
 import type { ChatStreamEvent, TrajectoryView } from "../../shared/domain";
 import type { Repository } from "../storage/repository";
 
+function assertNever(value: never): never {
+  const type = (value as ChatStreamEvent).type;
+  throw new Error(`Unhandled chat stream event type: ${type}`);
+}
+
 function summarize(event: ChatStreamEvent): string {
   switch (event.type) {
     case "model_attempt_reset":
@@ -25,6 +30,10 @@ function summarize(event: ChatStreamEvent): string {
       return `运行状态：${event.run.status}`;
     case "office_delivery_updated":
       return `办公交付检查：${event.receipt.fileName} · ${event.receipt.status}`;
+    case "verification_updated":
+      return `验收命令：${event.verification.label} · ${event.verification.status}`;
+    case "goal_updated":
+      return `更新目标合同：${event.goalId} · ${event.reason}`;
     case "run_started":
       return event.kind === "compaction" ? "开始手动压缩上下文" : "Agent 开始执行";
     case "user_message":
@@ -61,6 +70,8 @@ function summarize(event: ChatStreamEvent): string {
       return `会话状态：${event.session.status}`;
     case "session_removed":
       return "删除会话";
+    default:
+      return assertNever(event);
   }
 }
 
@@ -83,7 +94,8 @@ export class TrajectoryService {
       event.type === "context_updated" ||
       event.type === "composer_draft_consumed" ||
       event.type === "queued_prompts_updated" ||
-      event.type === "run_steering_updated"
+      event.type === "run_steering_updated" ||
+      event.type === "goal_updated"
     ) {
       return;
     }

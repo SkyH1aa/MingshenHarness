@@ -74,19 +74,16 @@ describe("agent mode GooeyNav", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { running: true },
-    { managingSessions: true },
-    { running: true, managingSessions: true },
-  ])("retains every mode lock when %o", (locks) => {
-    const { buttons, onChange } = switcher({ value: "work", ...locks });
-    expect(buttons.map((node) => node.props.disabled)).toEqual([true, false, true]);
-    for (const button of buttons) (button.props.onClick as () => void)();
-    expect(onChange).not.toHaveBeenCalled();
-    expect(String(buttons[0]?.props.title)).toContain(
-      locks.managingSessions ? "conversation management" : "Stop the current task",
-    );
-  });
+  it.each([{ managingSessions: true }, { running: true, managingSessions: true }])(
+    "retains conversation-management locks when %o",
+    (locks) => {
+      const { buttons, onChange } = switcher({ value: "work", ...locks });
+      expect(buttons.map((node) => node.props.disabled)).toEqual([true, false, true]);
+      for (const button of buttons) (button.props.onClick as () => void)();
+      expect(onChange).not.toHaveBeenCalled();
+      expect(String(buttons[0]?.props.title)).toContain("conversation management");
+    },
+  );
 
   it.each([
     ["en", "Agent mode", "Code", "Work", "Chat"],
@@ -115,12 +112,16 @@ describe("agent mode GooeyNav", () => {
     },
   );
 
-  it("keeps each mode identity even if a caller bypasses the disabled DOM", () => {
+  it("keeps every destination enabled during a background task", () => {
     const values: AgentMode[] = ["code", "work", "chat"];
     for (const value of values) {
       const { buttons, onChange } = switcher({ value, running: true });
+      expect(buttons.every((button) => button.props.disabled === false)).toBe(true);
       for (const button of buttons) (button.props.onClick as () => void)();
-      expect(onChange).not.toHaveBeenCalled();
+      expect(onChange.mock.calls.flat()).toEqual(values.filter((mode) => mode !== value));
+      expect(
+        buttons.some((button) => String(button.props.title).includes("Stop the current task")),
+      ).toBe(false);
     }
   });
 });

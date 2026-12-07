@@ -3,81 +3,27 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale } from "../i18n/index";
 import { homeBrandCopy } from "../lib/home-hero-copy";
 import { shouldShowHomeSignature } from "../lib/home-signature-decision";
-import { mountOrbitFlow } from "../lib/orbit-flow-lifecycle";
+import { mountHomeSignature } from "../lib/home-signature-motion";
 import { BrandMark } from "./BrandMark";
 import "../v139/home-brand.css";
 
 /** Original pen paths; NXUI Signature is the reference for finite SVG stroke reveal. */
 function HaimingSignature({ enabled }: { enabled: boolean }) {
   const host = useRef<HTMLSpanElement>(null);
-  const allowed = useRef(enabled);
-  const refresh = useRef<() => void>(() => undefined);
+  const initialEnabled = useRef(enabled);
+  const controller = useRef<ReturnType<typeof mountHomeSignature> | null>(null);
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
-    let finished = false;
-    let drawing = false;
-    let flow = "paused";
-    let source = "unknown";
-    let timer: number | undefined;
-    const settle = () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = undefined;
-      element.dataset.signatureState = "static";
-      drawing = false;
-    };
-    const flat = window.matchMedia(
-      "(prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)",
-    );
-    const update = () => {
-      const root = document.documentElement;
-      const eligible =
-        allowed.current &&
-        !flat.matches &&
-        root.dataset.motion !== "off" &&
-        root.dataset.pageVisible !== "false" &&
-        !document.hidden &&
-        (flow === "running" || (flow === "economy" && source === "ac"));
-      if (!eligible) {
-        if (drawing) finished = true;
-        settle();
-        return;
-      }
-      if (finished || drawing) return;
-      drawing = true;
-      element.dataset.signatureState = "drawing";
-      timer = window.setTimeout(() => {
-        finished = true;
-        settle();
-      }, 1900);
-    };
-    refresh.current = update;
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-motion", "data-page-visible"],
-    });
-    document.addEventListener("visibilitychange", update);
-    flat.addEventListener("change", update);
-    const disposeFlow = mountOrbitFlow(element, (state, power) => {
-      flow = state;
-      source = power;
-      update();
-    });
-    update();
+    const motion = mountHomeSignature(element, initialEnabled.current);
+    controller.current = motion;
     return () => {
-      finished = true;
-      settle();
-      refresh.current = () => undefined;
-      disposeFlow();
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", update);
-      flat.removeEventListener("change", update);
+      motion.dispose();
+      controller.current = null;
     };
   }, []);
   useLayoutEffect(() => {
-    allowed.current = enabled;
-    refresh.current();
+    controller.current?.setEnabled(enabled);
   }, [enabled]);
   return (
     <span
@@ -120,10 +66,10 @@ function HaimingSignature({ enabled }: { enabled: boolean }) {
 
 export function HomeBrand({
   sessionIdentity,
-  enabled,
+  enabled = true,
 }: {
   sessionIdentity?: string | undefined;
-  enabled: boolean;
+  enabled?: boolean;
 }) {
   const copy = homeBrandCopy(useLocale());
   const [visible, setVisible] = useState(() =>

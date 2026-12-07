@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, useId, useRef, useState } from "react";
+import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   AnthropicNoneBehavior,
   ConnectionTestResult,
@@ -41,11 +41,16 @@ import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 import { PROTOCOL_LABELS } from "../lib/format";
-import { orderCatalogProviders } from "../lib/model-catalog";
+import {
+  filterCatalogProviders,
+  filterDiscoveredModels,
+  orderCatalogProviders,
+} from "../lib/model-catalog";
 import { useProviderOrderDrag } from "../lib/use-provider-order-drag";
 import { useDialog } from "./DialogProvider";
 import { LocalModelImport } from "./LocalModelImport";
 import { ModelCatalogFeedback, useModelCatalog } from "./ModelCatalogPreferences";
+import { ModelCatalogSearch } from "./ModelCatalogSearch";
 import { ProviderCacheFields, ProviderCacheSettings } from "./ProviderCacheSettings";
 
 interface ProviderSetupProps {
@@ -123,12 +128,31 @@ export function ProviderSetup({ providers, onChanged, compact = false }: Provide
   const catalog = useModelCatalog();
   const [showForm, setShowForm] = useState(providers.length === 0);
   const [selectedId, setSelectedId] = useState(providers[0]?.id ?? "");
-  const selected = providers.some((item) => item.id === selectedId) ? selectedId : providers[0]?.id;
-  const orderedProviders = orderCatalogProviders(providers, catalog.preferences.providerOrder);
+  const [query, setQuery] = useState("");
+  const [discovered, setDiscovered] = useState<Map<string, string[]>>(() => new Map());
+  const searching = Boolean(query.trim());
+  const orderedProviders = useMemo(
+    () => orderCatalogProviders(providers, catalog.preferences.providerOrder),
+    [providers, catalog.preferences.providerOrder],
+  );
+  const visible = useMemo(
+    () => filterCatalogProviders(orderedProviders, query, discovered),
+    [orderedProviders, query, discovered],
+  );
+  const current = visible.find((item) => item.id === selectedId) ?? visible[0];
+  // Keep visited editors mounted so filtering away a provider preserves its unsaved fields.
+  const [visited, setVisited] = useState<Set<string>>(() => new Set());
+  const currentId = current?.id;
+  useEffect(() => {
+    if (currentId)
+      setVisited((previous) =>
+        previous.has(currentId) ? previous : new Set(previous).add(currentId),
+      );
+  }, [currentId]);
   const drag = useProviderOrderDrag({
     providerIds: orderedProviders.map((provider) => provider.id),
     onMove: catalog.moveProvider,
-    disabled: !catalog.ready || catalog.saving || orderedProviders.length < 2,
+    disabled: searching || !catalog.ready || catalog.saving || orderedProviders.length < 2,
   });
 
   return (
@@ -187,55 +211,87 @@ export function ProviderSetup({ providers, onChanged, compact = false }: Provide
       ) : null}
 
       <ModelCatalogFeedback />
-      <div className="provider-workspace">
+      {providers.length ? <ModelCatalogSearch query={query} onChange={setQuery} /> : null}
+      {searching && !visible.length ? (
+        <p className="model-catalog-empty" role="status">
+          {en ? "No matching providers or models." : "没有匹配的供应商或模型。"}
+        </p>
+      ) : null}
+      <div className="provider-workspace" hidden={searching && !visible.length}>
         <nav ref={drag.containerRef} className="provider-master" aria-label={tr("供应商与模型")}>
-          {orderedProviders.map((provider) => (
-            <div
-              className="provider-master__row provider-order-row"
-              key={provider.id}
-              {...drag.rowProps(provider.id)}
-            >
-              <button
-                type="button"
-                aria-current={selected === provider.id ? "true" : undefined}
-                onClick={() => setSelectedId(provider.id)}
+          {visible.map((provider) => {
+            let modelHint: string | undefined;
+            if (searching) {
+              const first = provider.models[0];
+              const fetched = first
+                ? []
+                : filterDiscoveredModels(discovered.get(provider.id) ?? [], provider.name, query);
+              const label = first?.displayName || first?.modelId || fetched[0];
+              const count = provider.models.length || fetched.length;
+              if (label) modelHint = count > 1 ? `${label} +${count - 1}` : label;
+            }
+            return (
+              <div
+                className="provider-master__row provider-order-row"
+                key={provider.id}
+                {...drag.rowProps(provider.id)}
               >
-                <Server aria-hidden="true" size={16} />
-                <span>
-                  <strong>{provider.name}</strong>
-                  <small>
-                    {provider.models.length} {tr("模型")} · {provider.keys.length} Key
-                  </small>
-                </span>
-              </button>
-              <button
-                {...drag.handleProps(provider.id)}
-                className="provider-order-handle"
-                type="button"
-                disabled={!catalog.ready || orderedProviders.length < 2}
-                aria-label={
-                  en ? `Reorder provider ${provider.name}` : `调整供应商 ${provider.name} 的顺序`
-                }
-                title={
-                  en ? "Hold to drag; Alt+Up/Down to reorder" : "长按拖动排序；Alt+↑/↓ 调整位置"
-                }
-              >
-                <GripVertical aria-hidden="true" size={14} />
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  aria-current={currentId === provider.id ? "true" : undefined}
+                  onClick={() => setSelectedId(provider.id)}
+                >
+                  <Server aria-hidden="true" size={16} />
+                  <span>
+                    <strong>{provider.name}</strong>
+                    <small title={modelHint}>
+                      {modelHint ??
+                        `${provider.models.length} ${tr("模型")} · ${provider.keys.length} Key`}
+                    </small>
+                  </span>
+                </button>
+                {!searching ? (
+                  <button
+                    {...drag.handleProps(provider.id)}
+                    className="provider-order-handle"
+                    type="button"
+                    disabled={!catalog.ready || orderedProviders.length < 2}
+                    aria-label={
+                      en
+                        ? `Reorder provider ${provider.name}`
+                        : `调整供应商 ${provider.name} 的顺序`
+                    }
+                    title={
+                      en ? "Hold to drag; Alt+Up/Down to reorder" : "长按拖动排序；Alt+↑/↓ 调整位置"
+                    }
+                  >
+                    <GripVertical aria-hidden="true" size={14} />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
         </nav>
         <div className="provider-list">
-          {providers.map((provider) => (
-            <div key={provider.id} hidden={selected !== provider.id}>
-              <ProviderSection
-                key={provider.id}
-                provider={provider}
-                onChanged={onChanged}
-                defaultExpanded={true}
-              />
-            </div>
-          ))}
+          {providers
+            .filter((provider) => provider.id === currentId || visited.has(provider.id))
+            .map((provider) => (
+              <div key={provider.id} hidden={currentId !== provider.id}>
+                <ProviderSection
+                  provider={provider}
+                  discovered={discovered.get(provider.id) ?? []}
+                  onDiscovered={(ids) =>
+                    setDiscovered((previous) => new Map(previous).set(provider.id, ids))
+                  }
+                  visibleModels={
+                    searching && current?.id === provider.id ? current.models : provider.models
+                  }
+                  searchQuery={current?.id === provider.id ? query.trim() : ""}
+                  onChanged={onChanged}
+                  defaultExpanded={true}
+                />
+              </div>
+            ))}
         </div>
       </div>
     </section>
@@ -459,18 +515,47 @@ function ProviderForm({
 
 function ProviderSection({
   provider,
+  discovered,
+  onDiscovered,
+  visibleModels,
+  searchQuery,
   onChanged,
   defaultExpanded,
 }: {
   provider: ProviderView;
+  discovered: string[];
+  onDiscovered: (modelIds: string[]) => void;
+  visibleModels: ModelConfig[];
+  searchQuery: string;
   onChanged: () => Promise<void>;
   defaultExpanded: boolean;
 }) {
   const { confirm } = useDialog();
   const en = useLocale() === "en";
   const catalog = useModelCatalog();
-  const [tab, setTab] = useState<"connection" | "keys" | "models">("models");
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  type DetailTab = "connection" | "keys" | "models";
+  const [savedTab, setSavedTab] = useState<DetailTab>("models");
+  const [savedExpanded, setSavedExpanded] = useState(defaultExpanded);
+  const [searchView, setSearchView] = useState<{
+    query: string;
+    tab: DetailTab;
+    expanded: boolean;
+  } | null>(null);
+  const override = searchView?.query === searchQuery ? searchView : null;
+  const tab = searchQuery ? (override?.tab ?? "models") : savedTab;
+  const expanded = searchQuery ? (override?.expanded ?? true) : savedExpanded;
+  const setTab = (next: DetailTab) => {
+    if (searchQuery) setSearchView({ query: searchQuery, tab: next, expanded: true });
+    else setSavedTab(next);
+  };
+  const toggleExpanded = () => {
+    if (searchQuery) setSearchView({ query: searchQuery, tab, expanded: !expanded });
+    else setSavedExpanded(!expanded);
+  };
+  const [connectionVisited, setConnectionVisited] = useState(false);
+  useEffect(() => {
+    if (tab === "connection") setConnectionVisited(true);
+  }, [tab]);
   const [showKeyForm, setShowKeyForm] = useState(false);
   const [keyLabel, setKeyLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -481,7 +566,10 @@ function ProviderSection({
   const [editingNeverReveal, setEditingNeverReveal] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [discovered, setDiscovered] = useState<string[]>([]);
+  const visibleDiscovered = useMemo(
+    () => filterDiscoveredModels(discovered, provider.name, searchQuery),
+    [discovered, provider.name, searchQuery],
+  );
   const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResult>>({});
 
@@ -574,7 +662,7 @@ function ProviderSection({
     setError(null);
     try {
       const result = await window.mingshen.fetchProviderModels(provider.id);
-      setDiscovered(result.modelIds);
+      onDiscovered(result.modelIds);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -659,7 +747,7 @@ function ProviderSection({
               expanded ? tr("\u6298\u53E0\u4F9B\u5E94\u5546") : tr("\u5C55\u5F00\u4F9B\u5E94\u5546")
             }
             aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
+            onClick={toggleExpanded}
           >
             {expanded ? (
               <ChevronDown aria-hidden="true" size={16} />
@@ -745,12 +833,12 @@ function ProviderSection({
             {tr("\u4E2A\u6A21\u578B")}
           </span>
         </div>
-        {tab === "connection" ? (
-          <>
+        {connectionVisited || tab === "connection" ? (
+          <div hidden={tab !== "connection"}>
             <ProviderConnectionSettings
               provider={provider}
               onChanged={async () => {
-                setDiscovered([]);
+                onDiscovered([]);
                 setTestResults({});
                 await onChanged();
               }}
@@ -762,7 +850,7 @@ function ProviderSection({
                 onChanged={onChanged}
               />
             ) : null}
-          </>
+          </div>
         ) : null}
 
         <div className="key-list">
@@ -936,13 +1024,13 @@ function ProviderSection({
             </div>
           </div>
 
-          {discovered.length > 0 ? (
+          {visibleDiscovered.length > 0 ? (
             <fieldset
               className="discovered-models"
               aria-label={tr("\u5DF2\u53D1\u73B0\u6A21\u578B")}
             >
               <legend className="visually-hidden">{tr("\u5DF2\u53D1\u73B0\u6A21\u578B")}</legend>
-              {discovered.map((modelId) => {
+              {visibleDiscovered.map((modelId) => {
                 const configured = provider.models.some((model) => model.modelId === modelId);
                 return (
                   <button
@@ -964,9 +1052,9 @@ function ProviderSection({
             </fieldset>
           ) : null}
 
-          {provider.models.length > 0 ? (
+          {visibleModels.length > 0 ? (
             <div className="model-table">
-              {provider.models.map((model) => {
+              {visibleModels.map((model) => {
                 const starred = catalog.preferences.starredModelIds.includes(model.id);
                 const starLabel = en
                   ? `${starred ? "Unstar" : "Star"} model ${model.modelId}`
@@ -1060,7 +1148,7 @@ function ProviderSection({
                 );
               })}
             </div>
-          ) : (
+          ) : visibleDiscovered.length && searchQuery ? null : (
             <p className="quiet-copy">
               {tr(
                 "\u5C1A\u672A\u914D\u7F6E\u6A21\u578B\u3002\u53EF\u4EE5\u5148\u62C9\u53D6\u6A21\u578B ID\uFF0C\u518D\u8865\u9F50\u4E0A\u4E0B\u6587\u548C\u8F93\u51FA\u4E0A\u9650\u3002",

@@ -105,17 +105,38 @@ async function main() {
       return;
     }
     const installerName = `MingshenHarness-${applicationVersion}-x64.exe`;
-    const installer = path.join(output, installerName);
-    if (!(await fs.stat(installer)).size) throw new Error(`Installer is missing: ${installer}`);
+    let installer = path.join(output, installerName);
+    let builtInstaller = installer;
+    if (!(await fs.stat(installer).then(stat => stat.isFile() && stat.size > 0, () => false))) {
+      // electron-builder normalizes semver spellings such as 1.4.00 to 1.4.0.
+      // Keep the user-facing artifact name aligned with the repository version.
+      const candidates = (await fs.readdir(output))
+        .filter(name => /^MingshenHarness-\d{1,3}\.\d{1,3}\.\d{1,3}-x64\.exe$/.test(name))
+        .map(name => path.join(output, name));
+      if (candidates.length !== 1 || !(await fs.stat(candidates[0]).catch(() => ({ size: 0 }))).size)
+        throw new Error(`Installer is missing: ${installer}`);
+      builtInstaller = candidates[0];
+      await copyRuntimeFile(builtInstaller, installer);
+    }
     const releases = path.join(desktop, 'release-artifacts');
     try {
       await fs.mkdir(releases, { recursive: true });
       await copyRuntimeFile(installer, path.join(releases, installerName));
       console.log(`Installer output: ${path.join(releases, installerName)}`);
-      for (const name of [`${installerName}.blockmap`, 'latest.yml']) {
-        if (await fs.stat(path.join(output, name)).then(() => true, () => false))
-          await copyRuntimeFile(path.join(output, name), path.join(releases, name));
+      const blockmapSources = [
+        path.join(output, `${installerName}.blockmap`),
+        path.join(output, `${path.basename(builtInstaller)}.blockmap`),
+      ];
+      let blockmapSource = null;
+      for (const source of blockmapSources) {
+        if (await fs.stat(source).then(() => true, () => false)) {
+          blockmapSource = source;
+          break;
+        }
       }
+      if (blockmapSource) await copyRuntimeFile(blockmapSource, path.join(releases, `${installerName}.blockmap`));
+      if (await fs.stat(path.join(output, 'latest.yml')).then(() => true, () => false))
+        await copyRuntimeFile(path.join(output, 'latest.yml'), path.join(releases, 'latest.yml'));
     } catch (error) {
       console.warn(`Installer was built, but copying to the project failed (${error.code ?? error.message}).`);
       console.warn(`Use the verified installer here: ${installer}`);

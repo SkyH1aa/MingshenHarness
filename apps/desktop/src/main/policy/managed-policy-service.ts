@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -14,6 +14,7 @@ import type {
   ManagedPolicySource,
   ManagedPolicySourceLayer,
   ManagedPolicyStatus,
+  ManagedPolicyUserWriteResult,
   OfficePolicyEvaluation,
 } from "../../shared/managed-policy";
 import {
@@ -28,6 +29,7 @@ import type { Repository } from "../storage/repository";
 const MAX_MACHINE_POLICY_BYTES = 256 * 1024;
 const MAX_POLICY_ITEMS = 1_000;
 const MAX_POLICY_VALUE_LENGTH = 512;
+const USER_POLICY_CAS_REVISION_SETTING = "managedPolicy.user.cas-revision.v1";
 const DECISIONS = new Set<ManagedPolicyDecision>(["allow", "ask", "deny"]);
 const PERMISSION_MODES = new Set<ManagedPolicyPermissionMode>(["request_approval", "full_access"]);
 const EXECUTION_MODES = new Set<ManagedPolicyExecutionMode>(["host", "worktree", "docker"]);
@@ -35,7 +37,8 @@ const OFFICE_STATUSES = new Set<ManagedOfficeDeliveryStatus>(
   Object.keys(MANAGED_OFFICE_STATUS_ORDER) as ManagedOfficeDeliveryStatus[],
 );
 
-type PolicyRepository = Pick<Repository, "getSetting" | "getProvider" | "getModel">;
+type PolicyRepository = Pick<Repository, "getSetting" | "getProvider" | "getModel"> &
+  Partial<Pick<Repository, "setSetting" | "removeSetting" | "runInSavepoint">>;
 
 interface ManagedPolicyServiceOptions {
   machinePolicyPath?: string;
@@ -396,8 +399,10 @@ export class ManagedPolicyService {
 
   private readUserPolicy(): ReadLayer {
     let stored: unknown;
+    let casRevision: unknown;
     try {
       stored = this.repository.getSetting(MANAGED_POLICY_USER_SETTING);
+      casRevision = this.repository.getSetting(USER_POLICY_CAS_REVISION_SETTING);
     } catch (error) {
       return {
         layer: null,
@@ -408,19 +413,35 @@ export class ManagedPolicyService {
         },
       };
     }
+    if (
+      casRevision !== null &&
+      (typeof casRevision !== "string" || !/^[0-9a-f]{64}$/.test(casRevision))
+    ) {
+      return {
+        layer: null,
+        status: {
+          state: "invalid",
+          revision: hash(JSON.stringify({ stored, casRevision })),
+          error: "用户策略写版本元数据无效",
+        },
+      };
+    }
     if (stored === null) {
-      return { layer: null, status: { state: "missing", revision: "missing" } };
+      return {
+        layer: null,
+        status: { state: "missing", revision: casRevision ?? "missing" },
+      };
     }
     try {
       const layer = normalizeManagedPolicyLayer(stored);
       const revision = hash(canonicalPolicy(layer));
-      return { layer, status: { state: "valid", revision } };
+      return { layer, status: { state: "valid", revision: casRevision ?? revision } };
     } catch (error) {
       return {
         layer: null,
         status: {
           state: "invalid",
-          revision: hash(JSON.stringify(stored)),
+          revision: casRevision ?? hash(JSON.stringify(stored)),
           error: `用户策略格式无效：${safeError(error)}`,
         },
       };
@@ -452,6 +473,52 @@ export class ManagedPolicyService {
 
   userLayer(): ManagedPolicyLayer | null {
     return this.readUserPolicy().layer;
+  }
+
+  compareAndSetUserPolicy(expectedRevision: unknown, layer: unknown): ManagedPolicyUserWriteResult {
+    if (
+      expectedRevision !== "missing" &&
+      (typeof expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(expectedRevision))
+    ) {
+      throw new Error("应用策略 revision 无效，请重新读取后再保存。");
+    }
+    const normalized = layer === null ? null : normalizeManagedPolicyLayer(layer);
+    const { runInSavepoint, setSetting, removeSetting } = this.repository;
+    if (!runInSavepoint || !setSetting || !removeSetting) {
+      throw new Error("应用策略持久化不可用，未写入任何更改。");
+    }
+    return runInSavepoint.call(this.repository, () => {
+      const current = this.readUserPolicy();
+      if (current.status.revision !== expectedRevision) {
+        return {
+          state: "conflict",
+          expectedRevision,
+          revision: current.status.revision,
+        };
+      }
+      if (normalized === null) {
+        removeSetting.call(this.repository, MANAGED_POLICY_USER_SETTING);
+      } else {
+        setSetting.call(this.repository, MANAGED_POLICY_USER_SETTING, normalized);
+      }
+      setSetting.call(
+        this.repository,
+        USER_POLICY_CAS_REVISION_SETTING,
+        randomBytes(32).toString("hex"),
+      );
+      const saved = this.readUserPolicy();
+      if (
+        (normalized === null && saved.status.state !== "missing") ||
+        (normalized !== null && saved.status.state !== "valid") ||
+        saved.status.revision === "missing"
+      ) {
+        throw new Error("应用策略保存后无法通过校验。");
+      }
+      return {
+        state: "saved",
+        revision: saved.status.revision,
+      };
+    }) as ManagedPolicyUserWriteResult;
   }
 
   private snapshot(): PolicySnapshot {

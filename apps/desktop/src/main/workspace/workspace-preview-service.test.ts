@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  truncate,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +32,17 @@ beforeEach(() => {
   extract.mockReset();
 });
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await Promise.all(
+    roots.splice(0).map(async (path) => {
+      const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+      await Promise.all(
+        entries
+          .filter((entry) => entry.isSymbolicLink())
+          .map((entry) => unlink(join(path, entry.name)).catch(() => undefined)),
+      );
+      await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }),
+  );
 });
 
 describe("WorkspacePreviewService", () => {

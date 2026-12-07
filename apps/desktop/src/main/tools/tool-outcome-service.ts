@@ -10,6 +10,7 @@ import type {
   ToolOutputValidation,
 } from "../../shared/tool-outcome";
 import { withToolOutcome } from "../../shared/tool-outcome";
+import type { VerificationTermination } from "../../shared/verification";
 
 const MAX_SCHEMA_BYTES = 64 * 1024;
 const MAX_SCHEMA_DEPTH = 64;
@@ -145,6 +146,55 @@ export const BUILTIN_TOOL_ENVELOPE_SCHEMA: Record<string, unknown> = {
     fullOutput: { type: "string" },
     cleanupUnconfirmed: { type: "boolean" },
     commandExecutionSettled: { type: "boolean" },
+    commandTermination: {
+      oneOf: [
+        {
+          type: "object",
+          required: ["kind", "exitCode"],
+          properties: {
+            kind: { const: "exit" },
+            exitCode: { type: "integer", minimum: 0 },
+          },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          required: ["kind", "signal"],
+          properties: {
+            kind: { const: "signal" },
+            signal: { type: "string", minLength: 1, maxLength: 64 },
+          },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          required: ["kind", "timeoutMs"],
+          properties: {
+            kind: { const: "timeout" },
+            timeoutMs: { type: "integer", minimum: 1 },
+          },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          required: ["kind", "reason"],
+          properties: {
+            kind: { const: "cancelled" },
+            reason: { type: "string", minLength: 1, maxLength: 4_096 },
+          },
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          required: ["kind", "reason"],
+          properties: {
+            kind: { const: "unknown" },
+            reason: { type: "string", minLength: 1, maxLength: 4_096 },
+          },
+          additionalProperties: false,
+        },
+      ],
+    },
     fileMutationSettled: { enum: ["precondition_rejected", "partial_patch"] },
     officeVerification: officeVerificationSchema,
     fileChange: fileChangeSchema,
@@ -177,6 +227,7 @@ export interface ToolOutcomeSource {
   isError: boolean;
   cleanupUnconfirmed?: boolean;
   commandExecutionSettled?: boolean;
+  commandTermination?: VerificationTermination;
   fileMutationSettled?: "precondition_rejected" | "partial_patch";
   fileChange?: unknown;
   fileChanges?: unknown;
@@ -922,6 +973,38 @@ export class ToolOutcomeService {
           "A larger internal output capture is available for bounded host-side retention and recovery.",
       });
     if (result.cleanupUnconfirmed) codes.push("CLEANUP_UNCONFIRMED");
+    const commandTermination =
+      options.source === "builtin" &&
+      validation.status === "validated" &&
+      result.commandTermination !== undefined
+        ? structuredClone(result.commandTermination)
+        : undefined;
+    const commandSession =
+      options.source === "builtin" &&
+      validation.status === "validated" &&
+      isPlainRecord(result.commandSession) &&
+      typeof result.commandSession.id === "string" &&
+      result.commandSession.id.trim() &&
+      typeof result.commandSession.running === "boolean"
+        ? {
+            id: result.commandSession.id,
+            running: result.commandSession.running,
+          }
+        : undefined;
+    if (commandSession)
+      evidence.push({
+        kind: "process-session",
+        summary: commandSession.running
+          ? "The host persisted the running command session identity."
+          : "The host persisted the terminal command session identity.",
+        processSession: commandSession,
+      });
+    if (commandTermination)
+      evidence.push({
+        kind: "process-termination",
+        summary: "The host observed the command's structured termination.",
+        commandTermination,
+      });
     const outcome: ToolOutcome = {
       output: normalized.output,
       isError: invalid || validationUnavailable || status === "cancelled" || result.isError,
@@ -931,6 +1014,7 @@ export class ToolOutcomeService {
       codes: [...new Set(codes)],
       validation,
       evidence,
+      ...(commandTermination ? { commandTermination } : {}),
     };
     return withToolOutcome(outcome);
   }

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionRunState } from "../../../shared/domain";
-import { hasBusyWorkbenchSession, mergeRunStateReceipt } from "./run-state-snapshot";
+import {
+  hasBusyWorkbenchSession,
+  mergeRunStateReceipt,
+  mergeSelectedSessionRunReceipt,
+} from "./run-state-snapshot";
 
 vi.mock("../i18n/index", () => ({ getLocale: () => "zh-CN", tr: (text: string) => text }));
 
@@ -14,6 +18,66 @@ function run(
 }
 
 describe("run snapshot receipts", () => {
+  it("hydrates the terminal run when reopening a paginated conversation", () => {
+    const reopened = {
+      ...run("old-session", "receipt-run", "completed"),
+      completedAt: "2026-12-05T01:02:03.000Z",
+    };
+    expect(mergeSelectedSessionRunReceipt({}, {}, "old-session", reopened)).toEqual({
+      "old-session": reopened,
+    });
+  });
+
+  it("does not let a delayed paginated run replace a newer runtime event", () => {
+    const newer = run("old-session", "new-run", "running", "2026-12-05T02:00:00.000Z");
+    const delayed = run("old-session", "old-run", "completed", "2026-12-05T01:00:00.000Z");
+    expect(
+      mergeSelectedSessionRunReceipt({ "old-session": newer }, {}, "old-session", delayed),
+    ).toEqual({ "old-session": newer });
+  });
+
+  it("does not resurrect a completed run when an idempotent replay returns an active receipt", () => {
+    const completed = {
+      ...run("replayed", "same-run", "completed"),
+      completedAt: "2026-12-05T01:02:03.000Z",
+    };
+    expect(
+      mergeSelectedSessionRunReceipt(
+        { replayed: completed },
+        { replayed: completed },
+        "replayed",
+        run("replayed", "same-run", "running"),
+      ),
+    ).toEqual({ replayed: completed });
+  });
+
+  it("keeps a terminal event that arrives while the replay receipt is loading", () => {
+    const requested = run("race", "same-run", "running");
+    const terminal = {
+      ...requested,
+      status: "completed" as const,
+      completedAt: "2026-12-05T01:02:03.000Z",
+    };
+    expect(
+      mergeSelectedSessionRunReceipt({ race: terminal }, { race: requested }, "race", {
+        ...requested,
+        status: "running",
+      }),
+    ).toEqual({ race: terminal });
+  });
+
+  it("ignores a run receipt for another session", () => {
+    const current = { selected: run("selected", "current-run", "running") };
+    expect(
+      mergeSelectedSessionRunReceipt(
+        current,
+        current,
+        "selected",
+        run("other-session", "other-run", "completed"),
+      ),
+    ).toEqual(current);
+  });
+
   it("pauses ambient work across sessions and orders a catalog status against a terminal receipt", () => {
     const catalog = { id: "a", status: "running" as const, updatedAt: "2026-12-02T00:00:01Z" };
     const settled = { ...run("a", "old", "completed"), completedAt: "2026-12-02T00:00:02Z" };

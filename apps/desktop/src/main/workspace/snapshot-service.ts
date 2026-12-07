@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { copyFile, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
+  SnapshotPreferences,
   SnapshotRestoreResult,
   SnapshotRetention,
   SnapshotView,
@@ -32,6 +33,7 @@ export const PARTIAL_CHECKPOINT_MAX_BYTES_PER_RUN = 128 * 1024 * 1024;
 export const MAX_PARTIAL_CHECKPOINTS_PER_RUN = 128;
 const MAX_FILES = 100_000;
 const SNAPSHOT_RETENTION_KEY = "workspace.snapshotRetention";
+const SNAPSHOT_PREFERENCES_KEY = "workspace.snapshotPreferences";
 const SNAPSHOT_MAINTENANCE_INTERVAL = 60 * 60 * 1000;
 const SNAPSHOT_MANIFEST_MAX_BYTES = 32 * 1024 * 1024;
 const SNAPSHOT_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -250,6 +252,7 @@ export class SnapshotService {
   private partialCreateTail: Promise<void> = Promise.resolve();
   private readonly lockedSnapshots = new Set<string>();
   private readonly restoringWorkspaces = new Set<string>();
+  private readonly capturingWorkspaces = new Set<string>();
   private maintenanceTimer: ReturnType<typeof setInterval> | null = null;
   private maintenanceTask: Promise<void> | null = null;
   private maintenanceRequested = false;
@@ -259,6 +262,31 @@ export class SnapshotService {
     private readonly snapshotRoot: string,
     private readonly options: SnapshotServiceOptions = {},
   ) {}
+
+  getPreferences(): SnapshotPreferences {
+    const stored = this.options.settings?.getSetting(SNAPSHOT_PREFERENCES_KEY);
+    return {
+      autoCreate:
+        !stored ||
+        typeof stored !== "object" ||
+        Array.isArray(stored) ||
+        (stored as { autoCreate?: unknown }).autoCreate !== false,
+    };
+  }
+
+  setPreferences(input: unknown): SnapshotPreferences {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof (input as { autoCreate?: unknown }).autoCreate !== "boolean"
+    )
+      throw new Error("自动创建快照设置无效。");
+    if (!this.options.settings) throw new Error("快照设置不可用。");
+    const preferences = { autoCreate: (input as SnapshotPreferences).autoCreate };
+    this.options.settings.setSetting(SNAPSHOT_PREFERENCES_KEY, preferences);
+    return preferences;
+  }
 
   getRetention(): SnapshotRetention {
     const stored = this.options.settings?.getSetting(SNAPSHOT_RETENTION_KEY);
@@ -353,8 +381,19 @@ export class SnapshotService {
     return false;
   }
 
+  isWorkspaceSnapshotting(workspacePath: string): boolean {
+    for (const capturing of this.capturingWorkspaces) {
+      if (workspacePathsOverlap(workspacePath, capturing)) return true;
+    }
+    return false;
+  }
+
   private assertWorkspaceIdle(workspacePath: string): void {
-    if (this.isWorkspaceRestoring(workspacePath) || this.options.isWorkspaceBusy?.(workspacePath))
+    if (
+      this.isWorkspaceRestoring(workspacePath) ||
+      this.isWorkspaceSnapshotting(workspacePath) ||
+      this.options.isWorkspaceBusy?.(workspacePath)
+    )
       throw new Error(
         "SNAPSHOT_IN_USE: 工作目录正在运行任务、恢复快照，或存在待核实的写入保护；请完成任务或核实后重试。",
       );
@@ -362,6 +401,18 @@ export class SnapshotService {
 
   async removeForSession(sessionId: string): Promise<void> {
     for (const snapshot of await this.list(sessionId)) await this.remove(snapshot.id);
+  }
+
+  async createManual(input: { sessionId: string; workspacePath: string }): Promise<SnapshotView> {
+    const key = workspaceKey(input.workspacePath);
+    this.assertWorkspaceIdle(input.workspacePath);
+    // Register before the first await so new runs and overlapping captures cannot race.
+    this.capturingWorkspaces.add(key);
+    try {
+      return await this.create({ ...input, runId: `manual:${randomUUID()}` });
+    } finally {
+      this.capturingWorkspaces.delete(key);
+    }
   }
 
   async create(input: {

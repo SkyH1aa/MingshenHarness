@@ -40,7 +40,8 @@ const server = createServer(async (request, response) => {
     if (response.destroyed) return;
     if (outputLimitMode) {
       assert.equal(body.max_output_tokens, 30000, 'The 200K main context limits every compactor to 30K total output tokens');
-      assert.match(JSON.stringify(body), /Summary hard limit: 30000 tokens/);
+      assert.match(JSON.stringify(body), /must never exceed 40000 tokens \(20% of the main model/);
+      assert.match(JSON.stringify(body), /at most 30000 tokens \(15% working budget\)/);
       if (!outputLimitIssued) {
         outputLimitIssued = true;
         event({ type: 'response.reasoning_summary_text.delta', delta: 'Fixture reasoning consumed the output allowance.' });

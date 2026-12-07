@@ -12,6 +12,7 @@ import {
   QUEUED_PROMPT_UNSUPPORTED_SUBAGENT,
   queuedPromptSettingKey,
 } from "../../shared/queued-prompt";
+import { AGENT_TEAMS_SETTING_KEY, agentTeamSessionKey } from "../agents/agent-team-service";
 import { DATABASE_SCHEMA_VERSION, openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import * as attachmentValidation from "./attachment-validation";
@@ -58,6 +59,7 @@ function runtime(busy = true) {
   let currentBusy = busy;
   return {
     isSessionBusy: vi.fn(() => currentBusy),
+    hasRunSince: vi.fn(() => false),
     send: vi.fn(async (_input: ChatSendInput) => ({ runId: "run-1" })),
     changed: vi.fn(),
     setBusy(next: boolean) {
@@ -601,7 +603,11 @@ describe("queued prompts", () => {
     const session = createSession(repository);
     const active = runtime(true);
     const service = new QueuedPromptService(repository, active);
-    const queued = service.add({ sessionId: session.id, text: "Dispatch exactly once" });
+    const queued = service.add({
+      sessionId: session.id,
+      text: "Dispatch exactly once",
+      attachments: [fileAttachment("dispatch-attachment.bin")],
+    });
     active.setBusy(false);
     let claimedState: string | null = null;
     active.send.mockImplementationOnce(async () => {
@@ -646,11 +652,106 @@ describe("queued prompts", () => {
       continuationBlocker: "dispatch_pending",
       dispatchState: "sending",
     });
-    reopened.remove(session.id, queued.id);
-    expect(reopened.list(session.id)).toEqual([]);
+    expect(reopened.cleanupAcceptedHeadDispatch(session.id)).toBe("unresolved");
+    expect(() => reopened.remove(session.id, queued.id)).toThrow(/派发结果尚未确认/);
+    const evidence = reopened.inspectHeadDispatch(session.id);
+    expect(evidence).toMatchObject({
+      state: "dispatch_unknown",
+      itemId: queued.id,
+      requestId: expect.any(String),
+      startedAt: expect.any(String),
+      acceptedAt: null,
+      runId: null,
+    });
+    expect(
+      reopened.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: "wrong-item",
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+    expect(
+      reopened.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: "wrong-request",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+    active.setBusy(true);
+    expect(
+      reopened.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+    expect(active.hasRunSince).not.toHaveBeenCalled();
+    active.setBusy(false);
+    active.hasRunSince.mockReturnValueOnce(true);
+    expect(
+      reopened.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+    const missingProof = runtime(false);
+    const missingProofService = new QueuedPromptService(repository, {
+      isSessionBusy: missingProof.isSessionBusy,
+      send: missingProof.send,
+      changed: missingProof.changed,
+    });
+    expect(
+      missingProofService.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+    expect(reopened.inspectHeadDispatch(session.id).state).toBe("dispatch_unknown");
+    expect(
+      reopened.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("released");
+    expect(reopened.list(session.id)[0]).toMatchObject({
+      id: queued.id,
+      text: "Dispatch exactly once",
+      attachments: [expect.objectContaining({ name: "dispatch-attachment.bin" })],
+      dispatchState: null,
+      automaticPauseReason: "stopped",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(active.send).toHaveBeenCalledTimes(1);
+    const afterRestart = new QueuedPromptService(repository, active);
+    expect(afterRestart.list(session.id)[0]).toMatchObject({
+      id: queued.id,
+      text: "Dispatch exactly once",
+      attachments: [expect.objectContaining({ name: "dispatch-attachment.bin" })],
+      dispatchState: null,
+      automaticPauseReason: "restarted",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(active.send).toHaveBeenCalledTimes(1);
+    afterRestart.remove(session.id, queued.id);
+    expect(afterRestart.list(session.id)).toEqual([]);
   });
 
-  it("locks an accepted dispatch when the third cleanup write fails and never replays it after restart", async () => {
+  it("keeps an accepted receipt hidden until a settled ledger permits recovery", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-queue-accepted-cleanup-"));
     const path = join(root, "queue.db");
     let disk = openDatabase(path);
@@ -668,38 +769,20 @@ describe("queued prompts", () => {
         return { runId: "accepted-run" };
       });
 
-      const originalSetSetting = repo.setSetting.bind(repo);
-      const originalRemoveSetting = repo.removeSetting.bind(repo);
-      let persistenceWrites = 0;
-      let cleanupWriteFailed = false;
-      vi.spyOn(repo, "setSetting").mockImplementation((key, value) => {
-        persistenceWrites += 1;
-        originalSetSetting(key, value);
-      });
-      vi.spyOn(repo, "removeSetting").mockImplementation((key) => {
-        persistenceWrites += 1;
-        if (persistenceWrites === 3) {
-          cleanupWriteFailed = true;
-          throw new Error("cleanup remove failed");
-        }
-        originalRemoveSetting(key);
-      });
-
       const result = await service.continue(session.id, queued.id);
       expect(result).toMatchObject({
         itemId: queued.id,
         runId: "accepted-run",
-        cleanupWarning: expect.stringContaining("队列记录未能立即清理"),
       });
-      expect(persistenceWrites).toBe(3);
-      expect(cleanupWriteFailed).toBe(true);
       expect(active.send).toHaveBeenCalledTimes(1);
-      expect(service.list(session.id)[0]).toMatchObject({
-        id: queued.id,
-        dispatchState: "accepted",
-        continuationBlocker: "dispatch_pending",
-        canContinue: false,
+      expect(service.list(session.id)).toEqual([]);
+      expect(service.inspectHeadDispatch(session.id)).toMatchObject({
+        state: "dispatch_accepted",
+        itemId: queued.id,
+        requestId: expect.any(String),
+        runId: "accepted-run",
       });
+      expect(() => service.remove(session.id, queued.id)).toThrow(/派发结果尚未确认/);
       expect(() =>
         service.update({ sessionId: session.id, itemId: queued.id, text: "Retry as new" }),
       ).toThrow(/派发结果尚未确认/);
@@ -709,14 +792,34 @@ describe("queued prompts", () => {
       repo = new Repository(disk);
       const restartedRuntime = runtime(false);
       const restarted = new QueuedPromptService(repo, restartedRuntime);
-      expect(restarted.list(session.id)[0]).toMatchObject({
-        id: queued.id,
-        dispatchState: "accepted",
-        continuationBlocker: "dispatch_pending",
-        canContinue: false,
+      expect(restarted.list(session.id)).toEqual([]);
+      expect(restarted.inspectHeadDispatch(session.id)).toMatchObject({
+        state: "dispatch_accepted",
+        runId: "accepted-run",
       });
+      expect(restarted.cleanupAcceptedHeadDispatch(session.id, "other-run")).toBe("unresolved");
+      expect(restarted.inspectHeadDispatch(session.id).runId).toBe("accepted-run");
       await expect(restarted.continue(session.id, queued.id)).rejects.toThrow(/禁止重试/);
       expect(restartedRuntime.send).not.toHaveBeenCalled();
+
+      expect(
+        restarted.recoverSettledDispatches(() => ({
+          reconciliationState: "active",
+        })),
+      ).toEqual({ recovered: 0, unresolved: 1 });
+      expect(restarted.inspectHeadDispatch(session.id).state).toBe("dispatch_accepted");
+      expect(
+        restarted.recoverSettledDispatches(() => ({
+          reconciliationState: "settled",
+        })),
+      ).toEqual({ recovered: 1, unresolved: 0 });
+      expect(restarted.list(session.id)).toEqual([]);
+      expect(restarted.inspectHeadDispatch(session.id).state).toBe("none");
+      expect(
+        restarted.recoverSettledDispatches(() => ({
+          reconciliationState: "settled",
+        })),
+      ).toEqual({ recovered: 0, unresolved: 0 });
     } finally {
       disk.close();
       await rm(root, { recursive: true, force: true });
@@ -756,6 +859,49 @@ describe("queued prompts", () => {
       ]),
     });
     await expect(service.continue(session.id, queued.id)).rejects.toThrow(
+      QUEUED_PROMPT_CONFIGURATION_CHANGED,
+    );
+    expect(active.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps existing solo queues compatible and blocks automatic dispatch under changed team rules", async () => {
+    const session = createSession(repository);
+    const active = runtime(true);
+    const service = new QueuedPromptService(repository, active);
+    service.runStarted(session.id, "first-run");
+    const solo = service.add({ sessionId: session.id, text: "Solo follow-up" });
+    expect(solo.snapshot).not.toHaveProperty("agentTeam");
+    const stamp = new Date().toISOString();
+    const team = {
+      id: "review",
+      name: "Review",
+      description: "",
+      rules: "Read only",
+      revision: 1,
+      createdAt: stamp,
+      updatedAt: stamp,
+      members: [
+        { id: "reader", agentProfileId: "explore", role: "Review", rules: "Check sources" },
+      ],
+    };
+    repository.setSetting(AGENT_TEAMS_SETTING_KEY, [team]);
+    repository.setSetting(agentTeamSessionKey(session.id), {
+      enabled: true,
+      teamId: team.id,
+      updatedAt: stamp,
+    });
+    expect(service.list(session.id)[0]?.changedConfigurationFields).toEqual(["agentTeam"]);
+    service.remove(session.id, solo.id);
+    const followUp = service.add({ sessionId: session.id, text: "Team follow-up" });
+    expect(followUp.changedConfigurationFields).toEqual([]);
+    repository.setSetting(AGENT_TEAMS_SETTING_KEY, [
+      { ...team, rules: "Write a review", revision: 2 },
+    ]);
+    await settleRun(service, active, session.id, "first-run");
+    expect(active.send).not.toHaveBeenCalled();
+    const reopened = new QueuedPromptService(repository, active);
+    expect(reopened.list(session.id)[0]?.changedConfigurationFields).toEqual(["agentTeam"]);
+    await expect(reopened.continue(session.id, followUp.id)).rejects.toThrow(
       QUEUED_PROMPT_CONFIGURATION_CHANGED,
     );
     expect(active.send).not.toHaveBeenCalled();
@@ -853,8 +999,22 @@ describe("queued prompts", () => {
       temporaryInstruction: "use the second instruction once",
     });
 
+    let call = 0;
+    active.send.mockImplementation(async () => {
+      call += 1;
+      const runId = call === 1 ? "run-first" : "run-second";
+      active.setBusy(true);
+      service.runStarted(session.id, runId);
+      return { runId };
+    });
     active.setBusy(false);
     await service.continue(session.id, first.id);
+    active.setBusy(false);
+    service.runSettled({
+      sessionId: session.id,
+      runId: "run-first",
+      outcome: "interrupted",
+    });
     await service.continue(session.id, second.id);
 
     expect(active.send.mock.calls[0]?.[0]).toEqual({

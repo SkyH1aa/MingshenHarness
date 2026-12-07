@@ -32,6 +32,8 @@ export interface QueuedPromptConfigurationSnapshot {
   agentMode: AgentMode;
   workspacePath: string | null;
   agentProfileId: string;
+  /** Absent on existing queues and when no team is enabled. */
+  agentTeam?: string;
   providerId: string | null;
   modelId: string | null;
   permissionMode: PermissionMode;
@@ -43,6 +45,7 @@ export type QueuedPromptConfigurationField =
   | "agentMode"
   | "workspacePath"
   | "agentProfileId"
+  | "agentTeam"
   | "providerId"
   | "modelId"
   | "permissionMode"

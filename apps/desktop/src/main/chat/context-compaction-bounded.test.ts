@@ -791,6 +791,301 @@ describe("bounded progressive context compaction", () => {
     }
   });
 
+  it("summarizes completed work after the latest user without changing its original request", async () => {
+    const f = fixture();
+    f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });
+    const request = "LATEST_UNCHANGED_REQUEST: preserve the workspace and require approval.";
+    const user = f.append("user", [{ type: "text", text: request }]);
+    f.append("assistant", [
+      {
+        type: "tool_call",
+        name: "read_file",
+        callId: "large-complete",
+        arguments: "{}",
+        status: "completed",
+      },
+    ]);
+    f.append("tool", [
+      {
+        type: "tool_result",
+        callId: "large-complete",
+        output: "COMPLETED_EVIDENCE ".repeat(5000),
+        isError: false,
+      },
+    ]);
+    const fetcher = vi.fn(async () =>
+      response("The completed read provided evidence, no write was authorized."),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const result = await f.service.prepare({
+        ...f.input,
+        systemPrompt: 'FIXED_PERMISSION "'.repeat(900),
+      });
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(result.find((message) => message.id === user.id)?.parts).toEqual([
+        { type: "text", text: request },
+      ]);
+      expect(
+        result
+          .flatMap((message) => message.parts)
+          .some((part) => part.type === "tool_call" || part.type === "tool_result"),
+      ).toBe(false);
+      expect(f.readCheckpoint()?.throughSeq).toBe(3);
+      expect(countMessages(f)).toBe(3);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("shrinks the optional summary allowance instead of rejecting a fitting protected input", async () => {
+    const f = fixture();
+    f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });
+    for (let index = 0; index < 10; index++)
+      f.append("assistant", [{ type: "text", text: "h".repeat(2000) }]);
+    const text = "CURRENT".repeat(6000);
+    const latest = f.append("user", [{ type: "text", text }]);
+    const requests: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push(JSON.parse(String(options.body)) as Record<string, unknown>);
+        return response("Verified historical constraints; latest request is retained in full.");
+      }),
+    );
+    try {
+      const result = await f.service.prepare({ ...f.input, systemPrompt: "FIXED".repeat(10000) });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.max_output_tokens).toBeGreaterThanOrEqual(64);
+      expect(requests[0]?.max_output_tokens).toBeLessThan(2048);
+      expect(JSON.stringify(requests[0])).toContain("20%");
+      expect(result.find((message) => message.id === latest.id)?.parts).toEqual([
+        { type: "text", text },
+      ]);
+      expect(f.service.state(f.session.id)?.usedTokens).toBeLessThanOrEqual(27200);
+      expect(countMessages(f)).toBe(11);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("segments a fully observed closed tool group for a smaller compactor without forwarding partial tools", async () => {
+    const f = fixture();
+    f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });
+    f.repository.insertModel({
+      providerId: f.input.provider.id,
+      modelId: "small-independent-compactor",
+      displayName: "Small independent compactor",
+      contextWindow: 4096,
+      maxOutputTokens: 512,
+      inputModalities: ["text"],
+      outputModalities: ["text"],
+      toolCalls: false,
+      parallelToolCalls: false,
+      reasoningLevels: [],
+      anthropicNoneBehavior: "disabled",
+    });
+    const small = f.repository
+      .getProvider(f.input.provider.id)
+      ?.models.find((entry) => entry.modelId === "small-independent-compactor") as ModelConfig;
+    f.service.setGlobalModel({ providerId: f.input.provider.id, modelId: small.id });
+    const text = "LATEST_TOOL_REQUEST: approval is required before any write.";
+    const latest = f.append("user", [{ type: "text", text }]);
+    f.append("assistant", [
+      {
+        type: "tool_call",
+        name: "read_file",
+        callId: "complete-large",
+        arguments: "{}",
+        status: "completed",
+      },
+    ]);
+    f.append("tool", [
+      {
+        type: "tool_result",
+        callId: "complete-large",
+        output: `TOOL_HEAD ${"completed evidence ".repeat(6000)} TOOL_TAIL`,
+        isError: false,
+      },
+    ]);
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        bodies.push(String(options.body));
+        return response("Verified completed read-only evidence; write approval is still required.");
+      }),
+    );
+    try {
+      const result = await f.service.prepare({
+        ...f.input,
+        systemPrompt: "FIXED_PERMISSION ".repeat(900),
+      });
+      expect(bodies.length).toBeGreaterThan(1);
+      expect(bodies.length).toBeLessThan(128);
+      expect(bodies.join("\n")).toContain("TOOL_HEAD");
+      expect(bodies.join("\n")).toContain("TOOL_TAIL");
+      expect(result.find((message) => message.id === latest.id)?.parts).toEqual([
+        { type: "text", text },
+      ]);
+      expect(
+        result
+          .flatMap((message) => message.parts)
+          .some((part) => part.type === "tool_call" || part.type === "tool_result"),
+      ).toBe(false);
+      expect(f.readCheckpoint()?.throughSeq).toBe(3);
+      expect(f.readCheckpoint()?.omittedEarlierHistory).toBeUndefined();
+      expect(countMessages(f)).toBe(3);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("rebaselines eight saved segments before continuing a large imported tail", async () => {
+    const f = fixture();
+    f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });
+    const through = f.appendText(1);
+    const segments = Array.from({ length: 8 }, (_, index) => ({
+      id: `segment-${index}`,
+      summary: `OLD_CONSTRAINT_${index}`,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }));
+    f.repository.setSetting(f.checkpointKey, {
+      ...segments[7],
+      segments,
+      summary: segments.map((segment) => segment.summary).join("\n\n"),
+      throughSeq: through.seq,
+      throughId: through.id,
+      omittedEarlierHistory: true,
+    });
+    for (let index = 2; index <= 2500; index++) f.appendText(index);
+    const latest = f.append("user", [{ type: "text", text: "KEEP_CURRENT_REQUEST" }]);
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        bodies.push(String(options.body));
+        return response("All eight earlier constraints and verified recent work.");
+      }),
+    );
+    try {
+      const result = await f.service.prepare(f.input);
+      expect(bodies.length).toBeGreaterThan(0);
+      for (let index = 0; index < 8; index++)
+        expect(bodies.join("\n")).toContain(`OLD_CONSTRAINT_${index}`);
+      expect(f.readCheckpoint()?.segments).toHaveLength(1);
+      expect(f.readCheckpoint()?.omittedEarlierHistory).toBe(true);
+      expect(result.find((message) => message.id === latest.id)?.parts).toEqual([
+        { type: "text", text: "KEEP_CURRENT_REQUEST" },
+      ]);
+      expect(countMessages(f)).toBe(2501);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("uses an independent compactor's larger input window instead of the main-model ceiling", async () => {
+    const f = fixture();
+    f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });
+    f.repository.insertModel({
+      providerId: f.input.provider.id,
+      modelId: "large-independent-compactor",
+      displayName: "Large independent compactor",
+      contextWindow: 128_000,
+      maxOutputTokens: 2048,
+      inputModalities: ["text"],
+      outputModalities: ["text"],
+      toolCalls: false,
+      parallelToolCalls: false,
+      reasoningLevels: [],
+      anthropicNoneBehavior: "disabled",
+    });
+    const large = f.repository
+      .getProvider(f.input.provider.id)
+      ?.models.find((entry) => entry.modelId === "large-independent-compactor") as ModelConfig;
+    f.service.setGlobalModel({ providerId: f.input.provider.id, modelId: large.id });
+    const text = `LARGE_IMPORT_BEGIN ${"h".repeat(150_000)} LARGE_IMPORT_END`;
+    f.append("assistant", [{ type: "text", text }]);
+    const latest = f.append("user", [{ type: "text", text: "PRESERVE_LATEST" }]);
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push(String(options.body));
+        return response("Verified large imported history and current constraints.");
+      }),
+    );
+    try {
+      const result = await f.service.prepare(f.input);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("large-independent-compactor");
+      expect(requests[0]).toContain("LARGE_IMPORT_BEGIN");
+      expect(requests[0]).toContain("LARGE_IMPORT_END");
+      expect(f.readCheckpoint()?.omittedEarlierHistory).toBe(false);
+      expect(result.find((message) => message.id === latest.id)?.parts).toEqual([
+        { type: "text", text: "PRESERVE_LATEST" },
+      ]);
+      expect(countMessages(f)).toBe(2);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("advances a full summary baseline through an oversized imported excerpt before returning it", async () => {
+    const f = fixture();
+    const through = f.appendText(1);
+    const segments = Array.from({ length: 8 }, (_, index) => ({
+      id: `segment-${index}`,
+      summary: `OLD_CONSTRAINT_${index}`,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    }));
+    f.repository.setSetting(f.checkpointKey, {
+      ...segments[7],
+      segments,
+      summary: segments.map((segment) => segment.summary).join("\n\n"),
+      throughSeq: through.seq,
+      throughId: through.id,
+    });
+    const giant = f.append("assistant", [
+      { type: "text", text: `EXCERPT_HEAD ${"x".repeat(1024 * 1024)} EXCERPT_TAIL` },
+    ]);
+    f.repository.setSetting(`history.import.${f.session.id}`, {
+      source: "fixture",
+      throughSeq: giant.seq,
+      throughId: giant.id,
+    });
+    const latest = f.append("user", [{ type: "text", text: "LATEST_AFTER_LARGE_IMPORT" }]);
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push(String(options.body));
+        return response(
+          "Old verified constraints plus labeled head and tail; middle text was omitted.",
+        );
+      }),
+    );
+    try {
+      const result = await f.service.prepare(f.input);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.join("\n")).toContain("EXCERPT_HEAD");
+      expect(requests.join("\n")).toContain("EXCERPT_TAIL");
+      expect(f.readCheckpoint()?.throughSeq).toBeGreaterThanOrEqual(giant.seq);
+      expect(f.readCheckpoint()?.omittedEarlierHistory).toBe(true);
+      expect(result.some((message) => message.id === giant.id)).toBe(false);
+      expect(result.find((message) => message.id === latest.id)?.parts).toEqual([
+        { type: "text", text: "LATEST_AFTER_LARGE_IMPORT" },
+      ]);
+      const firstRequests = requests.length;
+      f.service.finishRun(f.session.id);
+      await f.service.prepare({ ...f.input, runId: "after-rebase" });
+      expect(requests).toHaveLength(firstRequests);
+      expect(countMessages(f)).toBe(3);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it("cancels a stalled summary hook without committing or sending a request", async () => {
     const f = fixture();
     f.repository.setSetting(`history.import.${f.session.id}`, { source: "fixture" });

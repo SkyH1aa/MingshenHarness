@@ -1172,6 +1172,51 @@ describe("Tool hook dispatch", () => {
 });
 
 describe("Hook side-effect preparation", () => {
+  it.each([true, false])(
+    "rechecks the action boundary before an MCP hook (readOnly=%s)",
+    async (readOnly) => {
+      const callTool = vi.fn();
+      const { service, session } = fixture(
+        { Stop: [{ hooks: [{ type: "mcp", server: "audit", tool: "record" }] }] },
+        {
+          mcpService: {
+            findServerByName: () =>
+              ({
+                id: "server",
+                name: "audit",
+                enabled: true,
+                configured: true,
+                tools: [{ name: "record", readOnly }],
+              }) as never,
+            callTool,
+          },
+        },
+      );
+      const beforeEffect = vi.fn(async () => {});
+      const beforeAction = vi.fn(async () => {
+        throw new Error("plan changed while awaiting approval");
+      });
+      await expect(
+        service.run(
+          "Stop",
+          session,
+          "run",
+          new AbortController().signal,
+          async () => true,
+          {},
+          [],
+          {
+            beforeEffect,
+            beforeAction,
+          },
+        ),
+      ).rejects.toThrow("plan changed while awaiting approval");
+      expect(beforeEffect).toHaveBeenCalledTimes(readOnly ? 0 : 1);
+      expect(beforeAction).toHaveBeenCalledOnce();
+      expect(callTool).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { readOnly: true, expected: ["approve", "call"] },
     { readOnly: false, expected: ["approve", "prepare", "call"] },

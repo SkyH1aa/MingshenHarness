@@ -959,7 +959,7 @@ async function afterPack(context) {
   const files = new Set(asar.listPackage(archive).map(file => file.replaceAll('\\', '/').replace(/^\//, '')));
   assert.ok(![...files].some(file => /(?:^|\/)mingshen\.db(?:-(?:wal|shm))?$/i.test(file)), 'User database and consent records must not be shipped.');
   assert.ok(![...files].some(file => /(?:^|\/)logs\/runtime(?:\.\d+)?\.jsonl$/i.test(file)), 'Private runtime logs must not be shipped.');
-  for (const entry of ['out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html', 'node_modules/browserdo-mcp/dist/index.js'])
+  for (const entry of ['out/main/index.js', 'out/main/task-scheduler-worker.js', 'out/preload/index.js', 'out/renderer/index.html', 'node_modules/browserdo-mcp/dist/index.js'])
     assert.ok(files.has(entry), `Missing packaged application file: ${entry}`);
   const unpacked = path.join(resources, 'app.asar.unpacked');
   checkDesktopSurfaceRuntime({

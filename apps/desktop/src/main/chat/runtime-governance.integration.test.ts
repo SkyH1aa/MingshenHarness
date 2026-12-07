@@ -7,6 +7,15 @@ import { ApprovalBroker } from "../permissions/approval-broker";
 import { PermissionStore } from "../permissions/permission-store";
 import { ManagedPolicyError, ManagedPolicyService } from "../policy/managed-policy-service";
 import { RuntimeIdempotencyConflictError, RuntimeService } from "../runtime/runtime-service";
+import {
+  completeRunSettlementBeforeQueue,
+  type SettledRunCompletion,
+} from "../settlement/run-settlement-completion";
+import {
+  type RunSettlementEffectDomain,
+  RunSettlementService,
+} from "../settlement/run-settlement-service";
+import { SqliteRunSettlementStore } from "../settlement/sqlite-run-settlement-store";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import type { ToolExecutionResult } from "../tools/tool-registry";
@@ -27,6 +36,12 @@ function deferred<T>(): Deferred<T> {
 }
 
 const encoder = new TextEncoder();
+const untouchedEffects = {
+  observe: (_runId: string, domain: RunSettlementEffectDomain) => ({
+    state: "unused" as const,
+    refs: [`fixture:${domain}:not-entered`],
+  }),
+};
 const sse = (...events: unknown[]) =>
   events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
 
@@ -72,6 +87,8 @@ interface FixtureOptions {
   managedPolicyPath?: string | undefined;
   syncWorkspace?: (() => Promise<void>) | undefined;
   workspacePath?: string | null | undefined;
+  runSettlements?: RunSettlementService | undefined;
+  onRunSettled?: ConstructorParameters<typeof ChatService>[0]["onRunSettled"] | undefined;
 }
 
 function fixture(options: FixtureOptions = {}) {
@@ -113,6 +130,13 @@ function fixture(options: FixtureOptions = {}) {
   });
   const events: ChatStreamEvent[] = [];
   const runtime = new RuntimeService(database, repository);
+  const runSettlements =
+    options.runSettlements ??
+    new RunSettlementService(
+      new SqliteRunSettlementStore(database),
+      () => new Date(),
+      untouchedEffects,
+    );
   const planClaims = new PlanClaimService(database, repository);
   const managedPolicy = options.managedPolicyPath
     ? new ManagedPolicyService(repository, {
@@ -129,6 +153,17 @@ function fixture(options: FixtureOptions = {}) {
   const chat = new ChatService({
     repository,
     runtimeService: runtime,
+    runSettlementService: runSettlements,
+    onRunSettled: (settled: SettledRunCompletion) => {
+      if (options.onRunSettled) {
+        options.onRunSettled(settled);
+        return;
+      }
+      completeRunSettlementBeforeQueue(settled, {
+        settlements: runSettlements,
+        advanceQueue: () => undefined,
+      });
+    },
     ...(managedPolicy ? { managedPolicy } : {}),
     planClaims,
     providerService: { getActiveApiKey: () => "fixture" },
@@ -257,6 +292,7 @@ function fixture(options: FixtureOptions = {}) {
     provider,
     repository,
     runtime,
+    runSettlements,
     session,
     syncWorkspace,
     async runCompletion(runId: string): Promise<unknown> {
@@ -297,6 +333,72 @@ afterEach(() => {
 });
 
 describe("runtime governance integration", () => {
+  it("keeps unfinished settlements busy while exempting the run admitted by this request", async () => {
+    const f = fixture();
+    try {
+      const accepted = f.runtime.admitTurn({
+        sessionId: f.session.id,
+        idempotencyKey: "busy-settlement",
+        requestHash: "a".repeat(64),
+        source: "test",
+      });
+
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(true);
+      expect(f.chat.isSessionBusy(f.session.id, true, accepted.runId)).toBe(false);
+
+      f.runtime.transitionRun(accepted.runId, "interrupted", "fixture settlement");
+      f.runSettlements.advanceThrough(accepted.runId, "queue_settled", {
+        intendedTerminalStatus: "interrupted",
+        terminalReason: "fixture settlement",
+      });
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("closes the run ledger when preparation fails before execution starts", async () => {
+    let settlements: RunSettlementService | undefined;
+    const advanceQueue = vi.fn();
+    const f = fixture({
+      syncWorkspace: async () => {
+        throw new Error("workspace preparation failed");
+      },
+      onRunSettled: (input) => {
+        if (!settlements) throw new Error("Settlement service missing.");
+        completeRunSettlementBeforeQueue(input, {
+          settlements,
+          advanceQueue,
+        });
+      },
+    });
+    settlements = f.runSettlements;
+    try {
+      await expect(
+        f.chat.send({
+          sessionId: f.session.id,
+          text: "This admission must be fully closed",
+        }),
+      ).rejects.toThrow("workspace preparation failed");
+
+      const [run] = f.runtime.listRuns(f.session.id);
+      expect(run?.status).toBe("failed");
+      expect(f.runSettlements.get(run?.runId ?? "")).toMatchObject({
+        phase: "queue_settled",
+        reconciliationState: "settled",
+        intendedTerminalStatus: "failed",
+      });
+      expect(f.runSettlements.listIncomplete({ sessionId: f.session.id })).toEqual([]);
+      expect(advanceQueue).toHaveBeenCalledExactlyOnceWith({
+        sessionId: f.session.id,
+        runId: run?.runId,
+        outcome: "failed",
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
   it("durably accepts the run before workspace preparation begins", async () => {
     let observedRunId: string | undefined;
     let observedStatus: string | undefined;

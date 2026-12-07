@@ -9,12 +9,14 @@ import {
 } from "react";
 import {
   type InterfaceStyle,
+  isSolidInterfaceStyle,
   normalizeUiPreferences,
   type ProjectLayout,
   projectLayoutKey,
   resolveProjectLayout,
   type UiPreferences,
 } from "../../../shared/ui-preferences";
+import { mountSolidThemeEffects } from "../lib/solid-theme-effects";
 
 interface PreferencesContext {
   preferences: UiPreferences;
@@ -101,6 +103,10 @@ export function UiPreferencesProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.interfaceStyle = activeStyle;
   }, [activeStyle]);
+  useEffect(() => {
+    if (isSolidInterfaceStyle(activeStyle) && preferences.motion !== "off")
+      return mountSolidThemeEffects();
+  }, [activeStyle, preferences.motion]);
   useEffect(() => {
     const syncVisibility = () => {
       document.documentElement.dataset.pageVisible = String(!document.hidden);

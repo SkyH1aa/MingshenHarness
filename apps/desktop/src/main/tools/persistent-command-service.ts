@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { VerificationTermination } from "../../shared/verification";
 import { BoundedOutput } from "./bounded-output";
 
 const MAX_BUFFERED_CHARS = 256_000;
@@ -45,6 +46,7 @@ export interface CommandSnapshot {
   isError: boolean;
   cleanupUnconfirmed?: boolean;
   commandExecutionSettled?: boolean;
+  commandTermination?: VerificationTermination;
 }
 
 export class PersistentCommandCleanupUnconfirmedError extends Error {
@@ -80,9 +82,11 @@ interface ManagedCommand extends CommandOwner {
   finished: boolean;
   processClosed: boolean;
   exitCode: number | null;
+  closeSignal: string | null;
   reason: string;
   failed: boolean;
   closedAt: number;
+  stopTermination: VerificationTermination | null;
   terminationError: string;
   cleanupError: string;
   closeError: string;
@@ -211,9 +215,11 @@ export class PersistentCommandService {
       finished: false,
       processClosed: false,
       exitCode: null,
+      closeSignal: null,
       reason: "",
       failed: false,
       closedAt: 0,
+      stopTermination: null,
       terminationError: "",
       cleanupError: "",
       closeError: "",
@@ -224,16 +230,18 @@ export class PersistentCommandService {
       resolveClosed,
       timer: setTimeout(() => {
         command.failed = true;
-        void this.stop(command, `Command timed out after ${options.timeoutMs} ms.`).catch(
-          () => undefined,
-        );
+        void this.stop(command, `Command timed out after ${options.timeoutMs} ms.`, {
+          kind: "timeout",
+          timeoutMs: options.timeoutMs,
+        }).catch(() => undefined);
       }, options.timeoutMs),
       signal: options.signal,
       abort: () => {
         command.failed = true;
-        void this.stop(command, "Command canceled. Inspect any partial effects.").catch(
-          () => undefined,
-        );
+        void this.stop(command, "Command canceled. Inspect any partial effects.", {
+          kind: "cancelled",
+          reason: "The owning run was canceled before the command completed naturally.",
+        }).catch(() => undefined);
       },
       stopping: null,
       operation: Promise.resolve(),
@@ -262,8 +270,8 @@ export class PersistentCommandService {
       command.failed = true;
       command.reason = error.message;
     });
-    child.once("close", (code) => {
-      void this.finish(command, code);
+    child.once("close", (code, signal) => {
+      void this.finish(command, code, signal);
     });
     options.signal.addEventListener("abort", command.abort, { once: true });
     if (options.signal.aborted) command.abort();
@@ -271,7 +279,10 @@ export class PersistentCommandService {
       child.stdin?.write(launch.initialInput, "utf8", (error) => {
         if (error && !command.processClosed) {
           command.failed = true;
-          void this.stop(command, `Command input failed: ${error.message}`).catch((cause) => {
+          void this.stop(command, `Command input failed: ${error.message}`, {
+            kind: "unknown",
+            reason: `Initial command input failed before a trustworthy termination was observed: ${error.message}`,
+          }).catch((cause) => {
             command.cleanupError = String(cause);
           });
         }
@@ -297,7 +308,10 @@ export class PersistentCommandService {
       .catch(() => undefined)
       .then(async () => {
         if (options.terminate) {
-          await this.stop(command, "Command terminated.");
+          await this.stop(command, "Command terminated.", {
+            kind: "cancelled",
+            reason: "The command was terminated before it completed naturally.",
+          });
         } else if (options.chars || options.closeStdin) {
           if (command.finished || command.processClosed || !command.child.stdin?.writable)
             throw new Error("COMMAND_STDIN_CLOSED: the process no longer accepts input.");
@@ -321,7 +335,10 @@ export class PersistentCommandService {
     const results = await Promise.all(
       commands.map(async (command) => {
         try {
-          await this.stop(command, "Command stopped at the end of its run.");
+          await this.stop(command, "Command stopped at the end of its run.", {
+            kind: "cancelled",
+            reason: "The owning run ended before the command completed naturally.",
+          });
           return { command, error: null };
         } catch (error) {
           return { command, error: String(error) };
@@ -381,10 +398,15 @@ export class PersistentCommandService {
     return command;
   }
 
-  private async finish(command: ManagedCommand, exitCode: number | null): Promise<void> {
+  private async finish(
+    command: ManagedCommand,
+    exitCode: number | null,
+    signal: NodeJS.Signals | null,
+  ): Promise<void> {
     if (command.processClosed) return;
     command.processClosed = true;
     command.exitCode = exitCode;
+    command.closeSignal = signal;
     command.closeError = "";
     clearTimeout(command.timer);
     command.signal.removeEventListener("abort", command.abort);
@@ -399,7 +421,11 @@ export class PersistentCommandService {
     }
   }
 
-  private async stop(command: ManagedCommand, reason: string): Promise<void> {
+  private async stop(
+    command: ManagedCommand,
+    reason: string,
+    termination: VerificationTermination,
+  ): Promise<void> {
     if (command.manualStopConfirmed) return;
     if (command.finished && !this.unconfirmedCleanup(command)) return;
     if (!command.stopping) {
@@ -410,6 +436,7 @@ export class PersistentCommandService {
         }
         command.failed = true;
         command.reason ||= reason;
+        command.stopTermination ??= termination;
         let terminationFailure: unknown;
         if (!command.processClosed || command.terminationError)
           try {
@@ -573,6 +600,7 @@ export class PersistentCommandService {
       !this.unconfirmedCleanup(command)
         ? { commandExecutionSettled: true }
         : {}),
+      ...(command.finished ? { commandTermination: this.commandTermination(command) } : {}),
       output: [
         `command_session: ${command.id}`,
         `status: ${command.finished ? "completed" : "running"}`,
@@ -595,6 +623,22 @@ export class PersistentCommandService {
             ]
           : []),
       ].join("\n"),
+    };
+  }
+
+  private commandTermination(command: ManagedCommand): VerificationTermination {
+    const unconfirmed = this.unconfirmedCleanup(command);
+    if (unconfirmed)
+      return {
+        kind: "unknown",
+        reason: `Process-tree cleanup could not be confirmed: ${unconfirmed.slice(0, 3_500)}`,
+      };
+    if (command.stopTermination) return structuredClone(command.stopTermination);
+    if (typeof command.exitCode === "number") return { kind: "exit", exitCode: command.exitCode };
+    if (command.closeSignal) return { kind: "signal", signal: command.closeSignal };
+    return {
+      kind: "unknown",
+      reason: command.reason || "The process closed without a reliable exit code or signal.",
     };
   }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChatStreamEvent, SessionTodo } from "../../shared/domain";
+import type { PlanSnapshot } from "../../shared/execution-evidence";
 import type {
   BeginPlanStepInput,
   ExecutionCheckpoint,
@@ -13,12 +14,25 @@ import type {
 import type { Repository } from "../storage/repository";
 import { PlanClaimError, type PlanClaimService } from "../workbench/plan-claim-service";
 
-export function persistedPlanPrompt(plan: SessionPlan): string {
+export type PersistedPlanReviewPolicy = "legacy" | "parent_review" | "user_approval" | "approved";
+
+export function persistedPlanPrompt(
+  plan: SessionPlan,
+  reviewPolicy: PersistedPlanReviewPolicy = "legacy",
+): string {
+  const instruction =
+    reviewPolicy === "user_approval"
+      ? "You may answer a question or inspect local state. The current or parent plan requires explicit user approval in the task workbench before external effects or starting a step. review_plan may organize the old plan but cannot grant approval. Use update_todos to prepare the current plan for review. Recovery inspection and resolve_interrupted remain governed by their separate evidence and confirmation checks."
+      : reviewPolicy === "parent_review"
+        ? "The parent session's previous plan requires review in the parent session. The parent must review its own plan before this session can start steps or perform external effects. Local inspection remains available where permitted."
+        : plan.reviewRequired
+          ? reviewPolicy === "approved"
+            ? "The current plan has user approval. Preserve its definition and start an eligible step with begin_plan_step before executing it. Progress updates do not require another approval; changes to the approved plan definition do. Recovery inspection and resolve_interrupted remain governed by their separate evidence and confirmation checks."
+            : "You may answer a question or inspect local state without changing this previous plan. Before starting or changing plan steps, modifying files, or taking other external actions, compare the latest request with the plan and call review_plan with the supplied revision, action keep or discard, and a factual reason. Keep it for continuation or related unfinished work, preserving progress. Discard it if superseded or abandoned, then create a new plan with update_todos only if needed. Interruption alone does not mean abandonment. Recovery inspection and resolve_interrupted remain governed by their separate evidence and confirmation checks. Do not ask the user just to perform plan housekeeping."
+          : "For continuation, preserve step IDs, completed/cancelled states, dependencies and breakpoints. Use the supplied revision for changes. This is the only active plan: older todo tool results are history, including when steps is empty. Do not revive a cleared plan unless the user asks.";
   return [
     "Current persisted plan and todos; this is the authoritative state and user edits override older tool history.",
-    plan.reviewRequired
-      ? "You may answer a question or inspect local state without changing this previous plan. Before starting or changing plan steps, modifying files, or taking other external actions, compare the latest request with the plan and call review_plan with the supplied revision, action keep or discard, and a factual reason. Keep it for continuation or related unfinished work, preserving progress. Discard it if superseded or abandoned, then create a new plan with update_todos only if needed. Interruption alone does not mean abandonment. Recovery inspection and resolve_interrupted remain governed by their separate evidence and confirmation checks. Do not ask the user just to perform plan housekeeping."
-      : "For continuation, preserve step IDs, completed/cancelled states, dependencies and breakpoints. Use the supplied revision for changes. This is the only active plan: older todo tool results are history, including when steps is empty. Do not revive a cleared plan unless the user asks.",
+    instruction,
     JSON.stringify({
       revision: plan.revision,
       generation: plan.generation,
@@ -31,11 +45,26 @@ export function persistedPlanPrompt(plan: SessionPlan): string {
   ].join("\n");
 }
 
+export function persistedPlanSnapshotPrompt(snapshot: PlanSnapshot): string {
+  return [
+    "Immutable plan snapshot from the interrupted checkpoint. This is historical execution evidence and cannot be replaced by a later plan revision.",
+    JSON.stringify({
+      snapshotId: snapshot.id,
+      snapshotSha256: snapshot.fingerprint,
+      generation: snapshot.generation,
+      revision: snapshot.revision,
+      steps: snapshot.steps,
+    }),
+    "Any current persisted plan included after this snapshot reflects later intentional user edits and remains authoritative for the resumed turn.",
+  ].join("\n");
+}
+
 export class SessionWorkbenchService {
   constructor(
     private readonly repository: Repository,
     private readonly emit: (event: ChatStreamEvent) => void,
     private readonly claims?: PlanClaimService,
+    private readonly onStatePublished?: (sessionId: string, state: WorkbenchState) => void,
   ) {}
 
   reviewGateState(sessionId: string): { revision: number; reviewRequired: boolean } {
@@ -125,7 +154,14 @@ export class SessionWorkbenchService {
     );
   }
 
-  review(sessionId: string, revision: number, action: unknown, reason: unknown): SessionPlan {
+  review(
+    sessionId: string,
+    revision: number,
+    action: unknown,
+    reason: unknown,
+    preserveReviewRequired = false,
+    emitUpdates = true,
+  ): SessionPlan {
     if (
       (action !== "keep" && action !== "discard") ||
       typeof reason !== "string" ||
@@ -143,7 +179,8 @@ export class SessionWorkbenchService {
         ...(action === "discard" ? { steps: [], breakpoints: [] } : {}),
       },
       false,
-      false,
+      preserveReviewRequired,
+      emitUpdates,
     );
   }
 
@@ -265,13 +302,16 @@ export class SessionWorkbenchService {
     return this.update(input, fromAgent, reviewRequired, emitUpdates, ownerRunId);
   }
 
-  beginStep(input: BeginPlanStepInput): {
+  beginStep(
+    input: BeginPlanStepInput,
+    emitUpdates = true,
+  ): {
     plan: SessionPlan;
     claim: PlanStepClaimView | null;
   } {
     if (this.claims) {
       const result = this.claims.begin(input);
-      this.publishState(input.sessionId);
+      if (emitUpdates) this.publishState(input.sessionId);
       return result;
     }
     const current = this.state(input.sessionId).plan;
@@ -290,6 +330,8 @@ export class SessionWorkbenchService {
         ),
       },
       true,
+      undefined,
+      emitUpdates,
     );
     return { plan: saved, claim: null };
   }
@@ -403,6 +445,7 @@ export class SessionWorkbenchService {
     const state = this.state(sessionId);
     this.emit({ type: "session_todos_updated", sessionId, todos: state.plan.steps });
     this.emit({ type: "workbench_updated", sessionId, state });
+    this.onStatePublished?.(sessionId, state);
   }
 
   checkpoint(sessionId: string, checkpoint: ExecutionCheckpoint): void {
@@ -457,6 +500,8 @@ export class SessionWorkbenchService {
     planId: string,
     revision: number,
     resetCompleted = false,
+    reviewRequired = false,
+    emitUpdates = true,
   ): SessionPlan {
     const stored = this.repository.getSetting(
       `workbench.library.${planId}`,
@@ -481,8 +526,8 @@ export class SessionWorkbenchService {
         })),
       },
       false,
-      false,
-      true,
+      reviewRequired,
+      emitUpdates,
       null,
       true,
     );

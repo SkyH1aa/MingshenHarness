@@ -41,6 +41,7 @@ import type { AppInfo } from "../../../shared/ipc";
 import { APP_VERSION } from "../../../shared/release";
 import { setLocale, useLocale } from "../i18n";
 import { tr } from "../i18n/index";
+import { interfaceStyleCopy } from "../lib/interface-style-copy";
 import { AgentSettings } from "./AgentSettings";
 import { BrandMark } from "./BrandMark";
 import { BrowserConnectionsSettings } from "./BrowserConnectionsSettings";
@@ -58,6 +59,7 @@ import { McpSettings } from "./McpSettings";
 import { ModelPicker } from "./ModelPicker";
 import { ProjectMemorySettings } from "./ProjectMemorySettings";
 import { ProviderSetup } from "./ProviderSetup";
+import { RunSettlementRecoveryPanel } from "./RunSettlementRecoveryPanel";
 import { RuntimeHistorySettings } from "./RuntimeHistorySettings";
 import { RuntimeLogSettings } from "./RuntimeLogSettings";
 import { RuntimeToolingSettings } from "./RuntimeToolingSettings";
@@ -444,7 +446,10 @@ export function SettingsDrawer({
               />
             ) : null}
             {section === "history" ? (
-              <RuntimeHistorySettings sessions={sessions} activeSessionId={activeSessionId} />
+              <>
+                <RuntimeHistorySettings sessions={sessions} activeSessionId={activeSessionId} />
+                <RunSettlementRecoveryPanel />
+              </>
             ) : null}
             {section === "logs" ? <RuntimeLogSettings /> : null}
             {section === "runtime" ? (
@@ -455,7 +460,8 @@ export function SettingsDrawer({
                 governanceAdapter={{
                   load: () => window.mingshen.getRuntimeGovernance(),
                   saveWatchdog: (settings) => window.mingshen.setModelWatchdogSettings(settings),
-                  saveManagedUserPolicy: (layer) => window.mingshen.saveManagedUserPolicy(layer),
+                  saveManagedUserPolicy: (request) =>
+                    window.mingshen.saveManagedUserPolicy(request),
                   saveOfficeDelivery: (settings) =>
                     window.mingshen.setOfficeDeliverySettings(settings),
                 }}
@@ -478,6 +484,7 @@ function AppearanceSettings({
 }) {
   const locale = useLocale();
   const { preferences, activeStyle, ready, update, error, retry } = useUiPreferences();
+  const appearance = interfaceStyleCopy(activeStyle, locale === "en");
   const [closeAction, setCloseAction] = useState("ask");
   const [notifications, setNotifications] = useState<CompletionNotificationState | null>(null);
   const [notificationError, setNotificationError] = useState("");
@@ -587,22 +594,8 @@ function AppearanceSettings({
             <span className="theme-card__copy">
               <Sun aria-hidden="true" size={16} />
               <span>
-                <strong>
-                  {activeStyle === "orbit"
-                    ? locale === "en"
-                      ? "Day · Ice blue"
-                      : "日间 · 冰蓝"
-                    : tr("\u65E5\u95F4 \xB7 \u67D4\u767D")}
-                </strong>
-                <small>
-                  {activeStyle === "orbit"
-                    ? locale === "en"
-                      ? "Ice blue glass with lilac highlights"
-                      : "冰蓝玻璃与淡紫辉光"
-                    : tr(
-                        "\u67D4\u767D\u754C\u9762\u3001\u77F3\u58A8\u6587\u5B57\u3001\u9752\u8272\u539F\u5B50\u6807\u4E0E\u4E2D\u6027\u64CD\u4F5C\u8272",
-                      )}
-                </small>
+                <strong>{appearance.day}</strong>
+                <small>{appearance.dayDetail}</small>
               </span>
             </span>
           </button>
@@ -620,22 +613,8 @@ function AppearanceSettings({
             <span className="theme-card__copy">
               <Moon aria-hidden="true" size={16} />
               <span>
-                <strong>
-                  {activeStyle === "orbit"
-                    ? locale === "en"
-                      ? "Night · Neon violet"
-                      : "夜间 · 霓紫"
-                    : tr("\u591C\u95F4 \xB7 \u58A8\u9ED1")}
-                </strong>
-                <small>
-                  {activeStyle === "orbit"
-                    ? locale === "en"
-                      ? "Dark glass with electric blue and violet edges"
-                      : "深色玻璃与电蓝、霓紫亮边"
-                    : tr(
-                        "\u8FD1\u9ED1\u5DE5\u4F5C\u533A\u3001\u51B7\u767D\u6587\u5B57\u3001\u9752\u8272\u72B6\u6001\u5149\u4E0E\u514B\u5236\u7684\u6731\u7EA2\u8B66\u793A",
-                      )}
-                </small>
+                <strong>{appearance.night}</strong>
+                <small>{appearance.nightDetail}</small>
               </span>
             </span>
           </button>

@@ -1,5 +1,12 @@
 export type WorkbenchLayout = "chat" | "code" | "agents";
-export type InterfaceStyle = "simple" | "orbit";
+export const INTERFACE_STYLES = ["simple", "orbit", "liangyi", "meizi"] as const;
+export type InterfaceStyle = (typeof INTERFACE_STYLES)[number];
+export function isInterfaceStyle(value: unknown): value is InterfaceStyle {
+  return INTERFACE_STYLES.some((style) => style === value);
+}
+export function isSolidInterfaceStyle(value: unknown): value is "liangyi" | "meizi" {
+  return value === "liangyi" || value === "meizi";
+}
 export interface ProjectLayout {
   mode: WorkbenchLayout;
   sidebarWidth: number;
@@ -65,8 +72,8 @@ export function normalizeUiPreferences(
     interfaceStyle:
       value.interfaceStyle === undefined
         ? fallbackInterfaceStyle
-        : value.interfaceStyle === "orbit"
-          ? "orbit"
+        : isInterfaceStyle(value.interfaceStyle)
+          ? value.interfaceStyle
           : "simple",
     defaultLayout: mode(value.defaultLayout),
     motion: value.motion === "off" ? "off" : "system",
@@ -91,7 +98,7 @@ export function projectLayoutKey(
 ): string {
   const project =
     workspace?.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase() || "@unassigned";
-  return style === "orbit" ? `@orbit:${project}` : project;
+  return style === "simple" ? project : `@${style}:${project}`;
 }
 
 export function resolveProjectLayout(

@@ -1,8 +1,8 @@
 ---
 name: Mingshen Harness
-version: 1.3.91
+version: 1.4.00
 system: Lattice Signal
-description: Paper-and-ink Simple surfaces and reflective Orbit materials in vermilion by day and cyber cyan by night.
+description: Paper-and-ink Simple, reflective Orbit, pure white/black Liangyi and solid pink/violet Meizi workbenches.
 colors:
   simple-night-ground: "#111113"
   simple-night-deck: "#18181A"
@@ -42,6 +42,22 @@ colors:
   orbit-day-muted: "#685A54"
   orbit-day-signal: "#C34525"
   orbit-day-signal-2: "#E18632"
+  liangyi-night-ground: "#000000"
+  liangyi-night-deck: "#080808"
+  liangyi-night-text: "#F5F5F5"
+  liangyi-night-signal: "#F0F0F0"
+  liangyi-day-ground: "#FFFFFF"
+  liangyi-day-deck: "#FFFFFF"
+  liangyi-day-text: "#111111"
+  liangyi-day-signal: "#151515"
+  meizi-night-ground: "#100619"
+  meizi-night-deck: "#170D21"
+  meizi-night-text: "#F8EFFF"
+  meizi-night-signal: "#D3A0FF"
+  meizi-day-ground: "#FFF1F7"
+  meizi-day-deck: "#FFF6FA"
+  meizi-day-text: "#381326"
+  meizi-day-signal: "#A32768"
 radius:
   sm: 4px
   md: 6px
@@ -62,19 +78,21 @@ source: apps/desktop/src/renderer/src/v139/tokens.css
 palette-overrides:
   - apps/desktop/src/renderer/src/v139/simple-material.css
   - apps/desktop/src/renderer/src/v139/orbit-material.css
+  - apps/desktop/src/renderer/src/v139/solid-themes.css
 ---
 
-# Mingshen Harness 设计规则 1.3.91 · Lattice Signal
+# Mingshen Harness 设计规则 1.4.00 正式版 · Lattice Signal
 
 本文件是 1.3.9 起唯一有效的界面规则。1.3.8 及以前的 "Quiet Orbit" 规则完整保留在
 [docs/design-history/DESIGN-1.3.8.md](docs/design-history/DESIGN-1.3.8.md)，只作历史参考，
 与本文冲突时以本文为准。基础令牌在
 [`tokens.css`](apps/desktop/src/renderer/src/v139/tokens.css)，当前全工作台色板与材质由最后加载的
-[`simple-material.css`](apps/desktop/src/renderer/src/v139/simple-material.css) 和
-[`orbit-material.css`](apps/desktop/src/renderer/src/v139/orbit-material.css) 覆盖；文件头色值对应正常显示偏好下的有效色板，
+[`simple-material.css`](apps/desktop/src/renderer/src/v139/simple-material.css)、
+[`orbit-material.css`](apps/desktop/src/renderer/src/v139/orbit-material.css) 与
+[`solid-themes.css`](apps/desktop/src/renderer/src/v139/solid-themes.css) 按风格覆盖；文件头色值对应正常显示偏好下的有效色板，
 不代表强制颜色等降级模式。
 功能层在同目录的 `shell.css`、`chat.css`、`sidebar.css`、`overlays.css`、`studio.css`，
-工作台首页的结构和两种材质在 [`components/WorkspaceHome.tsx`](apps/desktop/src/renderer/src/components/WorkspaceHome.tsx)、
+工作台首页的结构和简约／光轨材质在 [`components/WorkspaceHome.tsx`](apps/desktop/src/renderer/src/components/WorkspaceHome.tsx)、
 `workspace-home.css`、`folio.css`、`home-spectrum.css` 与 `prismatic-glass.css`，运行时效果在
 [`lib/v139-effects.ts`](apps/desktop/src/renderer/src/lib/v139-effects.ts) 和
 [`lib/prism-pointer.ts`](apps/desktop/src/renderer/src/lib/prism-pointer.ts)。实际适配的流线与标题源码分别在
@@ -88,6 +106,10 @@ palette-overrides:
 真实输入控件与短反馈在 `ComposerControls.tsx`、`ComposerPromptEffects.tsx` 及各自CSS／helper，
 首页动作增强在 `OrbitActionEffects.tsx`、`lib/orbit-action-glass.ts` 和 `orbit-actions.css`；
 文件树保留 `WorkspacePanel.tsx`、`ReviewFileTree.tsx` 的实际数据合同。
+纯色主题的实际按钮与思考菜单在 `SolidActionButton.tsx`、`SolidReasoningMenu.tsx`，
+单一指针聚光在 `lib/solid-theme-effects.ts`；不挂载简约或光轨的背景控制器。
+团队编辑在 `AgentTeamControls.tsx`／`AgentTeamEditor.tsx`，全局调度使用 `TaskSchedulerPanel.tsx`、
+`TaskSchedulerVisuals.tsx` 和 `lib/task-scheduler.ts`，均与对话正文订阅分离。
 
 ## 1. 北极星
 
@@ -105,26 +127,33 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 2. **长时流畅**：控制长会话、导入历史和持续运行期间的界面开销，并以实际设备测试衡量表现。
 3. **质感**：层次、光边、节奏、字体细节，让它像一件精心调校的工具。
 
-## 2. 两个风格，四套色板
+## 2. 四个风格，八套色板
 
 | 风格 | 内部值 | 性格 | 信号色（夜 / 日） |
 |---|---|---|---|
 | 简约 | `simple`（默认） | 不透明纸墨层次、细规则、局部衬线标题，朱红用于破坏性操作和错误 | `#E7E6E2` / `#252523` |
 | 光轨 | `orbit` | 夜间石墨底配青紫反光，日间浅底配朱红橙，工作台卡片采用金属反射面 | `#4DDBE8` / `#C34525` |
+| 两仪 | `liangyi` | 日间纯白、夜间纯黑，无图片或动态背景；细线区分表面 | `#F0F0F0` / `#151515` |
+| 魅紫 | `meizi` | 日间浅粉、夜间深暗紫配荧光紫信号，无图片或动态背景 | `#D3A0FF` / `#A32768` |
 
-**全工作台材质已接入源码。** 两套日间／夜间材质覆盖标题栏、工具轨、侧栏、任务与审查工具栏、
+**全工作台材质已接入源码。** 四种风格的日间／夜间材质覆盖标题栏、工具轨、侧栏、任务与审查工具栏、
 创作、生图、设置、菜单及浮层。正文、Diff 和审批区保持实色、边界与状态可读，不加入装饰光效。
 光轨顶部 Dock 合并 Agent 和工作面入口。应用外壳独立挂载一套常驻 2D 背景，按会话键选取 Web Threads、Ghost Fibers 或 Aero Shards，另叠加粒子；无会话时使用工作台键。Dashboard 使用专属 Desk Computer 插画。用量报表标明单位、时间范围和旧数据覆盖情况。
+两仪与魅紫不挂载 Cubes、OrbitBackdrop、粒子、视频文字、独立3D或空生图五场景；Dashboard不显示Desk Computer。
+空首页仅标题使用有界DOM／CSS字效，背景仍为纯色。用户素材、代码、图表与文件预览仍按实际数据显示，
+不把业务图片视作装饰背景。
 
 - 每套色板都完整覆盖旧令牌（`--bg`、`--surface`、`--surface-raised`、`--line`、`--text`、
   `--muted`、`--brand`、`--primary` 等），旧组件无需改代码即可换肤。
 - 通用组件使用 `--v9-*` 令牌；全局材质使用 `--simple-*` 与 `--om-*`。首页专用的
   `--folio-*`、`--glass-*` 和 `--lens-*` 只在
-  `data-workspace-home="true"` 作用域内定义材质，不把局部色值带入历史消息和其他面板。
+  `data-workspace-home="true"` 作用域内定义材质，不把局部色值带入历史消息和其他面板。纯色主题单独覆盖这些表面，
+  使用有效 `--bg`／`--surface`／`--surface-raised`，不继承玻璃壁纸或毛玻璃。
 - 信号色优先用于焦点、选择和活动状态；控制大面积使用，确保长时间阅读舒适。
 - 第二信号 `--v9-signal-2` 用于次要状态与材质渐变，光轨的静态蓝紫叠层和局部反光不编码运行
   或权限状态。简约的主信号为纸墨明度，键盘焦点使用独立的 `--focus`。
-- 朱红（`--accent`）用于破坏性操作和需要用户注意的错误。
+- 简约的朱红（`--accent`）用于破坏性操作和需要用户注意的错误；纯色主题保留明确的危险文字、图标与状态，
+  不把品牌强调色本身等同于错误。
 
 ## 3. 深度：Ground / Deck / Float
 
@@ -153,6 +182,9 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
   不给每个会话行注册监听器；旧侧栏行排除聚光。运行、禁用、隐藏、inert 与偏好门按各控制器
   的作用域过滤。Quick Chat 加载共享色板和材质 CSS，但不注册两种指针控制器。
 - 标题栏使用实色材质。卡片的反射由局部 DOM/CSS 呈现。正文、Diff 代码行和审批使用不透明阅读面。减少透明度或提高对比度时采用实色，强制颜色使用系统色。
+- 两仪／魅紫的 Spotlight 仅作用于首页动作、模板、生图素材、外观选项和团队成员卡等明确表面。
+  `mountSolidThemeEffects`共用一组委托指针监听，每次指针移动至多安排一个显示帧，只更新当前命中卡片，
+  不保持空闲循环，不为历史消息行单独注册监听。禁用、inert、隐藏、粗指针与各系统回退不显示聚光。
 
 ## 5. 动效：反馈与受控流动
 
@@ -178,13 +210,17 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 - **虚拟列表的行不做入场动画**。对话行在滚动时会重新挂载，入场动画会在滚动时反复播放。
   只有正在流式输出的消息可以有 `transform` 动画，且透明度始终为 1。
 - 局部 CSS 动画、文字、指针反光与独立 3D 遵循设置、系统偏好和可见性门，
-  不得以 `!important` 绕过各控制器。壳层常驻 2D 不订阅输入、滚动或历史暂停，但两套主题的
+  不得以 `!important` 绕过各控制器。壳层常驻 2D 不订阅输入、滚动或历史暂停，但简约与光轨的
   偏好规则不同：光轨系统受限或隐藏时降档，只有显式 `data-motion=off` 或
   `data-orbit-background=static` 停循环；简约减少动效或隐藏时降档，减少透明度、
   高对比、强制颜色与关闭动效时静止。不把常驻背景规则传播到消息、局部反馈或审批。
 - 关闭动效后 `document.getAnimations()` 中运行的动画数量必须为 0；另检查 Canvas 帧回调与绘制计数，
   不用 Web Animations 的零计数冒充 Canvas 已停。
 - `orbit-status-breathe` 关键帧名称由回归测试锁定，不改名。
+- **纯色主题局部反馈。** 两仪／魅紫不启动背景动效，标题按下文单独进行有限字效轮换。`SolidActionButton`在真实按钮上适配
+  Inspira Interactive Hover 的标签／箭头替换和 Cult Organic Button 的分体轮廓；
+  `SolidReasoningMenu`适配Animata菜单的箭头与标签位移。只有hover、focus或显式展开产生有限反馈，
+  不添加持续闪烁、自动漂移或虚构思考档位。关闭／减少动效、减少透明度、高对比与强制颜色使用静态有效控件。
 - React Bits 的 **SpotlightCard** 指针局部聚光和 **GlareHover** 方向光扫，经 revision
   `c83b5e7e026f003af33ff9ebc3d93afb5c86ad22` 核对后由本项目独立实现：光轨空首页的
   prismatic glass 及工作台明确标记的真实按钮只在命中元素上显示局部光；按钮反光没有自动循环，
@@ -291,7 +327,7 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 - 聚焦时使用静态信号边框和焦点提示；运行开始出现一次本地实现的 StarBorder 风格掠光，随后保持静态。
 - 发送按钮是实心信号色；禁用时保持实心但降低饱和度，不用半透明。
 - 工具栏小标签（审批、隔离、模型）不换行，空间不足时省略号截断。
-- 光轨的 Option Wheel 与简约的 Balance Slider 共享思考档位和保存流程。简约的天平从低档左沉到高档右沉（−4.5° 到 +4.5°），中点水平；只有杆身随档位转动，鼠标命中区与键盘焦点始终水平。关闭或减少动效时直接显示目标角度。窄窗使用输入工具栏的档位入口。
+- 光轨的 Option Wheel、简约的 Balance Slider、两仪／魅紫的菜单共享思考档位和保存流程。简约的天平从低档左沉到高档右沉（−4.5° 到 +4.5°），中点水平；只有杆身随档位转动，鼠标命中区与键盘焦点始终水平。关闭或减少动效时直接显示目标角度。窄窗使用输入工具栏的档位入口。
   FileUpload／FileUploadGrid只接入系统picker入口和附件／拖入视觉，不新增读取器或独立drop队列。
 - VanishingInput适配在原textarea外的一轮空闲提示轮播与accepted发送后的420ms前景反馈，最多
   96个完整字符、12片；不移植800×800像素canvas或RAF，不改变草稿、IME、多行或发送时序。
@@ -325,11 +361,17 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
   真实百分比与token数字局部适配2026 React Bits CountUp的ref直写／normalized expo，最长360ms RAF，
   不用React state逐帧刷新。首值直接显示实际值；会话／供应商／模型／来源变化、运行中或减少动效立即
   显示实际值，未知显示“—”而不是0，不捏造使用量或引入Motion依赖。
+  ContextMeter详情另列summaryTokens历史摘要估算及其主窗占比，是总上下文子集，不把CTX总数当摘要。
+  主模型最终估算输入上限为85%主窗，余量留输出，不在85%内再扣15%。独立压缩输入用其自身窗口；
+  合并摘要按主窗15%工作预算，提示词明确所有保留分段合计20%外层硬限，不能把工作额度提高到20%。
 - **标签页**：激活态用信号色下划线指示，非激活态安静。
 - **模式导航**：`AgentModeSwitcher`在原Code／Work／Chat唯一入口改为React Bits历史2025 GooeyNav
   的径向particle start/end、scale与particle/point时序局部适配：本地确定10粒子、≤820ms、32px胶囊、
   SVG alpha融合，受控原生按钮保留权限与键盘逻辑。不使用当前HEAD的WebGL2 SDF；旧PillNav填充／文字
   翻面已移除，不新增第二组主导航。English: Bounded historical GooeyNav particles replace PillNav on the real buttons.
+  控件按模式导航至独立会话并分别记忆最近项，首次偏好当前工作区同模式主会话，再选其他同模式主会话；
+  无匹配时显示空首页。运行中的其他会话不全局锁定导航，不原地变更会话mode/profile；草稿、附件、队列、
+  pending send、审批与停止按sessionId隔离，未保存编辑及离开保护保留。
 - **空会话与工作台首页**：保留原子标记与上述十一句起始文案，不让自定义会话名替换H1；
   真实会话名仍在顶栏，模型和适用的工作目录上下文另行展示。
   光轨空会话的实际顺序与分组见下节，桌面表现另按本轮新收据登记。
@@ -338,8 +380,10 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
   无模型时的新建操作仍进入真实供应商设置。协议和手册确认不被该入口绕过。
   空会话首开按session.id一次`sample<0.15`决定Haiming签名，sessionStorage保留回执而非每重载重抽。
   工作台无会话首页不自动显示；原子Logo真实菜单提供查看／重播／隐藏，支持方向键、Home／End、
-  Escape与Tab。签名是本地原创七段笔路径，仅参考NxUI的有限SVG path-length揭示，不引入Lastoria、
-  opentype、motion-v或远程字体；拒绝存储时最多256条内存fallback，超出淘汰边界不承诺永久回执。
+  Escape与Tab。所有主题查看／重播均播放一次1900ms本地七path书写，完成后静态；不因其他会话busy、
+  关闭3D或未知电源而直接静态，仍服从显式关动效、系统减少动效、隐藏与显示保护。签名仅参考NxUI
+  的有限SVG path-length揭示，不引入Lastoria、opentype、motion-v或远程字体；拒绝存储时最多256条
+  内存fallback，超出淘汰边界不承诺永久回执。实现位于HomeBrand.tsx与lib/home-signature-motion.ts。
 - **代码块**：普通消息与流式fenced code自动接入Cult UI固定版阅读面／语言栏／横滚适配，等宽字体，
   可键盘横滚、可选行号与现有复制反馈。只在开启行号后生成gutter，不逐行包裹所有代码；净化缓存、
   稳定Markdown块与选区保留，不引入Motion、虚构tab、编辑器或重型语法包；行内代码仍淡信号色底。
@@ -349,6 +393,16 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
   复用已有运行计时。原推理全文与details展开／折叠不变，历史reasoning不改；正常回复正文出现后停止
   推理特效，工具／审批／压缩／终态也禁用。适配固定2026 React Bits ThoughtLine文字sheen和glyph pulse，
   不引入Motion／Hugeicons或demo自动settle；离屏、隐藏、动效关闭、减少动效、高对比／强制颜色静态回退。
+- **智能体团队**：Code／Work主会话在模型行下提供开关、实际团队选择与配置入口；编辑器使用语义字段、
+  可移除成员、保存冲突与明确错误。团队只引用真实Agent配置，1–8名成员，保存定义与启用对话分别表达。
+  发送时捕获revision，宿主沿原子任务路径派发真实成员任务；运行图来自持久run和事件，
+  编辑定义不追改运行快照。配置或选择改变后阻断旧队列项，删除该项并按新配置重新加入队列，不静默替换规则。
+  历史快照、实际权限、停止和审批不由装饰组件决定。
+- **任务调度**：首页与用量总览进入同一面板；11个视图共享筛选、当前页和选中运行，分别为收件箱、舰队、
+  计划流程图、分支、团队成员、耗时火焰、工具网络、交接、泳道、事件线路与工作负载。
+  Beautiful UI免费Flowchart结构、本地独立的Affect公开视觉参考与Cult工作负载图形按各自来源登记，
+  不含Affect付费源码。无记录时显示空态，不生成虚假Token、成本、进度或成功；
+  通过原对话处理审批／停止，面板只观察与导航。四主题使用各自令牌，图节点状态同时有文字。
 - **弹窗与命令面板**：Float 层、`--v9-scrim` 遮罩、200ms 缩放进入；快捷键用等宽小胶囊。
   TextHighlight仅包裹真实查询命中的命令／文件／路径文字，保留原搜索及可访问文字。
 - **文件树**：Inspira UI Tree／Folder／File／TreeIndicator的开合、选中与祖先线结构适配到项目树和
@@ -365,8 +419,10 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 - **选区与光标**：按各风格的有效令牌处理；简约选区混合 `--focus`，输入光标使用正文色。
 - **生图局部反馈**：项目卡的立体、近边光和空画布有限图片拖尾为本地React／DOM／CSS实现，
   固定Inspira／Aceternity／Codrops来源仅为技法参考，不标成这些组件的实际源码适配。空画布
-  使用已登记Met CC0资产、最多6槽／72px／760ms的有限WAAPI拖尾；共用可见性、电源、输入及
-  busy／generation／drop／dialog／selected-layer门。装饰层pointer-events:none，原操作不变。
+  使用已登记Met CC0资产、最多6槽／72px／760ms的有限WAAPI拖尾；保留可见性、电源、偏好及
+  drop／dialog／selected-layer门，不再把其他会话busy、backdropIdle或当前generation计数作为暂停门。
+  生图独用的flow配置pauseOnInteraction:false，不把这一例外传播到标题或其他局部效果。
+  装饰层pointer-events:none，原操作不变。
 - **空生图五场景**：仅在`active && loaded && !currentDocument`的真实进入边沿取随机袋下一项；
   五次覆盖DriftWall／InfiniteSpiral／Dither／OrbitImages／Spiral3DSlider，袋边界不相邻重复，刷新、
   StrictMode和普通重渲染不重抽。只装饰未建画布工作面，两主题可见，不扩展为全局简约重背景。
@@ -376,10 +432,12 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
   确认AC economy≤12fps，不声称完整WebGL2着色器。Spiral3DSlider延迟加载Three：15平面、共享12×1
   曲面几何、3纹理、DPR≤1.25，仅确认AC full≤30fps；economy不加载Three且静态回退，关闭3D
   也保留同一mode的15项静态DOM、不重抽，不移植完整上游交互。
-  运行／生图／拖放、输入、滚动、隐藏、离屏、motion-off、光轨静态、偏好与电源门暂停；未知或电池
-  保留静态图。创建画布或离开时取消WAAPI／RAF并释放观察器及Three纹理、材质、几何、renderer。
+  前台零画布不再因其他会话运行、当前生图计数、普通输入／滚动停掉五场景；真实拖放／弹窗、隐藏、
+  离屏、motion-off、光轨静态、显示偏好与电源门仍暂停或静态回退，未知或电池保留静态图。
+  创建画布或离开时取消WAAPI／RAF并释放观察器及Three纹理、材质、几何、renderer。
   前景ImageTrail与创建／导入入口不变。English: Five scoped, shuffled scenes decorate only the no-canvas Studio;
   lifecycle and power gates pause scheduling, while unmounting releases animation and graphics resources.
+  两仪／魅紫不挂载此装饰层，仅保留纯色空态与实际创建／导入操作。
 
 ### 工作台首页 / Workspace home
 
@@ -398,6 +456,15 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 - **简约（Simple / folio）**：空首页和空会话使用纸张般的平面色块、细规则和三种
   低对比图形遮罩，形成 folio tile；不使用透明玻璃、背景模糊或 Orbit 的光扫。首个
   动作可以使用反色纸面，但仍是普通按钮，不代表运行状态。
+- **纯色首页（Liangyi / Meizi）**：日夜背景沿第2节色板，无动态背景、纹理、壁纸或光轨滤镜。
+  实际新建、模型配置和起始任务不变；卡片与按钮保留有界交互反馈。仅标题复用十一条中英短语，
+  首句固定，随后无重复随机袋覆盖十一句；fold／split／blur／text-type／shuffle／decrypted六种效果
+  逐袋覆盖并避免袋边界相邻重复，每段2100ms加650ms停留，最多96字素。仅DOM／CSS；打字与解密
+  用单个有限timeout以45ms步长更新（末次按剩余时长），不注册Canvas、显示帧循环、React逐帧state或后台电源订阅。
+  前台空首页才挂载；disabled／creating／locked、当前会话运行、草稿／IME／选区、hidden／offscreen、
+  关闭或系统减少动效、减少透明度、高对比及强制颜色均回退全文，不消耗未完成袋项。
+  不依赖sceneEnabled／backdropIdle／backdropBudget，不因其他后台会话繁忙暂停。实现位于
+  WorkspaceHome.tsx、lib/home-title-rotation.ts、lib/home-solid-title-visuals.ts和home-solid-title-visuals.css。
 - **光轨反光卡片。** 首页入口与工作台卡片采用 Reflective Card 的局部反射，金属按钮在悬停或键盘聚焦时给出短反馈。用户可通过系统或应用偏好获得静态呈现。Quick Chat 共享全局色板。
 - **真实动作**：未选中会话时，“新建会话”在 Code/Work 打开工作目录流程，在 Chat
   直接创建并选中新对话；“连接模型供应商／配置模型”打开供应商设置。已有空会话的
@@ -426,6 +493,14 @@ Mingshen Harness 是一台给长时间智能体工作用的仪器。窗口以中
 - 限制同时运行的循环动画，特别注意长会话和低性能设备。
 - 指针效果使用委托事件监听并以动画帧节流，避免在每个列表项分别注册监听器。
 - 历史消息滚动区使用不透明阅读面，卡片反光和输入装饰限定在工作台控件上。
+- 调度列表每页40条摘要，主进程请求上限80，不读取整段消息正文；详情最多128事件／2MiB负载，
+  单事件64KiB、摘要2000字符，最多80子运行、200计划步骤和128认领，超限明确标示。
+  右上手动刷新重读列表与已选详情，列表在途禁用；底部更新时间绑定最近成功列表，不在失败时前移。
+  相关运行事件按1.2秒合并，忽略token增量；隐藏时记dirty、可见后再更新，在途事件延后再刷，无固定轮询。
+  同查询刷新保留列表DOM、筛选、选择、图输入与展开状态，不用整块loading替换；换查询／分页才
+  清理不再适用的旧列表，迟到响应不得覆盖新查询。该结构约束不代替真实桌面无闪烁验收。
+  图示最多24项，长事件列表每批24项。统计缓存与详情加载独立，关闭面板清理订阅、计时器和迟到请求结果，
+  不因流式Token更新重建全部任务。实际延迟仍须按最终构建收据测量。
 - 新增视觉效果前先问：它在一万条消息的会话里滚动时会不会被重复计算？会就不加。
 
 ## 10. 无障碍

@@ -38,7 +38,33 @@ vi.mock("../lib/use-composer-draft", () => ({
     },
   }),
 }));
-vi.mock("./VirtualConversation", () => ({ VirtualConversation: () => null }));
+vi.mock("./VirtualConversation", async () => {
+  const { createElement } = await import("react");
+  return {
+    VirtualConversation: ({
+      items,
+      getKey,
+      renderItem,
+    }: {
+      items: unknown[];
+      getKey: (item: unknown) => string;
+      renderItem: (item: unknown) => ReturnType<typeof createElement>;
+    }) =>
+      createElement(
+        "div",
+        { "data-testid": "virtual-conversation" },
+        items.map((item, index) =>
+          createElement("div", { key: getKey(item) || index }, renderItem(item)),
+        ),
+      ),
+  };
+});
+vi.mock("./MarkdownLite", async () => {
+  const { createElement } = await import("react");
+  return {
+    MarkdownLite: ({ text }: { text: string }) => createElement("p", null, text),
+  };
+});
 vi.mock("./ModelPicker", () => ({ ModelPicker: () => null }));
 vi.mock("./ConversationSelectionTools", () => ({ ConversationSelectionTools: () => null }));
 
@@ -219,5 +245,40 @@ describe("selected Simple conversation reading surface", () => {
     const orbit = render({ messages: [first], historyPage: page(1, [first]) });
     expect(orbit).not.toContain('data-simple-reading="true"');
     expect(orbit).not.toContain('data-backdrop="cubes"');
+  });
+
+  it("renders attachment text and chips separately while keeping edit and resend available", () => {
+    const attached: SessionMessage = {
+      id: "attachment-user",
+      seq: 1,
+      sessionId: session.id,
+      role: "user",
+      parts: [
+        { type: "text", text: "Please inspect this screenshot." },
+        {
+          type: "attachment",
+          storedPartIndex: 1,
+          attachment: {
+            name: "screen.png",
+            mimeType: "image/png",
+            size: 2 * 1024 * 1024,
+            kind: "image",
+            dataUrl: "",
+          },
+        },
+      ],
+      createdAt: session.createdAt,
+    };
+
+    const html = render({ messages: [attached], historyPage: page(1, [attached]) });
+
+    expect(html).toContain("Please inspect this screenshot.");
+    expect(html).toContain("screen.png");
+    expect(html).toContain("2.0 MiB");
+    expect(html).toContain('data-load-state="loading"');
+    expect(html).toContain('aria-label="修改消息"');
+    expect(html).toContain('aria-label="重试消息"');
+    expect(html).not.toContain("不能编辑或重新发送");
+    expect(html).not.toContain("data:image/png;base64");
   });
 });

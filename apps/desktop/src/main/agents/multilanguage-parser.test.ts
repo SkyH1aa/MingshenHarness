@@ -2,6 +2,23 @@ import { describe, expect, it } from "vitest";
 import { CodeIndexService } from "./code-index-service";
 
 describe("bundled multi-language syntax graph", () => {
+  it("indexes C and C++ aggregate declarations as symbols", async () => {
+    const index = new CodeIndexService(),
+      io = {
+        list: async () => [{ path: "native.cpp", fingerprint: "1" }],
+        read: async () =>
+          "class NativeBridge { public: int run(); }; struct NativePacket { int value; };",
+      },
+      signal = new AbortController().signal;
+    const result = JSON.parse(await index.query("native", {}, io, signal));
+    expect(result.symbols).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "native.cpp", name: "NativeBridge" }),
+        expect.objectContaining({ path: "native.cpp", name: "NativePacket" }),
+      ]),
+    );
+  });
+
   it.each([
     ["fixture.py", "def add(a, b):\n return a+b\ndef work():\n return add(1, 2)"],
     ["fixture.go", "package x\nfunc add(a int) int { return a }; func work(){add(1)}"],

@@ -117,6 +117,7 @@ export interface ImageStudioProps {
   providers: ProviderView[];
   onOpenProviderSettings?: () => void;
   ambientStyle?: "simple" | "orbit" | undefined;
+  decorativeBackgrounds?: boolean;
   webglEnabled?: boolean;
 }
 
@@ -888,6 +889,7 @@ export function ImageStudio({
   providers,
   onOpenProviderSettings,
   ambientStyle,
+  decorativeBackgrounds = true,
   webglEnabled = true,
 }: ImageStudioProps) {
   const en = useLocale() === "en";
@@ -975,7 +977,7 @@ export function ImageStudio({
     workspace.documents.find((document) => document.id === workspace.activeDocumentId) ?? null;
   const backgroundEntry = useRef(createStudioBackgroundEntry());
   const [emptyBackground, setEmptyBackground] = useState<ImageStudioBackground>("drift-wall");
-  const emptyStudioEntry = active && loaded && !currentDocument;
+  const emptyStudioEntry = decorativeBackgrounds && active && loaded && !currentDocument;
   useEffect(() => {
     const next = enterStudioBackground(backgroundEntry.current, emptyStudioEntry);
     setEmptyBackground((previous) => (previous === next ? previous : next));
@@ -2825,6 +2827,16 @@ export function ImageStudio({
       request.status === "failed" ||
       request.status === "cancelled",
   ).length;
+  const emptyEffectsActive = Boolean(
+    ambientStyle &&
+      active &&
+      loaded &&
+      !currentDocument &&
+      !imageDropActive &&
+      !remoteDialogOpen &&
+      !promptPreview &&
+      !renamingCanvasId,
+  );
   const effectsIdle = Boolean(
     ambientStyle &&
       active &&
@@ -3603,17 +3615,17 @@ export function ImageStudio({
             onPointerUp={endInteraction}
             onPointerCancel={endInteraction}
           >
-            {!currentDocument ? (
+            {decorativeBackgrounds && !currentDocument ? (
               <ImageStudioEmptyBackground
                 mode={emptyBackground}
-                enabled={effectsIdle}
+                enabled={emptyEffectsActive}
                 webglEnabled={webglEnabled}
               />
             ) : null}
             {currentDocument && effectsIdle && ambientStyle === "simple" ? (
               <WorkbenchField kind="simple" />
             ) : null}
-            {effectsIdle && !currentDocument ? <ImageStudioTrail host={viewportRef} /> : null}
+            {emptyEffectsActive ? <ImageStudioTrail host={viewportRef} /> : null}
             {currentDocument ? (
               <>
                 <div

@@ -33,6 +33,13 @@ import {
   type QueuedPromptView,
   queuedPromptSettingKey,
 } from "../../shared/queued-prompt";
+import type { RunSettlementQueueEvidence } from "../../shared/run-settlement-recovery";
+import { agentTeamConfigurationSignature } from "../agents/agent-team-service";
+import type {
+  AcceptedQueueCleanup,
+  QueueDispatchNotSentConfirmation,
+  QueueDispatchNotSentResult,
+} from "../settlement/run-settlement-recovery-service";
 import type { Repository } from "../storage/repository";
 import { validateChatAttachments } from "./attachment-validation";
 
@@ -62,6 +69,25 @@ export interface QueuedPromptRuntime {
   isSessionBusy(sessionId: string): boolean;
   send(input: ChatSendInput): Promise<{ runId: string }>;
   changed?(sessionId: string): void;
+  hasRunSince?(sessionId: string, createdAt: string): boolean;
+}
+
+export interface ConfirmUnsentQueueDispatchInput {
+  sessionId: string;
+  itemId: string;
+  requestId: string;
+  reason: string;
+  confirmed: true;
+}
+
+export interface SettledQueueDispatchRecoverySummary {
+  recovered: number;
+  unresolved: number;
+}
+
+export interface RunSettlementQueueReceipt {
+  acceptedRun: boolean;
+  removedItemId: string | null;
 }
 
 interface AutomaticQueueState {
@@ -149,11 +175,12 @@ function sameWorkspace(left: string | null, right: string | null): boolean {
   return normalizedWorkspacePath(left) === normalizedWorkspacePath(right);
 }
 
-function snapshotForSession(session: SessionView): QueuedPromptConfigurationSnapshot {
+function snapshotForSession(session: SessionView, team: string): QueuedPromptConfigurationSnapshot {
   return {
     agentMode: session.agentMode ?? "code",
     workspacePath: session.workspacePath?.trim() || null,
     agentProfileId: session.agentProfileId,
+    ...(team ? { agentTeam: team } : {}),
     providerId: session.providerId,
     modelId: session.modelId,
     permissionMode: session.permissionMode,
@@ -164,13 +191,13 @@ function snapshotForSession(session: SessionView): QueuedPromptConfigurationSnap
 
 function changedConfigurationFields(
   snapshot: QueuedPromptConfigurationSnapshot,
-  session: SessionView,
+  current: QueuedPromptConfigurationSnapshot,
 ): QueuedPromptConfigurationField[] {
-  const current = snapshotForSession(session);
   const changed: QueuedPromptConfigurationField[] = [];
   if (snapshot.agentMode !== current.agentMode) changed.push("agentMode");
   if (!sameWorkspace(snapshot.workspacePath, current.workspacePath)) changed.push("workspacePath");
   if (snapshot.agentProfileId !== current.agentProfileId) changed.push("agentProfileId");
+  if (snapshot.agentTeam !== current.agentTeam) changed.push("agentTeam");
   if (snapshot.providerId !== current.providerId) changed.push("providerId");
   if (snapshot.modelId !== current.modelId) changed.push("modelId");
   if (snapshot.permissionMode !== current.permissionMode) changed.push("permissionMode");
@@ -199,6 +226,14 @@ function validateItemId(value: unknown): asserts value is string {
     value.includes("\u0000")
   )
     throw new Error("队列消息 ID 格式无效。");
+}
+
+function requiredDispatchReason(value: unknown): string {
+  if (typeof value !== "string") throw new Error("派发未发送确认必须填写理由。");
+  const reason = value.trim();
+  if (reason.length < 8 || reason.length > 1_024)
+    throw new Error("派发未发送确认理由必须包含 8 至 1024 个字符。");
+  return reason;
 }
 
 function assertQueueEligibleSession(session: SessionView): void {
@@ -230,6 +265,9 @@ function storedSnapshot(value: unknown): QueuedPromptConfigurationSnapshot {
     agentMode: record.agentMode as AgentMode,
     workspacePath: nullableString(record.workspacePath),
     agentProfileId: requiredString(record.agentProfileId, 200),
+    ...(record.agentTeam === undefined
+      ? {}
+      : { agentTeam: requiredString(record.agentTeam, 1024) }),
     providerId: nullableString(record.providerId, 200),
     modelId: nullableString(record.modelId, 200),
     permissionMode: record.permissionMode as PermissionMode,
@@ -342,7 +380,7 @@ export class QueuedPromptService {
   constructor(
     private readonly repository: Pick<
       Repository,
-      "getSession" | "getSetting" | "setSetting" | "removeSetting"
+      "getSession" | "getSetting" | "setSetting" | "removeSetting" | "listSettings"
     >,
     private readonly runtime: QueuedPromptRuntime,
   ) {}
@@ -350,8 +388,84 @@ export class QueuedPromptService {
   list(sessionId: string): QueuedPromptView[] {
     validateSessionId(sessionId);
     const queue = this.readQueue(sessionId);
+    // An accepted item is a durable receipt for the currently running queue turn.
+    // Keep it out of the user-facing queue until settlement confirms it can be removed.
+    const visibleItems = queue.items.filter((item) => item.dispatch?.state !== "accepted");
+    if (!visibleItems.length) return [];
     const session = this.repository.getSession(sessionId);
-    return queue.items.map((item) => this.toView(sessionId, item, session, queue.items[0]?.id));
+    const snapshot = this.currentConfiguration(session);
+    return visibleItems.map((item) =>
+      this.toView(sessionId, item, session, queue.items[0]?.id, snapshot),
+    );
+  }
+
+  inspectHeadDispatch(sessionId: string): RunSettlementQueueEvidence {
+    validateSessionId(sessionId);
+    const head = this.readQueue(sessionId).items[0];
+    return {
+      state: !head
+        ? "none"
+        : !head.dispatch
+          ? "ready"
+          : head.dispatch.state === "accepted"
+            ? "dispatch_accepted"
+            : "dispatch_unknown",
+      itemId: head?.id ?? null,
+      requestId: head?.dispatch?.requestId ?? null,
+      startedAt: head?.dispatch?.startedAt ?? null,
+      acceptedAt: head?.dispatch?.acceptedAt ?? null,
+      runId: head?.dispatch?.runId ?? null,
+    };
+  }
+
+  cleanupAcceptedHeadDispatch(sessionId: string, expectedRunId?: string): AcceptedQueueCleanup {
+    validateSessionId(sessionId);
+    if (!expectedRunId || expectedRunId.length > 200) return "unresolved";
+    if (this.continuingSessions.has(sessionId)) return "unresolved";
+    return this.removeAcceptedHeadDispatch(sessionId, expectedRunId);
+  }
+
+  confirmHeadDispatchNotSent(input: QueueDispatchNotSentConfirmation): QueueDispatchNotSentResult {
+    if (!input || typeof input !== "object") throw new Error("派发未发送确认格式无效。");
+    validateSessionId(input.sessionId);
+    validateItemId(input.itemId);
+    if (!input.requestId || input.requestId.length > 200) throw new Error("派发请求 ID 格式无效。");
+    if (input.confirmed !== true) throw new Error("必须明确确认该队列派发未发送。");
+    requiredDispatchReason(input.reason);
+    const key = this.continuingKey(input.sessionId, input.itemId);
+    if (this.continuingSessions.has(input.sessionId) || this.continuing.has(key))
+      return "unresolved";
+
+    const queue = this.readQueue(input.sessionId);
+    const head = queue.items[0];
+    if (
+      head?.id !== input.itemId ||
+      head.dispatch?.state !== "sending" ||
+      head.dispatch.requestId !== input.requestId
+    )
+      return "unresolved";
+    if (this.runtime.isSessionBusy(input.sessionId)) return "unresolved";
+    if (!this.runtime.hasRunSince) return "unresolved";
+    try {
+      if (this.runtime.hasRunSince(input.sessionId, head.dispatch.startedAt) !== false)
+        return "unresolved";
+    } catch {
+      return "unresolved";
+    }
+
+    const { dispatch: _dispatch, ...released } = head;
+    queue.items[0] = {
+      ...released,
+      updatedAt: new Date().toISOString(),
+    };
+    this.writeQueue(input.sessionId, queue);
+    const automatic = this.automaticState(input.sessionId);
+    automatic.ready = false;
+    automatic.pauseReason = "stopped";
+    automatic.error = "已确认该队列派发未发送。消息正文和附件已保留，自动发送将保持暂停。";
+    automatic.generation += 1;
+    this.dispatchedItems.delete(key);
+    return "released";
   }
 
   add(input: QueuedPromptAddInput): QueuedPromptView {
@@ -378,18 +492,19 @@ export class QueuedPromptService {
     )
       throw new Error("该会话的队列附件总量超过 50 MiB 限制。");
     const now = new Date().toISOString();
+    const snapshot = this.currentConfiguration(session);
     const item: StoredQueuedPromptItem = {
       id: randomUUID(),
       text,
       ...(temporaryInstruction ? { temporaryInstruction } : {}),
       attachments,
-      snapshot: snapshotForSession(session),
+      snapshot,
       createdAt: now,
       updatedAt: now,
     };
     queue.items.push(item);
     this.writeQueue(input.sessionId, queue);
-    return this.toView(input.sessionId, item, session, queue.items[0]?.id);
+    return this.toView(input.sessionId, item, session, queue.items[0]?.id, snapshot);
   }
 
   update(input: QueuedPromptUpdateInput): QueuedPromptView {
@@ -462,9 +577,10 @@ export class QueuedPromptService {
     validateItemId(itemId);
     this.assertNotContinuing(sessionId, itemId);
     const queue = this.readQueue(sessionId);
+    const item = queue.items.find((entry) => entry.id === itemId);
+    if (!item) throw new Error(`${QUEUED_PROMPT_NOT_FOUND}: 队列消息不存在。`);
+    this.assertNotDispatched(sessionId, item);
     const nextItems = queue.items.filter((item) => item.id !== itemId);
-    if (nextItems.length === queue.items.length)
-      throw new Error(`${QUEUED_PROMPT_NOT_FOUND}: 队列消息不存在。`);
     this.writeQueue(sessionId, { ...queue, items: nextItems });
     for (const [editId, hold] of this.editHolds)
       if (hold.sessionId === sessionId && hold.itemId === itemId) this.editHolds.delete(editId);
@@ -552,14 +668,13 @@ export class QueuedPromptService {
           },
         });
         this.writeQueue(sessionId, acceptedQueue);
-        const cleanupQueue = this.readQueue(sessionId);
-        this.writeQueue(sessionId, {
-          ...cleanupQueue,
-          items: cleanupQueue.items.filter((entry) => entry.id !== itemId),
-        });
-        this.dispatchedItems.delete(key);
+        // A very short run can settle before runtime.send() returns. The accepted
+        // receipt is removed here in that case; otherwise runSettled() owns cleanup.
+        if (this.automaticState(sessionId).settledRunId === accepted.runId) {
+          this.removeAcceptedHeadDispatch(sessionId, accepted.runId);
+        }
       } catch (cause) {
-        cleanupWarning = `任务已启动（${accepted.runId}），但队列记录未能立即清理。该项已锁定，不能再次发送；可稍后删除。${cause instanceof Error ? cause.message : String(cause)}`;
+        cleanupWarning = `任务已启动（${accepted.runId}），但持久派发凭据未能立即写入。该项已锁定，不能再次发送；重启恢复会先核对运行结算。${cause instanceof Error ? cause.message : String(cause)}`;
         automatic.error = cleanupWarning;
       }
       return {
@@ -593,9 +708,45 @@ export class QueuedPromptService {
     runId: string;
     outcome: "completed" | "failed" | "interrupted";
   }): void {
+    const receipt = this.prepareRunSettlement(input);
+    this.commitRunSettlement(input, receipt);
+  }
+
+  prepareRunSettlement(input: {
+    sessionId: string;
+    runId: string;
+    outcome: "completed" | "failed" | "interrupted";
+  }): RunSettlementQueueReceipt {
+    if (this.closed) return { acceptedRun: false, removedItemId: null };
+    const queue = this.readQueue(input.sessionId);
+    const acceptedHead = queue.items[0];
+    const acceptedRunId =
+      acceptedHead?.dispatch?.state === "accepted" ? acceptedHead.dispatch.runId : null;
+    const acceptedRun = acceptedRunId === input.runId;
+    if (acceptedRun && acceptedHead) {
+      this.writeQueue(input.sessionId, { ...queue, items: queue.items.slice(1) }, false);
+    }
+    return {
+      acceptedRun,
+      removedItemId: acceptedRun ? (acceptedHead?.id ?? null) : null,
+    };
+  }
+
+  commitRunSettlement(
+    input: {
+      sessionId: string;
+      runId: string;
+      outcome: "completed" | "failed" | "interrupted";
+    },
+    receipt: RunSettlementQueueReceipt,
+  ): void {
     if (this.closed) return;
+    if (receipt.removedItemId)
+      this.dispatchedItems.delete(this.continuingKey(input.sessionId, receipt.removedItemId));
     const state = this.automaticState(input.sessionId);
-    if (state.runId !== input.runId || state.settledRunId === input.runId) return;
+    if ((state.runId !== input.runId && !receipt.acceptedRun) || state.settledRunId === input.runId)
+      return;
+    state.runId = input.runId;
     state.settledRunId = input.runId;
     state.generation += 1;
     if (input.outcome === "failed" && !state.error)
@@ -612,6 +763,36 @@ export class QueuedPromptService {
     }
     this.notify(input.sessionId);
     this.schedule(input.sessionId);
+  }
+
+  recoverSettledDispatches(
+    settlement: (runId: string) => {
+      reconciliationState: "active" | "needs_reconciliation" | "settled";
+    } | null,
+  ): SettledQueueDispatchRecoverySummary {
+    const summary: SettledQueueDispatchRecoverySummary = {
+      recovered: 0,
+      unresolved: 0,
+    };
+    const prefix = "chat.queue.";
+    for (const setting of this.repository.listSettings(prefix)) {
+      const sessionId = setting.key.slice(prefix.length);
+      try {
+        validateSessionId(sessionId);
+        const queue = readStoredQueue(setting.value);
+        const head = queue.items[0];
+        if (head?.dispatch?.state !== "accepted" || !head.dispatch.runId) continue;
+        if (settlement(head.dispatch.runId)?.reconciliationState !== "settled") {
+          summary.unresolved += 1;
+          continue;
+        }
+        this.removeAcceptedHeadDispatch(sessionId, head.dispatch.runId);
+        summary.recovered += 1;
+      } catch {
+        summary.unresolved += 1;
+      }
+    }
+    return summary;
   }
 
   runFailed(sessionId: string, runId: string, error: string): void {
@@ -748,6 +929,20 @@ export class QueuedPromptService {
     return `${sessionId}\u0000${itemId}`;
   }
 
+  private removeAcceptedHeadDispatch(
+    sessionId: string,
+    expectedRunId: string,
+  ): AcceptedQueueCleanup {
+    const queue = this.readQueue(sessionId);
+    const head = queue.items[0];
+    if (!head?.dispatch) return "none";
+    if (head.dispatch.state !== "accepted" || !head.dispatch.runId) return "unresolved";
+    if (head.dispatch.runId !== expectedRunId) return "unresolved";
+    this.writeQueue(sessionId, { ...queue, items: queue.items.slice(1) });
+    this.dispatchedItems.delete(this.continuingKey(sessionId, head.id));
+    return "removed";
+  }
+
   private assertNotContinuing(sessionId: string, itemId: string): void {
     if (this.continuing.has(this.continuingKey(sessionId, itemId)))
       throw new Error(`${QUEUED_PROMPT_CONTINUING}: 该队列消息正在发送，请稍候。`);
@@ -772,7 +967,7 @@ export class QueuedPromptService {
       );
     if (view.continuationBlocker === "configuration_changed")
       throw new Error(
-        `${QUEUED_PROMPT_CONFIGURATION_CHANGED}: Agent 配置、供应商、模型、权限、模式或工作目录已变化。为避免用错误配置执行，请删除该队列消息并在下次运行中重新添加。`,
+        `${QUEUED_PROMPT_CONFIGURATION_CHANGED}: 会话或智能体团队配置已变化。请删除该队列消息并在下次运行中重新添加。`,
       );
     if (view.continuationBlocker === "editing") throw new Error("请先保存或取消队列编辑。");
     if (view.continuationBlocker === "waiting_turn")
@@ -783,14 +978,14 @@ export class QueuedPromptService {
     return readStoredQueue(this.repository.getSetting(queuedPromptSettingKey(sessionId)));
   }
 
-  private writeQueue(sessionId: string, queue: StoredQueuedPromptQueue): void {
+  private writeQueue(sessionId: string, queue: StoredQueuedPromptQueue, notify = true): void {
     if (!queue.items.length) {
       this.repository.removeSetting(queuedPromptSettingKey(sessionId));
-      this.notify(sessionId);
+      if (notify) this.notify(sessionId);
       return;
     }
     this.repository.setSetting(queuedPromptSettingKey(sessionId), queue);
-    this.notify(sessionId);
+    if (notify) this.notify(sessionId);
   }
 
   private replaceQueueItem(queue: StoredQueuedPromptQueue, next: StoredQueuedPromptItem): void {
@@ -799,13 +994,29 @@ export class QueuedPromptService {
     queue.items[index] = next;
   }
 
+  private currentConfiguration(session: SessionView): QueuedPromptConfigurationSnapshot;
+  private currentConfiguration(
+    session: SessionView | null,
+  ): QueuedPromptConfigurationSnapshot | null;
+  private currentConfiguration(
+    session: SessionView | null,
+  ): QueuedPromptConfigurationSnapshot | null {
+    if (!session) return null;
+    const team =
+      session.agentMode === "chat"
+        ? ""
+        : agentTeamConfigurationSignature(this.repository, session.id);
+    return snapshotForSession(session, team);
+  }
+
   private toView(
     sessionId: string,
     item: StoredQueuedPromptItem,
     session: SessionView | null,
     headId = item.id,
+    current = this.currentConfiguration(session),
   ): QueuedPromptView {
-    const changed = session ? changedConfigurationFields(item.snapshot, session) : [];
+    const changed = current ? changedConfigurationFields(item.snapshot, current) : [];
     const continuationBlocker =
       item.dispatch || this.dispatchedItems.has(this.continuingKey(sessionId, item.id))
         ? "dispatch_pending"

@@ -1,6 +1,6 @@
 # GitHub OAuth 申请填写说明
 
-Mingshen Harness 1.2.5 使用 GitHub Device Flow。可注册 OAuth App，也可注册启用了 Device Flow 的 GitHub App。无需先公开 GitHub 仓库才可申请或测试；核心条件是有效 Client ID、启用 Device Flow、账号和组织授权。
+当前文档身份：1.4.00 正式版。Mingshen Harness 使用 GitHub Device Flow，可注册 OAuth App，也可注册启用了 Device Flow 的 GitHub App。无需先公开 GitHub 仓库才可申请或测试；核心条件是有效 Client ID、启用 Device Flow、账号和组织授权。
 
 ## 按截图填写
 
@@ -31,11 +31,11 @@ Mingshen Harness 1.2.5 使用 GitHub Device Flow。可注册 OAuth App，也可�
 
 ## 仓库的锁与许可证
 
-仓库 `SkyH1aa/MingshenHarness` 的锁标志表示 **Private（私有）**。创建仓库、上传代码、注册 OAuth App 都不会自动将它公开。公开意味着所有人可读取代码及历史，因此应先检查历史中没有 API Key、数据库、用户数据等。
+若仓库名称旁显示锁标志，表示 **Private（私有）**。创建仓库、上传代码、注册 OAuth App 都不会自动将它公开。公开意味着所有人可读取代码及历史，因此应先检查历史中没有 API Key、数据库、用户数据等。
 
 准备好公开后，仓库页面进入 **Settings → General → Danger Zone → Change repository visibility → Change to public**，按 GitHub 要求输入仓库名确认。组织策略可能限制此操作。本文只说明步骤，软件不会代你修改仓库可见性。
 
-许可证不是 Settings 内的选项。推荐使用 **Apache License 2.0**：代码页 **Add file → Create new file**，文件名填 `LICENSE`，点击 **Choose a license template**，选择 Apache License 2.0，核对署名后提交。若界面没有模板入口，可从 https://www.apache.org/licenses/LICENSE-2.0.txt 获取完整标准文本作为根目录 `LICENSE`。选择后再把两个 package.json 的 `license` 改为 `Apache-2.0`。仅公开源码不自动授予开源权利；当前仓库仍以根目录实际许可证为准。
+许可证不是 Settings 内的选项。当前仓库根目录实际提供 **MIT License**，但两个 `package.json` 仍标为 `UNLICENSED`；该差异已公开披露，许可证选择与包元数据应由维护者统一决定。GitHub 的 **Choose a license template** 只能帮助创建文件，不能替维护者决定条款，也不应在未获明确决定时改写现有许可证或包元数据。
 
 ## 手动 Token 获取
 

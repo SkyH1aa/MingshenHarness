@@ -1,6 +1,10 @@
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
-import type { UsageDashboardDay, UsageDashboardView } from "../../../shared/usage-dashboard";
+import { ChevronLeft, ChevronRight, RefreshCw, Workflow } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type {
+  UsageDashboardDay,
+  UsageDashboardInput,
+  UsageDashboardView,
+} from "../../../shared/usage-dashboard";
 import deskDark from "../assets/dashboard-desk-dark.webp";
 import deskLight from "../assets/dashboard-desk-light.webp";
 import { useLocale } from "../i18n";
@@ -13,13 +17,21 @@ import {
   dashboardRangeProblem,
   dashboardTokenLabel,
 } from "../lib/harness-dashboard";
+import {
+  DashboardUsageRefreshController,
+  dashboardUsageRefreshEvent,
+} from "../lib/harness-dashboard-refresh";
 import "./HarnessDashboard.css";
+
+const TaskSchedulerPanel = lazy(() => import("./TaskSchedulerPanel"));
 
 const copy = {
   "zh-CN": {
     title: "用量总览",
     subtitle: "查看这台设备上保留会话的真实模型用量。",
     refresh: "刷新用量",
+    scheduler: "调度面板",
+    schedulerLoading: "正在打开任务调度…",
     changelog: "版本说明",
     allTime: "累计 Token",
     range: "区间 Token",
@@ -93,6 +105,8 @@ const copy = {
     title: "Usage overview",
     subtitle: "Actual model usage from retained sessions on this device.",
     refresh: "Refresh usage",
+    scheduler: "Task scheduler",
+    schedulerLoading: "Opening task scheduler…",
     changelog: "Release notes",
     allTime: "All-time tokens",
     range: "Range tokens",
@@ -724,9 +738,13 @@ export function DashboardData({
 export default function HarnessDashboard({
   onOpenChangelog,
   motionAllowed = false,
+  initialView = "usage",
+  onOpenConversation,
 }: {
   onOpenChangelog?: () => void;
   motionAllowed?: boolean;
+  initialView?: "usage" | "scheduler";
+  onOpenConversation?: (sessionId: string) => Promise<boolean>;
 }) {
   const locale = useLocale();
   const c = copy[locale];
@@ -735,31 +753,81 @@ export default function HarnessDashboard({
   const [custom, setCustom] = useState<Range>(initial);
   const [preset, setPreset] = useState<Preset>(7);
   const [data, setData] = useState<UsageDashboardView | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialView === "usage");
   const [error, setError] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(false);
-    void window.mingshen
-      .getUsageDashboard({ ...range, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
-      .then((value) => {
-        if (cancelled) return;
+  const [view, setView] = useState(initialView);
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+  const controllerRef = useRef<DashboardUsageRefreshController<
+    UsageDashboardInput,
+    UsageDashboardView
+  > | null>(null);
+  const ensureController = useCallback(() => {
+    controllerRef.current ??= new DashboardUsageRefreshController({
+      load: (input) => window.mingshen.getUsageDashboard(input),
+      onStart: (request) => {
+        if (!request.silent) {
+          setLoading(true);
+          setError(false);
+        }
+      },
+      onSuccess: (value) => {
         setData(value);
+        setError(false);
         setUpdatedAt(new Date().toISOString());
-      })
-      .catch(() => {
-        if (!cancelled) setError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
+      },
+      onError: () => setError(true),
+      onIdle: () => setLoading(false),
+      isHidden: () => document.hidden,
+    });
+    return controllerRef.current;
+  }, []);
+  const inputForRange = useCallback(
+    (value: Range): UsageDashboardInput => ({
+      ...value,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+    [],
+  );
+  const loadUsage = useCallback(
+    (value: Range, silent: boolean) => {
+      ensureController().load(inputForRange(value), { silent });
+    },
+    [ensureController, inputForRange],
+  );
+  useEffect(() => setView(initialView), [initialView]);
+  useEffect(() => {
+    if (view !== "usage") return;
+    const controller = ensureController();
+    const refreshAfterTerminalRun = (event: Parameters<typeof dashboardUsageRefreshEvent>[0]) => {
+      if (dashboardUsageRefreshEvent(event))
+        controller.schedule(() => inputForRange(rangeRef.current));
     };
-  }, [range]);
+    const handleVisibility = () => controller.visibilityChanged();
+    const unsubscribe = window.mingshen.onRuntimeEvent(refreshAfterTerminalRun);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", handleVisibility);
+      controller.cancelScheduled();
+    };
+  }, [ensureController, inputForRange, view]);
+  useEffect(() => {
+    if (view !== "usage") {
+      setLoading(false);
+      return;
+    }
+    loadUsage(range, false);
+  }, [loadUsage, range, view]);
+  useEffect(
+    () => () => {
+      controllerRef.current?.dispose();
+      controllerRef.current = null;
+    },
+    [],
+  );
   const choosePreset = (value: Preset) => {
     setPreset(value);
     setRangeError(null);
@@ -769,6 +837,22 @@ export default function HarnessDashboard({
       setCustom(next);
     }
   };
+  if (view === "scheduler") {
+    return (
+      <Suspense
+        fallback={
+          <p className="scheduler-loading" role="status" data-testid="dashboard-scheduler-loading">
+            {c.schedulerLoading}
+          </p>
+        }
+      >
+        <TaskSchedulerPanel
+          onBack={() => setView("usage")}
+          onOpenConversation={onOpenConversation}
+        />
+      </Suspense>
+    );
+  }
   return (
     <main
       className="harness-dashboard"
@@ -784,6 +868,14 @@ export default function HarnessDashboard({
           <p>{c.subtitle}</p>
         </div>
         <div className="harness-dashboard__header-actions">
+          <button
+            type="button"
+            data-testid="dashboard-open-scheduler"
+            onClick={() => setView("scheduler")}
+          >
+            <Workflow size={15} />
+            <span>{c.scheduler}</span>
+          </button>
           {onOpenChangelog ? (
             <button type="button" onClick={onOpenChangelog}>
               {c.changelog}
@@ -794,7 +886,7 @@ export default function HarnessDashboard({
             title={c.refreshHint}
             aria-label={c.refresh}
             disabled={loading}
-            onClick={() => setRange((value) => ({ ...value }))}
+            onClick={() => loadUsage(rangeRef.current, false)}
           >
             <RefreshCw size={15} />
             <span>{c.refresh}</span>
@@ -886,7 +978,7 @@ export default function HarnessDashboard({
       {error ? (
         <div className="harness-dashboard__error" data-testid="usage-error" role="alert">
           <p>{data ? c.refreshFailedOld : c.error}</p>
-          <button type="button" onClick={() => setRange((value) => ({ ...value }))}>
+          <button type="button" onClick={() => loadUsage(rangeRef.current, false)}>
             {c.retry}
           </button>
         </div>

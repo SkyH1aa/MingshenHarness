@@ -6,6 +6,7 @@ import type { ChatStreamEvent } from "../shared/domain";
 import { RUNTIME_TERMINAL_STATUSES } from "../shared/runtime";
 import type { InteractiveTerminalEvent } from "../shared/terminal";
 import { AgentProfileService } from "./agents/agent-profile-service";
+import { AgentTeamService, recoverTeamMemberBindings } from "./agents/agent-team-service";
 import { CustomCommandService } from "./agents/custom-command-service";
 import { DraftAssistService } from "./agents/draft-assist-service";
 import { LspDiagnosticsService } from "./agents/lsp-diagnostics-service";
@@ -18,11 +19,21 @@ import { BrowserService } from "./browser/browser-service";
 import { GitHubService } from "./browser/github-service";
 import { ChatService } from "./chat/chat-service";
 import { QueuedPromptService } from "./chat/queued-prompt-service";
+import { RuntimeEventDelivery } from "./chat/runtime-event-delivery";
 import { createRuntimeEventDiagnostics } from "./chat/runtime-event-diagnostics";
+import {
+  CompletionDecisionService,
+  SqliteCompletionDecisionStore,
+} from "./completion/completion-decision-service";
+import { CompletionRecoveryService } from "./completion/completion-recovery-service";
+import { recoverStartupState } from "./completion/startup-recovery";
 import { recordRuntimeError } from "./diagnostics/runtime-log";
 import { OfficeDeliveryService } from "./documents/office-delivery-service";
 import { ExtensionService } from "./extensions/extension-service";
 import { PluginHookService } from "./extensions/plugin-hook-service";
+import { GoalService } from "./goals/goal-service";
+import { ManualEvidenceService } from "./goals/manual-evidence-service";
+import { SqliteGoalStore } from "./goals/sqlite-goal-store";
 import { ImageStudioService } from "./image-studio/image-studio-service";
 import { LocalPluginMarketplaceService } from "./marketplace/local-plugin-marketplace-service";
 import { SkillMarketplaceService } from "./marketplace/skill-marketplace-service";
@@ -36,6 +47,8 @@ import { collectLocalModelSources } from "./providers/local-model-sources";
 import { ProviderService } from "./providers/provider-service";
 import { resolveExternalResourcePath } from "./resource-paths";
 import { RuntimeService } from "./runtime/runtime-service";
+import { mayChangeRuntimeRunStatus } from "./runtime/runtime-status-events";
+import { TaskSchedulerReader } from "./scheduler/task-scheduler-reader";
 import { ScheduledTaskService } from "./schedules/scheduled-task-service";
 import { HeadlessServerService } from "./server/headless-server-service";
 import { collectLocalHistory } from "./sessions/history-import-collector";
@@ -43,6 +56,21 @@ import { HistoryImportService } from "./sessions/history-import-service";
 import { ProjectNavigationService } from "./sessions/project-navigation-service";
 import { SessionRetentionService } from "./sessions/session-retention-service";
 import { SessionService } from "./sessions/session-service";
+import {
+  ProductionRunSettlementEffectObserver,
+  type ToolCleanupState,
+} from "./settlement/production-run-settlement-effect-observer";
+import {
+  completeRunSettlementBeforeQueue,
+  type SettledRunCompletion,
+} from "./settlement/run-settlement-completion";
+import { RunSettlementReconciliationService } from "./settlement/run-settlement-reconciliation-service";
+import {
+  type RunSettlementRecoveryInput,
+  RunSettlementRecoveryService,
+} from "./settlement/run-settlement-recovery-service";
+import { RunSettlementService } from "./settlement/run-settlement-service";
+import { SqliteRunSettlementStore } from "./settlement/sqlite-run-settlement-store";
 import { openDatabase } from "./storage/database";
 import { Repository } from "./storage/repository";
 import { SecretStore } from "./storage/secret-store";
@@ -50,7 +78,17 @@ import { TerminalService } from "./terminal/terminal-service";
 import { CustomToolService } from "./tools/custom-tool-service";
 import { ToolRegistry } from "./tools/tool-registry";
 import { TrajectoryService } from "./trajectories/trajectory-service";
+import {
+  ArtifactEvidenceService,
+  readPersistedFinalArtifactRevision,
+  SqliteArtifactEvidenceStore,
+} from "./verification/artifact-evidence-service";
+import { SqliteVerificationRecordStore } from "./verification/sqlite-verification-store";
+import { ToolOutcomeEvidenceService } from "./verification/tool-outcome-evidence-service";
+import { SqliteToolOutcomeEvidenceStore } from "./verification/tool-outcome-evidence-store";
+import { VerificationRecordService } from "./verification/verification-records";
 import { PlanClaimError, PlanClaimService } from "./workbench/plan-claim-service";
+import { SqliteExecutionEvidenceStore } from "./workbench/sqlite-execution-evidence-store";
 import { DockerService } from "./workspace/docker-service";
 import { GitChangeService } from "./workspace/git-change-service";
 import { stopGuardedWorkspaceIo } from "./workspace/guarded-workspace-io";
@@ -65,8 +103,17 @@ export interface AppServices {
   database: DatabaseSync;
   repository: Repository;
   runtimeService: RuntimeService;
+  runSettlementService: RunSettlementService;
+  runSettlementReconciliationService: RunSettlementReconciliationService;
   managedPolicy: ManagedPolicyService;
   planClaims: PlanClaimService;
+  goalService: GoalService;
+  manualEvidenceService: ManualEvidenceService;
+  completionDecisionService: CompletionDecisionService;
+  verificationRecordService: VerificationRecordService;
+  artifactEvidenceService: ArtifactEvidenceService;
+  toolOutcomeEvidenceService: ToolOutcomeEvidenceService;
+  readFinalArtifactRevision(runtimeRunId: string): string | null;
   officeDelivery: OfficeDeliveryService;
   emitEvent(event: ChatStreamEvent): void;
   providerService: ProviderService;
@@ -74,6 +121,8 @@ export interface AppServices {
   historyImportService: HistoryImportService;
   draftAssistService: DraftAssistService;
   agentProfileService: AgentProfileService;
+  agentTeamService: AgentTeamService;
+  taskSchedulerService: TaskSchedulerReader;
   sessionBuiltinCapabilityService: SessionBuiltinCapabilityService;
   customCommandService: CustomCommandService;
   projectNavigationService: ProjectNavigationService;
@@ -108,6 +157,42 @@ export interface AppServices {
   gitChangeService: GitChangeService;
   localReviewService: LocalReviewService;
   dispose(): Promise<void>;
+}
+
+export function settleCompletedRunAndProjectGoal(
+  input: SettledRunCompletion,
+  dependencies: {
+    settlements: RunSettlementService;
+    goalService: GoalService;
+    completionRecoveryService: CompletionRecoveryService;
+    advanceQueue: (input: SettledRunCompletion) => unknown;
+    afterQueueCommit?: (input: SettledRunCompletion, receipt: unknown) => void;
+    runInSavepoint?: <T>(operation: () => T) => T;
+  },
+): void {
+  completeRunSettlementBeforeQueue(input, {
+    settlements: dependencies.settlements,
+    advanceQueue: dependencies.advanceQueue,
+    ...(dependencies.afterQueueCommit ? { afterQueueCommit: dependencies.afterQueueCommit } : {}),
+    ...(dependencies.runInSavepoint ? { runInSavepoint: dependencies.runInSavepoint } : {}),
+  });
+
+  let goalId: string | null = null;
+  try {
+    const settlement = dependencies.settlements.get(input.runId);
+    if (!settlement) return;
+    if (settlement.phase !== "queue_settled" || settlement.reconciliationState !== "settled")
+      return;
+    const link = dependencies.goalService.getRunLink(input.runId);
+    if (!link) return;
+    goalId = link.goalId;
+    dependencies.completionRecoveryService.projectGoal(link.goalId);
+  } catch (error) {
+    recordRuntimeError("completion.run-settlement-projection", error, {
+      runId: input.runId,
+      ...(goalId ? { operation: goalId } : {}),
+    });
+  }
 }
 
 type DeveloperHandler = (
@@ -359,18 +444,120 @@ export function createAppServices(input: {
 }): AppServices {
   const database = openDatabase(input.databasePath);
   const repository = new Repository(database);
-  repository.recoverInterruptedRuns();
+  let toolCleanupState: (runId: string) => ToolCleanupState = () => {
+    throw new Error("TOOL_CLEANUP_STATE_UNAVAILABLE: tool registry is not initialized.");
+  };
+  const runSettlementService = new RunSettlementService(
+    new SqliteRunSettlementStore(database),
+    () => new Date(),
+    new ProductionRunSettlementEffectObserver(database, {
+      runCleanupState: (runId) => toolCleanupState(runId),
+    }),
+  );
   const runtimeService = new RuntimeService(database, repository);
+  const incompleteSettlements = runSettlementService.listIncomplete({ limit: 1_000 });
+  const protectedSettlementSessions = new Set(
+    incompleteSettlements.map((settlement) => settlement.sessionId),
+  );
   runtimeService.recoverInterruptedRuns();
-  const managedPolicy = new ManagedPolicyService(repository);
+  repository.recoverInterruptedRuns(protectedSettlementSessions);
+  const executionEvidenceStore = new SqliteExecutionEvidenceStore(database);
+  const recoveredTeamBindings = recoverTeamMemberBindings({
+    store: executionEvidenceStore,
+    getRun: (runId) => {
+      try {
+        return runtimeService.getRun(runId);
+      } catch {
+        return null;
+      }
+    },
+    getPersistedResult: (binding) => {
+      if (!binding.childSessionId) return null;
+      const output = repository.getAssistantFinalOutput(binding.childSessionId, 40_000);
+      if (!output.messageId || output.truncated || output.scanLimited || !output.output.trim())
+        return null;
+      return { resultMessageId: output.messageId, output: output.output };
+    },
+    reason: "Application restarted before the team member binding settled.",
+  });
+  for (const failure of recoveredTeamBindings.failures)
+    recordRuntimeError("agent-team.binding-recovery", failure.message, {
+      operation: failure.bindingId,
+    });
+  const agentTeamService = new AgentTeamService(repository, runtimeService);
+  const taskSchedulerService = new TaskSchedulerReader(database, {
+    getTeamRunRecord: (runId) => agentTeamService.getRunRecord(runId),
+  });
+  const goalService = new GoalService(new SqliteGoalStore(database));
+  const manualEvidenceService = new ManualEvidenceService(database);
+  let completionRecoveryService: CompletionRecoveryService | null = null;
   let chatService: ChatService | null = null;
-  const planClaims = new PlanClaimService(database, repository, (sessionId) =>
-    chatService?.workbench.publishState(sessionId),
+  const completionDecisionService = new CompletionDecisionService(
+    new SqliteCompletionDecisionStore(database),
+    {
+      onDecisionAvailable: (decision) => {
+        if (decision.goalId && completionRecoveryService) {
+          try {
+            completionRecoveryService.projectGoal(decision.goalId);
+          } catch (error) {
+            recordRuntimeError("completion.goal-projection", error, {
+              runId: decision.runtimeRunId,
+              operation: decision.goalId,
+            });
+          }
+        }
+        try {
+          chatService?.reconcileCompletionDecision(decision);
+        } catch (error) {
+          recordRuntimeError("completion.run-publication", error, {
+            runId: decision.runtimeRunId,
+            operation: decision.goalId,
+          });
+        }
+      },
+    },
+  );
+  completionRecoveryService = new CompletionRecoveryService(
+    database,
+    completionDecisionService,
+    manualEvidenceService,
+    goalService,
+    {
+      readArtifactRevision: (runId) => readPersistedFinalArtifactRevision(database, runId),
+    },
+  );
+  const verificationRecordService = new VerificationRecordService(
+    new SqliteVerificationRecordStore(database, (job) => {
+      const link = goalService.getRunLink(job.runId);
+      if (!link)
+        throw new Error("Verification job requires an immutable Goal binding for this run.");
+      return {
+        goalId: link.goalId,
+        planStepId: job.planStepId,
+        goalRevision: link.goalRevision,
+        acceptanceContractSha256: link.acceptanceContractSha256,
+        attempt: job.attempt,
+      };
+    }),
+  );
+  const managedPolicy = new ManagedPolicyService(repository);
+  const planClaims = new PlanClaimService(
+    database,
+    repository,
+    (sessionId) => chatService?.workbench.publishState(sessionId),
+    executionEvidenceStore,
   );
   const officeDelivery = new OfficeDeliveryService({
     database,
     evidenceDirectory: join(input.userDataDirectory, "office-deliveries"),
   });
+  const artifactEvidenceService = new ArtifactEvidenceService(
+    new SqliteArtifactEvidenceStore(database),
+    officeDelivery,
+  );
+  const toolOutcomeEvidenceService = new ToolOutcomeEvidenceService(
+    new SqliteToolOutcomeEvidenceStore(database),
+  );
   void officeDelivery
     .cleanupEvidenceCache()
     .catch((error) => recordRuntimeError("office.cache", error));
@@ -379,7 +566,11 @@ export function createAppServices(input: {
   let headlessServerService: HeadlessServerService | null = null;
   let queuedPromptService: QueuedPromptService | null = null;
   const recordEventDiagnostics = createRuntimeEventDiagnostics();
-  const emit = (event: ChatStreamEvent): void => {
+  let runtimeEvents: RuntimeEventDelivery;
+  const persistRuntimeEvent = (event: ChatStreamEvent): void => {
+    if (!["assistant_delta", "reasoning_delta", "context_updated", "usage"].includes(event.type))
+      taskSchedulerService.invalidate();
+    const mayChangeRunStatus = mayChangeRuntimeRunStatus(event);
     const eventRunId =
       "runId" in event && typeof event.runId === "string"
         ? event.runId
@@ -387,7 +578,7 @@ export function createAppServices(input: {
           ? event.activity.runId
           : null;
     let previousRunStatus: import("../shared/runtime").RuntimeRunStatus | null = null;
-    if (eventRunId) {
+    if (mayChangeRunStatus && eventRunId) {
       try {
         previousRunStatus = runtimeService.getRun(eventRunId).status;
       } catch {
@@ -407,8 +598,7 @@ export function createAppServices(input: {
     recordEventDiagnostics(event);
     trajectoryService.record(event);
     headlessServerService?.recordEvent(event);
-    input.emit(event);
-    if (event.type !== "runtime_run_updated" && envelope.runId) {
+    if (mayChangeRunStatus && event.type !== "runtime_run_updated" && envelope.runId) {
       try {
         const run = runtimeService.getRun(envelope.runId);
         if (run.status !== previousRunStatus) {
@@ -424,6 +614,15 @@ export function createAppServices(input: {
       }
     }
   };
+  const emit = (event: ChatStreamEvent): void => {
+    if (event.type === "activity") runtimeEvents.enqueue(event);
+    else runtimeEvents.enqueueBarrier(event);
+  };
+  runtimeEvents = new RuntimeEventDelivery({
+    persist: persistRuntimeEvent,
+    emit: input.emit,
+    onError: (error) => recordRuntimeError("runtime-event.delivery", error),
+  });
   const secretStore = new SecretStore(database);
   const providerService = new ProviderService(repository, secretStore);
   providerService.setManagedPolicy(managedPolicy);
@@ -458,6 +657,7 @@ export function createAppServices(input: {
     repository,
     sessionBuiltinCapabilityService,
     projectNavigationService,
+    (sessionId) => runSettlementService.listIncomplete({ sessionId, limit: 1 }).length === 0,
   );
   const extensionService = new ExtensionService(repository, input.extensionDirectory);
   extensionService.setManagedPolicy(managedPolicy);
@@ -536,6 +736,7 @@ export function createAppServices(input: {
       join(input.userDataDirectory, "native-sandbox"),
     ),
   );
+  toolCleanupState = (runId) => toolRegistry.runCleanupState(runId);
   const customToolService = new CustomToolService(repository);
   customToolService.setManagedPolicy(managedPolicy);
   const workspaceService = new WorkspaceService();
@@ -549,11 +750,20 @@ export function createAppServices(input: {
   const chatServiceInstance = new ChatService({
     repository,
     runtimeService,
+    runSettlementService,
     managedPolicy,
     planClaims,
+    goalService,
+    manualEvidenceService,
+    completionDecisionService,
+    verificationRecordService,
+    artifactEvidenceService,
+    toolOutcomeEvidenceService,
+    executionEvidenceStore,
     officeDelivery,
     providerService,
     agentProfileService,
+    agentTeamService,
     sessionBuiltinCapabilityService,
     customCommandService,
     resourceDirectory: input.resourceDirectory,
@@ -578,7 +788,36 @@ export function createAppServices(input: {
     worktreeService,
     dockerService,
     emit,
-    onRunSettled: (input) => queuedPromptService?.runSettled(input),
+    flushRuntimeEvents: () => runtimeEvents.flush(),
+    onRunSettled: (input) => {
+      if (!completionRecoveryService) {
+        recordRuntimeError(
+          "completion.run-settlement-projection",
+          "Completion recovery service was not initialized.",
+          { runId: input.runId },
+        );
+        return;
+      }
+      settleCompletedRunAndProjectGoal(input, {
+        settlements: runSettlementService,
+        goalService,
+        completionRecoveryService,
+        advanceQueue: (settled) =>
+          queuedPromptService?.prepareRunSettlement(settled) ?? {
+            acceptedRun: false,
+            removedItemId: null,
+          },
+        afterQueueCommit: (settled, receipt) =>
+          queuedPromptService?.commitRunSettlement(
+            settled,
+            receipt as {
+              acceptedRun: boolean;
+              removedItemId: string | null;
+            },
+          ),
+        runInSavepoint: repository.runInSavepoint.bind(repository),
+      });
+    },
     onRunStopped: (sessionId) => queuedPromptService?.pause(sessionId),
     beforeSessionRemoved: async (sessionId) => {
       const cleanup = await Promise.allSettled([
@@ -598,10 +837,79 @@ export function createAppServices(input: {
   snapshotService.startMaintenance();
   const queuedPromptServiceInstance = new QueuedPromptService(repository, {
     isSessionBusy: (sessionId) => chatServiceInstance.isSessionBusy(sessionId),
+    hasRunSince: (sessionId, createdAt) => runtimeService.hasRunSince(sessionId, createdAt),
     send: (input) => chatServiceInstance.sendQueuedPrompt(input),
     changed: (sessionId) => emit({ type: "queued_prompts_updated", sessionId }),
   });
   queuedPromptService = queuedPromptServiceInstance;
+  const settlementRecoveryService = new RunSettlementRecoveryService(
+    database,
+    runSettlementService,
+  );
+  const settlementRecoveryInput: RunSettlementRecoveryInput = {
+    getRun: (runId) => {
+      try {
+        return runtimeService.getRun(runId);
+      } catch {
+        return null;
+      }
+    },
+    setSessionTerminal: (sessionId, status) => {
+      if (repository.getSession(sessionId)) repository.updateSession(sessionId, { status });
+    },
+    inspectQueue: (sessionId) => queuedPromptServiceInstance.inspectHeadDispatch(sessionId),
+    cleanupAcceptedQueue: (sessionId, expectedRunId) =>
+      queuedPromptServiceInstance.cleanupAcceptedHeadDispatch(sessionId, expectedRunId),
+    confirmQueueDispatchNotSent: (confirmation) =>
+      queuedPromptServiceInstance.confirmHeadDispatchNotSent(confirmation),
+  };
+  const runSettlementReconciliationService = new RunSettlementReconciliationService(
+    runSettlementService,
+    settlementRecoveryService,
+    repository,
+    runtimeService,
+    settlementRecoveryInput,
+  );
+  const startupRecovery = recoverStartupState({
+    recoverSettlements: () => settlementRecoveryService.recover(settlementRecoveryInput),
+    recoverCompletions: () => {
+      if (!completionRecoveryService)
+        throw new Error("Completion recovery service was not initialized.");
+      return completionRecoveryService.recover();
+    },
+  });
+  for (const settlementRecovery of [
+    startupRecovery.settlementBeforeCompletion,
+    startupRecovery.settlementAfterCompletion,
+  ]) {
+    if (settlementRecovery.needsReconciliation) {
+      recordRuntimeError(
+        "run-settlement.recovery",
+        "One or more run settlements require explicit reconciliation.",
+        {
+          operation: `${settlementRecovery.needsReconciliation}/${settlementRecovery.candidates}`,
+        },
+      );
+    }
+  }
+  for (const failure of startupRecovery.completion.failures) {
+    recordRuntimeError(`completion.recovery.${failure.scope}`, failure.message, {
+      runId: failure.runId,
+      operation: failure.goalId,
+    });
+  }
+  const queuedDispatchRecovery = queuedPromptServiceInstance.recoverSettledDispatches((runId) =>
+    runSettlementService.get(runId),
+  );
+  if (queuedDispatchRecovery.unresolved) {
+    recordRuntimeError(
+      "queued-prompt.settlement-recovery",
+      "One or more accepted queue dispatches do not have a settled run ledger.",
+      {
+        operation: `${queuedDispatchRecovery.unresolved} unresolved`,
+      },
+    );
+  }
   const scheduledTaskService = new ScheduledTaskService(repository, chatServiceInstance);
   const sessionRetentionService = new SessionRetentionService(repository, chatServiceInstance);
   const headlessService = new HeadlessServerService(
@@ -812,8 +1120,18 @@ export function createAppServices(input: {
     database,
     repository,
     runtimeService,
+    runSettlementService,
+    runSettlementReconciliationService,
     managedPolicy,
     planClaims,
+    goalService,
+    manualEvidenceService,
+    completionDecisionService,
+    verificationRecordService,
+    artifactEvidenceService,
+    toolOutcomeEvidenceService,
+    readFinalArtifactRevision: (runtimeRunId) =>
+      readPersistedFinalArtifactRevision(database, runtimeRunId),
     officeDelivery,
     emitEvent: emit,
     providerService,
@@ -821,6 +1139,8 @@ export function createAppServices(input: {
     historyImportService,
     draftAssistService,
     agentProfileService,
+    agentTeamService,
+    taskSchedulerService,
     sessionBuiltinCapabilityService,
     customCommandService,
     projectNavigationService,
@@ -867,12 +1187,14 @@ export function createAppServices(input: {
           { name: "session-retention", run: () => sessionRetentionService.dispose() },
           { name: "snapshot-retention", run: () => snapshotService.dispose() },
           { name: "schedules", run: () => scheduledTaskService.dispose() },
+          { name: "task-scheduler", run: () => taskSchedulerService.dispose() },
           { name: "server", run: () => headlessServerService?.stop() },
           { name: "chat", run: () => chatServiceInstance.shutdown() },
           { name: "office-evidence", run: () => officeDelivery.cleanupEvidenceCache() },
           { name: "browser", run: () => browserService.dispose() },
           { name: "mcp", run: () => mcpService.dispose() },
         ],
+        flushDeliveries: () => runtimeEvents.flush(),
         stopWorkspaceIo: stopGuardedWorkspaceIo,
         cleanupPlugins: () => localPluginMarketplaceService.cleanupStaleVersions(),
         closeDatabase: () => database.close(),

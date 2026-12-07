@@ -321,6 +321,34 @@ describe("Light Trails CSS flow lifecycle", () => {
     unmount();
   });
 
+  it("keeps a resident studio layer moving through unrelated input without weakening explicit lifecycle gates", async () => {
+    const unmount = mountOrbitFlow(element, undefined, undefined, { pauseOnInteraction: false });
+    enterViewport();
+    await vi.advanceTimersByTimeAsync(0);
+    for (const type of ["input", "scroll", "keydown", "pointerdown"])
+      surface.dispatchEvent(new Event(type));
+    expect(element.dataset.flowState).toBe("running");
+    expect(vi.getTimerCount()).toBe(0);
+    publish({ revision: 1, allowed: false, backdropBudget: "economy", powerSource: "ac" });
+    expect(element.dataset.flowState).toBe("economy");
+    page.hidden = true;
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(element.dataset.flowState).toBe("paused");
+    page.hidden = false;
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(element.dataset.flowState).toBe("economy");
+    motion.matches = true;
+    motion.dispatchEvent(new Event("change"));
+    expect(element.dataset.flowState).toBe("paused");
+    motion.matches = false;
+    motion.dispatchEvent(new Event("change"));
+    expect(element.dataset.flowState).toBe("economy");
+    publish({ revision: 2, allowed: false, backdropBudget: "off" });
+    expect(element.dataset.flowState).toBe("paused");
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it("lets the decorative field handle its own pointer gesture while actual controls and scroll still suspend it", async () => {
     const background = new Event("pointerdown");
     const unmount = mountOrbitFlow(element, undefined, (event) => event === background);

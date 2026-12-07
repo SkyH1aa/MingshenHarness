@@ -48,6 +48,7 @@ describe("HostCommandService", () => {
       capturedOutput: "hello",
       isError: false,
       commandExecutionSettled: true,
+      commandTermination: { kind: "exit", exitCode: 0 },
     });
     expect(service.hasRunningCommands("run")).toBe(false);
   });
@@ -65,6 +66,7 @@ describe("HostCommandService", () => {
       await expect(service.run(launch(new AbortController().signal))).resolves.toMatchObject({
         isError: true,
         commandExecutionSettled: true,
+        commandTermination: { kind: "exit", exitCode: code },
         output: expect.stringContaining(`exit_code: ${code}`),
       });
     },
@@ -89,7 +91,10 @@ describe("HostCommandService", () => {
     const result = await pending;
 
     expect(terminate).toHaveBeenCalledWith(child);
-    expect(result).toMatchObject({ isError: true });
+    expect(result).toMatchObject({
+      isError: true,
+      commandTermination: { kind: "cancelled" },
+    });
     expect(result.output).toContain("命令已取消");
     expect(result.capturedOutput).toBe("partial output");
     expect(result.cleanupUnconfirmed).toBeUndefined();
@@ -114,7 +119,11 @@ describe("HostCommandService", () => {
     expect(service.runCleanupState("run")).toBe("active");
     const result = await pending;
 
-    expect(result).toMatchObject({ isError: true, cleanupUnconfirmed: true });
+    expect(result).toMatchObject({
+      isError: true,
+      cleanupUnconfirmed: true,
+      commandTermination: { kind: "unknown" },
+    });
     expect(result.commandExecutionSettled).toBeUndefined();
     expect(result.output).toContain("COMMAND_CLEANUP_UNCONFIRMED");
     expect(result.output).toContain("Access is denied.");
@@ -245,6 +254,7 @@ describe("HostCommandService", () => {
       capturedOutput: "recovered",
       isError: false,
       commandExecutionSettled: true,
+      commandTermination: { kind: "exit", exitCode: 0 },
     });
   });
 

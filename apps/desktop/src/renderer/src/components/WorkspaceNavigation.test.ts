@@ -38,6 +38,24 @@ describe("workspace navigation", () => {
     expect(dockMagnification(8192)).toBe(1);
   });
 
+  it.each([false, true])("keeps Agent navigation available during a run in Orbit %s", (optical) => {
+    const markup = renderToStaticMarkup(
+      createElement(WorkspaceNavigation, {
+        optical,
+        motion: true,
+        mode: "code",
+        surface: "conversation",
+        running: true,
+        managingSessions: false,
+        onMode: vi.fn(),
+        onSurface: vi.fn(),
+      }),
+    );
+    expect(markup.match(/data-testid="agent-mode-(code|work|chat)"/g)).toHaveLength(3);
+    expect(markup).not.toContain("disabled=");
+    expect(markup).not.toContain("Stop the current task");
+  });
+
   it("makes the dashboard and release history available before creating a session", () => {
     expect(commandPaletteCommandAvailable("dashboard", null)).toBe(true);
     expect(commandPaletteCommandAvailable("changelog", null)).toBe(true);

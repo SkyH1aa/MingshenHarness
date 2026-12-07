@@ -4,6 +4,12 @@ import { describe, expect, it } from "vitest";
 import { OrbitBackdrop, WorkbenchField } from "./WorkbenchField";
 
 describe("shared decorative workbench field", () => {
+  it.each(["liangyi", "meizi"] as const)(
+    "never creates a background canvas for solid %s",
+    (kind) => {
+      expect(renderToStaticMarkup(createElement(WorkbenchField, { kind, waves: true }))).toBe("");
+    },
+  );
   it("mounts the interactive cube field in Simple without enabling Orbit waves", () => {
     const html = renderToStaticMarkup(
       createElement(WorkbenchField, { kind: "simple", waves: true }),

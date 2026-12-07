@@ -64,6 +64,7 @@ export class SessionService {
     private readonly repository: Repository,
     private readonly builtinCapabilities?: SessionBuiltinCapabilityService,
     private readonly projectNavigation?: ProjectNavigationService,
+    private readonly canRemoveSession?: (sessionId: string) => boolean,
   ) {}
 
   list(): SessionView[] {
@@ -511,6 +512,9 @@ export class SessionService {
   }
 
   remove(sessionId: string): void {
+    if (!this.canRemoveSession) throw new Error("会话删除缺少结算保护配置，不能直接删除。");
+    if (!this.canRemoveSession(sessionId))
+      throw new Error("该会话仍有未完成的运行结算。请先完成恢复核对，不能删除结算证据。");
     this.projectNavigation?.forget(sessionId);
     this.repository.removeSession(sessionId);
   }

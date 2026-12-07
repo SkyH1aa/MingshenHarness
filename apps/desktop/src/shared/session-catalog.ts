@@ -77,7 +77,7 @@ export interface SessionMessagePage {
 export interface SessionMessageTextInput {
   sessionId: string;
   messageId: string;
-  /** Unicode character offset in the stored parts JSON (SQLite substr semantics). */
+  /** Unicode character offset in the bounded, payload-free message text. */
   offset?: number;
 }
 
@@ -86,4 +86,15 @@ export interface SessionMessageTextPage {
   offset: number;
   nextOffset: number | null;
   totalCharacters: number;
+}
+
+export interface SessionMessageAttachmentInput {
+  sessionId: string;
+  messageId: string;
+  /** Zero-based index in the persisted message parts array. */
+  partIndex: number;
+}
+
+export interface SessionMessageAttachmentResult {
+  dataUrl: string;
 }

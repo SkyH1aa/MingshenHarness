@@ -76,7 +76,9 @@ export function SubagentOutput({
       }
     };
     const schedule = () => {
+      if (!alive) return;
       dirty = true;
+      if (pending) return;
       if (!timer)
         timer = setTimeout(() => {
           timer = null;
@@ -86,17 +88,10 @@ export function SubagentOutput({
     refresh.current = schedule;
     void load();
     const off = window.mingshen.onRuntimeEvent((event) => {
-      const id =
-        event.type === "activity"
-          ? event.activity.sessionId
-          : "sessionId" in event
-            ? event.sessionId
-            : null;
+      if (!("sessionId" in event) || event.sessionId !== session.id) return;
       if (
-        id === session.id &&
         [
           "assistant_message",
-          "activity",
           "run_started",
           "run_completed",
           "run_failed",

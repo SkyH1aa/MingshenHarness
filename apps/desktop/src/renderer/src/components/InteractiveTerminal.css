@@ -208,6 +208,10 @@
   display: none;
 }
 
+:root:is([data-interface-style="liangyi"], [data-interface-style="meizi"]) .interactive-terminal__pane {
+  background: var(--bg);
+}
+
 .interactive-terminal__canvas,
 .interactive-terminal__canvas .xterm {
   width: 100%;

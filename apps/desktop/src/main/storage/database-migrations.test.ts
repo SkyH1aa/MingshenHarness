@@ -8,6 +8,7 @@ import {
   DATABASE_SCHEMA_VERSION,
   openDatabase,
   PRE_V12_BACKUP_MARKER,
+  PRE_V13_BACKUP_MARKER,
 } from "./database";
 import { Repository } from "./repository";
 
@@ -38,7 +39,7 @@ function expectV11Tables(database: DatabaseSync): void {
 }
 
 describe("permanent local database upgrade chain", () => {
-  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+  it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])(
     "upgrades schema %i and preserves user data across repeated launches",
     async (version) => {
       const root = await mkdtemp(join(tmpdir(), "mingshen-old-db-"));
@@ -135,8 +136,8 @@ describe("permanent local database upgrade chain", () => {
           expect(db.prepare("pragma user_version").get()?.user_version).toBe(
             DATABASE_SCHEMA_VERSION,
           );
-          expect(DATABASE_SCHEMA_VERSION).toBe(12);
-          expect(DATABASE_MIGRATIONS).toHaveLength(12);
+          expect(DATABASE_SCHEMA_VERSION).toBe(13);
+          expect(DATABASE_MIGRATIONS).toHaveLength(13);
           expectV11Tables(db);
           for (const [index, table] of ["providers", "provider_keys", "models"].entries())
             expect(db.prepare(`select * from ${table}`).all()).toEqual(preservedTables[index]);
@@ -192,14 +193,16 @@ describe("permanent local database upgrade chain", () => {
               .all('"历史记录"'),
           ).toHaveLength(1);
         }
-        const backups = (await readdir(root)).filter((name) =>
-          name.includes(PRE_V12_BACKUP_MARKER),
-        );
-        expect(backups).toHaveLength(version < 12 ? 1 : 0);
-        if (backups[0]) {
-          const backup = new DatabaseSync(join(root, backups[0]), { readOnly: true });
+        const backupFiles = await readdir(root);
+        const preV12Backups = backupFiles.filter((name) => name.includes(PRE_V12_BACKUP_MARKER));
+        const preV13Backups = backupFiles.filter((name) => name.includes(PRE_V13_BACKUP_MARKER));
+        expect(preV12Backups).toHaveLength(version < 12 ? 1 : 0);
+        expect(preV13Backups).toHaveLength(version < 13 ? 1 : 0);
+        for (const backupName of [...preV12Backups, ...preV13Backups]) {
+          const backup = new DatabaseSync(join(root, backupName), { readOnly: true });
           try {
-            expect(backup.prepare("pragma user_version").get()?.user_version).toBe(version);
+            const backupVersion = backup.prepare("pragma user_version").get()?.user_version;
+            expect(backupVersion).toBe(backupName.includes(PRE_V13_BACKUP_MARKER) ? 12 : version);
             expect(backup.prepare("select * from app_settings order by key").all()).toEqual(
               preservedSettings,
             );
@@ -217,7 +220,7 @@ describe("permanent local database upgrade chain", () => {
       }
     },
   );
-  it("upgrades schema 9 to 12 and accepts the OpenAI Images provider protocol", async () => {
+  it("upgrades schema 9 to 13 and accepts the OpenAI Images provider protocol", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-provider-v10-"));
     const path = join(root, "legacy.db");
     let db = new DatabaseSync(path);
@@ -259,7 +262,7 @@ describe("permanent local database upgrade chain", () => {
 
       db = openDatabase(path);
       expect(db.prepare("pragma user_version").get()?.user_version).toBe(DATABASE_SCHEMA_VERSION);
-      expect(DATABASE_MIGRATIONS).toHaveLength(12);
+      expect(DATABASE_MIGRATIONS).toHaveLength(13);
       expect(DATABASE_MIGRATIONS[9]).toContain("'openai_images'");
       expectV11Tables(db);
       expect(db.prepare("select * from providers where id='preserved'").get()).toMatchObject({
@@ -435,7 +438,7 @@ describe("permanent local database upgrade chain", () => {
       database.close();
 
       database = openDatabase(path);
-      expect(database.prepare("pragma user_version").get()?.user_version).toBe(12);
+      expect(database.prepare("pragma user_version").get()?.user_version).toBe(13);
       expectV11Tables(database);
       expect(
         database
@@ -513,6 +516,37 @@ describe("permanent local database upgrade chain", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it("reuses the original pre-v12 backup after an intermediate migration committed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-db-v12-resume-"));
+    const path = join(root, "legacy.db");
+    let database = new DatabaseSync(path);
+    try {
+      for (const migration of DATABASE_MIGRATIONS.slice(0, 10)) database.exec(migration);
+      database.exec("pragma user_version = 10;");
+      database.exec(
+        `vacuum into '${path.replace(/'/g, "''")}${PRE_V12_BACKUP_MARKER}first.sqlite';`,
+      );
+      database.exec(DATABASE_MIGRATIONS[10] ?? "");
+      database.exec("pragma user_version = 11;");
+      database.close();
+
+      database = openDatabase(path);
+      expect(database.prepare("pragma user_version").get()?.user_version).toBe(13);
+      expectV11Tables(database);
+      database.close();
+
+      const backups = (await readdir(root)).filter((name) => name.includes(PRE_V12_BACKUP_MARKER));
+      expect(backups).toEqual([expect.stringContaining(PRE_V12_BACKUP_MARKER)]);
+      const backup = backups[0];
+      if (!backup) throw new Error("Expected the original pre-v12 backup to remain.");
+      database = new DatabaseSync(join(root, backup));
+      expect(database.prepare("pragma user_version").get()?.user_version).toBe(10);
+      expect(database.prepare("pragma integrity_check").get()?.integrity_check).toBe("ok");
+    } finally {
+      database.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it("refuses schema twelve migration when the automatic backup cannot be created", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-db-v12-backup-failure-"));
     const path = join(root, "legacy.db");
@@ -559,22 +593,25 @@ describe("permanent local database upgrade chain", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it("creates schema 12 directly without an empty pre-upgrade backup", async () => {
+  it("creates schema 13 directly without an empty pre-upgrade backup", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-db-v11-new-"));
     const path = join(root, "new.db");
     let database: DatabaseSync | null = null;
     try {
       database = openDatabase(path);
-      expect(database.prepare("pragma user_version").get()?.user_version).toBe(12);
+      expect(database.prepare("pragma user_version").get()?.user_version).toBe(13);
       expectV11Tables(database);
       database.close();
       database = null;
       expect((await readdir(root)).filter((name) => name.includes(PRE_V12_BACKUP_MARKER))).toEqual(
         [],
       );
+      expect((await readdir(root)).filter((name) => name.includes(PRE_V13_BACKUP_MARKER))).toEqual(
+        [],
+      );
 
       database = openDatabase("file::memory:?mingshen_v11_test=1");
-      expect(database.prepare("pragma user_version").get()?.user_version).toBe(12);
+      expect(database.prepare("pragma user_version").get()?.user_version).toBe(13);
       expectV11Tables(database);
     } finally {
       database?.close();

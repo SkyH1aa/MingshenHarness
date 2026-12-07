@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createHomeTitleEffectBag, mountHomeTitleRotation } from "./home-title-rotation";
+import {
+  createHomeTitleCopyBag,
+  createHomeTitleEffectBag,
+  mountHomeTitleRotation,
+} from "./home-title-rotation";
 
 const effects = vi.hoisted(() => ({
   flow: undefined as
@@ -22,6 +26,21 @@ vi.mock("./orbit-flow-lifecycle", () => ({
 }));
 vi.mock("./home-title-visuals", () => ({
   mountHomeTitleVisual: (
+    copy: { textContent: string },
+    title: string,
+    kind: string,
+    complete: () => void,
+  ) => {
+    copy.textContent = kind;
+    const cleanup = vi.fn(() => {
+      copy.textContent = title;
+    });
+    effects.calls.push({ kind, title, complete, cleanup });
+    return cleanup;
+  },
+}));
+vi.mock("./home-solid-title-visuals", () => ({
+  mountSolidHomeTitleVisual: (
     copy: { textContent: string },
     title: string,
     kind: string,
@@ -76,10 +95,15 @@ class Observer {
 }
 
 describe("theme-specific home title shuffle bags", () => {
-  it.each(["simple", "orbit"] as const)(
+  it.each(["simple", "orbit", "solid"] as const)(
     "covers every %s effect once per bag without boundary repeats",
     (style) => {
-      const expected = style === "simple" ? ["blur", "tech"] : ["particle", "stroke", "typewriter"];
+      const expected =
+        style === "simple"
+          ? ["blur", "tech"]
+          : style === "orbit"
+            ? ["particle", "stroke", "typewriter"]
+            : ["blur", "decrypted", "fold", "shuffle", "split", "text-type"];
       for (const random of [0, 0.3, 0.9, 1, Number.NaN, Number.POSITIVE_INFINITY]) {
         const bag = createHomeTitleEffectBag(style, () => random);
         let previous: string | undefined;
@@ -96,6 +120,21 @@ describe("theme-specific home title shuffle bags", () => {
       }
     },
   );
+
+  it("starts with the original title, then shuffles all eleven phrases without repeats", () => {
+    for (const random of [0, 0.25, 0.9, 1, Number.NaN]) {
+      const copyBag = createHomeTitleCopyBag(11, () => random);
+      const indexes = Array.from({ length: 11 * 8 }, () => copyBag.next());
+      expect(indexes[0]).toBe(0);
+      for (let start = 0; start < indexes.length; start += 11)
+        expect(new Set(indexes.slice(start, start + 11)).size).toBe(11);
+      expect(indexes.every((index, position) => !position || index !== indexes[position - 1])).toBe(
+        true,
+      );
+    }
+    const singleton = createHomeTitleCopyBag(1);
+    expect(Array.from({ length: 4 }, () => singleton.next())).toEqual([0, 0, 0, 0]);
+  });
 });
 
 describe("local home title rotation lifecycle", () => {
@@ -133,6 +172,7 @@ describe("local home title rotation lifecycle", () => {
     });
     vi.stubGlobal("document", page);
     vi.stubGlobal("MutationObserver", Observer);
+    vi.stubGlobal("IntersectionObserver", undefined);
     vi.stubGlobal("window", {
       setTimeout: globalThis.setTimeout,
       clearTimeout: globalThis.clearTimeout,
@@ -396,5 +436,98 @@ describe("local home title rotation lifecycle", () => {
     mounted.copy.dispatchEvent(new Event("home-title-refresh"));
     expect(latest().title).toBe("下一句");
     mounted.dispose();
+  });
+
+  it.each(["liangyi", "meizi"])(
+    "animates %s foreground without a backdrop/power subscription",
+    (style) => {
+      root.dataset.interfaceStyle = style;
+      root.dataset.orbitBackground = "static";
+      Object.assign(root.dataset, { sceneMode: "static", sceneBudget: "off" });
+      const titles = Array.from({ length: 11 }, (_, index) => `Phrase ${index}`);
+      const mounted = mount(true, { titles });
+      expect(effects.flow).toBeUndefined();
+      expect(effects.calls).toHaveLength(1);
+      const seenTitles = new Set<string>();
+      for (let count = 0; count < 12; count++) {
+        seenTitles.add(latest().title);
+        complete();
+      }
+      expect(seenTitles.size).toBe(11);
+      for (let start = 0; start < 12; start += 6)
+        expect(new Set(effects.calls.slice(start, start + 6).map((call) => call.kind)).size).toBe(
+          6,
+        );
+      expect(mounted.copy.dataset.titleEffectCycles).toBe("12");
+      mounted.dispose();
+      expect(effects.unmount).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["draft", "composition", "hidden", "running", "motion", "flat", "local-disabled"])(
+    "settles solid foreground for %s without losing its phrase",
+    (gate) => {
+      root.dataset.interfaceStyle = "liangyi";
+      let active = true;
+      const mounted = mount(true, { active: () => active });
+      const first = latest();
+      if (gate === "draft") {
+        composer.value = "正在输入";
+        view.dispatchEvent(new Event("input"));
+      }
+      if (gate === "composition") view.dispatchEvent(new Event("compositionstart"));
+      if (gate === "hidden") {
+        page.hidden = true;
+        page.dispatchEvent(new Event("visibilitychange"));
+      }
+      if (gate === "running") {
+        view.dataset.runState = "running";
+        Observer.deliver(view);
+      }
+      if (gate === "motion") {
+        root.dataset.motion = "off";
+        Observer.deliver(root);
+      }
+      if (gate === "flat") {
+        media.matches = true;
+        media.dispatchEvent(new Event("change"));
+      }
+      if (gate === "local-disabled") {
+        active = false;
+        mounted.copy.dispatchEvent(new Event("home-title-refresh"));
+      }
+      expect(first.cleanup).toHaveBeenCalledTimes(1);
+      expect(mounted.copy.textContent).toBe(title);
+      first.complete();
+      vi.advanceTimersByTime(30_000);
+      expect(effects.calls).toHaveLength(1);
+      mounted.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("waits for the solid heading viewport and stops on its own intersection change", () => {
+    root.dataset.interfaceStyle = "meizi";
+    let deliver: ((entries: unknown[]) => void) | undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: typeof deliver) {
+          deliver = callback;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    const mounted = mount();
+    expect(effects.calls).toHaveLength(0);
+    deliver?.([{ target: mounted.copy, isIntersecting: true, intersectionRatio: 1 }]);
+    expect(effects.calls).toHaveLength(1);
+    deliver?.([{ target: mounted.copy, isIntersecting: false, intersectionRatio: 0 }]);
+    expect(mounted.copy.dataset.titleEffect).toBe("static");
+    mounted.dispose();
+    expect(disconnect).toHaveBeenCalledTimes(1);
   });
 });

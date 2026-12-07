@@ -9,6 +9,7 @@ import {
   COMPOSER_DRAFT_CONFLICT_MESSAGE,
   type ComposerDraft,
   type SaveComposerDraftInput,
+  validAttachmentBytes,
   validateComposerDraftAttachment,
   validateComposerDraftId,
   validateComposerDraftInput,
@@ -20,6 +21,7 @@ import type {
   AgentProfileRole,
   AgentProfileView,
   AnthropicNoneBehavior,
+  ChatAttachmentInput,
   ChatGroupView,
   ExtensionType,
   ExtensionView,
@@ -55,6 +57,8 @@ import { queuedPromptSettingKey } from "../../shared/queued-prompt";
 import { sessionBuiltinCapabilitiesSettingKey } from "../../shared/session-builtin-capabilities";
 import type {
   SessionCatalogDelta,
+  SessionMessageAttachmentInput,
+  SessionMessageAttachmentResult,
   SessionMessagePage,
   SessionMessagePageInput,
   SessionMessageTextInput,
@@ -84,6 +88,7 @@ const MESSAGE_PAGE_MAX_BYTES = 2 * 1024 * 1024;
 const MESSAGE_PAGE_DEFAULT_LIMIT = 60;
 const MESSAGE_PAGE_MAX_LIMIT = 100;
 const MESSAGE_TEXT_PAGE_CHARACTERS = 65_536;
+const MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES = 80 * 1024 * 1024;
 const QUESTION_TITLE_MAX_BYTES = 16 * 1024;
 const TOOL_HISTORY_BATCH_BYTES = 1024 * 1024;
 const TOOL_HISTORY_ROW_BYTES = 64 * 1024 * 1024;
@@ -345,6 +350,107 @@ function parseModalities(value: unknown): InputModality[] {
   );
 }
 
+function normalizeLegacyStoredAttachment(part: unknown, index: number): MessagePart | null {
+  if (!part || typeof part !== "object" || Array.isArray(part)) return null;
+  const source = part as Record<string, unknown>;
+  if (source.type !== "attachment" || !source.attachment || typeof source.attachment !== "object")
+    return null;
+  const raw = source.attachment as Record<string, unknown>;
+  const data =
+    typeof raw.dataUrl === "string" && raw.dataUrl
+      ? raw.dataUrl
+      : typeof raw.data === "string"
+        ? raw.data
+        : "";
+  const match =
+    /^data:([^;,]+);base64,([a-z0-9+/]*={0,2})$/i.exec(data) ??
+    /^([^;,]+);base64,([a-z0-9+/]*={0,2})$/i.exec(data);
+  const payloadMimeType = match?.[1]?.trim().toLowerCase();
+  const base64 = match?.[2];
+  const kind = raw.kind;
+  if (
+    !payloadMimeType ||
+    !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(payloadMimeType) ||
+    typeof base64 !== "string" ||
+    base64.length === 0 ||
+    base64.length % 4 !== 0 ||
+    (kind !== "image" && kind !== "audio" && kind !== "video" && kind !== "file")
+  )
+    return null;
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  const size = (base64.length / 4) * 3 - padding;
+  const dataUrl = `data:${payloadMimeType};base64,${base64}`;
+  if (
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > MAX_CHAT_ATTACHMENT_BYTES ||
+    !validAttachmentBytes(dataUrl, size)
+  )
+    return null;
+  const extension: Record<string, string> = {
+    "application/pdf": "pdf",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+    "image/bmp": "bmp",
+    "image/gif": "gif",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/tiff": "tif",
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+  };
+  const existingName = typeof raw.name === "string" ? raw.name.trim() : "";
+  const name = existingName || `attachment-${index + 1}.${extension[payloadMimeType] ?? "bin"}`;
+  if (name.length > 255) return null;
+  const { data: _legacyData, ...storedAttachment } = raw;
+  return {
+    type: "attachment",
+    ...(Number.isSafeInteger(source.storedPartIndex) && (source.storedPartIndex as number) >= 0
+      ? { storedPartIndex: source.storedPartIndex as number }
+      : {}),
+    attachment: {
+      ...(storedAttachment as unknown as ChatAttachmentInput),
+      name,
+      mimeType: payloadMimeType,
+      size,
+      kind,
+      dataUrl,
+    },
+  };
+}
+
+function parseSerializedAttachmentMessage(value: unknown): MessagePart[] | null {
+  if (typeof value !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 1_024) return null;
+  const parts: MessagePart[] = [];
+  let hasAttachment = false;
+  let hasTextPart = false;
+  for (const [index, part] of parsed.entries()) {
+    if (
+      part &&
+      typeof part === "object" &&
+      !Array.isArray(part) &&
+      (part as Record<string, unknown>).type === "text" &&
+      typeof (part as Record<string, unknown>).text === "string"
+    ) {
+      parts.push(part as MessagePart);
+      hasTextPart = true;
+      continue;
+    }
+    const attachment = normalizeLegacyStoredAttachment(part, index);
+    if (!attachment) return null;
+    parts.push(attachment);
+    hasAttachment = true;
+  }
+  return hasAttachment && hasTextPart ? parts : null;
+}
+
 function parseMessageParts(value: unknown): MessagePart[] {
   if (typeof value !== "string") {
     return [];
@@ -352,10 +458,33 @@ function parseMessageParts(value: unknown): MessagePart[] {
 
   try {
     const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) ? (parsed as MessagePart[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    if (
+      parsed.length === 1 &&
+      parsed[0] &&
+      typeof parsed[0] === "object" &&
+      !Array.isArray(parsed[0]) &&
+      (parsed[0] as Record<string, unknown>).type === "text"
+    ) {
+      const nested = parseSerializedAttachmentMessage((parsed[0] as Record<string, unknown>).text);
+      if (nested) return nested;
+    }
+    return parsed.map(
+      (part, index) => normalizeLegacyStoredAttachment(part, index) ?? (part as MessagePart),
+    );
   } catch {
     return [];
   }
+}
+
+function projectMessagePageParts(parts: MessagePart[]): MessagePart[] {
+  return parts.map((part, index) => {
+    if (part.type !== "attachment") return part;
+    const attachment = { ...part.attachment, dataUrl: "" };
+    delete attachment.extractedContent;
+    delete attachment.documentPageImages;
+    return { type: "attachment", storedPartIndex: index, attachment };
+  });
 }
 
 function mapStoredMessage(row: Row): SessionMessage {
@@ -431,6 +560,13 @@ function parseMcpTools(value: unknown): McpToolSummary[] {
   }
 }
 
+function settingsPrefixFilter(prefix: string): { clause: string; args: string[] } {
+  // Dotted namespaces occupy one contiguous BINARY key range ('.' immediately precedes '/').
+  return prefix.endsWith(".")
+    ? { clause: "key >= ? and key < ?", args: [prefix, `${prefix.slice(0, -1)}/`] }
+    : { clause: "instr(key, ?) = 1", args: [prefix] };
+}
+
 export class Repository {
   readonly usageDashboard: UsageDashboardStore;
   readonly toolDispatch: ToolDispatchOutbox;
@@ -456,12 +592,15 @@ export class Repository {
     warmStartupIndexes(this.database);
   }
 
+  private settingsRows(prefix: string): Row[] {
+    const { clause, args } = settingsPrefixFilter(prefix);
+    return this.database
+      .prepare(`select key, value_json from app_settings where ${clause} order by key`)
+      .all(...args) as Row[];
+  }
+
   listSettings(prefix: string): Array<{ key: string; value: unknown }> {
-    return (
-      this.database
-        .prepare("select key, value_json from app_settings where substr(key,1,?)=? order by key")
-        .all(prefix.length, prefix) as Row[]
-    ).flatMap((row) => {
+    return this.settingsRows(prefix).flatMap((row) => {
       try {
         return [{ key: asString(row.key), value: JSON.parse(asString(row.value_json)) as unknown }];
       } catch {
@@ -476,11 +615,7 @@ export class Repository {
     value: unknown;
     invalid: boolean;
   }> {
-    return (
-      this.database
-        .prepare("select key, value_json from app_settings where substr(key,1,?)=? order by key")
-        .all(prefix.length, prefix) as Row[]
-    ).map((row) => {
+    return this.settingsRows(prefix).map((row) => {
       const key = asString(row.key);
       try {
         return { key, value: JSON.parse(asString(row.value_json)) as unknown, invalid: false };
@@ -490,24 +625,38 @@ export class Repository {
     });
   }
 
-  recoverInterruptedRuns(): void {
-    this.database
-      .prepare(
-        "update sessions set status = 'interrupted' where status in ('running', 'waiting_approval')",
-      )
-      .run();
-    this.database.prepare("delete from app_settings where key like 'workbench.queued.%'").run();
+  recoverInterruptedRuns(protectedSessionIds: ReadonlySet<string> = new Set()): void {
+    const interruptedSessions = this.database
+      .prepare("select id from sessions where status in ('running', 'waiting_approval')")
+      .all() as Row[];
+    for (const row of interruptedSessions) {
+      const sessionId = asString(row.id);
+      if (protectedSessionIds.has(sessionId)) continue;
+      this.database
+        .prepare("update sessions set status = 'interrupted' where id = ?")
+        .run(sessionId);
+    }
+    const queuedRows = this.database
+      .prepare("select key from app_settings where key like 'workbench.queued.%'")
+      .all() as Row[];
+    for (const row of queuedRows) {
+      const key = asString(row.key);
+      if ([...protectedSessionIds].some((sessionId) => key.endsWith(sessionId))) continue;
+      this.database.prepare("delete from app_settings where key = ?").run(key);
+    }
     const rows = this.database
       .prepare("select key, value_json from app_settings where key like 'workbench.checkpoint.%'")
       .all() as Row[];
     for (const row of rows) {
+      const key = asString(row.key);
+      if ([...protectedSessionIds].some((sessionId) => key.endsWith(sessionId))) continue;
       try {
         const checkpoint = JSON.parse(asString(row.value_json)) as {
           state: string;
           updatedAt: string;
         };
         if (checkpoint.state !== "running") continue;
-        this.setSetting(asString(row.key), {
+        this.setSetting(key, {
           ...checkpoint,
           state: "interrupted",
           updatedAt: new Date().toISOString(),
@@ -680,19 +829,36 @@ export class Repository {
   }
 
   setSetting(key: string, value: unknown): void {
-    this.database
-      .prepare(
-        `insert into app_settings (key, value_json, updated_at)
-         values (?, ?, ?)
-         on conflict(key) do update set
-           value_json = excluded.value_json,
-           updated_at = excluded.updated_at`,
-      )
-      .run(key, JSON.stringify(value), new Date().toISOString());
+    const statement = this.database.prepare(
+      `insert into app_settings (key, value_json, updated_at)
+       values (?, ?, ?)
+       on conflict(key) do update set
+         value_json = excluded.value_json,
+         updated_at = excluded.updated_at`,
+    );
+    const serialized = JSON.stringify(value);
+    let delayMs = 25;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        statement.run(key, serialized, new Date().toISOString());
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const retryable =
+          /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(message);
+        if (!retryable || attempt >= 20) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+        delayMs = Math.min(delayMs * 2, 250);
+      }
+    }
   }
 
   removeSetting(key: string): void {
     this.database.prepare("delete from app_settings where key = ?").run(key);
+  }
+
+  ownsDatabase(database: DatabaseSync): boolean {
+    return this.database === database;
   }
 
   runInSavepoint<T>(operation: () => T): T {
@@ -708,9 +874,8 @@ export class Repository {
   }
 
   private removeSettingsWithPrefix(prefix: string): void {
-    this.database
-      .prepare("delete from app_settings where substr(key, 1, ?) = ?")
-      .run(prefix.length, prefix);
+    const { clause, args } = settingsPrefixFilter(prefix);
+    this.database.prepare(`delete from app_settings where ${clause}`).run(...args);
   }
 
   private copyBuiltinCapabilitySelection(sourceSessionId: string, targetSessionId: string): void {
@@ -2333,6 +2498,8 @@ export class Repository {
         ...input.provenance,
         sessionId: session.id,
         importedAt: now,
+        throughSeq: seq,
+        throughId: lastMessageId,
       });
       const imported = this.getSession(session.id);
       if (!imported) throw new Error("历史会话保存失败。");
@@ -2512,6 +2679,8 @@ export class Repository {
           ...input.provenance,
           sessionId: session.id,
           importedAt: now,
+          throughSeq: seq,
+          throughId: lastMessageId,
         });
         this.database
           .prepare("delete from history_import_pending_v1 where session_id=?")
@@ -2614,7 +2783,20 @@ export class Repository {
   }
 
   removeSession(sessionId: string): void {
-    this.database.prepare("delete from sessions where id = ?").run(sessionId);
+    // The session cascade removes the run IDs needed to find their scheduler records.
+    this.runInSavepoint(() => {
+      this.database
+        .prepare(
+          `with owned(id) as (select id from runtime_runs where session_id = ?)
+           delete from app_settings where key = ? or key in (
+             select 'agentTeams.run.' || id from owned union all
+             select 'scheduler.children.' || id from owned union all
+             select 'scheduler.parentRun.' || id from owned
+           )`,
+        )
+        .run(sessionId, `agentTeams.session.${sessionId}`);
+      this.database.prepare("delete from sessions where id = ?").run(sessionId);
+    });
     this.database
       .prepare("delete from app_settings where key = ?")
       .run(`permissions.approval.${sessionId}`);
@@ -2629,6 +2811,7 @@ export class Repository {
     this.removeSetting(`coordination.state.${sessionId}`);
     this.removeSetting(`runSteering.v1.${sessionId}`);
     this.removeSetting(`collaboration.inbox.v1.${sessionId}`);
+    this.removeSetting(`subagents.spawnModel.${sessionId}`);
     this.removeSetting(`session.project-context.${sessionId}`);
     this.removeSetting(`history.import.${sessionId}`);
     this.importedPlainPrefixes.delete(sessionId);
@@ -2810,8 +2993,9 @@ export class Repository {
   private withToolHistoryCacheLock<T>(read: () => T): T {
     this.ensureToolHistoryCache();
     const timeout = this.database.prepare("pragma busy_timeout").get() as Row;
-    this.database.exec("pragma busy_timeout = 0; savepoint tool_history_evidence;");
+    this.database.exec("savepoint tool_history_evidence;");
     try {
+      this.database.exec("pragma busy_timeout = 0;");
       // Reserve the writer before checking source revisions; never hold it across a worker await.
       this.database.exec("update message_tool_history_cache_v1 set seq = seq where 0;");
       const result = read();
@@ -3556,10 +3740,13 @@ export class Repository {
     beforeSeq: number,
     maxMessages: number,
     maxBytes: number,
+    afterSeq = 0,
   ): CompactionRecentHistoryPage {
     if (
       !Number.isSafeInteger(beforeSeq) ||
       beforeSeq < 1 ||
+      !Number.isSafeInteger(afterSeq) ||
+      afterSeq < 0 ||
       !Number.isSafeInteger(maxMessages) ||
       maxMessages < 1 ||
       maxMessages > 256 ||
@@ -3571,9 +3758,9 @@ export class Repository {
     const rows = this.database
       .prepare(
         `select id, session_id, seq, role, created_at, octet_length(parts_json) as bytes
-         from messages where session_id = ? and seq < ? order by seq desc limit ?`,
+         from messages where session_id = ? and seq < ? and seq > ? order by seq desc limit ?`,
       )
-      .all(sessionId, beforeSeq, maxMessages + 1) as Row[];
+      .all(sessionId, beforeSeq, afterSeq, maxMessages + 1) as Row[];
     const read = this.database.prepare(
       "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
     );
@@ -3598,6 +3785,89 @@ export class Repository {
       bytes,
       hasMore: messages.length < rows.length,
       blockedBySize,
+    };
+  }
+
+  compactionImportedHistoryExcerpt(
+    sessionId: string,
+    beforeSeq: number,
+    latestUserSeq: number,
+    maxCharacters: number,
+  ): { message: SessionMessage; hasOlder: boolean } | null {
+    if (
+      !Number.isSafeInteger(beforeSeq) ||
+      beforeSeq < 1 ||
+      !Number.isSafeInteger(latestUserSeq) ||
+      latestUserSeq < 1 ||
+      !Number.isSafeInteger(maxCharacters) ||
+      maxCharacters < 512 ||
+      maxCharacters > 32_768
+    )
+      throw new Error("Invalid imported history excerpt budget.");
+    const provenance = this.getSetting(`history.import.${sessionId}`) as {
+      throughSeq?: unknown;
+      throughId?: unknown;
+      importedAt?: unknown;
+    } | null;
+    if (!provenance) return null;
+    const row = this.database
+      .prepare(
+        `select id, session_id, seq, role, created_at from messages
+         where session_id = ? and seq < ? order by seq desc limit 1`,
+      )
+      .get(sessionId, beforeSeq) as Row | undefined;
+    // Never abbreviate a current request or a live structured tool exchange.
+    if (
+      !row ||
+      (row.role !== "assistant" && row.role !== "user") ||
+      asNumber(row.seq) >= latestUserSeq
+    )
+      return null;
+    if (Number.isSafeInteger(provenance.throughSeq) && typeof provenance.throughId === "string") {
+      if (
+        asNumber(row.seq) > (provenance.throughSeq as number) ||
+        !this.database
+          .prepare("select 1 from messages where session_id = ? and seq = ? and id = ?")
+          .get(sessionId, provenance.throughSeq as number, provenance.throughId)
+      )
+        return null;
+    } else if (
+      typeof provenance.importedAt !== "string" ||
+      !Number.isFinite(Date.parse(provenance.importedAt)) ||
+      !Number.isFinite(Date.parse(asString(row.created_at))) ||
+      Date.parse(asString(row.created_at)) >= Date.parse(provenance.importedAt)
+    ) {
+      // Older import metadata has no through-anchor. Only pre-import records
+      // are eligible; any ambiguous or post-import message remains untouched.
+      return null;
+    }
+    const half = Math.floor(maxCharacters / 2);
+    const excerpt = this.database
+      .prepare(
+        `select length(json_extract(parts_json, '$[0].text')) as characters,
+                substr(json_extract(parts_json, '$[0].text'), 1, ?) as head,
+                substr(json_extract(parts_json, '$[0].text'), -?) as tail,
+                exists(select 1 from messages older where older.session_id = messages.session_id
+                       and older.seq < messages.seq) as has_older
+         from messages where session_id = ? and id = ? and seq = ?
+         and json_valid(parts_json) and json_array_length(parts_json) = 1
+         and json_extract(parts_json, '$[0].type') = 'text'
+         and json_type(parts_json, '$[0].text') = 'text'`,
+      )
+      .get(half, half, sessionId, asString(row.id), asNumber(row.seq)) as Row | undefined;
+    if (!excerpt || asNumber(excerpt.characters) <= maxCharacters) return null;
+    const omitted = asNumber(excerpt.characters) - half * 2;
+    const text = `${asString(excerpt.head)}\n\n[Imported historical text excerpt: ${omitted} characters omitted from the middle of source message ${asString(row.id)} (sequence ${asNumber(row.seq)}). The complete original remains local. Do not infer facts, results or permissions from the omitted text.]\n\n${asString(excerpt.tail)}`;
+    return {
+      message: {
+        id: asString(row.id),
+        sessionId,
+        seq: asNumber(row.seq),
+        role: row.role as "assistant" | "user",
+        createdAt: asString(row.created_at),
+        parts: [{ type: "text", text }],
+      },
+      hasOlder: Boolean(excerpt.has_older),
     };
   }
 
@@ -3670,7 +3940,8 @@ export class Repository {
 
     const limit = Math.min(input.limit ?? MESSAGE_PAGE_DEFAULT_LIMIT, MESSAGE_PAGE_MAX_LIMIT);
     const sessionId = input.sessionId;
-    const columns = "id, session_id, seq, role, created_at, octet_length(parts_json) as bytes";
+    const columns =
+      "id, session_id, seq, role, created_at, octet_length(parts_json) as bytes, case when json_valid(parts_json) then substr(json_extract(parts_json, '$[0].text'), 1, 2) else '' end as first_text";
     const readRows = (comparison: "<" | ">", seq: number, order: "asc" | "desc") =>
       this.database
         .prepare(
@@ -3708,8 +3979,101 @@ export class Repository {
           : readRows("<", input.beforeSeq, "desc");
     }
 
-    const content = this.database.prepare(
-      "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+    const hasAttachment = this.database.prepare(
+      `select exists(
+         select 1 from messages, json_each(messages.parts_json) part
+         where messages.session_id = ? and messages.seq = ? and messages.id = ?
+           and json_extract(part.value, '$.type') = 'attachment'
+       ) as value`,
+    );
+    const serializedAttachmentParts = this.database.prepare(
+      `select case when json_valid(parts_json) and json_array_length(parts_json) = 1
+          and json_extract(parts_json, '$[0].type') = 'text'
+          and substr(json_extract(parts_json, '$[0].text'), 1, 2) = '[{'
+          and json_valid(json_extract(parts_json, '$[0].text'))
+          and json_type(json_extract(parts_json, '$[0].text')) = 'array'
+          and exists(
+            select 1
+            from json_each(json_extract(parts_json, '$[0].text')) nested_part
+            where json_extract(nested_part.value, '$.type') = 'attachment'
+          )
+        then json_extract(parts_json, '$[0].text') else null end as parts_json
+       from messages
+       where session_id = ? and seq = ? and id = ? and role = 'user'
+         and octet_length(parts_json) <= ?`,
+    );
+    const pageParts = this.database.prepare(
+      `with source_parts as (
+         select part.value as part_json, cast(part.key as integer) as part_index,
+           coalesce(nullif(json_extract(part.value, '$.attachment.dataUrl'), ''),
+                    json_extract(part.value, '$.attachment.data')) as attachment_data,
+           nullif(trim(json_extract(part.value, '$.attachment.mimeType')), '') as declared_mime,
+           nullif(trim(json_extract(part.value, '$.attachment.name')), '') as declared_name
+         from messages, json_each(messages.parts_json) part
+         where messages.session_id = ? and messages.seq = ? and messages.id = ?
+        ), metadata as (
+         select *, case
+           when instr(attachment_data, ';base64,') > 0 then lower(case
+             when substr(attachment_data, 1, 5) = 'data:'
+               then substr(attachment_data, 6, instr(attachment_data, ';base64,') - 6)
+             else substr(attachment_data, 1, instr(attachment_data, ';base64,') - 1)
+           end)
+           else null
+          end as payload_mime,
+          case when instr(attachment_data, ';base64,') > 0
+            then substr(attachment_data, instr(attachment_data, ';base64,') + 8)
+            else null
+          end as payload_base64
+         from source_parts
+       ), normalized as (
+          select *,
+            coalesce(payload_mime, declared_mime, 'application/octet-stream') as mime_type,
+            case when payload_base64 is not null and length(payload_base64) > 0
+              and length(payload_base64) % 4 = 0
+              then (length(payload_base64) / 4) * 3 - case
+                when substr(payload_base64, -2) = '==' then 2
+                when substr(payload_base64, -1) = '=' then 1
+                else 0
+              end
+              else null
+            end as payload_size
+         from metadata
+       )
+       select json_group_array(json(part_json)) as parts_json from (
+         select case when json_extract(part_json, '$.type') = 'attachment' then
+           json_set(
+             json_remove(
+               part_json,
+               '$.attachment.extractedContent',
+               '$.attachment.documentPageImages',
+               '$.attachment.data'
+             ),
+             '$.attachment.dataUrl', '',
+             '$.attachment.mimeType', mime_type,
+             '$.attachment.size', case
+               when payload_size > 0 and payload_size <= ? then payload_size
+               else coalesce(json_extract(part_json, '$.attachment.size'), 0)
+             end,
+             '$.attachment.name', coalesce(declared_name,
+               'attachment-' || (part_index + 1) || '.' || case mime_type
+                 when 'application/pdf' then 'pdf'
+                 when 'audio/mpeg' then 'mp3'
+                 when 'audio/wav' then 'wav'
+                 when 'image/bmp' then 'bmp'
+                 when 'image/gif' then 'gif'
+                 when 'image/jpeg' then 'jpg'
+                 when 'image/png' then 'png'
+                 when 'image/tiff' then 'tif'
+                 when 'image/webp' then 'webp'
+                 when 'video/mp4' then 'mp4'
+                 else 'bin'
+               end),
+             '$.storedPartIndex', part_index
+           )
+           else part_json
+         end as part_json
+         from normalized order by part_index
+       )`,
     );
     const messages: SessionMessage[] = [];
     const truncatedMessageIds: string[] = [];
@@ -3724,8 +4088,46 @@ export class Repository {
       const after = alternateSides && seq > anchorSeq;
       if ((before && beforeBlocked) || (after && afterBlocked)) continue;
       const bytes = asNumber(candidate.bytes);
-      if (bytes > MESSAGE_PAGE_MAX_BYTES) {
-        const id = asString(candidate.id);
+      const id = asString(candidate.id);
+      const attachmentMessage = Boolean(hasAttachment.get(sessionId, seq, id)?.value);
+      if (
+        !attachmentMessage &&
+        asString(candidate.role) === "user" &&
+        (bytes > MESSAGE_PAGE_MAX_BYTES || asString(candidate.first_text) === "[{")
+      ) {
+        const serialized = serializedAttachmentParts.get(
+          sessionId,
+          seq,
+          id,
+          MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES,
+        ) as Row | undefined;
+        const legacyParts = parseSerializedAttachmentMessage(serialized?.parts_json);
+        if (legacyParts) {
+          const projectedParts = projectMessagePageParts(legacyParts);
+          const renderedBytes = Buffer.byteLength(JSON.stringify(projectedParts));
+          if (renderedBytes > MESSAGE_PAGE_MAX_BYTES) {
+            truncatedMessageIds.push(id);
+            messages.push({
+              ...mapStoredMessage(candidate),
+              parts: [{ type: "text", text: "此消息超过显示预算，原文保留，可按需分段查看。" }],
+            });
+            continue;
+          }
+          if (renderedBytes > remainingBytes) {
+            if (!alternateSides) break;
+            if (before) beforeBlocked = true;
+            if (after) afterBlocked = true;
+            continue;
+          }
+          messages.push({ ...mapStoredMessage(candidate), parts: projectedParts });
+          remainingBytes -= renderedBytes;
+          continue;
+        }
+      }
+      if (
+        bytes > MESSAGE_PAGE_MAX_BYTES &&
+        (!attachmentMessage || bytes > MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES)
+      ) {
         truncatedMessageIds.push(id);
         messages.push({
           ...mapStoredMessage(candidate),
@@ -3733,18 +4135,26 @@ export class Repository {
         });
         continue;
       }
-      if (bytes > remainingBytes) {
+      const row = pageParts.get(sessionId, seq, id, MAX_CHAT_ATTACHMENT_BYTES) as Row | undefined;
+      if (!row || typeof row.parts_json !== "string")
+        throw new Error("Message changed while loading its page.");
+      const renderedBytes = Buffer.byteLength(row.parts_json);
+      if (renderedBytes > MESSAGE_PAGE_MAX_BYTES) {
+        truncatedMessageIds.push(id);
+        messages.push({
+          ...mapStoredMessage(candidate),
+          parts: [{ type: "text", text: "此消息超过显示预算，原文保留，可按需分段查看。" }],
+        });
+        continue;
+      }
+      if (renderedBytes > remainingBytes) {
         if (!alternateSides) break;
         if (before) beforeBlocked = true;
         if (after) afterBlocked = true;
         continue;
       }
-      const row = content.get(sessionId, seq, asString(candidate.id), remainingBytes) as
-        | Row
-        | undefined;
-      if (!row) throw new Error("Message changed while loading its page.");
       messages.push(mapStoredMessage({ ...candidate, parts_json: row.parts_json }));
-      remainingBytes -= Buffer.byteLength(asString(row.parts_json));
+      remainingBytes -= renderedBytes;
     }
     messages.sort((left, right) => left.seq - right.seq);
     const firstSeq = messages[0]?.seq ?? null;
@@ -3775,6 +4185,9 @@ export class Repository {
     };
     if (input.totalHint !== undefined) page.totalIsEstimate = true;
     if (input.includeQuestions) {
+      const content = this.database.prepare(
+        "select parts_json from messages where session_id = ? and seq = ? and id = ? and octet_length(parts_json) <= ?",
+      );
       const selected = this.database
         .prepare(
           `with numbered as (
@@ -3840,14 +4253,129 @@ export class Repository {
           input.offset > Number.MAX_SAFE_INTEGER - MESSAGE_TEXT_PAGE_CHARACTERS))
     )
       throw new Error("Invalid message text request.");
+    if (
+      !this.database
+        .prepare("select 1 from messages where session_id = ? and id = ?")
+        .get(input.sessionId, input.messageId)
+    )
+      throw new Error("Message not found in this session.");
     const offset = input.offset ?? 0;
     const row = this.database
       .prepare(
-        "select length(parts_json) as total_characters, substr(parts_json, ?, ?) as text from messages where session_id = ? and id = ?",
+        `with source_message as (
+           select case when json_valid(parts_json) and json_array_length(parts_json) = 1
+               and json_extract(parts_json, '$[0].type') = 'text'
+               and substr(json_extract(parts_json, '$[0].text'), 1, 2) = '[{'
+               and json_valid(json_extract(parts_json, '$[0].text'))
+               and json_type(json_extract(parts_json, '$[0].text')) = 'array'
+               and exists(
+                 select 1
+                 from json_each(json_extract(parts_json, '$[0].text')) nested_part
+                 where json_extract(nested_part.value, '$.type') = 'attachment'
+               )
+             then json_extract(parts_json, '$[0].text')
+             else parts_json
+           end as parts_json
+           from messages
+           where session_id = ? and id = ?
+             and octet_length(parts_json) <= ?
+         ), raw_parts as (
+           select cast(part.key as integer) as part_index, part.value as part_json,
+             coalesce(nullif(json_extract(part.value, '$.attachment.dataUrl'), ''),
+                      json_extract(part.value, '$.attachment.data'), '') as attachment_data,
+             nullif(trim(json_extract(part.value, '$.attachment.mimeType')), '') as declared_mime
+           from source_message, json_each(source_message.parts_json) part
+           where json_extract(part.value, '$.type') in ('text', 'attachment')
+         ), metadata as (
+           select *, case
+             when instr(attachment_data, ';base64,') > 0 then lower(case
+               when substr(attachment_data, 1, 5) = 'data:'
+                 then substr(attachment_data, 6, instr(attachment_data, ';base64,') - 6)
+               else substr(attachment_data, 1, instr(attachment_data, ';base64,') - 1)
+             end)
+             else null
+           end as payload_mime,
+           case when instr(attachment_data, ';base64,') > 0
+             then substr(attachment_data, instr(attachment_data, ';base64,') + 8)
+             else null
+           end as payload_base64
+           from raw_parts
+         ), normalized as (
+           select *,
+             case when payload_base64 is not null and length(payload_base64) > 0
+               and length(payload_base64) % 4 = 0
+               then (length(payload_base64) / 4) * 3 - case
+                 when substr(payload_base64, -2) = '==' then 2
+                 when substr(payload_base64, -1) = '=' then 1
+                 else 0
+               end
+               else null
+             end as payload_size
+           from metadata
+         ), source_parts as (
+           select part_index, case
+             when json_extract(part_json, '$.type') = 'text'
+               then json_extract(part_json, '$.text')
+             else '[附件] ' || coalesce(nullif(trim(json_extract(part_json, '$.attachment.name')), ''),
+               'attachment-' || (part_index + 1) || '.' || case coalesce(payload_mime, declared_mime)
+                 when 'application/pdf' then 'pdf'
+                 when 'audio/mpeg' then 'mp3'
+                 when 'audio/wav' then 'wav'
+                 when 'image/bmp' then 'bmp'
+                 when 'image/gif' then 'gif'
+                 when 'image/jpeg' then 'jpg'
+                 when 'image/png' then 'png'
+                 when 'image/tiff' then 'tif'
+                 when 'image/webp' then 'webp'
+                 when 'video/mp4' then 'mp4'
+                 else 'bin'
+                end) || '（' || case
+                  when payload_size > 0 and payload_size <= ? then payload_size
+                  else coalesce(json_extract(part_json, '$.attachment.size'), 0)
+                end || ' bytes）'
+           end as content
+           from normalized
+         ), positioned_parts as (
+           select part_index, content,
+             coalesce(sum(length(content) + 2) over (
+               order by part_index rows between unbounded preceding and 1 preceding
+             ), 0) as start_at,
+             row_number() over (order by part_index) as ordinal,
+             count(*) over () as part_count
+           from source_parts
+         ), segments as (
+           select part_index * 2 as segment_order, start_at, content
+           from positioned_parts
+           union all
+           select part_index * 2 + 1, start_at + length(content), char(10) || char(10)
+           from positioned_parts where ordinal < part_count
+         ), bounds as (
+           select coalesce(max(start_at + length(content)), 0) as total_characters from segments
+         ), page as (
+           select coalesce(group_concat(chunk, ''), '') as text from (
+             select substr(content,
+                      max(1, ? - start_at + 1),
+                      min(length(content), ? + ? - start_at) - max(0, ? - start_at)
+                    ) as chunk
+             from segments
+             where start_at < ? + ? and start_at + length(content) > ?
+             order by segment_order
+           )
+         ) select bounds.total_characters, page.text from bounds, page`,
       )
-      .get(offset + 1, MESSAGE_TEXT_PAGE_CHARACTERS, input.sessionId, input.messageId) as
-      | Row
-      | undefined;
+      .get(
+        input.sessionId,
+        input.messageId,
+        MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES,
+        MAX_CHAT_ATTACHMENT_BYTES,
+        offset,
+        offset,
+        MESSAGE_TEXT_PAGE_CHARACTERS,
+        offset,
+        offset,
+        MESSAGE_TEXT_PAGE_CHARACTERS,
+        offset,
+      ) as Row | undefined;
     if (!row) throw new Error("Message not found in this session.");
     const totalCharacters = asNumber(row.total_characters);
     const nextOffset = offset + MESSAGE_TEXT_PAGE_CHARACTERS;
@@ -3857,6 +4385,55 @@ export class Repository {
       nextOffset: nextOffset < totalCharacters ? nextOffset : null,
       totalCharacters,
     };
+  }
+
+  getSessionMessageAttachment(
+    input: SessionMessageAttachmentInput,
+  ): SessionMessageAttachmentResult {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      typeof input.sessionId !== "string" ||
+      !input.sessionId ||
+      input.sessionId.length > 200 ||
+      typeof input.messageId !== "string" ||
+      !input.messageId ||
+      input.messageId.length > 200 ||
+      !Number.isSafeInteger(input.partIndex) ||
+      input.partIndex < 0 ||
+      input.partIndex >= 1_024
+    )
+      throw new Error("Invalid message attachment request.");
+    const row = this.database
+      .prepare(
+        `select octet_length(parts_json) as bytes,
+                case when octet_length(parts_json) <= ? then parts_json else null end as parts_json
+         from messages where session_id = ? and id = ? and role = 'user'`,
+      )
+      .get(MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES, input.sessionId, input.messageId) as
+      | Row
+      | undefined;
+    if (!row) throw new Error("Message not found in this session.");
+    if (asNumber(row.bytes) > MAX_MESSAGE_ATTACHMENT_STORAGE_BYTES)
+      throw new Error("Message attachment payload exceeds the safe loading limit.");
+    const part = parseMessageParts(row.parts_json)[input.partIndex];
+    if (part?.type !== "attachment") throw new Error("Message attachment not found.");
+    const normalizedPart = normalizeLegacyStoredAttachment(part, input.partIndex);
+    if (normalizedPart?.type !== "attachment")
+      throw new Error("Message attachment payload is invalid.");
+    const normalizedAttachment = normalizedPart.attachment;
+    const dataUrl = normalizedAttachment.dataUrl;
+    if (
+      normalizedAttachment.kind !== "image" ||
+      !Number.isSafeInteger(normalizedAttachment.size) ||
+      normalizedAttachment.size <= 0 ||
+      normalizedAttachment.size > MAX_CHAT_ATTACHMENT_BYTES ||
+      !dataUrl.startsWith("data:image/") ||
+      dataUrl.length > Math.ceil((MAX_CHAT_ATTACHMENT_BYTES * 4) / 3) + 1_024
+    )
+      throw new Error("Message attachment payload is invalid.");
+    return { dataUrl };
   }
 
   getReviewSummaryBatch(sessionId: string, input: ReviewSummaryBatchInput): ReviewSummaryBatch {
@@ -4114,6 +4691,22 @@ export class Repository {
     };
   }
 
+  hasDurableToolCall(sessionId: string, callId: string): boolean {
+    return Boolean(
+      this.database
+        .prepare(
+          `select 1 as found
+           from messages messages, json_each(messages.parts_json) parts
+           where messages.session_id = ?
+             and messages.role = 'assistant'
+             and json_extract(parts.value, '$.type') = 'tool_call'
+             and json_extract(parts.value, '$.callId') = ?
+           limit 1`,
+        )
+        .get(sessionId, callId),
+    );
+  }
+
   deleteMessagesFromSeq(sessionId: string, fromSeq: number): void {
     const plainPrefix = this.verifiedPlainTextPrefix(sessionId);
     this.importedPlainPrefixes.delete(sessionId);
@@ -4204,6 +4797,7 @@ export class Repository {
   }
 
   appendMessage(input: {
+    id?: string;
     sessionId: string;
     role: SessionMessage["role"];
     parts: MessagePart[];
@@ -4225,7 +4819,7 @@ export class Repository {
               .get(input.sessionId) as { seq: number } | undefined
           )?.seq,
         ) || 1;
-      const id = randomUUID();
+      const id = input.id?.trim() || randomUUID();
       const createdAt = new Date().toISOString();
 
       this.database

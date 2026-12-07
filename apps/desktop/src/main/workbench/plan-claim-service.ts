@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionTodo } from "../../shared/domain";
+import type { PlanSnapshot, PlanSnapshotStep } from "../../shared/execution-evidence";
 import type {
   BeginPlanStepInput,
   PlanClaimStatus,
@@ -9,6 +10,8 @@ import type {
   SettlePlanStepInput,
 } from "../../shared/workbench";
 import type { Repository } from "../storage/repository";
+import { createPlanSnapshot, verifyPlanSnapshot } from "./execution-evidence";
+import { SqliteExecutionEvidenceStore } from "./sqlite-execution-evidence-store";
 
 type Row = Record<string, unknown>;
 
@@ -30,6 +33,7 @@ export type PlanClaimErrorCode =
   | "claim_version_conflict"
   | "claim_recovery_invalid"
   | "claim_inspection_required"
+  | "claim_snapshot_invalid"
   | "active_claim_blocks_change"
   | "atomic_update_required";
 
@@ -105,6 +109,26 @@ function sameStep(left: SessionTodo, right: SessionTodo): boolean {
   return JSON.stringify(semantic(left)) === JSON.stringify(semantic(right));
 }
 
+function snapshotMatchesPlanDefinition(snapshot: PlanSnapshot, plan: SessionPlan): boolean {
+  if (
+    snapshot.generation !== plan.generation ||
+    snapshot.revision !== plan.revision ||
+    snapshot.steps.length !== plan.steps.length
+  )
+    return false;
+  return snapshot.steps.every((snapshotStep, index) => {
+    const planStep = plan.steps[index];
+    return Boolean(
+      planStep &&
+        snapshotStep.id === planStep.id &&
+        snapshotStep.content.trim() === planStep.content.trim() &&
+        snapshotStep.priority === planStep.priority &&
+        JSON.stringify(snapshotStep.dependsOn) ===
+          JSON.stringify([...(planStep.dependsOn ?? [])].sort()),
+    );
+  });
+}
+
 export interface PlanStepTransactionInput {
   sessionId: string;
   nextSteps: SessionTodo[];
@@ -152,6 +176,7 @@ export class PlanClaimService {
     private readonly database: DatabaseSync,
     private readonly repository: Repository,
     private readonly changed?: (sessionId: string) => void,
+    private readonly evidenceStore = new SqliteExecutionEvidenceStore(database),
   ) {}
 
   generation(sessionId: string): number {
@@ -209,6 +234,12 @@ export class PlanClaimService {
       | Row
       | undefined;
     return row ? this.mapClaim(row) : null;
+  }
+
+  getClaimSnapshot(claimId: string): PlanSnapshot | null {
+    const row = this.claimRow(claimId);
+    if (!row) return null;
+    return this.claimSnapshot(row, { allowLegacyExemption: true });
   }
 
   begin(input: BeginPlanStepInput): { plan: SessionPlan; claim: PlanStepClaimView } {
@@ -270,6 +301,7 @@ export class PlanClaimService {
       }
 
       const timestamp = now();
+      const snapshot = this.ensurePlanSnapshot(input.sessionId, current, timestamp);
       const attempt =
         integer(
           (
@@ -306,6 +338,7 @@ export class PlanClaimService {
           timestamp,
           timestamp,
         );
+      this.bindClaimSnapshot(claimId, snapshot, timestamp);
       this.setStepStatus(input.sessionId, step.id, "in_progress", timestamp);
       this.touchPlanMetadata(input.sessionId, current.generation, timestamp);
       this.database.exec(`release ${savepoint};`);
@@ -323,6 +356,7 @@ export class PlanClaimService {
     this.refreshExpiredClaim(input.claimId);
     const row = this.claimRow(input.claimId);
     if (!row) throw new PlanClaimError("claim_not_found", "The plan step claim no longer exists.");
+    this.requireClaimSnapshot(row);
     if (text(row.owner_run_id) !== input.ownerRunId)
       throw new PlanClaimError(
         "claim_owner_mismatch",
@@ -392,6 +426,11 @@ export class PlanClaimService {
     const current = this.getClaim(input.claimId);
     if (!current)
       throw new PlanClaimError("claim_not_found", "The plan step claim no longer exists.");
+    if (!current.planSnapshotId)
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        "The legacy claim has no frozen plan snapshot and requires manual recovery.",
+      );
     if (current.ownerRunId !== input.ownerRunId)
       throw new PlanClaimError(
         "claim_owner_mismatch",
@@ -430,6 +469,7 @@ export class PlanClaimService {
           "claim_owner_mismatch",
           "The plan step claim does not belong to the declared canonical session.",
         );
+      this.claimSnapshot(row, { allowLegacyExemption: true });
       const status = text(row.status) as PlanClaimStatus;
       if (status !== "stale" && status !== "cancel_requested")
         throw new PlanClaimError(
@@ -530,12 +570,13 @@ export class PlanClaimService {
       }
       const rows = this.database
         .prepare(
-          `select id, owner_run_id, session_id from plan_step_claims
+          `select * from plan_step_claims
            where owner_run_id = ? and status = 'active'`,
         )
         .all(ownerRunId) as Row[];
       const sessions = new Set<string>();
       for (const row of rows) {
+        if (!this.claimSnapshot(row, { allowLegacyExemption: true })) continue;
         const result = this.applySettlement({
           claimId: text(row.id),
           ownerRunId,
@@ -637,6 +678,7 @@ export class PlanClaimService {
       if (nextStep.status !== oldStep.status) {
         const ownerMaySettle =
           claim.status === "active" &&
+          Boolean(claim.planSnapshotId) &&
           Boolean(ownerRunId) &&
           claim.ownerRunId === ownerRunId &&
           (nextStep.status === "completed" || nextStep.status === "cancelled");
@@ -666,7 +708,7 @@ export class PlanClaimService {
       const claim = claimsByStep.get(step.id);
       const authorized = Boolean(
         ownerRunId &&
-          claim &&
+          claim?.planSnapshotId &&
           claim.status === "active" &&
           claim.ownerRunId === ownerRunId &&
           claim.generation === current.generation &&
@@ -731,6 +773,11 @@ export class PlanClaimService {
           `Plan changed (generation ${current.generation}, revision ${current.revision}). Refresh before linking coordination work.`,
         );
       const claims = this.unresolvedClaims(input.sessionId, current.generation);
+      if (claims.some((claim) => claim.status === "active" && !claim.planSnapshotId))
+        throw new PlanClaimError(
+          "claim_snapshot_invalid",
+          "An active legacy claim has no frozen plan snapshot. Inspect and recover it before appending coordination work.",
+        );
       if (claims.some((claim) => claim.status === "active" && claim.revision !== current.revision))
         throw new PlanClaimError(
           "plan_changed",
@@ -871,7 +918,8 @@ export class PlanClaimService {
     if (!ownerRunId) return;
     const byId = new Map(nextSteps.map((step) => [step.id, step]));
     for (const claim of claims) {
-      if (claim.ownerRunId !== ownerRunId || claim.status !== "active") continue;
+      if (claim.ownerRunId !== ownerRunId || claim.status !== "active" || !claim.planSnapshotId)
+        continue;
       const step = byId.get(claim.stepId);
       if (!step) continue;
       if (step.status === "completed" || step.status === "cancelled") {
@@ -922,6 +970,7 @@ export class PlanClaimService {
     this.refreshExpiredClaim(input.claimId);
     const row = this.claimRow(input.claimId);
     if (!row) throw new PlanClaimError("claim_not_found", "The plan step claim no longer exists.");
+    this.requireClaimSnapshot(row);
     if (text(row.owner_run_id) !== input.ownerRunId)
       throw new PlanClaimError(
         "claim_owner_mismatch",
@@ -1127,12 +1176,171 @@ export class PlanClaimService {
     );
   }
 
+  private ensurePlanSnapshot(
+    sessionId: string,
+    plan: SessionPlan,
+    timestamp: string,
+  ): PlanSnapshot {
+    const steps: PlanSnapshotStep[] = plan.steps.map((step) => ({
+      ...step,
+      dependsOn: step.dependsOn ?? [],
+    }));
+    const existing = this.evidenceStore
+      .listPlanSnapshots(sessionId)
+      .find(
+        (snapshot) =>
+          snapshot.generation === plan.generation && snapshot.revision === plan.revision,
+      );
+    if (existing) {
+      if (!snapshotMatchesPlanDefinition(existing, plan))
+        throw new PlanClaimError(
+          "claim_snapshot_invalid",
+          `Plan snapshot ${existing.id} does not match generation ${plan.generation}, revision ${plan.revision}.`,
+        );
+      return existing;
+    }
+
+    let snapshot: PlanSnapshot;
+    try {
+      snapshot = createPlanSnapshot({
+        id: randomUUID(),
+        sessionId,
+        generation: plan.generation,
+        revision: plan.revision,
+        steps,
+        createdAt: timestamp,
+      });
+      return this.evidenceStore.insertPlanSnapshot(snapshot);
+    } catch (error) {
+      const raced = this.evidenceStore
+        .listPlanSnapshots(sessionId)
+        .find(
+          (candidate) =>
+            candidate.generation === plan.generation && candidate.revision === plan.revision,
+        );
+      if (raced) {
+        if (snapshotMatchesPlanDefinition(raced, plan)) return raced;
+      }
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `The claim cannot freeze its canonical plan snapshot: ${
+          error instanceof Error ? error.message : "snapshot store failure"
+        }`,
+      );
+    }
+  }
+
+  private bindClaimSnapshot(claimId: string, snapshot: PlanSnapshot, boundAt: string): void {
+    try {
+      this.database
+        .prepare(
+          `insert into plan_claim_snapshots (
+             claim_id, snapshot_id, plan_session_id, snapshot_sha256,
+             plan_generation, plan_revision, snapshot_created_at, bound_at
+           ) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          claimId,
+          snapshot.id,
+          snapshot.sessionId,
+          snapshot.fingerprint,
+          snapshot.generation,
+          snapshot.revision,
+          snapshot.createdAt,
+          boundAt,
+        );
+    } catch (error) {
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `The claim could not be bound to plan snapshot ${snapshot.id}: ${
+          error instanceof Error ? error.message : "binding store failure"
+        }`,
+      );
+    }
+  }
+
+  private claimSnapshot(
+    claim: Row,
+    options: { allowLegacyExemption?: boolean } = {},
+  ): PlanSnapshot | null {
+    const claimId = text(claim.id);
+    const binding = this.database
+      .prepare("select * from plan_claim_snapshots where claim_id = ?")
+      .get(claimId) as Row | undefined;
+    if (!binding) {
+      const exemption =
+        options.allowLegacyExemption &&
+        Boolean(
+          this.database
+            .prepare("select 1 as found from plan_claim_snapshot_exemptions where claim_id = ?")
+            .get(claimId),
+        );
+      if (exemption) return null;
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `Plan step claim ${claimId} has no immutable plan snapshot binding.`,
+      );
+    }
+
+    const snapshotId = text(binding.snapshot_id);
+    let snapshot: PlanSnapshot | null;
+    try {
+      snapshot = this.evidenceStore.getPlanSnapshot(snapshotId);
+      if (snapshot) snapshot = verifyPlanSnapshot(snapshot);
+    } catch (error) {
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `Plan step claim ${claimId} references an unreadable snapshot ${snapshotId}: ${
+          error instanceof Error ? error.message : "snapshot verification failure"
+        }`,
+      );
+    }
+    if (!snapshot)
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `Plan step claim ${claimId} references missing snapshot ${snapshotId}.`,
+      );
+    const claimSessionId = text(claim.session_id);
+    const claimGeneration = integer(claim.generation);
+    if (
+      snapshot.id !== snapshotId ||
+      snapshot.sessionId !== claimSessionId ||
+      snapshot.generation !== claimGeneration ||
+      snapshot.fingerprint !== text(binding.snapshot_sha256) ||
+      snapshot.createdAt !== text(binding.snapshot_created_at) ||
+      binding.plan_session_id !== snapshot.sessionId ||
+      integer(binding.plan_generation) !== snapshot.generation ||
+      integer(binding.plan_revision) !== snapshot.revision ||
+      !snapshot.steps.some((step) => step.id === text(claim.step_id))
+    )
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        `Plan step claim ${claimId} no longer matches snapshot ${snapshotId}.`,
+      );
+    return snapshot;
+  }
+
+  private requireClaimSnapshot(claim: Row): PlanSnapshot {
+    const snapshot = this.claimSnapshot(claim);
+    if (!snapshot)
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        "This plan step claim has no immutable plan snapshot.",
+      );
+    return snapshot;
+  }
+
   private mapClaim(row: Row): PlanStepClaimView {
+    const snapshot = this.claimSnapshot(row, { allowLegacyExemption: true });
     return {
       id: text(row.id),
       sessionId: text(row.session_id),
       generation: integer(row.generation, 1),
+      planGeneration: snapshot?.generation ?? integer(row.generation, 1),
       stepId: text(row.step_id),
+      planSnapshotId: snapshot?.id ?? null,
+      planSnapshotSha256: snapshot?.fingerprint ?? null,
+      planRevision: snapshot?.revision ?? integer(row.revision),
       ownerSessionId: text(row.owner_session_id),
       ownerRunId: text(row.owner_run_id),
       agentProfileId: typeof row.agent_profile_id === "string" ? row.agent_profile_id : null,

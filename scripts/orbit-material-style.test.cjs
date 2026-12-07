@@ -6,10 +6,12 @@ const { test } = require("node:test");
 const renderer = path.resolve(__dirname, "../apps/desktop/src/renderer/src");
 const css = fs.readFileSync(path.join(renderer, "v139/orbit-material.css"), "utf8");
 const homeCss = fs.readFileSync(path.join(renderer, "v139/prismatic-glass.css"), "utf8");
+const studioCss = fs.readFileSync(path.join(renderer, "components/ImageStudioEffects.css"), "utf8");
 const pointer = fs.readFileSync(path.join(renderer, "lib/prism-pointer.ts"), "utf8");
 const environment = fs.readFileSync(path.join(renderer, "lib/reflective-card-material.ts"), "utf8");
 const compact = css.replace(/\s+/g, "");
 const compactHome = homeCss.replace(/\s+/g, "");
+const compactStudio = studioCss.replace(/\s+/g, "");
 
 function contrast(first, second) {
   const luminance = (hex) => {
@@ -139,6 +141,40 @@ test("upstream softbox environment is shared by real home and business card mate
   assert.ok(pointer.includes("installReflectiveEnvironment()"));
   assert.ok(pointer.includes("syncEnvironment();"));
   assert.ok(pointer.includes("disposeEnvironment?.();"));
+});
+
+test("studio card effects inherit the current material instead of a more-specific legacy glass skin", () => {
+  assert.ok(compactStudio.includes(':root[data-interface-style="orbit"].image-studio[data-inspira-card]{border-color:var(--line);background:var(--om-card-material);'));
+  assert.ok(compactStudio.includes(':root[data-interface-style="orbit"].image-studio[data-inspira-card].image-asset--selected{border-color:var(--orbit-accent);background:var(--om-selected-material);'));
+  assert.ok(compactStudio.includes(':root[data-interface-style="orbit"].image-studio[data-inspira-card].image-canvas-project--unavailable{border-color:color-mix(insrgb,var(--danger)44%,var(--line));background:var(--om-reading);'));
+  const orbitEffects = studioCss.slice(studioCss.indexOf(':root[data-interface-style="orbit"] .image-studio [data-inspira-card]'), studioCss.indexOf(':root[data-interface-style="simple"]'));
+  assert.deepEqual([...orbitEffects.matchAll(/#[a-f\d]{3,8}\b/gi)], []);
+  for (const token of ["--orbit-reflector", "--orbit-accent", "--orbit-accent-secondary", "--om-rim", "--om-shadow"]) {
+    assert.ok(orbitEffects.includes(`var(${token})`), token);
+  }
+  assert.ok(!/backdrop-filter|animation:|requestAnimationFrame/.test(orbitEffects));
+  assert.ok(studioCss.includes('transform: perspective(800px) translateY(-4px) rotateX(var(--studio-rotate-x)) rotateY(var(--studio-rotate-y));'));
+});
+
+test("settings previews show the current independent day and night palettes", () => {
+  const previews = css.slice(css.indexOf("/* Both mode previews"), css.indexOf("/* Low-frequency product commands"));
+  for (const declaration of [
+    "--preview-ground: #F5F3F1;", "--preview-glass: #FFFDFC;", "--preview-accent: #C34525;",
+    "--preview-ground: #101115;", "--preview-glass: #181921;", "--preview-accent: #4DDBE8;",
+  ]) assert.ok(previews.includes(declaration), declaration);
+  for (const selector of [".theme-card__preview--day", ".theme-card__preview--night", ".interface-style-thumbnail--orbit"]) {
+    assert.ok(previews.includes(selector), selector);
+  }
+  const orbitThumbnail = previews.slice(previews.indexOf(':root[data-interface-style] .interface-style-thumbnail--orbit'));
+  assert.ok(orbitThumbnail.includes(':root[data-interface-style][data-theme="day"] .interface-style-thumbnail--orbit'));
+  assert.ok(orbitThumbnail.includes("background: var(--preview-ground);"));
+  assert.ok(orbitThumbnail.includes("var(--preview-raised)"));
+  assert.ok(!orbitThumbnail.includes("var(--orbit-"));
+  assert.ok(!orbitThumbnail.includes("var(--om-"));
+  assert.ok(!previews.includes('data-interface-style="simple"'));
+  assert.ok(!/animation:|transform:|backdrop-filter:/.test(previews));
+  assert.ok(css.includes("--preview-accent: Highlight;"));
+  assert.ok(css.includes("--orbit-reflector: transparent;"));
 });
 
 test("source-adapted hover expansion includes bare and focus buttons without idle work", () => {

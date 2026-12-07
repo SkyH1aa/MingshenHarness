@@ -84,4 +84,32 @@ describe("tool call receipts", () => {
         expect(html).not.toContain('class="tool-call__body"');
       }
   });
+  it("keeps long commands and mixed-language targets in their own header slots", () => {
+    for (const orbit of [false, true]) {
+      const path = `D:\\my project\\中文目录\\${"long-path\\".repeat(20)}example.ts`;
+      const command = `git -C "${path}" status --short; ${"echo long-command; ".repeat(30)}`;
+      const toolCall: Extract<MessagePart, { type: "tool_call" }> = {
+        type: "tool_call",
+        name: "exec_command",
+        arguments: JSON.stringify({ path, command }),
+        callId: "long-terminal",
+        status: "completed",
+      };
+      const html = renderToStaticMarkup(
+        createElement(ToolCallDetails, {
+          toolCall,
+          output: "Actual command output",
+          isError: false,
+          orbit,
+        }),
+      );
+      expect(html).toMatch(/class="workflow-tool-target"[^>]*>D:\\my project\\中文目录/);
+      expect(html).toContain('<span class="workflow-tool-status">完成</span>');
+      expect(html.match(/class="workflow-tool-status"/g)).toHaveLength(1);
+      expect(html).toContain('data-evidence-kind="terminal"');
+      expect(html).toContain("Actual command output");
+      expect(html).toContain("git -C &quot;");
+      expect(html).not.toContain("tool-call__body");
+    }
+  });
 });

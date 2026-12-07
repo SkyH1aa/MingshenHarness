@@ -4,6 +4,7 @@ import { tr } from "../i18n/index";
 export const BUILTIN_COMMANDS = [
   "rename",
   "compact",
+  "snapshot",
   "archive",
   "fork",
   "skills",
@@ -27,6 +28,7 @@ export interface SlashItem {
 const descriptions: Record<BuiltinCommand, string> = {
   rename: "重命名当前聊天",
   compact: "生成摘要，释放上下文空间",
+  snapshot: "手动创建当前工作目录的完整文件快照",
   archive: "归档当前聊天，可在设置中恢复",
   fork: "复制完整上下文，新建独立分支聊天",
   skills: "引用已导入的技能",

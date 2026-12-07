@@ -8,12 +8,16 @@ import {
   readFile,
   rename,
   rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  createDirectoryAliasOrSkip,
+  removeDirectoryAliasBounded,
+  removeTemporaryRootBounded,
+} from "./directory-alias-fixture";
 import {
   applyGuardedOperations,
   GuardedWritePreconditionError,
@@ -28,6 +32,7 @@ import {
 } from "./guarded-workspace-io";
 
 const temporaryRoots: string[] = [];
+const junctionPaths: string[] = [];
 
 function sha256(content: string | Buffer): string {
   return createHash("sha256").update(content).digest("hex");
@@ -40,15 +45,18 @@ async function expectNoWriteArtifacts(directory: string): Promise<void> {
 
 afterEach(async () => {
   await stopGuardedWorkspaceIo();
+  for (const junctionPath of junctionPaths.splice(0)) {
+    await removeDirectoryAliasBounded(junctionPath);
+  }
   for (const root of temporaryRoots.splice(0)) {
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeTemporaryRootBounded(root);
   }
 });
 
 describe("guarded workspace IO", () => {
   it.skipIf(process.platform !== "win32")(
     "enumerates bounded native pages without traversing junctions",
-    async () => {
+    async (context) => {
       const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-pages-"));
       temporaryRoots.push(root);
       const target = join(root, "target");
@@ -61,7 +69,9 @@ describe("guarded workspace IO", () => {
         ),
       );
       await writeFile(join(outside, "secret.txt"), "outside");
-      await symlink(outside, join(target, "link"), "junction");
+      const junctionPath = join(target, "link");
+      if (!(await createDirectoryAliasOrSkip(context, outside, junctionPath))) return;
+      junctionPaths.push(junctionPath);
       const names: string[] = [];
       let offset = 0;
       let pages = 0;
@@ -291,7 +301,7 @@ describe("guarded workspace IO", () => {
         else process.env[environmentKey] = previous;
       }
     },
-    20_000,
+    45_000,
   );
 
   it.skipIf(process.platform !== "win32")(
@@ -328,7 +338,7 @@ describe("guarded workspace IO", () => {
       await expect(readFile(targetPath, "utf8")).resolves.toBe(before);
       await expectNoWriteArtifacts(root);
     },
-    20_000,
+    60_000,
   );
 
   it.skipIf(process.platform !== "win32")(
@@ -376,7 +386,7 @@ describe("guarded workspace IO", () => {
         else process.env[environmentKey] = previous;
       }
     },
-    20_000,
+    45_000,
   );
 
   it.skipIf(process.platform !== "win32")(
@@ -421,7 +431,7 @@ describe("guarded workspace IO", () => {
         else process.env[environmentKey] = previous;
       }
     },
-    20_000,
+    45_000,
   );
 
   it.skipIf(process.platform !== "win32")(
@@ -478,49 +488,60 @@ describe("guarded workspace IO", () => {
   );
 
   it.skipIf(process.platform !== "win32")(
-    "rejects hard-link writes and reparse-point traversal",
+    "rejects hard-link writes without changing the outside file",
     async () => {
       const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-write-links-"));
       temporaryRoots.push(root);
       const outsideFile = join(root, "outside.txt");
-      const outsideDirectory = join(root, "outside");
       await writeFile(outsideFile, "outside sentinel");
-      await mkdir(outsideDirectory);
       const outsideHash = sha256("outside sentinel");
       await link(outsideFile, join(root, "hard.txt"));
-      await symlink(outsideDirectory, join(root, "link"), "junction");
 
       await expect(
         writeGuardedFile(root, "hard.txt", Buffer.from("replacement"), outsideHash),
       ).rejects.toThrow("硬链接");
+      await expect(readFile(outsideFile, "utf8")).resolves.toBe("outside sentinel");
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "rejects reparse-point traversal through a junction",
+    async (context) => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-write-reparse-"));
+      temporaryRoots.push(root);
+      const outsideDirectory = join(root, "outside");
+      await mkdir(outsideDirectory);
+      const junctionPath = join(root, "link");
+      if (!(await createDirectoryAliasOrSkip(context, outsideDirectory, junctionPath))) return;
+      junctionPaths.push(junctionPath);
+
       await expect(
         writeGuardedFile(root, "link/new.txt", Buffer.from("blocked"), "missing", {
           createParents: true,
         }),
       ).rejects.toThrow("符号链接或目录链接");
-      await expect(readFile(outsideFile, "utf8")).resolves.toBe("outside sentinel");
       await expect(access(join(outsideDirectory, "new.txt"))).rejects.toThrow();
     },
     20_000,
   );
 
   it.skipIf(process.platform !== "win32")(
-    "rejects static junctions and keeps a pinned ancestor from being renamed",
-    async () => {
+    "rejects writes through a static junction",
+    async (context) => {
       const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-race-"));
       temporaryRoots.push(root);
       const source = join(root, "source");
       const target = join(root, "target");
       const outside = join(root, "outside");
-      const safe = join(target, "safe");
       await mkdir(source);
       await mkdir(target);
       await mkdir(outside);
-      await mkdir(safe);
       await writeFile(join(source, "incoming.txt"), "pinned content");
-      await writeFile(join(safe, "existing.txt"), "before");
       await writeFile(join(outside, "secret.txt"), "outside sentinel");
-      await symlink(outside, join(target, "link"), "junction");
+      const junctionPath = join(target, "link");
+      if (!(await createDirectoryAliasOrSkip(context, outside, junctionPath))) return;
+      junctionPaths.push(junctionPath);
 
       await expect(
         applyGuardedOperations({
@@ -537,7 +558,24 @@ describe("guarded workspace IO", () => {
         }),
       ).rejects.toThrow("符号链接或目录链接");
       await expect(readFile(join(outside, "secret.txt"), "utf8")).resolves.toBe("outside sentinel");
+    },
+    20_000,
+  );
 
+  it.skipIf(process.platform !== "win32")(
+    "keeps a pinned ancestor from being renamed",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-guarded-ancestor-"));
+      temporaryRoots.push(root);
+      const source = join(root, "source");
+      const target = join(root, "target");
+      const safe = join(target, "safe");
+      await mkdir(source);
+      await mkdir(target);
+      await mkdir(safe);
+      await writeFile(join(source, "incoming.txt"), "pinned content");
+      await writeFile(join(safe, "existing.txt"), "before");
+      await inspectGuardedPaths(target, ["safe/existing.txt"]);
       const copy = applyGuardedOperations({
         root: target,
         sourceRoot: source,

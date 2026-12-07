@@ -677,6 +677,29 @@ describe("workbench runtime boundaries", () => {
       }
     },
   );
+  it("keeps the approval gate closed when an agent clears a pending review with update_todos", async () => {
+    const f = fixture();
+    try {
+      f.chat.planApprovals.setMode({ sessionId: f.session.id, mode: "plan" });
+      const plan = prepareReview(f);
+      const cleared = await runtimeCall(f, f.session, "update_todos", {
+        revision: plan.revision,
+        todos: [],
+      });
+      expect(cleared.isError, cleared.output).toBe(false);
+      expect(f.chat.workbench.state(f.session.id).plan.steps).toEqual([]);
+      expect(f.chat.planApprovals.mode(f.session.id).mode).toBe("plan");
+      expect(f.chat.planApprovals.gate(f.session.id).allowed).toBe(false);
+      const write = await runtimeCall(f, f.session, "write_file", {
+        path: "new.txt",
+        content: "must not write",
+      });
+      expect(write.isError, write.output).toBe(true);
+      expect(f.tools).not.toHaveBeenCalled();
+    } finally {
+      f.db.close();
+    }
+  });
   it.each([
     ["code", "PreToolUse"],
     ["code", "PostToolUse"],

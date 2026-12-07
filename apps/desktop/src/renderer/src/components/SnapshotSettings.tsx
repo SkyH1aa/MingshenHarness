@@ -2,12 +2,13 @@ import { RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SnapshotView } from "../../../shared/domain";
 import { tr } from "../i18n/index";
+import { runtimeText } from "../i18n/runtime";
 import { useDialog } from "./DialogProvider";
 
 type SnapshotWorkspace = { workspacePath: string; snapshotCount: number };
 
 function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
+  return runtimeText(cause instanceof Error ? cause.message : String(cause));
 }
 
 export function SnapshotSettings() {
@@ -36,6 +37,43 @@ export function SnapshotSettings() {
   const retentionRequest = useRef(0);
   const [retentionError, setRetentionError] = useState<string | null>(null);
   const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
+  const [autoCreate, setAutoCreate] = useState(true);
+  const [preferencesReady, setPreferencesReady] = useState(false);
+  const [preferencesSaving, setPreferencesSaving] = useState(false);
+  const [preferencesError, setPreferencesError] = useState<string | null>(null);
+  const preferencesRequest = useRef(0);
+  const preferencesBusy = useRef(false);
+
+  const loadPreferences = useCallback(async () => {
+    const request = ++preferencesRequest.current;
+    try {
+      const saved = await window.mingshen.getSnapshotPreferences();
+      if (request !== preferencesRequest.current) return;
+      setAutoCreate(saved.autoCreate);
+      setPreferencesReady(true);
+      setPreferencesError(null);
+    } catch (cause) {
+      if (request === preferencesRequest.current) setPreferencesError(errorMessage(cause));
+    }
+  }, []);
+
+  const savePreferences = async (next: boolean) => {
+    if (!preferencesReady || preferencesBusy.current) return;
+    preferencesBusy.current = true;
+    setPreferencesSaving(true);
+    const request = ++preferencesRequest.current;
+    try {
+      const saved = await window.mingshen.setSnapshotPreferences({ autoCreate: next });
+      if (request !== preferencesRequest.current) return;
+      setAutoCreate(saved.autoCreate);
+      setPreferencesError(null);
+    } catch (cause) {
+      if (request === preferencesRequest.current) setPreferencesError(errorMessage(cause));
+    } finally {
+      preferencesBusy.current = false;
+      if (request === preferencesRequest.current) setPreferencesSaving(false);
+    }
+  };
 
   const refreshWorkspaces = useCallback(async () => {
     const request = ++workspaceRequest.current;
@@ -102,12 +140,14 @@ export function SnapshotSettings() {
   useEffect(() => {
     void refreshWorkspaces();
     void loadRetention();
+    void loadPreferences();
     return () => {
       workspaceRequest.current += 1;
       snapshotRequest.current += 1;
       retentionRequest.current += 1;
+      preferencesRequest.current += 1;
     };
-  }, [loadRetention, refreshWorkspaces]);
+  }, [loadPreferences, loadRetention, refreshWorkspaces]);
 
   useEffect(() => {
     setSnapshots([]);
@@ -244,6 +284,34 @@ export function SnapshotSettings() {
           <RefreshCw aria-hidden="true" size={15} />
         </button>
       </div>
+      <label className="settings-row">
+        <span>{tr("自动创建完整工作区快照")}</span>
+        <input
+          type="checkbox"
+          data-testid="snapshot-auto-create"
+          aria-label={tr("自动创建完整工作区快照")}
+          aria-describedby="snapshot-auto-create-description"
+          checked={autoCreate}
+          disabled={!preferencesReady || preferencesSaving}
+          onChange={(event) => void savePreferences(event.target.checked)}
+        />
+      </label>
+      <p className="quiet-copy" id="snapshot-auto-create-description">
+        {tr(
+          "默认开启。关闭后不再在首次修改前复制整个工作目录，可通过 /snapshot 手动创建；受管文件检查点和恢复前安全备份不受影响，已创建的快照不会删除。",
+        )}
+      </p>
+      {preferencesSaving ? <p role="status">{tr("保存中")}</p> : null}
+      {preferencesError ? (
+        <p className="form-error" role="alert">
+          {preferencesError}
+          {!preferencesReady ? (
+            <button className="btn btn--ghost" type="button" onClick={() => void loadPreferences()}>
+              {tr("重试")}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       <label className="field runtime-history-session">
         <span>{tr("快照工作目录")}</span>
         <select

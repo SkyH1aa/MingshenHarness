@@ -7,13 +7,14 @@ import {
   Server,
   Star,
 } from "lucide-react";
-import { type MouseEvent, useEffect, useId, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ModelConfig, ProviderView } from "../../../shared/domain";
 import { imageOutputProviders, textOutputProviders } from "../../../shared/model-capabilities";
 import { tr, useLocale } from "../i18n/index";
 import { revealPanelItem } from "../lib/floating-panel";
 import {
+  filterCatalogProviders,
   orderCatalogProviders,
   starredCatalogModels,
   starredModelLabel,
@@ -21,6 +22,7 @@ import {
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useProviderOrderDrag } from "../lib/use-provider-order-drag";
 import { ModelCatalogFeedback, useModelCatalog } from "./ModelCatalogPreferences";
+import { ModelCatalogSearch } from "./ModelCatalogSearch";
 
 export interface ModelSelection {
   providerId: string;
@@ -55,19 +57,32 @@ export function ModelPicker({
   const locale = useLocale();
   const catalog = useModelCatalog();
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [favoritesExpanded, setFavoritesExpanded] = useState(true);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const panelId = useId();
-  const purposeProviders =
-    purpose === "image" ? imageOutputProviders(providers) : textOutputProviders(providers);
-  const ordered = orderCatalogProviders(purposeProviders, catalog.preferences.providerOrder);
-  const favorites = starredCatalogModels(ordered, catalog.preferences.starredModelIds);
+  const ordered = useMemo(
+    () =>
+      orderCatalogProviders(
+        purpose === "image" ? imageOutputProviders(providers) : textOutputProviders(providers),
+        catalog.preferences.providerOrder,
+      ),
+    [providers, purpose, catalog.preferences.providerOrder],
+  );
+  const searching = Boolean(query.trim());
+  const visible = useMemo(() => filterCatalogProviders(ordered, query), [ordered, query]);
+  const favorites = useMemo(
+    () => starredCatalogModels(ordered, catalog.preferences.starredModelIds),
+    [ordered, catalog.preferences.starredModelIds],
+  );
   const drag = useProviderOrderDrag<HTMLDivElement>({
     providerIds: ordered.map((provider) => provider.id),
     onMove: catalog.moveProvider,
-    disabled: !open || !catalog.ready || catalog.saving || ordered.length < 2,
+    disabled: !open || searching || !catalog.ready || catalog.saving || ordered.length < 2,
   });
   const position = useFloatingPanel(open, triggerRef, panelRef, {
     minWidth: 350,
@@ -90,6 +105,7 @@ export function ModelPicker({
     if (!open) {
       return;
     }
+    searchRef.current?.focus({ preventScroll: true });
 
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -98,7 +114,23 @@ export function ModelPicker({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey
+      )
+        return;
+      const fromSearch = event.target === searchRef.current;
+      if (fromSearch && ["Home", "End"].includes(event.key)) return;
+      if (fromSearch && event.key === "Enter") {
+        event.preventDefault();
+        if (searchRef.current?.value.trim())
+          panelRef.current?.querySelector<HTMLButtonElement>("[data-model-config-id]")?.click();
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -120,12 +152,12 @@ export function ModelPicker({
         const next =
           event.key === "Home"
             ? 0
-            : event.key === "End"
+            : event.key === "End" || (index < 0 && event.key === "ArrowUp")
               ? items.length - 1
               : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
         const item = items[next];
         item?.focus({ preventScroll: true });
-        if (item && panelRef.current) revealPanelItem(panelRef.current, item);
+        if (item && resultsRef.current) revealPanelItem(resultsRef.current, item);
       }
     };
 
@@ -145,6 +177,7 @@ export function ModelPicker({
       return;
     }
     if (!open && triggerRef.current) {
+      setQuery("");
       setExpanded(new Set(value?.providerId ? [value.providerId] : []));
     }
     setOpen((current) => !current);
@@ -294,128 +327,151 @@ export function ModelPicker({
               aria-label={tr("\u6A21\u578B\u9009\u62E9")}
               style={{ ...position, zIndex: 80 }}
             >
-              <ModelCatalogFeedback />
-              <section className="model-picker__favorites">
-                <button
-                  type="button"
-                  className="model-picker__favorites-toggle"
-                  aria-expanded={favoritesExpanded}
-                  data-model-navigate=""
-                  onClick={() => setFavoritesExpanded((current) => !current)}
-                >
-                  {favoritesExpanded ? (
-                    <ChevronDown aria-hidden="true" size={14} />
-                  ) : (
-                    <ChevronRight aria-hidden="true" size={14} />
-                  )}
-                  <Star aria-hidden="true" size={15} />
-                  <strong>{locale === "en" ? "Starred models" : "\u661F\u6807\u6A21\u578B"}</strong>
-                  <span>{favorites.length}</span>
-                </button>
-                {favoritesExpanded ? (
-                  <div className="model-picker__favorites-list">
-                    {favorites.length ? (
-                      favorites.map(({ provider, model }) => modelRow(provider, model, true))
-                    ) : (
-                      <p>
-                        {locale === "en"
-                          ? "No starred models."
-                          : "\u6682\u65E0\u661F\u6807\u6A21\u578B"}
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-              </section>
-              {onClear ? (
-                <button
-                  type="button"
-                  className="model-picker__clear"
-                  data-model-navigate=""
-                  aria-pressed={value === null}
-                  onClick={() => {
-                    onClear();
-                    setOpen(false);
-                    triggerRef.current?.focus({ preventScroll: true });
-                  }}
-                >
-                  {emptyLabel}
-                </button>
-              ) : null}
-              <div className="model-picker__providers" ref={drag.containerRef}>
-                {ordered.map((provider) => {
-                  const isExpanded = expanded.has(provider.id);
-                  const isCurrentProvider = provider.id === value?.providerId;
-                  return (
-                    <section
-                      className={
-                        isCurrentProvider
-                          ? "model-picker__provider model-picker__provider--current"
-                          : "model-picker__provider"
-                      }
-                      key={provider.id}
+              <div className="model-picker__search">
+                <ModelCatalogSearch query={query} onChange={setQuery} inputRef={searchRef} />
+              </div>
+              <div className="model-picker__results" ref={resultsRef}>
+                <ModelCatalogFeedback />
+                {!searching ? (
+                  <section className="model-picker__favorites">
+                    <button
+                      type="button"
+                      className="model-picker__favorites-toggle"
+                      aria-expanded={favoritesExpanded}
+                      data-model-navigate=""
+                      onClick={() => setFavoritesExpanded((current) => !current)}
                     >
-                      <div
-                        className="model-picker__provider-heading provider-order-row"
-                        {...drag.rowProps(provider.id)}
-                      >
-                        <button
-                          className="model-picker__provider-toggle"
-                          type="button"
-                          aria-expanded={isExpanded}
-                          data-model-navigate=""
-                          onClick={() => toggleProvider(provider.id)}
-                        >
-                          {isExpanded ? (
-                            <ChevronDown aria-hidden="true" size={14} />
-                          ) : (
-                            <ChevronRight aria-hidden="true" size={14} />
-                          )}
-                          <span className="model-picker__provider-mark">
-                            <Server aria-hidden="true" size={13} />
-                          </span>
-                          <span className="model-picker__provider-copy">
-                            <strong>{provider.name}</strong>
-                            <small>
-                              <KeyRound aria-hidden="true" size={10} />
-                              {provider.keys.length} Key · {provider.models.length}
-                              {tr("\u6A21\u578B")}
-                            </small>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="provider-order-handle"
-                          disabled={!catalog.ready || ordered.length < 2}
-                          {...drag.handleProps(provider.id)}
-                          aria-label={
-                            locale === "en"
-                              ? `Reorder ${provider.name}`
-                              : `\u6392\u5E8F ${provider.name}`
-                          }
-                          title={
-                            locale === "en"
-                              ? "Hold to drag; Alt+Up/Down to reorder"
-                              : "\u957F\u6309\u62D6\u52A8\u6392\u5E8F\uFF1BAlt+\u2191/\u2193 \u8C03\u6574\u4F4D\u7F6E"
-                          }
-                        >
-                          <GripVertical aria-hidden="true" size={14} />
-                        </button>
+                      {favoritesExpanded ? (
+                        <ChevronDown aria-hidden="true" size={14} />
+                      ) : (
+                        <ChevronRight aria-hidden="true" size={14} />
+                      )}
+                      <Star aria-hidden="true" size={15} />
+                      <strong>
+                        {locale === "en" ? "Starred models" : "\u661F\u6807\u6A21\u578B"}
+                      </strong>
+                      <span>{favorites.length}</span>
+                    </button>
+                    {favoritesExpanded ? (
+                      <div className="model-picker__favorites-list">
+                        {favorites.length ? (
+                          favorites.map(({ provider, model }) => modelRow(provider, model, true))
+                        ) : (
+                          <p>
+                            {locale === "en"
+                              ? "No starred models."
+                              : "\u6682\u65E0\u661F\u6807\u6A21\u578B"}
+                          </p>
+                        )}
                       </div>
-
-                      {isExpanded ? (
-                        <div className="model-picker__models">
-                          {provider.models.length === 0 ? (
-                            <p>
-                              {tr("\u8BE5\u4F9B\u5E94\u5546\u5C1A\u672A\u914D\u7F6E\u6A21\u578B")}
-                            </p>
-                          ) : (
-                            provider.models.map((model) => modelRow(provider, model))
-                          )}
+                    ) : null}
+                  </section>
+                ) : null}
+                {onClear && !searching ? (
+                  <button
+                    type="button"
+                    className="model-picker__clear"
+                    data-model-navigate=""
+                    aria-pressed={value === null}
+                    onClick={() => {
+                      onClear();
+                      setOpen(false);
+                      triggerRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    {emptyLabel}
+                  </button>
+                ) : null}
+                <div className="model-picker__providers" ref={drag.containerRef}>
+                  {searching && !visible.length ? (
+                    <p className="model-catalog-empty" role="status">
+                      {locale === "en"
+                        ? "No matching providers or models."
+                        : "没有匹配的供应商或模型。"}
+                    </p>
+                  ) : null}
+                  {visible.map((provider) => {
+                    const isExpanded = searching || expanded.has(provider.id);
+                    const isCurrentProvider = provider.id === value?.providerId;
+                    const Heading = searching ? "div" : "button";
+                    return (
+                      <section
+                        className={
+                          isCurrentProvider
+                            ? "model-picker__provider model-picker__provider--current"
+                            : "model-picker__provider"
+                        }
+                        key={provider.id}
+                      >
+                        <div
+                          className="model-picker__provider-heading provider-order-row"
+                          {...drag.rowProps(provider.id)}
+                        >
+                          <Heading
+                            className="model-picker__provider-toggle"
+                            {...(searching
+                              ? {}
+                              : {
+                                  type: "button" as const,
+                                  "aria-expanded": isExpanded,
+                                  "data-model-navigate": "",
+                                  onClick: () => toggleProvider(provider.id),
+                                })}
+                          >
+                            {searching ? null : isExpanded ? (
+                              <ChevronDown aria-hidden="true" size={14} />
+                            ) : (
+                              <ChevronRight aria-hidden="true" size={14} />
+                            )}
+                            <span className="model-picker__provider-mark">
+                              <Server aria-hidden="true" size={13} />
+                            </span>
+                            <span className="model-picker__provider-copy">
+                              <strong>{provider.name}</strong>
+                              <small>
+                                <KeyRound aria-hidden="true" size={10} />
+                                {provider.keys.length} Key · {provider.models.length}
+                                {tr("\u6A21\u578B")}
+                              </small>
+                            </span>
+                          </Heading>
+                          {!searching ? (
+                            <button
+                              type="button"
+                              className="provider-order-handle"
+                              disabled={!catalog.ready || ordered.length < 2}
+                              {...drag.handleProps(provider.id)}
+                              aria-label={
+                                locale === "en"
+                                  ? `Reorder ${provider.name}`
+                                  : `\u6392\u5E8F ${provider.name}`
+                              }
+                              title={
+                                locale === "en"
+                                  ? "Hold to drag; Alt+Up/Down to reorder"
+                                  : "\u957F\u6309\u62D6\u52A8\u6392\u5E8F\uFF1BAlt+\u2191/\u2193 \u8C03\u6574\u4F4D\u7F6E"
+                              }
+                            >
+                              <GripVertical aria-hidden="true" size={14} />
+                            </button>
+                          ) : null}
                         </div>
-                      ) : null}
-                    </section>
-                  );
-                })}
+
+                        {isExpanded ? (
+                          <div className="model-picker__models">
+                            {provider.models.length === 0 ? (
+                              <p>
+                                {tr("\u8BE5\u4F9B\u5E94\u5546\u5C1A\u672A\u914D\u7F6E\u6A21\u578B")}
+                              </p>
+                            ) : (
+                              provider.models.map((model) => modelRow(provider, model))
+                            )}
+                          </div>
+                        ) : null}
+                      </section>
+                    );
+                  })}
+                </div>
               </div>
             </div>,
             document.body,

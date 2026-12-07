@@ -1,3 +1,5 @@
+import type { VerificationTermination } from "./verification";
+
 export type ToolOutcomeStatus =
   | "success"
   | "partial"
@@ -17,9 +19,21 @@ export interface ToolOutputValidation {
 }
 
 export interface ToolOutcomeEvidence {
-  kind: "tool-envelope" | "output-schema" | "side-effect" | "artifact-hash" | "recovery";
+  kind:
+    | "tool-envelope"
+    | "output-schema"
+    | "side-effect"
+    | "artifact-hash"
+    | "process-session"
+    | "process-termination"
+    | "recovery";
   summary: string;
   digest?: string | undefined;
+  processSession?: {
+    id: string;
+    running: boolean;
+  };
+  commandTermination?: VerificationTermination;
 }
 
 export interface ToolOutcome {
@@ -31,6 +45,7 @@ export interface ToolOutcome {
   codes: string[];
   validation: ToolOutputValidation;
   evidence: ToolOutcomeEvidence[];
+  commandTermination?: VerificationTermination;
 }
 
 export interface NormalizedToolResult extends ToolOutcome {

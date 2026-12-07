@@ -65,11 +65,16 @@ export function mountImageStudioDriftWall(
   };
   update();
   if (!enabled) return () => undefined;
-  const disposeFlow = mountOrbitFlow(layer, (next, source) => {
-    flow = next;
-    powerSource = source;
-    update();
-  });
+  const disposeFlow = mountOrbitFlow(
+    layer,
+    (next, source) => {
+      flow = next;
+      powerSource = source;
+      update();
+    },
+    undefined,
+    { pauseOnInteraction: false },
+  );
   const observer = new MutationObserver(update);
   observer.observe(root, {
     attributes: true,

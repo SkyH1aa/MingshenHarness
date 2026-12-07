@@ -20,6 +20,7 @@ vi.mock("../workspace/change-tracker", async (original) => ({
 }));
 
 interface Controls {
+  preparingSends: Map<string, unknown>;
   workspacePreparations: Map<
     string,
     {
@@ -108,6 +109,12 @@ function fixture() {
     }) => {},
   );
   const fileCheckpoint = vi.fn(async () => {});
+  const getSnapshotPreferences = vi.fn(() => ({ autoCreate: true }));
+  const isWorkspaceSnapshotting = vi.fn((_workspacePath: string) => false);
+  const worktrees = {
+    get: vi.fn((_sessionId: string): string | null => null),
+    ensure: vi.fn(async (_sessionId: string, _workspacePath: string) => "C:\\Isolated\\Fixture"),
+  };
   const writes: string[] = [];
   const execute = vi.fn(
     async (
@@ -132,7 +139,12 @@ function fixture() {
     repository,
     promptDirectory: `${process.cwd()}/resources/prompts`,
     providerService: { getActiveApiKey: () => "local" },
-    snapshotService: { create: snapshot, createFileCheckpoint: fileCheckpoint },
+    snapshotService: {
+      create: snapshot,
+      createFileCheckpoint: fileCheckpoint,
+      getPreferences: getSnapshotPreferences,
+      isWorkspaceSnapshotting,
+    },
     toolRegistry: {
       execute,
       hasRunningCommands: () => false,
@@ -140,6 +152,7 @@ function fixture() {
       cancelRun: async () => undefined,
     },
     customToolService: { has: async () => false },
+    worktreeService: worktrees,
     dockerService: { getImage: () => null },
     mcpService: { list: () => [] },
     emit: (event: ChatStreamEvent) => events.push(event),
@@ -169,8 +182,12 @@ function fixture() {
     model,
     session,
     controls,
+    chat,
     snapshot,
     fileCheckpoint,
+    getSnapshotPreferences,
+    isWorkspaceSnapshotting,
+    worktrees,
     execute,
     writes,
     events,
@@ -185,6 +202,89 @@ afterEach(() => {
 });
 
 describe("lazy workspace preparation", () => {
+  it("skips opted-out full snapshots but still prepares Git and managed-file recovery checkpoints", async () => {
+    const f = fixture();
+    const controller = new AbortController();
+    f.getSnapshotPreferences.mockReturnValue({ autoCreate: false });
+    f.controls.workspacePreparations.set("run", { session: f.session, signal: controller.signal });
+    try {
+      expect((await f.write("first", "run", controller.signal)).isError).toBe(false);
+      expect(f.snapshot).not.toHaveBeenCalled();
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+      expect(f.fileCheckpoint).toHaveBeenCalledOnce();
+      expect(f.writes).toEqual(["first.txt"]);
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          type: "activity",
+          activity: expect.objectContaining({
+            detail: expect.stringContaining("已关闭自动完整快照"),
+          }),
+        }),
+      );
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("blocks a mutation while a manual snapshot holds the same workspace", async () => {
+    const f = fixture();
+    const signal = new AbortController().signal;
+    f.isWorkspaceSnapshotting.mockReturnValue(true);
+    f.controls.workspacePreparations.set("run", { session: f.session, signal });
+    try {
+      await expect(f.controls.ensureWorkspaceBaseline(f.session, "run", signal)).rejects.toThrow(
+        "正在创建或恢复快照",
+      );
+      expect(f.snapshot).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("treats a preparing worktree session as busy at its isolated directory", () => {
+    const f = fixture();
+    f.repository.updateSession(f.session.id, { executionMode: "worktree" });
+    f.worktrees.get.mockReturnValue("C:\\Isolated\\Fixture");
+    f.controls.preparingSends.set(f.session.id, {});
+    try {
+      expect(f.chat.isWorkspaceBusy("C:\\Isolated\\Fixture")).toBe(true);
+      expect(f.chat.isWorkspaceBusy("C:\\Isolated\\Fixture\\nested")).toBe(true);
+      expect(f.worktrees.get).toHaveBeenCalledWith(f.session.id);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("rechecks the effective worktree snapshot lock before calling the model", async () => {
+    const f = fixture();
+    f.isWorkspaceSnapshotting.mockImplementation(
+      (workspacePath) => workspacePath === "C:\\Isolated\\Fixture",
+    );
+    try {
+      await f.controls.executeRun({
+        session: { ...f.session, executionMode: "worktree" },
+        provider: f.provider,
+        model: f.model,
+        runId: "isolated-run",
+        signal: new AbortController().signal,
+        generateTitle: false,
+      });
+      expect(f.worktrees.ensure).toHaveBeenCalledWith(f.session.id, f.session.workspacePath);
+      expect(f.events).toContainEqual(
+        expect.objectContaining({
+          type: "run_failed",
+          error: expect.stringContaining("正在创建或恢复快照"),
+        }),
+      );
+      expect(mocks.modelStream).not.toHaveBeenCalled();
+      expect(f.snapshot).not.toHaveBeenCalled();
+      expect(f.writes).toEqual([]);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it.each([false, true])(
     "does not snapshot before a text or read-only continuation (read=%s)",
     async (read) => {

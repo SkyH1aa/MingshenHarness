@@ -239,6 +239,89 @@ describe("HeadlessServerService", () => {
         headers: { Authorization: `Bearer ${status.token}` },
       });
       expect(providers.status).toBe(200);
+      repository.appendMessage({
+        sessionId: session.id,
+        role: "user",
+        parts: [{ type: "text", text: "HEADLESS_EARLIEST_PAGE_MARKER" }],
+      });
+      for (let index = 0; index < 105; index += 1) {
+        repository.appendMessage({
+          sessionId: session.id,
+          role: index % 2 ? "assistant" : "user",
+          parts: [{ type: "text", text: `Headless page filler ${index}` }],
+        });
+      }
+      const attachmentMessage = repository.appendMessage({
+        sessionId: session.id,
+        role: "user",
+        parts: [
+          { type: "text", text: "Please inspect the attached evidence." },
+          {
+            type: "attachment",
+            attachment: {
+              name: "evidence.png",
+              mimeType: "image/png",
+              size: 128,
+              kind: "image",
+              dataUrl: "data:image/png;base64,HEADLESS_ATTACHMENT_SECRET",
+              path: "C:\\private\\evidence.png",
+              extractedContent: {
+                text: "HEADLESS_EXTRACTED_SECRET",
+                format: "PNG",
+                warnings: [],
+                truncated: false,
+              },
+              documentPageImages: [
+                {
+                  page: 1,
+                  dataUrl: "data:image/png;base64,HEADLESS_DOCUMENT_PAGE_SECRET",
+                },
+              ],
+            },
+          },
+        ],
+      });
+      repository.appendMessage({
+        sessionId: session.id,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_result",
+            callId: "headless-tool-call",
+            output: "Tool completed.",
+            isError: false,
+            images: [
+              {
+                dataUrl: "data:image/png;base64,HEADLESS_TOOL_IMAGE_SECRET",
+                mimeType: "image/png",
+                alt: "Generated evidence",
+              },
+            ],
+          },
+        ],
+      });
+      const legacyMessages = await fetch(`${status.url}/session/${session.id}/message`, {
+        headers: { Authorization: `Bearer ${status.token}` },
+      });
+      expect(legacyMessages.status).toBe(200);
+      const legacyBody = await legacyMessages.text();
+      expect(legacyBody).toContain("Please inspect the attached evidence.");
+      expect(legacyBody).toContain("HEADLESS_EARLIEST_PAGE_MARKER");
+      expect(legacyBody).toContain("Headless page filler 104");
+      expect(legacyBody).toContain("evidence.png");
+      expect(legacyBody).toContain("headless-tool-call");
+      expect(legacyBody).toContain('"storedPartIndex": 1');
+      expect(legacyBody).not.toContain("HEADLESS_ATTACHMENT_SECRET");
+      expect(legacyBody).not.toContain("HEADLESS_EXTRACTED_SECRET");
+      expect(legacyBody).not.toContain("HEADLESS_DOCUMENT_PAGE_SECRET");
+      expect(legacyBody).not.toContain("HEADLESS_TOOL_IMAGE_SECRET");
+      expect(legacyBody).not.toContain("C:\\\\private");
+      expect(legacyBody).not.toContain("parts_json");
+      expect(legacyBody).not.toContain("extractedContent");
+      expect(legacyBody).not.toContain("documentPageImages");
+      expect(
+        repository.getMessages(session.id).some((message) => message.id === attachmentMessage.id),
+      ).toBe(true);
       const forked = await fetch(`${status.url}/session/${session.id}/fork`, {
         method: "POST",
         headers: { Authorization: `Bearer ${status.token}`, "Content-Type": "application/json" },
@@ -607,7 +690,7 @@ describe("HeadlessServerService", () => {
       );
       expect(invalidPage.status).toBe(400);
       let offset: number | null = 0;
-      let partsJson = "";
+      let plainText = "";
       while (offset !== null) {
         const part = await fetch(
           `${status.url}/v1/sessions/${session.id}/messages/${oversized.id}/text?offset=${offset}`,
@@ -615,10 +698,11 @@ describe("HeadlessServerService", () => {
         );
         expect(part.status).toBe(200);
         const body = (await part.json()) as { text: string; nextOffset: number | null };
-        partsJson += body.text;
+        plainText += body.text;
         offset = body.nextOffset;
       }
-      expect(JSON.parse(partsJson)).toEqual(oversized.parts);
+      expect(plainText).toBe("测".repeat(700_000));
+      expect(plainText).not.toContain("parts_json");
       const snapshot = await fetch(`${status.url}/v1/sessions/${session.id}/snapshot`, {
         headers: auth,
       });

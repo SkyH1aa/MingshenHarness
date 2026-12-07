@@ -528,6 +528,109 @@
   box-shadow: var(--om-rim), inset 0 0 0 1px color-mix(in srgb, var(--orbit-accent) 22%, transparent), 0 5px 12px -8px var(--om-shadow);
 }
 
+/* Both mode previews are visible together, so each owns a fixed palette rather
+   than inheriting the active mode or the retired ice-blue glass thumbnail. */
+:root[data-interface-style="orbit"] .theme-card__preview--day {
+  --preview-ground: #F5F3F1;
+  --preview-glass: #FFFDFC;
+  --preview-raised: #FFFFFF;
+  --preview-edge: #DAD3CE;
+  --preview-accent: #C34525;
+  --preview-reflector: rgb(255 255 255 / 90%);
+  background: var(--preview-ground);
+}
+
+:root[data-interface-style="orbit"] .theme-card__preview--night {
+  --preview-ground: #101115;
+  --preview-glass: #181921;
+  --preview-raised: #22232F;
+  --preview-edge: #373944;
+  --preview-accent: #4DDBE8;
+  --preview-reflector: rgb(224 238 255 / 18%);
+  background: var(--preview-ground);
+}
+
+:root[data-interface-style="orbit"] .theme-card__preview {
+  border-color: var(--preview-edge);
+}
+
+:root[data-interface-style="orbit"] .theme-card__preview > span {
+  border-color: var(--preview-edge);
+  background: var(--preview-glass);
+}
+
+:root[data-interface-style="orbit"] .theme-card__preview > span:last-child {
+  border-color: color-mix(in srgb, var(--preview-accent) 48%, var(--preview-edge));
+  background: linear-gradient(125deg, var(--preview-reflector), transparent 44%), var(--preview-raised);
+  box-shadow: inset 0 1px 0 var(--preview-reflector), inset 1px 0 0 var(--preview-accent);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit {
+  --preview-ground: #14151A;
+  --preview-glass: #181921;
+  --preview-raised: #22232F;
+  --preview-chrome: #242631;
+  --preview-edge: #373944;
+  --preview-accent: #4DDBE8;
+  --preview-ink: #BDC0CD;
+  --preview-reflector: rgb(224 238 255 / 18%);
+  border-color: var(--preview-edge);
+  background: var(--preview-ground);
+}
+
+:root[data-interface-style][data-theme="day"] .interface-style-thumbnail--orbit {
+  --preview-ground: #F7F5F3;
+  --preview-glass: #FFFDFC;
+  --preview-raised: #FFFFFF;
+  --preview-chrome: #F3EEEA;
+  --preview-edge: #DAD3CE;
+  --preview-accent: #C34525;
+  --preview-ink: #685A54;
+  --preview-reflector: rgb(255 255 255 / 90%);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit .interface-style-thumbnail__bar {
+  border-color: var(--preview-edge);
+  background: linear-gradient(180deg, var(--preview-reflector), transparent 44%), var(--preview-chrome);
+  box-shadow: inset 0 1px 0 var(--preview-reflector), inset 0 -1px 0 var(--preview-accent);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit :is(
+  .interface-style-thumbnail__tools,
+  .interface-style-thumbnail__rail,
+  .interface-style-thumbnail__inspector > span,
+  .interface-style-thumbnail__status
+) {
+  border-color: var(--preview-edge);
+  background: var(--preview-glass);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit .interface-style-thumbnail__body {
+  border-color: var(--preview-edge);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit :is(
+  .interface-style-thumbnail__tools > i,
+  .interface-style-thumbnail__rail > i,
+  .interface-style-thumbnail__body > i,
+  .interface-style-thumbnail__inspector i
+) {
+  background: var(--preview-ink);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit :is(
+  .interface-style-thumbnail__tools > i:first-child,
+  .interface-style-thumbnail__rail > i:first-child
+) {
+  background: var(--preview-accent);
+}
+
+:root[data-interface-style] .interface-style-thumbnail--orbit .interface-style-thumbnail__body > span {
+  border-color: var(--preview-edge);
+  border-top-color: var(--preview-accent);
+  background: linear-gradient(125deg, var(--preview-reflector), transparent 44%), var(--preview-raised);
+}
+
 /* Low-frequency product commands get a machined edge. Danger, approvals,
    message controls, the composer and Diff controls are intentionally absent. */
 :root[data-interface-style="orbit"] :is(
@@ -755,6 +858,13 @@
 
 @media (forced-colors: active) {
   :root[data-interface-style="orbit"][data-theme] {
+    --orbit-accent: LinkText;
+    --orbit-accent-secondary: Highlight;
+    --orbit-accent-ink: HighlightText;
+    --orbit-reflector: transparent;
+    --orbit-surface: Canvas;
+    --orbit-surface-raised: Canvas;
+    --orbit-ink: CanvasText;
     --bg: Canvas;
     --surface: Canvas;
     --surface-raised: Canvas;
@@ -799,6 +909,26 @@
 
   :root[data-interface-style="orbit"] .desktop-caption {
     backdrop-filter: none;
+  }
+
+  :root[data-interface-style="orbit"] .theme-card__preview {
+    --preview-ground: Canvas;
+    --preview-glass: Canvas;
+    --preview-raised: Canvas;
+    --preview-edge: ButtonText;
+    --preview-accent: Highlight;
+    --preview-reflector: transparent;
+  }
+
+  :root[data-interface-style][data-theme] .interface-style-thumbnail--orbit {
+    --preview-ground: Canvas;
+    --preview-glass: Canvas;
+    --preview-raised: Canvas;
+    --preview-chrome: Canvas;
+    --preview-edge: ButtonText;
+    --preview-accent: Highlight;
+    --preview-ink: CanvasText;
+    --preview-reflector: transparent;
   }
 
   :root[data-interface-style="orbit"] button[data-prism-shell]::before,

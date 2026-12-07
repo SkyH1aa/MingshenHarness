@@ -4,6 +4,11 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { MAX_TOOL_ROUNDS } from "../../shared/agent-limits";
+import {
+  readSubagentModelOverride,
+  SUBAGENT_MODEL_OVERRIDE_SETTING,
+  type SubagentModelOverride,
+} from "../../shared/agent-profile-model";
 import { ADDITIONAL_BUILTIN_AGENTS } from "../../shared/builtin-agents";
 import type {
   AgentPermissionMap,
@@ -366,6 +371,36 @@ export class AgentProfileService {
 
   list(): AgentProfileView[] {
     return this.repository.listAgentProfiles();
+  }
+
+  getSubagentModelOverride(): SubagentModelOverride {
+    return readSubagentModelOverride(this.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING));
+  }
+
+  setSubagentModelOverride(input: unknown): SubagentModelOverride {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error("子 Agent 全局模型配置无效。");
+    }
+    const value = input as Record<string, unknown>;
+    if (
+      typeof value.enabled !== "boolean" ||
+      !(value.modelId === null || typeof value.modelId === "string")
+    ) {
+      throw new Error("子 Agent 全局模型配置无效。");
+    }
+    const settings = readSubagentModelOverride(value);
+    if (settings.enabled) {
+      const model = settings.modelId ? this.repository.getModel(settings.modelId) : null;
+      if (
+        !model?.enabled ||
+        !isTextModel(model) ||
+        !this.repository.getProvider(model.providerId)
+      ) {
+        throw new Error("请选择已启用、支持文本输入和输出的子 Agent 全局模型。");
+      }
+    }
+    this.repository.setSetting(SUBAGENT_MODEL_OVERRIDE_SETTING, settings);
+    return settings;
   }
 
   async syncWorkspace(workspacePath: string | null): Promise<void> {

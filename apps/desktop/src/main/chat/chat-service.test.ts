@@ -36,7 +36,9 @@ describe("Chat MCP routing", () => {
     };
     const run = vi.fn(async () => []);
     const repository = {
+      getSession: (id: string) => ({ id }),
       getSetting: () => null,
+      hasSetting: () => false,
       getAgentProfile: () => null,
       listSessionExtensionIds: () => [],
       getExtension: (id: string) => (id === extension.id ? extension : null),
@@ -84,7 +86,11 @@ describe("Chat MCP routing", () => {
       expect.any(Function),
       {},
       [extension.id],
-      { policyApproved: true, beforeEffect: expect.any(Function) },
+      {
+        policyApproved: true,
+        beforeEffect: expect.any(Function),
+        beforeAction: expect.any(Function),
+      },
     );
   });
 
@@ -801,7 +807,10 @@ process.exit(1);`,
     expect(runPluginHooks).not.toHaveBeenCalled();
   });
   it("blocks new work at the updater handoff only after live and preparing tasks drain", async () => {
-    const chat = new ChatService({} as ConstructorParameters<typeof ChatService>[0]);
+    const admitTurn = vi.fn();
+    const chat = new ChatService({
+      runtimeService: { admitTurn },
+    } as unknown as ConstructorParameters<typeof ChatService>[0]);
     const state = chat as unknown as {
       activeRuns: Map<string, AbortController>;
       preparingSends: Map<string, Promise<void>>;
@@ -820,6 +829,7 @@ process.exit(1);`,
     await expect(chat.send({ sessionId: "new", text: "Arrived during update" })).rejects.toThrow(
       "shutting down",
     );
+    expect(admitTurn).not.toHaveBeenCalled();
   });
   it("waits for an active run before deleting its session and prevents another send", async () => {
     let exists = true;
@@ -1065,7 +1075,7 @@ process.exit(1);`,
       const clearComposerDraft = vi.fn(() => cleared);
       const emit = vi.fn();
       const chat = new ChatService({
-        repository: { clearComposerDraft },
+        repository: { clearComposerDraft, getSession: () => null },
         emit,
       } as unknown as ConstructorParameters<typeof ChatService>[0]);
       vi.spyOn(chat, "compactSession").mockReturnValue({ runId: "compact-run" });
@@ -1088,7 +1098,7 @@ process.exit(1);`,
     const clearComposerDraft = vi.fn();
     const emit = vi.fn();
     const chat = new ChatService({
-      repository: { clearComposerDraft },
+      repository: { clearComposerDraft, getSession: () => null },
       emit,
     } as unknown as ConstructorParameters<typeof ChatService>[0]);
     vi.spyOn(chat, "compactSession").mockImplementation(() => {
@@ -1309,6 +1319,7 @@ process.exit(1);`,
         getAgentProfile: () => null,
         getSession: () => ({ id: "s", permissionMode: "request_approval" }),
         getSetting: () => null,
+        hasSetting: () => false,
         listSessionTodos: () => [],
       },
       githubService: { execute },
@@ -1426,6 +1437,7 @@ process.exit(1);`,
         getAgentProfile: () => ({ readOnly: true, toolAllowlist: [], permissions: {} }),
         getSession: () => ({ id: "session", permissionMode: "request_approval" }),
         getSetting: () => null,
+        hasSetting: () => false,
         listSessionTodos: () => [],
       },
       mcpService: mcp,
@@ -1529,6 +1541,7 @@ process.exit(1);`,
       repository: {
         getSession: (id: string) => (id === session.id ? session : null),
         getSetting: () => null,
+        hasSetting: () => false,
         listSessionTodos: () => [],
       },
       pluginHookService: {},
@@ -1893,6 +1906,7 @@ describe("Chat workspace and rewrite boundaries", () => {
         draftSessionId: string,
         queuedPrompt: boolean,
         replaceTailFromSeq?: number,
+        requestHashOverride?: string,
       ) => Promise<{ runId: string }>;
     };
     const sendWithContext = vi
@@ -1903,13 +1917,156 @@ describe("Chat workspace and rewrite boundaries", () => {
       chat.rewriteAndSend({ sessionId: "session", messageId: target.id, text: "Replacement" }),
     ).resolves.toEqual({ runId: "replacement-run" });
     expect(repository.deleteMessagesFromSeq).not.toHaveBeenCalled();
-    expect(sendWithContext).toHaveBeenCalledWith(
-      { sessionId: "session", text: "Replacement", attachments: [] },
+    expect(sendWithContext).toHaveBeenCalledTimes(1);
+    expect(sendWithContext.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: "session",
+      text: "Replacement",
+      attachments: [],
+      idempotencyKey: expect.any(String),
+    });
+    expect(sendWithContext.mock.calls[0]?.slice(1, 6)).toEqual([
       undefined,
       false,
       "session",
       false,
       target.seq,
+    ]);
+    expect(sendWithContext.mock.calls[0]?.[6]).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("preserves the original attachments when an edited user message is resent", async () => {
+    const image = {
+      name: "screen.png",
+      mimeType: "image/png",
+      size: 3,
+      kind: "image" as const,
+      dataUrl: "data:image/png;base64,AAAA",
+    };
+    const target = {
+      id: "message-attachment",
+      sessionId: "session",
+      seq: 9,
+      role: "user" as const,
+      parts: [
+        { type: "text" as const, text: "Original request" },
+        { type: "attachment" as const, attachment: image },
+      ],
+      createdAt: new Date().toISOString(),
+    };
+    const repository = {
+      getSession: () => ({
+        id: "session",
+        agentMode: "code",
+        archived: false,
+        status: "idle",
+      }),
+      getMessage: () => target,
+      listAgentProfiles: () => [],
+    };
+    const chat = new ChatService({
+      repository,
+      emit: vi.fn(),
+    } as unknown as ConstructorParameters<typeof ChatService>[0]);
+    const internal = chat as unknown as {
+      sendWithContext: (
+        input: ChatSendInput,
+        parentSignal: AbortSignal | undefined,
+        resumePlan: boolean,
+        draftSessionId: string,
+        queuedPrompt: boolean,
+        replaceTailFromSeq?: number,
+        requestHashOverride?: string,
+      ) => Promise<{ runId: string }>;
+    };
+    const sendWithContext = vi
+      .spyOn(internal, "sendWithContext")
+      .mockResolvedValue({ runId: "replacement-run" });
+
+    await expect(
+      chat.rewriteAndSend({ sessionId: "session", messageId: target.id, text: "Edited request" }),
+    ).resolves.toEqual({ runId: "replacement-run" });
+    expect(sendWithContext).toHaveBeenCalledTimes(1);
+    expect(sendWithContext.mock.calls[0]?.[0]).toMatchObject({
+      sessionId: "session",
+      text: "Edited request",
+      attachments: [image],
+      idempotencyKey: expect.any(String),
+    });
+    expect(sendWithContext.mock.calls[0]?.slice(1, 6)).toEqual([
+      undefined,
+      false,
+      "session",
+      false,
+      target.seq,
+    ]);
+    expect(sendWithContext.mock.calls[0]?.[6]).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("replays an accepted edit after the original message is replaced and rejects changed intent", async () => {
+    const target = {
+      id: "message-replay",
+      sessionId: "session",
+      seq: 9,
+      role: "user" as const,
+      parts: [{ type: "text" as const, text: "Original request" }],
+      createdAt: new Date().toISOString(),
+    };
+    const repository = {
+      getSession: () => ({
+        id: "session",
+        agentMode: "code",
+        archived: false,
+        status: "idle",
+      }),
+      getMessage: vi.fn(() => target),
+      listAgentProfiles: () => [],
+    };
+    let accepted: { runId: string; requestHash: string; source: string } | null = null;
+    const runtimeService = {
+      findAcceptedTurn: vi.fn(() => accepted),
+    };
+    const chat = new ChatService({
+      repository,
+      runtimeService,
+      emit: vi.fn(),
+    } as unknown as ConstructorParameters<typeof ChatService>[0]);
+    const internal = chat as unknown as {
+      sendWithContext: (
+        input: ChatSendInput,
+        parentSignal: AbortSignal | undefined,
+        resumePlan: boolean,
+        draftSessionId: string,
+        queuedPrompt: boolean,
+        replaceTailFromSeq?: number,
+        requestHashOverride?: string,
+      ) => Promise<{ runId: string }>;
+    };
+    const sendWithContext = vi
+      .spyOn(internal, "sendWithContext")
+      .mockResolvedValue({ runId: "rewrite-run" });
+    const busy = vi.spyOn(chat, "isSessionBusy").mockReturnValue(false);
+    const request = {
+      sessionId: "session",
+      messageId: target.id,
+      text: "Edited request",
+      idempotencyKey: "rewrite-replay-key",
+    };
+
+    await expect(chat.rewriteAndSend(request)).resolves.toEqual({ runId: "rewrite-run" });
+    const requestHash = sendWithContext.mock.calls[0]?.[6];
+    expect(requestHash).toMatch(/^[a-f0-9]{64}$/);
+    accepted = { runId: "rewrite-run", requestHash: requestHash ?? "", source: "chat" };
+    repository.getMessage.mockReturnValue(null as never);
+    busy.mockReturnValue(true);
+
+    await expect(chat.rewriteAndSend(request)).resolves.toEqual({ runId: "rewrite-run" });
+    expect(repository.getMessage).toHaveBeenCalledTimes(1);
+    expect(sendWithContext).toHaveBeenCalledTimes(1);
+    await expect(chat.rewriteAndSend({ ...request, text: "Different request" })).rejects.toThrow(
+      "different request",
+    );
+    await expect(chat.rewriteAndSend({ ...request, attachments: [] })).rejects.toThrow(
+      "different request",
     );
   });
 

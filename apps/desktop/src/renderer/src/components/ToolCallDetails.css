@@ -23,7 +23,11 @@
 .tool-call.ai-element .ai-trace-title > code,
 .tool-call.ai-element .workflow-tool-target,
 .tool-call.ai-element .workflow-evidence__frame-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-call.ai-element .workflow-tool-status { flex: 0 0 auto; margin-inline-start: auto; font-size: 11px; }
+.tool-call.ai-element .workflow-tool-name { flex: 0 0 auto; max-width: 42%; }
+.tool-call.ai-element .workflow-tool-target { flex: 1 1 auto; }
+.tool-call.ai-element .workflow-tool-status { flex: 0 0 auto; margin-inline-start: auto; font-size: 11px; white-space: nowrap; overflow-wrap: normal; }
+.tool-call.ai-element .workflow-terminal .ai-trace-title > strong { flex: 0 0 auto; white-space: nowrap; }
+.tool-call.ai-element .workflow-terminal .ai-trace-title > code { flex: 1 1 auto; }
 .tool-call.ai-element > .ai-trace-content > .ai-trace-content-inner { padding-inline-start: 10px; }
 .tool-call.ai-element .workflow-raw > summary { width: fit-content; min-height: 30px; padding: 2px 4px; font-size: 11px; list-style: none; }
 .workflow-raw > summary::-webkit-details-marker { display: none; }

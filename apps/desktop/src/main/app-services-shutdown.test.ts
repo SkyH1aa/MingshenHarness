@@ -133,4 +133,31 @@ describe("runAppServicesShutdown", () => {
       "plugins.cleanup",
     ]);
   });
+
+  it("flushes pending deliveries before shutdown and continues after a flush failure", async () => {
+    const flushError = new Error("delivery flush failed");
+    const events: string[] = [];
+    const report = vi.fn();
+    const failure = await runAppServicesShutdown({
+      steps: [{ name: "chat", run: () => events.push("chat:shutdown") }],
+      flushDeliveries: () => {
+        events.push("delivery:flush");
+        throw flushError;
+      },
+      stopWorkspaceIo: () => events.push("workspace-io:stop"),
+      cleanupPlugins: async () => ({ errors: [] }),
+      closeDatabase: () => events.push("database:close"),
+      report,
+    }).catch((error: unknown) => error);
+
+    expect(events).toEqual([
+      "delivery:flush",
+      "chat:shutdown",
+      "workspace-io:stop",
+      "database:close",
+    ]);
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors).toEqual([flushError]);
+    expect(report).toHaveBeenCalledWith("delivery.flush", flushError);
+  });
 });

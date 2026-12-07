@@ -19,6 +19,7 @@ import {
 import { recordRuntimeError } from "../diagnostics/runtime-log";
 import type { Repository } from "../storage/repository";
 import { DATABASE_SCHEMA_VERSION } from "../storage/schema-version";
+import { RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON } from "../storage/upgrade-schema-v13";
 
 type RuntimeDatabaseRow = Record<string, unknown>;
 
@@ -36,6 +37,24 @@ const MAX_POLICY_DENIAL_REASON_CHARS = 4_096;
 const MAX_POLICY_DENIAL_SCOPE_CHARS = 240;
 const MAX_POLICY_SOURCE_REASON_CHARS = 1_024;
 const MAX_POLICY_SOURCE_PATH_CHARS = 1_024;
+const RUN_SETTLEMENT_LEDGER_SCHEMA_VERSION = 13;
+
+const INSERT_INITIAL_RUN_SETTLEMENT_SQL = `
+  insert into run_settlements (
+    run_id, session_id, phase, intended_terminal_status,
+    reconciliation_state, revision, started_at, updated_at
+  ) values (?, ?, 'pending_effects', 'pending', 'active', 1, ?, ?)
+  on conflict(run_id) do nothing
+`;
+
+const INSERT_RECONCILIATION_RUN_SETTLEMENT_SQL = `
+  insert into run_settlements (
+    run_id, session_id, phase, intended_terminal_status,
+    reconciliation_state, reconciliation_reason, revision, terminal_reason,
+    started_at, updated_at, needs_reconciliation_at
+  ) values (?, ?, 'pending_effects', 'pending', 'needs_reconciliation', ?, 1, ?, ?, ?, ?)
+  on conflict(run_id) do nothing
+`;
 
 export const MIGRATION_RUNTIME_V11 = `
   create table runtime_runs (
@@ -457,6 +476,7 @@ export class RuntimeService {
   >();
   private transientEvents = 0;
   private writesSinceCleanup = 0;
+  private readonly runtimeSchemaVersion: number;
   private capabilityOverrides: Partial<
     Pick<RuntimeCapabilities, "policy" | "taskClaims" | "officeReceipts">
   > = {};
@@ -475,7 +495,7 @@ export class RuntimeService {
       Math.floor(options.eventRetentionBytes ?? DEFAULT_EVENT_RETENTION_BYTES),
     );
     this.now = options.now ?? (() => new Date());
-    this.ensureRuntimeSchema();
+    this.runtimeSchemaVersion = this.ensureRuntimeSchema();
     this.cleanup();
   }
 
@@ -532,6 +552,10 @@ export class RuntimeService {
           createdAt,
           input.policyRevision ?? "",
         );
+      if (this.runtimeSchemaVersion >= RUN_SETTLEMENT_LEDGER_SCHEMA_VERSION)
+        this.database
+          .prepare(INSERT_INITIAL_RUN_SETTLEMENT_SQL)
+          .run(runId, input.sessionId, createdAt, createdAt);
       this.database
         .prepare(
           `insert into accepted_turns (
@@ -584,6 +608,50 @@ export class RuntimeService {
 
   markPreparing(runId: string): RuntimeRunView {
     return this.transitionRun(runId, "preparing", null);
+  }
+
+  findAcceptedRunId(sessionId: string, idempotencyKey: string): string | null {
+    return this.findAcceptedTurn(sessionId, idempotencyKey)?.runId ?? null;
+  }
+
+  findAcceptedTurn(sessionId: string, idempotencyKey: string): RuntimeTurnAcceptance | null {
+    const normalizedKey = idempotencyKey.trim();
+    if (!normalizedKey || normalizedKey.length > 240) return null;
+    const row = this.database
+      .prepare(
+        `select t.*, r.status, r.created_at as run_created_at
+         from accepted_turns t
+         join runtime_runs r on r.id = t.run_id
+         where t.session_id = ? and t.idempotency_key = ?`,
+      )
+      .get(sessionId, normalizedKey) as RuntimeDatabaseRow | undefined;
+    return row ? this.acceptanceFromRow(row, true) : null;
+  }
+
+  hasRunSince(sessionId: string, createdAt: string): boolean {
+    if (
+      typeof sessionId !== "string" ||
+      !sessionId.trim() ||
+      sessionId.length > 200 ||
+      typeof createdAt !== "string" ||
+      !createdAt ||
+      createdAt.length > 100 ||
+      Number.isNaN(Date.parse(createdAt))
+    )
+      return true;
+    const row = this.database
+      .prepare(
+        `select exists(
+           select 1
+           from runtime_runs
+           where session_id = ? and created_at >= ?
+           limit 1
+         ) as present`,
+      )
+      .get(sessionId, new Date(createdAt).toISOString()) as RuntimeDatabaseRow | undefined;
+    if (!row || row.present === undefined) return true;
+    const present = asNumber(row.present);
+    return !Number.isFinite(present) || present !== 0;
   }
 
   linkDelegatedRun(parentRunId: string, childRunId: string): RuntimeRunView {
@@ -922,6 +990,18 @@ export class RuntimeService {
       for (const row of rows) {
         const runId = String(row.id);
         const sessionId = String(row.session_id);
+        if (this.runtimeSchemaVersion >= RUN_SETTLEMENT_LEDGER_SCHEMA_VERSION)
+          this.database
+            .prepare(INSERT_RECONCILIATION_RUN_SETTLEMENT_SQL)
+            .run(
+              runId,
+              sessionId,
+              RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+              RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+              now,
+              now,
+              now,
+            );
         this.database
           .prepare(
             `update runtime_runs
@@ -978,7 +1058,13 @@ export class RuntimeService {
     const cutoff = new Date(
       this.now().getTime() - this.eventRetentionDays * 24 * 60 * 60 * 1000,
     ).toISOString();
-    this.database.prepare("delete from runtime_events where created_at < ?").run(cutoff);
+    const protectedPredicate = this.protectedRuntimeEventPredicate();
+    this.database
+      .prepare(
+        `delete from runtime_events
+         where created_at < ? and not ${protectedPredicate}`,
+      )
+      .run(cutoff);
     let usage = asNumber(
       (
         this.database
@@ -991,17 +1077,42 @@ export class RuntimeService {
       const rows = this.database
         .prepare(
           `select event_id, byte_size from runtime_events
+           where not ${protectedPredicate}
            order by event_id asc limit ?`,
         )
         .all(Math.min(10_000, batch)) as RuntimeDatabaseRow[];
       if (!rows.length) break;
-      const last = asNumber(rows.at(-1)?.event_id);
-      this.database.prepare("delete from runtime_events where event_id <= ?").run(last);
+      const placeholders = rows.map(() => "?").join(",");
+      this.database
+        .prepare(`delete from runtime_events where event_id in (${placeholders})`)
+        .run(...rows.map((row) => asNumber(row.event_id)));
       usage -= rows.reduce((sum, row) => sum + asNumber(row.byte_size), 0);
     }
   }
 
-  private ensureRuntimeSchema(): void {
+  private protectedRuntimeEventPredicate(): string {
+    const hasSettlements = Boolean(
+      this.database
+        .prepare(
+          "select 1 as found from sqlite_master where type = 'table' and name = 'run_settlements'",
+        )
+        .get(),
+    );
+    if (!hasSettlements) return "(0)";
+    return `(
+      runtime_events.run_id is not null
+      and exists (
+        select 1 from run_settlements settlements
+        where settlements.run_id = runtime_events.run_id
+          and (
+            settlements.phase <> 'queue_settled'
+            or settlements.reconciliation_state <> 'settled'
+          )
+      )
+    )`;
+  }
+
+  private ensureRuntimeSchema(): number {
     const version = asNumber(
       (this.database.prepare("pragma user_version").get() as RuntimeDatabaseRow | undefined)
         ?.user_version,
@@ -1018,7 +1129,7 @@ export class RuntimeService {
     const columns = this.database
       .prepare("pragma table_info(runtime_runs)")
       .all() as RuntimeDatabaseRow[];
-    if (columns.some((column) => String(column.name) === "policy_denial_json")) return;
+    if (columns.some((column) => String(column.name) === "policy_denial_json")) return version;
 
     this.database.exec("savepoint ensure_runtime_policy_denial");
     try {
@@ -1032,6 +1143,7 @@ export class RuntimeService {
       );
       throw cause;
     }
+    return version;
   }
 
   private insertBoundedEnvelope(
@@ -1049,7 +1161,7 @@ export class RuntimeService {
             sessionId: sessionId ?? "",
             runId: runId ?? "",
             status: currentStatus ?? "running",
-            reason: `Oversized ${event.type} event omitted from runtime replay; use the session snapshot.`,
+            reason: `OVERSIZED_EVENT_OMITTED: ${event.type} event omitted from runtime replay; use the session snapshot.`,
           } satisfies RuntimeControlEvent);
     return this.insertEnvelope(bounded, sessionId, runId, createdAt);
   }
@@ -1089,25 +1201,48 @@ export class RuntimeService {
     const bytes = Buffer.byteLength(payload, "utf8");
     this.database.exec("savepoint insert_runtime_event");
     try {
-      if (runId && !this.database.prepare("select 1 from runtime_runs where id = ?").get(runId)) {
-        if (!createMissingRun) throw new RuntimeNotFoundError("Run");
-        if (!sessionId || !this.repository.getSession(sessionId)) {
-          throw new RuntimeNotFoundError("Session");
+      let runRow: RuntimeDatabaseRow | undefined;
+      if (runId) {
+        runRow = this.database
+          .prepare("select session_id, next_seq from runtime_runs where id = ?")
+          .get(runId) as RuntimeDatabaseRow | undefined;
+        if (runRow && sessionId !== null && String(runRow.session_id) !== sessionId) {
+          throw new RuntimeValidationError(
+            "Runtime event session does not match the persisted run session.",
+          );
         }
-        this.database
-          .prepare(
-            `insert into runtime_runs (
-               id, session_id, status, source, created_at, started_at, updated_at
-             ) values (?, ?, 'running', 'event', ?, ?, ?)`,
-          )
-          .run(runId, sessionId, createdAt, createdAt, createdAt);
+        if (!runRow) {
+          if (!createMissingRun) throw new RuntimeNotFoundError("Run");
+          if (!sessionId || !this.repository.getSession(sessionId)) {
+            throw new RuntimeNotFoundError("Session");
+          }
+          this.database
+            .prepare(
+              `insert into runtime_runs (
+                 id, session_id, status, source, created_at, started_at, updated_at
+               ) values (?, ?, 'running', 'event', ?, ?, ?)`,
+            )
+            .run(runId, sessionId, createdAt, createdAt, createdAt);
+          runRow = this.database
+            .prepare("select session_id, next_seq from runtime_runs where id = ?")
+            .get(runId) as RuntimeDatabaseRow;
+        }
+        if (this.runtimeSchemaVersion >= RUN_SETTLEMENT_LEDGER_SCHEMA_VERSION)
+          this.database
+            .prepare(INSERT_RECONCILIATION_RUN_SETTLEMENT_SQL)
+            .run(
+              runId,
+              String(runRow.session_id),
+              RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+              RUN_WITHOUT_SETTLEMENT_RECONCILIATION_REASON,
+              createdAt,
+              createdAt,
+              createdAt,
+            );
       }
       let seq = 0;
       if (runId) {
-        const row = this.database
-          .prepare("select next_seq from runtime_runs where id = ?")
-          .get(runId) as RuntimeDatabaseRow | undefined;
-        seq = asNumber(row?.next_seq) + 1;
+        seq = asNumber(runRow?.next_seq) + 1;
         this.database
           .prepare("update runtime_runs set next_seq = ?, updated_at = ? where id = ?")
           .run(seq, createdAt, runId);

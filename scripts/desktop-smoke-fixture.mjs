@@ -182,7 +182,9 @@ export async function pointerClick(renderer, expression) {
   try {
     await renderer.evaluate(`(()=>{const element=${expression};globalThis[${JSON.stringify(key)}]=element;
       element.scrollIntoView({block:'nearest',inline:'nearest'});return true})()`);
-    const deadline = Date.now() + 2000;
+    const startedAt = Date.now();
+    let deadline = startedAt + 2000;
+    let visibilityGraceUsed = false;
     // Hidden Chromium windows can suspend rAF; native pointer safety depends on geometry instead.
     while (Date.now() < deadline) {
       const before = await read();
@@ -194,13 +196,21 @@ export async function pointerClick(renderer, expression) {
       await sleep(40);
       const after = await read(point);
       last.after = after;
+      if (
+        !visibilityGraceUsed &&
+        after.valid &&
+        after.reachable &&
+        (point.visibility !== after.visibility || point.focus !== after.focus)
+      ) {
+        visibilityGraceUsed = true;
+        deadline += 2000;
+      }
       if (!stable(point, after)) continue;
-      if (Date.now() >= deadline) break;
       await renderer.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", buttons: 1, clickCount: 1 });
       await renderer.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", buttons: 0, clickCount: 1 });
       return;
     }
-    assert.fail(`Control did not settle within 2000ms: ${expression}; ${JSON.stringify(last)}`);
+    assert.fail(`Control did not settle within ${deadline - startedAt}ms: ${expression}; ${JSON.stringify(last)}`);
   } catch (error) {
     failure = error;
     throw error;

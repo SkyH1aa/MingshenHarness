@@ -21,6 +21,7 @@ import { experimentalExecutable } from "./experimental-executable.mjs";
 import { captureRendererBuild, verifyRendererBuild } from "./renderer-build-observation.mjs";
 import { createOwnedWindowPresentation } from "./owned-window-presentation.mjs";
 import { assertStreamBackgroundEvidence, installStreamBackgroundObservation } from "./stream-background-observation.mjs";
+import { assertStreamSolidBackgroundEvidence, installStreamSolidBackgroundObservation } from "./stream-solid-background-observation.mjs";
 
 const quote = JSON.stringify;
 const historyCount = 6_000;
@@ -34,7 +35,8 @@ const cpuThrottleSetting = process.env.MSH_STREAM_CPU_THROTTLE ?? "1";
 assert.ok(cpuThrottleSetting === "1" || cpuThrottleSetting === "4", "MSH_STREAM_CPU_THROTTLE must be exactly 1 or 4");
 const cpuThrottleRate = Number(cpuThrottleSetting);
 const interfaceStyle = process.env.MSH_STREAM_INTERFACE_STYLE ?? "orbit";
-assert.ok(interfaceStyle === "simple" || interfaceStyle === "orbit", "MSH_STREAM_INTERFACE_STYLE must be exactly simple or orbit");
+const solidInterfaceStyle = interfaceStyle === "liangyi" || interfaceStyle === "meizi";
+assert.ok(interfaceStyle === "simple" || interfaceStyle === "orbit" || solidInterfaceStyle, "MSH_STREAM_INTERFACE_STYLE must be exactly simple, orbit, liangyi or meizi");
 const initialPalette = "day";
 const scrollDiagnosticsEnabled = process.env.MSH_STREAM_SCROLL_DIAGNOSTICS === "1";
 const retainFixtureSetting = process.env.MSH_STREAM_RETAIN_FIXTURE ?? "0";
@@ -1489,7 +1491,7 @@ try {
     await window.mingshen.setProjectMemoryEnabled(session.id,false);
     await window.mingshen.setModelRetrySettings({maxRetries:0});
     const key='@orbit:'+session.workspacePath.replaceAll('/','\\\\').replace(/\\\\+$/,'').toLowerCase();
-    const projectKey=${quote(interfaceStyle)}==='orbit'?key:key.slice('@orbit:'.length);
+    const projectKey=${quote(interfaceStyle)}==='orbit'?key:${quote(solidInterfaceStyle)}?'@'+${quote(interfaceStyle)}+':'+key.slice('@orbit:'.length):key.slice('@orbit:'.length);
     await window.mingshen.saveUiPreferences({...await window.mingshen.getUiPreferences(),interfaceStyle:${quote(interfaceStyle)},
       defaultLayout:'code',projects:{[projectKey]:{mode:'code',sidebarWidth:228,inspectorWidth:360,sidebarOpen:true,inspectorOpen:true}}});
     localStorage.setItem('mingshen.locale','zh-CN');localStorage.setItem('mingshen.theme',${quote(initialPalette)});return session;
@@ -1518,6 +1520,10 @@ try {
   rendererVerified = false;
   await waitFor(renderer, "!globalThis.__streamIsolationBeforeReload&&Boolean(window.mingshen?.getAppInfo)");
   await bindRendererNonce();
+  if (solidInterfaceStyle) {
+    await waitFor(renderer, `document.documentElement.dataset.interfaceStyle===${quote(interfaceStyle)}&&Boolean(document.querySelector('.app-shell'))`);
+    await renderer.evaluate(`globalThis.__streamBackdropObservation=(${installStreamSolidBackgroundObservation.toString()})(${quote(interfaceStyle)},${quote(initialPalette)},${historyCount});true`);
+  }
   stage = "session selection";
   buildObservation.before = await captureRendererBuild(renderer, {
     isVerified: () => rendererVerified,
@@ -1545,12 +1551,12 @@ try {
   stage = "streaming measurement";
   await ensureNativeViewport('before-stream');
   await snapshotMarkdown("beforeStream");
-  await waitFor(renderer, interfaceStyle === "simple" ? `(()=>{const canvas=document.querySelector('main.chat-view:not(.chat-view--quick) > .workbench-field[data-backdrop="cubes"] > canvas.workbench-field__cubes');
+  if (!solidInterfaceStyle) await waitFor(renderer, interfaceStyle === "simple" ? `(()=>{const canvas=document.querySelector('main.chat-view:not(.chat-view--quick) > .workbench-field[data-backdrop="cubes"] > canvas.workbench-field__cubes');
     return Boolean(canvas?.__mingshenCubesMetrics?.().changedFrames>1)})()` : `(()=>{const root=document.querySelector('.app-shell--orbit > .workbench-field[data-backdrop="orbit-scenes"][data-backdrop-scope="shell"]');
     return ['web-threads','ghost-fibers','aero-shards'].includes(root?.dataset.orbitScene)&&
       root.querySelector(':scope > canvas.orbit-scene__canvas')?.dataset.orbitScene===root.dataset.orbitScene})()`);
   const idleBackdrop = await renderer.evaluate(`(()=>{
-    globalThis.__streamBackdropObservation=(${installStreamBackgroundObservation.toString()})(${quote(interfaceStyle)},${quote(initialPalette)},${historyCount});
+    ${solidInterfaceStyle ? "" : `globalThis.__streamBackdropObservation=(${installStreamBackgroundObservation.toString()})(${quote(interfaceStyle)},${quote(initialPalette)},${historyCount});`}
     const observation=globalThis.__streamBackdropObservation;
     return{checkpoint:observation.checkpoint('idleStart'),pixels:observation.capturePixels('idleStart')};
   })()`);
@@ -1673,7 +1679,7 @@ try {
   passes.push("The visible historical DOM sample retained node identity and text through a real loopback stream.");
   passes.push("All three panels stayed mounted and visible; token-only deltas caused zero non-timer DOM mutations while elapsed-timer records remain separately counted.");
   passes.push("CDP input-to-frame latency, frame intervals and >=50ms renderer long tasks stayed within the predeclared individual and sustained-blocking thresholds.");
-  if (interfaceStyle === "simple") {
+  if (interfaceStyle === "simple" || solidInterfaceStyle) {
     await naturallySetPalette("night");
     await captureBackdropStatePair("activeNight", "night");
   }
@@ -1686,17 +1692,25 @@ try {
     state?.runId===${quote(runId)}&&state.status==='completed')`, 60_000);
   if (interfaceStyle === "simple") {
     await waitFor(renderer, "document.querySelector('main.chat-view:not(.chat-view--quick)')?.dataset.simpleReading==='true'");
+  }
+  if (interfaceStyle === "simple" || solidInterfaceStyle) {
     await captureBackdropStatePair("finishedNight", "night");
     await naturallySetPalette("day");
   }
   await captureBackdropStatePair("finishedDay", "day");
   measurements.backdropGuard = await renderer.evaluate(`(()=>{const observation=globalThis.__streamBackdropObservation;
     observation.stop();return observation.data})()`);
-  assertStreamBackgroundEvidence(measurements.backdropGuard);
+  if (solidInterfaceStyle) assertStreamSolidBackgroundEvidence(measurements.backdropGuard);
+  else assertStreamBackgroundEvidence(measurements.backdropGuard);
+  if (solidInterfaceStyle) {
+    passes.push("The selected solid shell retained identity from initial style readiness through natural send, 6,000-message history reading, SSE output, typing, natural day/night switches and completion; no decorative background, canvas or video mounted, even transiently.");
+    passes.push("Resolved body, shell and conversation materials retained the exact requested opaque solid palette with no gradient, filter or backdrop sampling; business surfaces stayed pointer-reachable. These CSS/DOM checks are not pixel-difference or zero-frame-drop claims.");
+  } else {
   passes.push(interfaceStyle === "simple"
     ? "One conversation-owned Cubes canvas retained identity through idle, send, history reading, streaming, typing, natural day/night changes and completion; the seeded conversation kept a pure white day or pure black night reading center and independently moving sides throughout."
     : "One shell-wide selected scene and independent particle canvas retained identity across idle, natural send, history reading, token-only output, typing and completion; non-selected scene canvases stayed unmounted.");
   passes.push("Captured real Canvas2D contexts drew repeatedly in every original performance phase; independent out-of-timing samples proved non-empty changing pixels, and business surfaces stayed pointer-reachable.");
+  }
   const page = await renderer.evaluate(`window.mingshen.getSessionMessagePage({sessionId:${quote(sessionId)}})`);
   const expected = Array.from({ length: totalChunks }, (_, index) => chunkText(index + 1)).join("");
   const matching = page.messages.filter((message) => message.role === "assistant" &&
@@ -1898,7 +1912,9 @@ try {
       "Surface MutationObserver records reflect DOM changes, including independent status or user-input changes; they do not prove which React components rendered.",
       "Only childList/characterData mutations inside sidebar .session-row__elapsed qualify for the separately recorded timer exception; all other token-only panel mutations fail.",
       "Input latency is measured from the renderer input event to two animation frames, not from a physical keyboard to display scanout.",
-      "Canvas2D clearRect interception forwards the native method unchanged and counts only captured background contexts. It does not measure actual FPS; raw-canvas pixel readback, natural palette switches and composited background screenshots happen outside the original performance interval. Raw pixels bypass CSS masking/occlusion. Other scenes, power budgets, hidden/reduced-motion degradation and exact composited center colors require separate visual acceptance runs.",
+      solidInterfaceStyle
+        ? "The solid branch continuously checks child-list mutations for decorative layer/canvas/video mounting without patching Canvas or adding an idle loop. Material pairs contain resolved CSS only and explicitly do not read or simulate pixels. Natural palette switches and composited background screenshots occur outside the unchanged original performance interval; exact composited colors and all other work surfaces require separate visual acceptance."
+        : "Canvas2D clearRect interception forwards the native method unchanged and counts only captured background contexts. It does not measure actual FPS; raw-canvas pixel readback, natural palette switches and composited background screenshots happen outside the original performance interval. Raw pixels bypass CSS masking/occlusion. Other scenes, power budgets, hidden/reduced-motion degradation and exact composited center colors require separate visual acceptance runs.",
       "Long-task entries cover the renderer main thread only. Thresholds and timing results apply to this run and machine, not all devices or history shapes.",
       cpuThrottleRate === 1
         ? "This run uses the actual host at CDP CPU rate 1, without simulated renderer CPU throttling."

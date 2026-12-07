@@ -1,5 +1,5 @@
 // Magpie runs this module in moejs and writes the returned object on connection.
-export const pluginVersion = "1.3.91";
+export const pluginVersion = "1.4.00";
 
 export const agent = {
   id: "mingshen-harness",
@@ -7,7 +7,7 @@ export const agent = {
   dir: "~",
   config: "~/.mingshen-harness/magpie.json",
   format: "json",
-  notice: "连接插件 1.3.91：Magpie 更新连接清单后，重启 MingshenHarness 即可自动沿用最新上下文窗口，无需重新导入；也可手动扫描导入刷新。",
+  notice: "连接插件 1.4.00：Magpie 更新连接清单后，重启 MingshenHarness 即可自动沿用最新上下文窗口，无需重新导入；也可手动扫描导入刷新。",
 };
 
 function copyTextList(value, limit) {

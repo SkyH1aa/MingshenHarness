@@ -1,16 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATION_OFFICE_DELIVERY } from "../../shared/office-delivery";
 import { MIGRATION_RUNTIME_V11 } from "../runtime/runtime-service";
-import { PLAN_CLAIMS_MIGRATION_SQL } from "../workbench/plan-claim-schema";
+import { ensureTaskSchedulerIndexes } from "../scheduler/task-scheduler-indexes";
+import {
+  ensurePlanClaimSnapshotSchema,
+  PLAN_CLAIMS_MIGRATION_SQL,
+} from "../workbench/plan-claim-schema";
 import { DATABASE_SCHEMA_VERSION } from "./schema-version";
+import {
+  ensureEvidenceLinksGoalCriterionSchema,
+  MIGRATION_UPGRADE_V13,
+  RUN_SETTLEMENTS_MIGRATION_SQL,
+} from "./upgrade-schema-v13";
 import { MIGRATION_USAGE_DASHBOARD } from "./usage-dashboard-schema";
 
 export { DATABASE_SCHEMA_VERSION };
 export const PRE_V11_BACKUP_MARKER = ".pre-v11-backup-";
 export const PRE_V12_BACKUP_MARKER = ".pre-v12-backup-";
+export const PRE_V13_BACKUP_MARKER = ".pre-v13-backup-";
 
 const MIGRATION_V1 = `
   create table if not exists secrets (
@@ -483,6 +493,7 @@ export const DATABASE_MIGRATIONS: readonly string[] = [
   MIGRATION_V10,
   MIGRATION_V11,
   MIGRATION_USAGE_DASHBOARD,
+  MIGRATION_UPGRADE_V13,
 ];
 
 function isMemoryDatabase(filePath: string): boolean {
@@ -493,12 +504,108 @@ function isMemoryDatabase(filePath: string): boolean {
   );
 }
 
-function createPreMigrationBackup(database: DatabaseSync, filePath: string): string | null {
+function createPreMigrationBackup(
+  database: DatabaseSync,
+  filePath: string,
+  marker: string,
+): string | null {
   if (isMemoryDatabase(filePath)) return null;
+  const directory = dirname(filePath);
+  const filePrefix = `${basename(filePath)}${marker}`;
+  const expectedVersion = Number(database.prepare("pragma user_version;").get()?.user_version ?? 0);
+  const minimumVersion = marker === PRE_V12_BACKUP_MARKER ? 1 : expectedVersion;
+  const entries = readdirSync(directory, { withFileTypes: true });
+  const completed = entries
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.startsWith(filePrefix) &&
+        entry.name.endsWith(".sqlite") &&
+        !entry.name.endsWith(".tmp.sqlite") &&
+        !entry.name.endsWith(".pending.sqlite"),
+    )
+    .sort((left, right) => right.name.localeCompare(left.name));
+  for (const entry of completed) {
+    const candidate = join(directory, entry.name);
+    if (validateMigrationBackup(candidate, minimumVersion, expectedVersion)) return candidate;
+  }
+  if (completed.length > 0)
+    throw new Error(
+      `Existing pre-migration backups for ${filePath} are invalid; refusing to overwrite or create an ambiguous recovery point.`,
+    );
+  const pendingName = `${filePrefix}.pending.sqlite`;
+  const pending = entries.find((entry) => entry.isFile() && entry.name === pendingName);
+  if (pending) {
+    const pendingPath = join(directory, pending.name);
+    if (validateMigrationBackup(pendingPath, minimumVersion, expectedVersion)) {
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backupPath = `${filePath}${marker}${timestamp}-${randomUUID()}.sqlite`;
+      renameSync(pendingPath, backupPath);
+      return backupPath;
+    }
+    unlinkSync(pendingPath);
+  }
+  const abandonedTemporaryFiles = entries.filter(
+    (entry) =>
+      entry.isFile() &&
+      entry.name.startsWith(filePrefix) &&
+      entry.name !== pendingName &&
+      (entry.name.endsWith(".tmp.sqlite") || entry.name.endsWith(".pending.sqlite")),
+  );
+  for (const entry of abandonedTemporaryFiles) {
+    const temporaryPath = join(directory, entry.name);
+    if (validateMigrationBackup(temporaryPath, minimumVersion, expectedVersion)) {
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backupPath = `${filePath}${marker}${timestamp}-${randomUUID()}.sqlite`;
+      renameSync(temporaryPath, backupPath);
+      return backupPath;
+    }
+    unlinkSync(temporaryPath);
+  }
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupPath = `${filePath}${PRE_V12_BACKUP_MARKER}${timestamp}-${randomUUID()}.sqlite`;
-  database.prepare("vacuum into ?").run(backupPath);
+  const backupPath = `${filePath}${marker}${timestamp}-${randomUUID()}.sqlite`;
+  const temporaryPath = join(directory, pendingName);
+  database.prepare("vacuum into ?").run(temporaryPath);
+  if (!validateMigrationBackup(temporaryPath, minimumVersion, expectedVersion)) {
+    unlinkSync(temporaryPath);
+    throw new Error("Automatic pre-migration backup failed validation.");
+  }
+  renameSync(temporaryPath, backupPath);
   return backupPath;
+}
+
+function validateMigrationBackup(
+  filePath: string,
+  minimumVersion: number,
+  maximumVersion: number,
+): boolean {
+  let backup: DatabaseSync | null = null;
+  try {
+    backup = new DatabaseSync(filePath, { readOnly: true });
+    const version = Number(backup.prepare("pragma user_version;").get()?.user_version);
+    const integrity = backup.prepare("pragma integrity_check;").all() as Array<
+      Record<string, unknown>
+    >;
+    const coreTables = backup
+      .prepare(
+        `select count(*) as count
+         from sqlite_master
+         where type = 'table'
+           and name in ('sessions','messages','app_settings')`,
+      )
+      .get() as Record<string, unknown> | undefined;
+    return (
+      version >= minimumVersion &&
+      version <= maximumVersion &&
+      integrity.length === 1 &&
+      integrity[0]?.integrity_check === "ok" &&
+      Number(coreTables?.count ?? 0) === 3
+    );
+  } catch {
+    return false;
+  } finally {
+    backup?.close();
+  }
 }
 
 export function openDatabase(filePath: string): DatabaseSync {
@@ -521,11 +628,14 @@ export function openDatabase(filePath: string): DatabaseSync {
       );
     }
 
-    // Capture the original schema before any intermediate migration changes user data.
-    if (currentVersion > 0 && currentVersion < DATABASE_SCHEMA_VERSION)
-      createPreMigrationBackup(database, filePath);
+    // Keep the pre-v12 source for older databases, then snapshot schema 12
+    // immediately before the new acceptance/evidence migration.
+    if (currentVersion > 0 && currentVersion < 12)
+      createPreMigrationBackup(database, filePath, PRE_V12_BACKUP_MARKER);
 
     for (let version = currentVersion + 1; version <= DATABASE_SCHEMA_VERSION; version++) {
+      if (version === 13 && currentVersion > 0)
+        createPreMigrationBackup(database, filePath, PRE_V13_BACKUP_MARKER);
       // Rebuild the parent without cascading deletes or rewriting child FK targets.
       const rebuildsProviders = version === 8 || version === 10;
       if (rebuildsProviders) database.exec("pragma foreign_keys = off;");
@@ -548,6 +658,10 @@ export function openDatabase(filePath: string): DatabaseSync {
         if (rebuildsProviders) database.exec("pragma foreign_keys = on;");
       }
     }
+    ensureEvidenceLinksGoalCriterionSchema(database);
+    ensurePlanClaimSnapshotSchema(database);
+    database.exec(RUN_SETTLEMENTS_MIGRATION_SQL);
+    ensureTaskSchedulerIndexes(database);
     return database;
   } catch (cause) {
     database.close();

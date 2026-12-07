@@ -1,5 +1,7 @@
 # Mingshen 系统提示词设计
 
+当前文档身份：1.4.00 正式版。
+
 提示词源文件位于 `apps/desktop/resources/prompts/`。它们是产品行为的一部分，必须版本化、测试并随安装包发布。
 
 ## 组合顺序
@@ -33,7 +35,7 @@
 
 ```json
 {
-  "app_version": "1.2.1",
+  "app_version": "1.4.00",
   "session_id": "uuid",
   "turn_id": "uuid",
   "agent_depth": 0,

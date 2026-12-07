@@ -35,6 +35,7 @@ import "./v139/home-spectrum.css";
 import "./v139/simple-material.css";
 import "./v139/orbit-material.css";
 import "./v139/orbit-backdrop-surfaces.css";
+import "./v139/solid-themes.css";
 
 const root = document.getElementById("root");
 const quickChatSurface =

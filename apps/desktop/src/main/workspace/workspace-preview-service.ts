@@ -46,14 +46,22 @@ function validatePaths(root: string, relativePath: string): void {
 
 async function assertScope(root: string, target: string): Promise<void> {
   inside(root, target);
+  const pathSegments = relative(root, target).split(/[\\/]/).filter(Boolean);
+  const rejectLinks = async () => {
+    let current = root;
+    for (const segment of pathSegments) {
+      current = join(current, segment);
+      if ((await lstat(current)).isSymbolicLink())
+        throw new Error("文件预览不读取符号链接或目录联接。请在真实工作目录中打开文件。");
+    }
+  };
+  // Check reparse points before realpath. On Windows, resolving a junction first can
+  // block behind antivirus/indexing and makes an otherwise valid file click look frozen.
+  await rejectLinks();
   const [physicalRoot, physicalTarget] = await Promise.all([realpath(root), realpath(target)]);
   inside(physicalRoot, physicalTarget);
-  let current = root;
-  for (const segment of ["", ...relative(root, target).split(/[\\/]/).filter(Boolean)]) {
-    if (segment) current = join(current, segment);
-    if ((await lstat(current)).isSymbolicLink())
-      throw new Error("文件预览不读取符号链接或目录联接。请在真实工作目录中打开文件。");
-  }
+  // Recheck after resolution to close a junction-swap race while the paths were resolving.
+  await rejectLinks();
 }
 
 function sameFile(left: Stats, right: Stats): boolean {

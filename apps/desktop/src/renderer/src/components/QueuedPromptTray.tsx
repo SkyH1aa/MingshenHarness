@@ -41,6 +41,7 @@ const CONFIGURATION_LABELS: Record<QueuedPromptConfigurationField, string> = {
   agentMode: "Agent 模式",
   workspacePath: "工作目录",
   agentProfileId: "Agent 配置",
+  agentTeam: "团队成员与规则",
   providerId: "供应商",
   modelId: "模型",
   permissionMode: "权限模式",
@@ -712,7 +713,7 @@ export function QueuedPromptTray({
                       data-testid="queued-prompt-delete"
                       aria-label={tr("删除队列消息")}
                       title={tr("删除队列消息")}
-                      disabled={Boolean(busyId) || Boolean(editingId || replacementId)}
+                      disabled={actionDisabled}
                       onClick={() => void run(item.id, "remove", () => onRemove(item.id))}
                     >
                       <Trash2 aria-hidden="true" size={13} />

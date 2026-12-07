@@ -1,0 +1,654 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatStreamEvent, SessionView } from "../../shared/domain";
+import { AgentProfileService } from "../agents/agent-profile-service";
+import { ApprovalBroker } from "../permissions/approval-broker";
+import { PermissionStore } from "../permissions/permission-store";
+import { QuestionBroker } from "../permissions/question-broker";
+import type { StreamTurnInput } from "../providers/model-stream";
+import { RuntimeService } from "../runtime/runtime-service";
+import { openDatabase } from "../storage/database";
+import { Repository } from "../storage/repository";
+import { PlanClaimService } from "../workbench/plan-claim-service";
+import { SqliteExecutionEvidenceStore } from "../workbench/sqlite-execution-evidence-store";
+import { ChatService } from "./chat-service";
+
+const modelStream = vi.hoisted(() => vi.fn());
+vi.mock("../providers/model-stream", async (original) => ({
+  ...(await original<typeof import("../providers/model-stream")>()),
+  streamModelTurn: modelStream,
+}));
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  vi.clearAllMocks();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+function fixture(options: { persistentPlanClaims?: boolean } = {}) {
+  const database = openDatabase(":memory:");
+  const repository = new Repository(database);
+  new AgentProfileService(repository);
+  const provider = repository.insertProvider({
+    name: "Plan history fixture",
+    baseUrl: "https://fixture.invalid/v1",
+    protocol: "openai_responses",
+    authMode: "bearer",
+    customHeaderName: null,
+  });
+  repository.insertModel({
+    providerId: provider.id,
+    modelId: "plan-history-fixture",
+    displayName: "Plan history fixture",
+    contextWindow: 128_000,
+    maxOutputTokens: 2_048,
+    inputModalities: ["text"],
+    outputModalities: ["text"],
+    toolCalls: true,
+    parallelToolCalls: false,
+    reasoningLevels: [],
+    anthropicNoneBehavior: "disabled",
+  });
+  const model = repository.getProvider(provider.id)?.models[0];
+  if (!model) throw new Error("Fixture model is missing.");
+  const session = repository.insertSession({
+    title: "Plan history runtime",
+    providerId: provider.id,
+    modelId: model.id,
+    agentProfileId: "primary",
+    workspacePath: null,
+    systemPrompt: "",
+    reasoningLevel: null,
+    permissionMode: "full_access",
+    executionMode: "host",
+    patchOnly: false,
+  });
+  const runtime = new RuntimeService(database, repository);
+  const planClaims = options.persistentPlanClaims
+    ? new PlanClaimService(database, repository)
+    : undefined;
+  const executionEvidenceStore = new SqliteExecutionEvidenceStore(database);
+  const events: ChatStreamEvent[] = [];
+  const emit = vi.fn((event: ChatStreamEvent) => {
+    events.push(event);
+    runtime.recordEvent(event);
+  });
+  const approvalBroker = new ApprovalBroker();
+  const chat = new ChatService({
+    repository,
+    runtimeService: runtime,
+    ...(planClaims ? { planClaims } : {}),
+    executionEvidenceStore,
+    providerService: { getActiveApiKey: () => "fixture" },
+    agentProfileService: { syncWorkspace: async () => undefined },
+    customCommandService: { prepare: vi.fn(async () => null) },
+    customToolService: {
+      has: vi.fn(async () => false),
+      list: vi.fn(async () => []),
+      descriptors: vi.fn(async () => []),
+    },
+    projectConfigService: { load: vi.fn(async () => ({ mcpServers: [] })) },
+    toolRegistry: {
+      descriptors: () => [],
+      execute: vi.fn(),
+      hasRunningCommands: () => false,
+      runCleanupState: () => "clear",
+      commandSessions: () => [],
+      cancelRun: async () => undefined,
+      confirmRunStopped: vi.fn(),
+      invalidateCache: vi.fn(),
+    },
+    approvalBroker,
+    permissions: new PermissionStore(),
+    questionBroker: new QuestionBroker(),
+    mcpService: {
+      list: () => [],
+      syncWorkspaceConfig: async () => undefined,
+      toolDefinitions: async () => [],
+    },
+    dockerService: { getImage: () => null },
+    emit,
+  } as unknown as ConstructorParameters<typeof ChatService>[0]);
+  const internal = chat as unknown as {
+    availableTools: ReturnType<typeof vi.fn>;
+    buildSystemPrompt: ReturnType<typeof vi.fn>;
+    executeToolCall(input: {
+      session: SessionView;
+      runId: string;
+      signal: AbortSignal;
+      toolCall: { index: number; callId: string; name: string; arguments: string };
+    }): Promise<{ output: string; isError: boolean }>;
+    runPromises: Map<string, Promise<unknown>>;
+  };
+  internal.availableTools = vi.fn(async () => [
+    {
+      name: "update_todos",
+      description: "Update the persisted plan.",
+      parameters: {
+        type: "object",
+        properties: {
+          revision: { type: "number" },
+          todos: { type: "array" },
+        },
+      },
+    },
+  ]);
+  internal.buildSystemPrompt = vi.fn(async () => "Plan history fixture");
+  chat.setModelRetrySettings({ maxRetries: 0 });
+  cleanups.push(async () => {
+    await chat.shutdown();
+    database.close();
+  });
+  return {
+    chat,
+    database,
+    events,
+    executionEvidenceStore,
+    internal,
+    repository,
+    runtime,
+    session,
+  };
+}
+
+async function awaitRun(f: ReturnType<typeof fixture>, runId: string): Promise<unknown> {
+  const completion = f.internal.runPromises.get(runId);
+  if (!completion) throw new Error(`Run completion is missing for ${runId}.`);
+  return await completion;
+}
+
+describe("run plan history", () => {
+  it.each([
+    {
+      state: "legacy",
+      expected: ["call review_plan with the supplied revision", "action keep or discard"],
+      forbidden: ["requires explicit user approval", "The current plan has user approval"],
+      reviewRequired: true,
+    },
+    {
+      state: "plan_pending",
+      expected: [
+        "requires explicit user approval in the task workbench",
+        "review_plan may organize the old plan but cannot grant approval",
+      ],
+      forbidden: [
+        "call review_plan with the supplied revision",
+        "The current plan has user approval",
+      ],
+      reviewRequired: true,
+    },
+    {
+      state: "plan_empty",
+      expected: [
+        "requires explicit user approval in the task workbench",
+        "review_plan may organize the old plan but cannot grant approval",
+      ],
+      forbidden: [
+        "call review_plan with the supplied revision",
+        "The current plan has user approval",
+      ],
+      reviewRequired: false,
+    },
+    {
+      state: "parent_review",
+      expected: [
+        "The parent session's previous plan requires review in the parent session",
+        "The parent must review its own plan",
+        "Local inspection remains available where permitted",
+      ],
+      forbidden: ["call review_plan with the supplied revision", "requires explicit user approval"],
+      reviewRequired: false,
+    },
+    {
+      state: "approved",
+      expected: [
+        "The current plan has user approval",
+        "start an eligible step with begin_plan_step",
+      ],
+      forbidden: ["requires explicit user approval", "call review_plan with the supplied revision"],
+      reviewRequired: true,
+    },
+  ] as const)("sends the $state plan policy in the model request", async (scenario) => {
+    const f = fixture({ persistentPlanClaims: true });
+    if (scenario.state !== "legacy" && scenario.state !== "parent_review")
+      f.chat.planApprovals.setMode({ sessionId: f.session.id, mode: "plan" });
+    if (scenario.state !== "plan_empty") {
+      f.chat.workbench.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [
+          {
+            id: "policy-step",
+            content: "Inspect the requested work.",
+            status: "pending",
+            priority: "medium",
+            updatedAt: "",
+          },
+        ],
+      });
+    }
+    if (scenario.state === "approved") {
+      const plan = f.chat.workbench.prepareTurn(f.session.id);
+      const digest = f.chat.planApprovals.gate(f.session.id).definitionSha256;
+      if (!digest) throw new Error("The reviewed plan has no approval digest.");
+      f.repository.runInSavepoint(() => {
+        f.chat.planApprovals.approve({
+          sessionId: f.session.id,
+          expectedGeneration: plan.generation,
+          expectedRevision: plan.revision,
+          expectedDefinitionSha256: digest,
+        });
+        f.chat.planApprovals.setMode({ sessionId: f.session.id, mode: "autonomous" });
+      });
+      expect(f.chat.planApprovals.gate(f.session.id).status).toBe("approved");
+    }
+    const target =
+      scenario.state === "parent_review"
+        ? f.repository.insertSession({
+            ...f.session,
+            title: "Child of a pending legacy plan",
+            parentSessionId: f.session.id,
+          })
+        : f.session;
+    if (scenario.state === "parent_review") {
+      expect(f.chat.workbench.prepareTurn(f.session.id).reviewRequired).toBe(true);
+      expect(f.chat.planApprovals.mode(f.session.id).mode).toBe("autonomous");
+      expect(f.chat.planApprovals.hasStoredApproval(f.session.id)).toBe(false);
+    }
+
+    const requests: StreamTurnInput[] = [];
+    modelStream.mockImplementation(async function* (request: StreamTurnInput) {
+      requests.push(request);
+      yield { type: "text_delta", text: "Plan state observed." };
+    });
+    const accepted = await f.chat.send({
+      sessionId: target.id,
+      text: "Inspect the current plan.",
+      idempotencyKey: `plan-prompt-${scenario.state}`,
+    });
+    await awaitRun(f, accepted.runId);
+
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+    expect(f.chat.workbench.state(target.id).plan.reviewRequired).toBe(scenario.reviewRequired);
+    expect(requests).toHaveLength(1);
+    const planMessages = requests[0]?.messages.flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "text" && part.text.startsWith("[HOST_CONTEXT plan]") ? [part.text] : [],
+      ),
+    );
+    expect(planMessages).toHaveLength(1);
+    const planMessage = planMessages?.[0] ?? "";
+    for (const text of scenario.expected) expect(planMessage).toContain(text);
+    for (const text of scenario.forbidden) expect(planMessage).not.toContain(text);
+    expect(planMessage).toContain(`"reviewRequired":${scenario.reviewRequired}`);
+  });
+
+  it("keeps a plan revision binding stable while a claimed step changes runtime status", async () => {
+    const f = fixture({ persistentPlanClaims: true });
+    f.internal.availableTools.mockImplementation(async () => [
+      {
+        name: "update_todos",
+        description: "Update the persisted plan.",
+        parameters: {
+          type: "object",
+          properties: { revision: { type: "number" }, todos: { type: "array" } },
+        },
+      },
+      {
+        name: "begin_plan_step",
+        description: "Claim a plan step.",
+        parameters: {
+          type: "object",
+          properties: { revision: { type: "number" }, step_id: { type: "string" } },
+        },
+      },
+    ]);
+    let round = 0;
+    modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+      round += 1;
+      if (round === 1) {
+        yield {
+          type: "tool_call_started",
+          index: 0,
+          name: "update_todos",
+          callId: "plan-update-before-claim",
+        };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: JSON.stringify({
+            revision: 0,
+            todos: [
+              {
+                id: "claim-after-revision",
+                content: "Claim this step",
+                status: "pending",
+                priority: "high",
+                dependsOn: [],
+              },
+            ],
+          }),
+        };
+        return;
+      }
+      if (round === 2) {
+        yield {
+          type: "tool_call_started",
+          index: 0,
+          name: "begin_plan_step",
+          callId: "claim-after-revision",
+        };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: JSON.stringify({ step_id: "claim-after-revision" }),
+        };
+        return;
+      }
+      yield { type: "text_delta", text: "Claim recorded." };
+    });
+
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "Create a plan and claim its first step.",
+      idempotencyKey: "plan-history-claim-status-transition",
+    });
+    await awaitRun(f, accepted.runId);
+
+    const bindings = f.executionEvidenceStore.listRunPlanBindings(accepted.runId);
+    expect(bindings.map((item) => [item.binding.generation, item.binding.revision])).toEqual([
+      [1, 0],
+      [1, 1],
+    ]);
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
+  });
+
+  it("binds the admission revision and the later update_todos revision", async () => {
+    const f = fixture();
+    let round = 0;
+    modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+      round += 1;
+      if (round === 1) {
+        yield {
+          type: "tool_call_started",
+          index: 0,
+          name: "update_todos",
+          callId: "plan-history-update",
+        };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: JSON.stringify({
+            revision: 0,
+            todos: [
+              {
+                id: "bind-later-revision",
+                content: "Persist the later plan revision",
+                status: "pending",
+                priority: "medium",
+                dependsOn: [],
+              },
+            ],
+          }),
+        };
+        return;
+      }
+      yield { type: "text_delta", text: "Plan history recorded." };
+    });
+
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "Create a durable plan.",
+      idempotencyKey: "plan-history-runtime",
+    });
+    await awaitRun(f, accepted.runId);
+
+    const bindings = f.executionEvidenceStore.listRunPlanBindings(accepted.runId);
+    expect(bindings.map((item) => item.reason)).toEqual(["run_admission", "agent_update_todos"]);
+    expect(bindings.map((item) => item.bindingSequence)).toEqual([1, 2]);
+    expect(bindings.every((item) => item.binding.ownerSessionId === f.session.id)).toBe(true);
+    expect(bindings.map((item) => item.binding.sessionId)).toEqual([f.session.id, f.session.id]);
+
+    const history = f.executionEvidenceStore.resolveRunPlanHistory(accepted.runId);
+    expect(history).toHaveLength(2);
+    expect(history[0]?.steps).toEqual([]);
+    expect(history[1]?.steps).toEqual([
+      expect.objectContaining({
+        id: "bind-later-revision",
+        content: "Persist the later plan revision",
+        status: "pending",
+      }),
+    ]);
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+  });
+
+  it("binds a child run to its own plan instead of inheriting the parent plan", async () => {
+    const f = fixture({ persistentPlanClaims: true });
+    f.chat.workbench.update({
+      sessionId: f.session.id,
+      revision: 0,
+      steps: [
+        {
+          id: "parent-work",
+          content: "Continue the parent session plan.",
+          status: "pending",
+          priority: "high",
+          updatedAt: "",
+        },
+      ],
+    });
+    const parentPlan = f.chat.workbench.state(f.session.id).plan;
+    const child = f.repository.insertSession({
+      ...f.session,
+      title: "Plan history child",
+      parentSessionId: f.session.id,
+    });
+    modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+      yield { type: "text_delta", text: "Child task completed." };
+    });
+
+    const accepted = await f.chat.send({
+      sessionId: child.id,
+      text: "Inspect the assigned subtask.",
+      idempotencyKey: "plan-history-child-isolation",
+    });
+    await awaitRun(f, accepted.runId);
+
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+    const bindings = f.executionEvidenceStore.listRunPlanBindings(accepted.runId);
+    expect(bindings).toHaveLength(1);
+    const snapshot = f.executionEvidenceStore.getPlanSnapshot(
+      bindings[0]?.binding.snapshotId ?? "",
+    );
+    expect(snapshot).toMatchObject({ sessionId: child.id, steps: [] });
+    expect(f.chat.workbench.state(f.session.id).plan).toEqual(parentPlan);
+    expect(f.executionEvidenceStore.listPlanSnapshots(f.session.id)).toEqual([]);
+  });
+
+  it("appends distinct immutable bindings for successive update_todos revisions", async () => {
+    const f = fixture();
+    let round = 0;
+    modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+      round += 1;
+      if (round === 1) {
+        yield {
+          type: "tool_call_started",
+          index: 0,
+          name: "update_todos",
+          callId: "plan-history-first-update",
+        };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: JSON.stringify({
+            revision: 0,
+            todos: [
+              {
+                id: "append-first-revision",
+                content: "Persist the first plan revision",
+                status: "in_progress",
+                priority: "high",
+                dependsOn: [],
+              },
+            ],
+          }),
+        };
+        return;
+      }
+      if (round === 2) {
+        yield {
+          type: "tool_call_started",
+          index: 0,
+          name: "update_todos",
+          callId: "plan-history-second-update",
+        };
+        yield {
+          type: "tool_call_arguments_delta",
+          index: 0,
+          delta: JSON.stringify({
+            revision: 1,
+            todos: [
+              {
+                id: "append-first-revision",
+                content: "Persist the first plan revision",
+                status: "completed",
+                priority: "high",
+                dependsOn: [],
+              },
+              {
+                id: "append-second-revision",
+                content: "Persist the second plan revision",
+                status: "pending",
+                priority: "medium",
+                dependsOn: [],
+              },
+            ],
+          }),
+        };
+        return;
+      }
+      yield { type: "text_delta", text: "Both plan revisions were recorded." };
+    });
+
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "Create and then revise a durable plan.",
+      idempotencyKey: "plan-history-successive-revisions",
+    });
+    await awaitRun(f, accepted.runId);
+
+    const bindings = f.executionEvidenceStore.listRunPlanBindings(accepted.runId);
+    expect(bindings.map((item) => item.reason)).toEqual([
+      "run_admission",
+      "agent_update_todos",
+      "agent_update_todos",
+    ]);
+    expect(bindings.map((item) => item.bindingSequence)).toEqual([1, 2, 3]);
+    expect(bindings.map((item) => item.binding.revision)).toEqual([0, 1, 2]);
+    expect(new Set(bindings.map((item) => item.binding.snapshotId)).size).toBe(3);
+
+    const snapshots = bindings.map((item) =>
+      f.executionEvidenceStore.getPlanSnapshot(item.binding.snapshotId),
+    );
+    expect(snapshots.map((snapshot) => snapshot?.revision)).toEqual([0, 1, 2]);
+    expect(snapshots[0]?.steps).toEqual([]);
+    expect(snapshots[1]?.steps).toEqual([
+      expect.objectContaining({
+        id: "append-first-revision",
+        status: "in_progress",
+      }),
+    ]);
+    expect(snapshots[2]?.steps).toEqual([
+      expect.objectContaining({
+        id: "append-first-revision",
+        status: "completed",
+      }),
+      expect.objectContaining({
+        id: "append-second-revision",
+        status: "pending",
+      }),
+    ]);
+
+    const immutableSnapshot = snapshots[1];
+    if (!immutableSnapshot) throw new Error("The first Agent plan snapshot is missing.");
+    expect(() =>
+      f.database
+        .prepare("update plan_snapshots set canonical_plan_json = '{}' where id = ?")
+        .run(immutableSnapshot.id),
+    ).toThrow(/immutable/i);
+    expect(f.executionEvidenceStore.getPlanSnapshot(immutableSnapshot.id)).toEqual(
+      immutableSnapshot,
+    );
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+  });
+
+  it("does not fabricate a binding for a plan edit made outside a run", () => {
+    const f = fixture();
+    f.chat.workbench.update({
+      sessionId: f.session.id,
+      revision: 0,
+      steps: [
+        {
+          id: "user-edit",
+          content: "User edit outside a runtime",
+          status: "pending",
+          priority: "medium",
+          updatedAt: "",
+        },
+      ],
+    });
+
+    const count = f.database.prepare("select count(*) as count from run_plan_bindings").get() as {
+      count: number;
+    };
+    expect(count.count).toBe(0);
+    expect(f.executionEvidenceStore.listPlanSnapshots(f.session.id)).toEqual([]);
+  });
+
+  it("rejects update_todos after the bound run has terminated", async () => {
+    const f = fixture();
+    modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+      yield { type: "text_delta", text: "Completed without changing the plan." };
+    });
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "Complete one turn.",
+      idempotencyKey: "plan-history-terminal",
+    });
+    await awaitRun(f, accepted.runId);
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+    const before = f.chat.workbench.state(f.session.id).plan;
+    const bindingsBefore = f.executionEvidenceStore.listRunPlanBindings(accepted.runId);
+
+    const result = await f.internal.executeToolCall({
+      session: f.session,
+      runId: accepted.runId,
+      signal: new AbortController().signal,
+      toolCall: {
+        index: 0,
+        callId: "terminal-plan-update",
+        name: "update_todos",
+        arguments: JSON.stringify({
+          revision: before.revision,
+          todos: [
+            {
+              id: "must-not-bind",
+              content: "This edit must not enter terminal run history",
+              status: "pending",
+              priority: "medium",
+              dependsOn: [],
+            },
+          ],
+        }),
+      },
+    });
+
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining("RUN_PLAN_BINDING_REQUIRES_ACTIVE_RUN"),
+    });
+    expect(f.chat.workbench.state(f.session.id).plan).toEqual(before);
+    expect(f.executionEvidenceStore.listRunPlanBindings(accepted.runId)).toEqual(bindingsBefore);
+  });
+});

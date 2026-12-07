@@ -53,6 +53,33 @@ function starterActions(override: Partial<ComponentProps<typeof SessionStarterAc
 }
 
 describe("desktop workspace home", () => {
+  it.each(["liangyi", "meizi"] as const)(
+    "keeps real %s entry actions semantic and free of Orbit effect children",
+    (interfaceStyle) => {
+      const html = launchpad({ interfaceStyle });
+      expect(html.match(/solid-action-button--interactive/g)).toHaveLength(2);
+      expect(html.match(/class="workspace-launch-action"/g)).toBeNull();
+      expect(html).not.toContain("data-orbit-action=");
+      expect(html).not.toContain("data-video-text=");
+      expect(html).toContain("新建会话");
+      expect(html).toContain("连接模型供应商");
+      const starters = starterActions({ interfaceStyle, disabled: true });
+      expect(starters.match(/solid-action-button--interactive/g)).toHaveLength(3);
+      expect(starters).not.toContain("data-prism-glass=");
+      expect(starters).toMatch(/<fieldset[^>]*disabled/);
+    },
+  );
+  it("opens the scheduler from either desktop home without exposing it in Quick Chat", () => {
+    const onOpenScheduler = vi.fn();
+    for (const home of [emptyHome, launchpad]) {
+      expect(home({ onOpenScheduler })).toContain('data-testid="home-open-scheduler"');
+      expect(home({ onOpenScheduler, compact: true })).not.toContain(
+        'data-testid="home-open-scheduler"',
+      );
+    }
+    expect(onOpenScheduler).not.toHaveBeenCalled();
+  });
+
   it("offers initial provider setup and switches to management once a model exists", () => {
     expect(launchpad()).toContain("连接模型供应商");
     expect(launchpad({ hasModels: true })).toContain("配置模型");

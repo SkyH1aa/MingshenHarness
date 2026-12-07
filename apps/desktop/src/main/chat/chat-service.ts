@@ -2,9 +2,23 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { release as osRelease } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { z } from "zod";
 import { toolRoundLimit } from "../../shared/agent-limits";
-import { resolveSubagentModelId } from "../../shared/agent-profile-model";
+import {
+  buildSubagentSpawnModelSnapshot,
+  readSubagentModelOverride,
+  readSubagentSpawnModelSnapshot,
+  resolveSubagentModel,
+  SUBAGENT_MODEL_OVERRIDE_SETTING,
+  supportsSubagentModel,
+} from "../../shared/agent-profile-model";
+import type {
+  AgentTeamMemberSnapshot,
+  AgentTeamRunRecord,
+  AgentTeamView,
+} from "../../shared/agent-team";
 import type { AutoDriveResult } from "../../shared/autodrive";
+import type { CompletionDecision } from "../../shared/completion-decision";
 import {
   type ComposerDraft,
   type SaveComposerDraftInput,
@@ -15,6 +29,7 @@ import {
 import { type CoordinationStateView, parseCoordinationQaVerdict } from "../../shared/coordination";
 import type {
   ActivityEvent,
+  AgentProfileRole,
   AgentProfileView,
   AgentRuntimeSettings,
   ApprovalDecision,
@@ -37,6 +52,21 @@ import type {
   ToolResultImage,
 } from "../../shared/domain";
 import { normalizeTemporaryInstruction } from "../../shared/draft-assist";
+import type { PlanSnapshot, RunPlanBinding } from "../../shared/execution-evidence";
+import {
+  type AcceptanceCriterion,
+  canonicalAcceptanceContract,
+  canonicalGoalJson,
+  type GoalJsonObject,
+  type GoalRunLink,
+  type GoalTargetUpdateIpcInput,
+  MAX_GOAL_CONSTRAINT_CHARS,
+  MAX_GOAL_CONSTRAINTS,
+  MAX_GOAL_CRITERIA,
+  MAX_GOAL_CRITERION_SPEC_CHARS,
+  MAX_GOAL_CRITERION_STATEMENT_CHARS,
+  MAX_GOAL_OBJECTIVE_CHARS,
+} from "../../shared/goal";
 import { localizeError } from "../../shared/localized-errors";
 import {
   MANAGED_OFFICE_STATUS_ORDER,
@@ -74,8 +104,16 @@ import type {
 } from "../../shared/run-steering";
 import { RUNTIME_TERMINAL_STATUSES } from "../../shared/runtime";
 import { successfulToolOutcome, withToolOutcome } from "../../shared/tool-outcome";
-import type { ExecutionCheckpoint, PlanStepClaimView } from "../../shared/workbench";
+import type {
+  VerificationCoverage,
+  VerificationExecutionReceipt,
+  VerificationJob,
+  VerificationTermination,
+} from "../../shared/verification";
+import { verificationActivityView } from "../../shared/verification-activity";
+import type { ExecutionCheckpoint, PlanStepClaimView, SessionPlan } from "../../shared/workbench";
 import type { AgentProfileService } from "../agents/agent-profile-service";
+import { type AgentTeamService, recoverTeamMemberBindings } from "../agents/agent-team-service";
 import { builtinPluginDiscoveryRecords, isBuiltinPluginId } from "../agents/builtin-plugins";
 import type { IndexSnapshot } from "../agents/code-index-service";
 import type { CustomCommandService } from "../agents/custom-command-service";
@@ -114,6 +152,10 @@ import {
 import { TencentMemoryService } from "../agents/tencent-memory-service";
 import type { BrowserService } from "../browser/browser-service";
 import type { GitHubService } from "../browser/github-service";
+import type {
+  CompletionDecisionDeferral,
+  CompletionDecisionService,
+} from "../completion/completion-decision-service";
 import { recordRuntimeError } from "../diagnostics/runtime-log";
 import { pdfReadMode, prepareAttachment } from "../documents/attachment-content";
 import {
@@ -140,6 +182,8 @@ import {
   type PluginHookInvocationContext,
   type PluginHookService,
 } from "../extensions/plugin-hook-service";
+import type { GoalService } from "../goals/goal-service";
+import type { ManualEvidenceService } from "../goals/manual-evidence-service";
 import type { McpService } from "../mcp/mcp-service";
 import type { ApprovalBroker } from "../permissions/approval-broker";
 import { AutomaticApprovalService } from "../permissions/automatic-approval-service";
@@ -160,8 +204,15 @@ import {
   withModelRequestContext,
 } from "../providers/model-stream";
 import type { ProviderService } from "../providers/provider-service";
-import type { RuntimeService } from "../runtime/runtime-service";
+import { RuntimeIdempotencyConflictError, type RuntimeService } from "../runtime/runtime-service";
 import { redactSecrets } from "../security/redact";
+import {
+  RUN_SETTLEMENT_PHASES,
+  type RunSettlement,
+  type RunSettlementPhase,
+  type RunSettlementTerminalIntent,
+} from "../settlement/run-settlement";
+import type { RunSettlementService } from "../settlement/run-settlement-service";
 import type { Repository } from "../storage/repository";
 import {
   codingPromptNeeded,
@@ -184,11 +235,32 @@ import {
 import { cacheableCommand, readonlyCommand } from "../tools/tool-result-cache";
 import type { SafeReadRetry } from "../tools/transient-read-retry";
 import {
+  type ArtifactEvidenceService,
+  finalArtifactRevisionForRun,
+  finalArtifactRevisionSettingKey,
+  workspaceArtifactRevision,
+} from "../verification/artifact-evidence-service";
+import type { ToolOutcomeEvidenceService } from "../verification/tool-outcome-evidence-service";
+import type { VerificationRecordService } from "../verification/verification-records";
+import { createPlanSnapshot, planSnapshotMatchesBinding } from "../workbench/execution-evidence";
+import { PlanApprovalService } from "../workbench/plan-approval-service";
+import {
   PLAN_CLAIM_TIMING,
   PlanClaimError,
   type PlanClaimService,
 } from "../workbench/plan-claim-service";
-import { changedFiles, snapshotWorkspaceChanges } from "../workspace/change-tracker";
+import type {
+  PersistedTeamMemberState,
+  SqliteExecutionEvidenceStore,
+  StoredRunPlanBinding,
+  StoredTeamMemberBinding,
+  TransitionTeamMemberBindingInput,
+} from "../workbench/sqlite-execution-evidence-store";
+import {
+  changedFiles,
+  snapshotWorkspaceChanges,
+  type WorkspaceChangeSnapshot,
+} from "../workspace/change-tracker";
 import type { DockerService } from "../workspace/docker-service";
 import {
   CoordinationLeaseError,
@@ -216,7 +288,11 @@ import { HostContextService } from "./host-context";
 import { awaitRunCompletion } from "./run-completion";
 import { RunPhaseTracker } from "./run-phase-tracker";
 import { RunSteeringService } from "./run-steering-service";
-import { persistedPlanPrompt, SessionWorkbenchService } from "./session-workbench-service";
+import {
+  persistedPlanPrompt,
+  persistedPlanSnapshotPrompt,
+  SessionWorkbenchService,
+} from "./session-workbench-service";
 import {
   chainMayContinue,
   compileToolChain,
@@ -227,6 +303,28 @@ import { scanToolHistory } from "./tool-history";
 import { READ_TOOL_OUTPUT_TOOL, ToolOutputStore } from "./tool-output-store";
 
 export type ChatRunOutcome = "completed" | "failed" | "interrupted";
+
+type CompletionDecisionRecordingResult =
+  | { status: "recorded"; decision: CompletionDecision }
+  | { status: "not_required" }
+  | {
+      status: "deferred";
+      reason: "outstanding_mandatory_evidence";
+      deferral: CompletionDecisionDeferral;
+    }
+  | { status: "failed"; reason: string };
+
+type CompletionSettlementAdvance =
+  | { settled: true; decision: CompletionDecision | null }
+  | { settled: false };
+
+function verificationReceiptStatus(
+  termination: VerificationTermination,
+): VerificationExecutionReceipt["status"] {
+  if (termination.kind === "unknown") return "unknown";
+  if (termination.kind === "cancelled") return "cancelled";
+  return termination.kind === "exit" && termination.exitCode === 0 ? "passed" : "failed";
+}
 
 interface OfficeDeliveryArtifactProgress {
   checkedSha: string;
@@ -240,11 +338,20 @@ interface OfficeDeliveryArtifactProgress {
 interface ChatServiceOptions {
   repository: Repository;
   runtimeService?: RuntimeService;
+  runSettlementService?: RunSettlementService;
+  goalService?: GoalService;
+  manualEvidenceService?: ManualEvidenceService;
+  completionDecisionService?: CompletionDecisionService;
+  verificationRecordService?: VerificationRecordService;
+  artifactEvidenceService?: ArtifactEvidenceService;
+  toolOutcomeEvidenceService?: ToolOutcomeEvidenceService;
+  executionEvidenceStore?: SqliteExecutionEvidenceStore;
   managedPolicy?: ManagedPolicyService;
   planClaims?: PlanClaimService;
   officeDelivery?: OfficeDeliveryService;
   providerService: ProviderService;
   agentProfileService: AgentProfileService;
+  agentTeamService?: AgentTeamService;
   sessionBuiltinCapabilityService?: SessionBuiltinCapabilityService;
   customCommandService: CustomCommandService;
   resourceDirectory?: string;
@@ -269,6 +376,7 @@ interface ChatServiceOptions {
   worktreeService: WorktreeService;
   dockerService: DockerService;
   emit: (event: ChatStreamEvent) => void;
+  flushRuntimeEvents?: () => void;
   onRunSettled?: (input: { sessionId: string; runId: string; outcome: ChatRunOutcome }) => void;
   onRunStopped?: (sessionId: string) => void;
   onSessionRemoved?: (sessionId: string) => void;
@@ -278,6 +386,12 @@ interface ChatServiceOptions {
     runId: string;
     childSessionId: string;
   }) => void;
+}
+
+interface RunPlanBindingContext {
+  store: SqliteExecutionEvidenceStore;
+  owner: SessionView;
+  planSessionId: string;
 }
 
 interface PendingToolCall {
@@ -304,10 +418,21 @@ interface RoundState {
   providerState: Extract<MessagePart, { type: "provider_state" }> | null;
 }
 
+interface TerminalRunPublication {
+  session: SessionView;
+  runId: string;
+  outcome: ChatRunOutcome;
+  terminalReason: string | null;
+  kind?: "compaction";
+  completionDecision: CompletionDecision | null;
+}
+
 interface PendingRunSettlement {
   sessionId: string;
   runId: string;
   outcome: ChatRunOutcome;
+  terminalPublication?: TerminalRunPublication;
+  queueSettled?: boolean;
 }
 
 interface PendingPlanStepClaim {
@@ -320,6 +445,35 @@ interface PendingPlanStepClaim {
   stepFingerprint?: string;
 }
 
+function chatRewriteRequestHash(input: {
+  sessionId: string;
+  messageId: string;
+  text: string;
+  attachmentMode: "preserve" | "explicit";
+  attachments: ChatAttachmentInput[];
+}): string {
+  const hash = createHash("sha256");
+  hash.update(
+    JSON.stringify({
+      operation: "mingshen.chat.rewrite.v1",
+      sessionId: input.sessionId,
+      messageId: input.messageId,
+      text: input.text,
+      attachmentMode: input.attachmentMode,
+      attachments: input.attachments.map((attachment) => ({
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        size: attachment.size,
+        kind: attachment.kind,
+        path: attachment.path ?? null,
+        dataUrlLength: attachment.dataUrl.length,
+      })),
+    }),
+  );
+  for (const attachment of input.attachments) hash.update(attachment.dataUrl);
+  return hash.digest("hex");
+}
+
 function unconfirmedToolCleanup(result: ToolExecutionResult): boolean {
   return result.cleanupUnconfirmed === true || result.outcome?.effect === "uncertain";
 }
@@ -327,7 +481,7 @@ function unconfirmedToolCleanup(result: ToolExecutionResult): boolean {
 class PlanReviewHookBlockedError extends Error {
   constructor() {
     super(
-      "PLAN_REVIEW_HOOK_BLOCKED: an enabled action hook cannot run while the previous plan awaits review.",
+      "PLAN_REVIEW_HOOK_BLOCKED: an enabled action hook cannot run without an executable plan approval.",
     );
   }
 }
@@ -526,10 +680,116 @@ const COORDINATION_TOOL: StreamToolDefinition = {
     additionalProperties: false,
   },
 };
+const PROPOSE_GOAL_VERIFIER_KINDS = [
+  "command_exit",
+  "test_result",
+  "artifact_exists",
+  "artifact_hash",
+  "artifact_content",
+  "office_receipt",
+  "visual_render",
+  "manual_confirmation",
+  "response_only",
+] as const;
+const goalJsonObjectSchema = z.custom<GoalJsonObject>(
+  (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    try {
+      return canonicalGoalJson(value as GoalJsonObject).length <= MAX_GOAL_CRITERION_SPEC_CHARS;
+    } catch {
+      return false;
+    }
+  },
+  {
+    message: `specJson must be a canonical JSON object no larger than ${MAX_GOAL_CRITERION_SPEC_CHARS} characters.`,
+  },
+);
+const PROPOSE_GOAL_TOOL: StreamToolDefinition = {
+  name: "propose_goal",
+  description:
+    "Create a durable Goal proposal for this root conversation. This only creates a draft that the user must review and explicitly confirm in the UI; it does not confirm, activate, link, or execute the Goal. Use concrete, independently verifiable acceptance criteria. Never ask to confirm it via this tool.",
+  parameters: {
+    type: "object",
+    properties: {
+      objective: { type: "string", minLength: 1, maxLength: MAX_GOAL_OBJECTIVE_CHARS },
+      constraints: {
+        type: "array",
+        minItems: 0,
+        maxItems: MAX_GOAL_CONSTRAINTS,
+        items: {
+          type: "string",
+          minLength: 1,
+          maxLength: MAX_GOAL_CONSTRAINT_CHARS,
+        },
+      },
+      acceptance_criteria: {
+        type: "array",
+        minItems: 1,
+        maxItems: MAX_GOAL_CRITERIA,
+        items: {
+          type: "object",
+          properties: {
+            statement: {
+              type: "string",
+              minLength: 1,
+              maxLength: MAX_GOAL_CRITERION_STATEMENT_CHARS,
+            },
+            verifier_kind: {
+              type: "string",
+              enum: PROPOSE_GOAL_VERIFIER_KINDS,
+            },
+            spec_json: {
+              type: "object",
+              description: `Exact verifier parameters, at most ${MAX_GOAL_CRITERION_SPEC_CHARS} canonical characters: command_exit/test_result {command}; artifact_exists {path}; artifact_hash {path,sha256}; artifact_content {path,expected}; office_receipt {deliveryId}; visual_render {deliveryId,page}; manual_confirmation/response_only {}. Paths must be workspace-relative without '..'; SHA-256 must be 64 lowercase hex characters.`,
+            },
+            mandatory: { type: "boolean" },
+          },
+          required: ["statement", "verifier_kind", "spec_json", "mandatory"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["objective", "constraints", "acceptance_criteria"],
+    additionalProperties: false,
+  },
+};
+const proposeGoalArgumentsSchema = z
+  .object({
+    objective: z.string().min(1).max(MAX_GOAL_OBJECTIVE_CHARS),
+    constraints: z
+      .array(z.string().min(1).max(MAX_GOAL_CONSTRAINT_CHARS))
+      .max(MAX_GOAL_CONSTRAINTS),
+    acceptance_criteria: z
+      .array(
+        z
+          .object({
+            statement: z.string().min(1).max(MAX_GOAL_CRITERION_STATEMENT_CHARS),
+            verifier_kind: z.enum(PROPOSE_GOAL_VERIFIER_KINDS),
+            spec_json: goalJsonObjectSchema,
+            mandatory: z.boolean(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(MAX_GOAL_CRITERIA),
+  })
+  .strict()
+  .transform((input) => ({
+    objective: input.objective,
+    constraints: input.constraints,
+    acceptanceCriteria: input.acceptance_criteria.map((criterion) => ({
+      statement: criterion.statement,
+      verifierKind: criterion.verifier_kind,
+      specJson: criterion.spec_json,
+      mandatory: criterion.mandatory,
+    })),
+  }));
 interface DelegatedResult {
   output: string;
   isError: boolean;
   childSessionId?: string | null;
+  childRunId?: string | null;
+  resultMessageId?: string | null;
   verification?: { childId: string; commands: string[] };
   hookWarnings?: string[];
 }
@@ -639,7 +899,7 @@ function permissionGroup(toolName: string): string {
   if (toolName === "lsp") {
     return "lsp";
   }
-  if (toolName === "update_todos") {
+  if (toolName === "update_todos" || toolName === "propose_goal") {
     return "todowrite";
   }
   if (toolName === "ask_user") {
@@ -784,6 +1044,13 @@ function allowedByProfile(profile: AgentProfileView | null, toolName: string): b
     );
   if (["resolve_interrupted", "review_plan"].includes(toolName)) return true;
   if (toolName === "begin_plan_step" && profile?.toolAllowlist.includes("update_todos"))
+    return true;
+  if (
+    toolName === "propose_goal" &&
+    profile?.toolAllowlist.some(
+      (pattern) => pattern === "propose_goal" || pattern === "update_todos",
+    )
+  )
     return true;
   if (!profile?.toolAllowlist.length) {
     return true;
@@ -1012,6 +1279,12 @@ function activityDescription(
     const count = Array.isArray(args.todos) ? args.todos.length : 0;
     return { kind: "tool", title: "更新任务清单", detail: `${count} 项待办` };
   }
+  if (toolName === "propose_goal")
+    return {
+      kind: "tool",
+      title: "提议目标",
+      detail: typeof args.objective === "string" ? args.objective : "",
+    };
   if (toolName === "ask_user") {
     const questions = Array.isArray(args.questions) ? args.questions : [];
     const first = questions[0];
@@ -1135,6 +1408,18 @@ function githubActivityTitle(toolName: string): string {
   return "操作 GitHub";
 }
 
+type TeamMemberBindingTransition = Omit<
+  TransitionTeamMemberBindingInput,
+  "id" | "expectedVersion" | "state" | "updatedAt"
+> & { updatedAt: string };
+
+const TERMINAL_TEAM_MEMBER_BINDING_STATES = new Set<PersistedTeamMemberState>([
+  "settled",
+  "unknown",
+  "failed",
+  "cancelled",
+]);
+
 export class ChatService {
   private readonly toolOutcomes = new ToolOutcomeService();
   private readonly acceptedRunIds = new Map<string, string>();
@@ -1144,6 +1429,7 @@ export class ChatService {
   private readonly failureGuards = new Map<string, FailureLoopGuard>();
   private readonly exhaustedFileCheckpoints = new Set<string>();
   readonly workbench: SessionWorkbenchService;
+  readonly planApprovals: PlanApprovalService;
   private readonly fileLocks = new FileLockService();
   private readonly executionSafety: ExecutionSafetyService;
   private readonly pendingWorkspaceBarriers = new Map<
@@ -1186,8 +1472,20 @@ export class ChatService {
       parentRunId: string;
       childRunId?: string;
       expectedChildRunId?: string;
+      teamMemberId?: string;
       signal: AbortSignal;
       writeScope?: string[];
+    }
+  >();
+  private readonly teamDispatches = new Map<
+    string,
+    {
+      run: AgentTeamRunRecord;
+      member: AgentTeamMemberSnapshot;
+      bindingId: string;
+      spawnResultMessageId: string;
+      spawnResultReady: Promise<boolean>;
+      markSpawnResultReady: (persisted: boolean) => void;
     }
   >();
   private readonly collaborationInbox = new Map<string, CollaborationMessage[]>();
@@ -1227,6 +1525,8 @@ export class ChatService {
   >();
   private readonly removingSessions = new Map<string, Promise<void>>();
   private readonly pendingRunSettlements = new Map<string, PendingRunSettlement>();
+  private readonly pendingRunSettlementRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly terminalRunHandoffs = new Set<string>();
   private closing = false;
   private activeSubagents = 0;
   private readonly subagentWaiters: Array<() => void> = [];
@@ -1972,6 +2272,19 @@ export class ChatService {
       options.emit,
       options.planClaims,
     );
+    this.planApprovals = new PlanApprovalService(
+      options.repository,
+      {
+        plan: (sessionId) => this.workbench.state(sessionId).plan,
+        begin: (input) =>
+          options.planClaims
+            ? options.planClaims.begin(input)
+            : this.workbench.beginStep(input, false),
+      },
+      Date.now,
+      this.workbench,
+      (operation) => options.repository.runInSavepoint(operation),
+    );
     this.coordination = new CoordinationService(
       options.repository,
       (state, event) => {
@@ -2151,8 +2464,12 @@ export class ChatService {
           (entry) => entry.session.id === sessionId,
         )?.session;
         const session = active ?? this.options.repository.getSession(sessionId);
-        if (session?.workspacePath && workspacePathsOverlap(session.workspacePath, workspacePath))
-          return true;
+        const activeWorkspace =
+          active?.workspacePath ??
+          (session?.executionMode === "worktree"
+            ? (this.options.worktreeService.get(sessionId) ?? session.workspacePath)
+            : session?.workspacePath);
+        if (activeWorkspace && workspacePathsOverlap(activeWorkspace, workspacePath)) return true;
       }
       return false;
     } catch {
@@ -2189,6 +2506,93 @@ export class ChatService {
     const receipt = this.runSteering.enqueue(input);
     this.wakeCollaborationWaiters(input.runId);
     return receipt;
+  }
+
+  updateRunningGoal(input: GoalTargetUpdateIpcInput) {
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      throw new Error("运行中目标更新格式无效。");
+    const { sessionId, goalId } = input;
+    validateComposerDraftId(sessionId);
+    validateComposerDraftId(goalId);
+    if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1)
+      throw new Error("目标版本无效，请刷新后重试。");
+    if (typeof input.objective !== "string" || !Array.isArray(input.constraints))
+      throw new Error("目标内容格式无效。");
+    const session = this.options.repository.getSession(sessionId);
+    if (!session || session.parentSessionId || session.archived)
+      throw new Error("仅根会话中的当前运行支持更新目标。");
+    const steering = this.runSteering.get(sessionId);
+    if (!steering?.accepting) throw new Error("当前运行已结束；请使用普通目标编辑保存修改。");
+    const goalService = this.options.goalService;
+    if (!goalService) throw new Error("目标服务暂不可用。");
+    const link = goalService.getRunLink(steering.runId);
+    if (!link || link.goalId !== goalId || !["primary", "resume"].includes(link.relation))
+      throw new Error("当前运行未绑定此目标，无法即时更新。");
+    const current = goalService.get(goalId);
+    const normalizedConstraints = input.constraints.map((constraint) =>
+      typeof constraint === "string" ? constraint.trim() : constraint,
+    );
+    if (
+      current.goal.objective === input.objective.trim() &&
+      JSON.stringify(current.goal.constraints) === JSON.stringify(normalizedConstraints)
+    )
+      return goalService.updateTarget(goalId, input.expectedRevision, input.expectedUpdatedAt, {
+        objective: input.objective,
+        constraints: input.constraints,
+      });
+    if (!goalService.sharesDatabaseWith(this.options.repository))
+      throw new Error("运行中目标更新需要共享的事务存储，修改未保存。");
+    const requestId = randomUUID();
+    const steeringText =
+      "[交付目标已调整] 用户刚刚更新了当前目标。请读取最新系统目标与约束，并从下一次模型请求起按新目标继续；尚未开始的冲突操作不要启动。当前正在执行的模型请求无法追溯改写。";
+    const result = this.options.repository.runInSavepoint(() => {
+      const updated = goalService.updateTarget(
+        goalId,
+        input.expectedRevision,
+        input.expectedUpdatedAt,
+        {
+          objective: input.objective,
+          constraints: input.constraints,
+        },
+      );
+      if (
+        updated.goal.revision === input.expectedRevision &&
+        updated.goal.updatedAt === input.expectedUpdatedAt
+      )
+        return { updated, publication: null };
+      const publication = this.runSteering.enqueueDeferred({
+        sessionId,
+        runId: steering.runId,
+        requestId,
+        text: steeringText,
+      });
+      return { updated, publication };
+    });
+    if (!result.publication) return result.updated;
+    try {
+      result.publication.publish();
+    } catch (error) {
+      recordRuntimeError("chat.goal-target.steering-notify", error, {
+        sessionId,
+        runId: steering.runId,
+      });
+    }
+    try {
+      this.wakeCollaborationWaiters(steering.runId);
+    } catch (error) {
+      recordRuntimeError("chat.goal-target.wake", error, { sessionId, runId: steering.runId });
+    }
+    try {
+      this.options.emit({
+        type: "goal_updated",
+        sessionId,
+        goalId,
+        reason: "target_updated",
+      });
+    } catch (error) {
+      recordRuntimeError("chat.goal-target.notify", error, { sessionId, runId: steering.runId });
+    }
+    return result.updated;
   }
 
   saveComposerDraft(input: SaveComposerDraftInput): void {
@@ -2228,6 +2632,24 @@ export class ChatService {
 
   private emitActivity(activity: ActivityEvent): void {
     this.options.emit({ type: "activity", activity });
+  }
+
+  private emitVerificationActivity(jobId: string, commandId: string): void {
+    const service = this.options.verificationRecordService;
+    if (!service) return;
+    try {
+      const job = service.getJob(jobId);
+      const command = service.getCommand(commandId);
+      const verification = verificationActivityView(job, command, service.getReceipt(commandId));
+      this.options.emit({
+        type: "verification_updated",
+        sessionId: job.sessionId,
+        runId: job.runId,
+        verification,
+      });
+    } catch (error) {
+      recordRuntimeError("verification.activity", error, { operation: commandId });
+    }
   }
 
   private emitToolPreparationActivity(
@@ -2302,6 +2724,110 @@ export class ChatService {
     return await this.sendWithContext(input, undefined, false, input.sessionId, true);
   }
 
+  private recordSubagentSpawnModelSnapshot(
+    sessionId: string,
+    role: AgentProfileRole,
+    profileModelId: string | null,
+    inheritedModelId: string,
+  ): void {
+    this.options.repository.setSetting?.(
+      `subagents.spawnModel.${sessionId}`,
+      buildSubagentSpawnModelSnapshot(role, profileModelId, inheritedModelId),
+    );
+  }
+
+  private refreshSubagentSessionModel(sessionId: string): void {
+    const session = this.options.repository.getSession(sessionId);
+    if (!session?.parentSessionId) return;
+    if (this.managedCollaborators.get(sessionId)?.teamMemberId) return;
+    const profile = this.options.repository.getAgentProfile(session.agentProfileId);
+    if (!profile || !supportsSubagentModel(profile.role)) return;
+    const snapshot = readSubagentSpawnModelSnapshot(
+      this.options.repository.getSetting(`subagents.spawnModel.${session.id}`),
+    );
+    const parentModelId = this.options.repository.getSession(session.parentSessionId)?.modelId;
+    const resolved = resolveSubagentModel(
+      profile.role,
+      profile.modelId,
+      snapshot?.inheritedModelId ?? parentModelId ?? session.modelId,
+      readSubagentModelOverride(
+        this.options.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING),
+      ),
+    );
+    const model = resolved.modelId ? this.options.repository.getModel(resolved.modelId) : null;
+    const provider = model ? this.options.repository.getProvider(model.providerId) : null;
+    if (!model?.enabled || !provider || !isTextModel(model) || model.providerId !== provider.id) {
+      throw new Error(
+        resolved.source === "global"
+          ? "全局 SubAgent 模型不可用，请在设置中重新选择已启用的文本模型。"
+          : `子 Agent「${profile.name}」指定的模型不可用，请在设置中选择可用模型或改为继承主会话模型。`,
+      );
+    }
+    if (session.providerId === provider.id && session.modelId === model.id) return;
+    const updated = this.options.repository.updateSession(session.id, {
+      providerId: provider.id,
+      modelId: model.id,
+    });
+    this.options.emit({ type: "session_updated", session: updated });
+  }
+
+  private inheritedGoalParentLink(
+    session: SessionView,
+    goalId: string,
+    goalSessionId: string,
+    childRunId?: string,
+  ): GoalRunLink | null {
+    const collaborator = this.managedCollaborators.get(session.id);
+    const runtime = this.options.runtimeService;
+    const goalService = this.options.goalService;
+    if (
+      !session.parentSessionId ||
+      !this.managedChildren.has(session.id) ||
+      !collaborator ||
+      collaborator.signal.aborted ||
+      collaborator.parentSessionId !== session.parentSessionId ||
+      collaborator.parentSessionId !== goalSessionId ||
+      !runtime ||
+      !goalService ||
+      (childRunId !== undefined &&
+        (collaborator.childRunId !== childRunId || collaborator.expectedChildRunId !== childRunId))
+    )
+      return null;
+    try {
+      const parentRun = runtime.getRun(collaborator.parentRunId);
+      const parentLink = goalService.getRunLink(collaborator.parentRunId);
+      return parentRun.sessionId === session.parentSessionId &&
+        parentLink?.goalId === goalId &&
+        ["primary", "resume"].includes(parentLink.relation)
+        ? parentLink
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private assertGoalMentionDispatchSupported(
+    session: SessionView,
+    goalId: string | undefined,
+    text: string,
+  ): void {
+    if (!goalId || isChatSession(session)) return;
+    const mention = resolveProfileMention(
+      text,
+      this.options.repository
+        .listAgentProfiles()
+        .filter(
+          (profile) =>
+            !profile.applicableModes?.length ||
+            profile.applicableModes.includes(session.agentMode === "work" ? "work" : "code"),
+        ),
+    );
+    if (mention?.profile.role === "subagent" || mention?.profile.role === "all")
+      throw new Error(
+        "GOAL_MENTION_UNSUPPORTED: 目标模式暂不支持直接 @子 Agent；请停用目标，或让主 Agent 通过工具派生子 Agent。",
+      );
+  }
+
   private async sendWithContext(
     input: ChatSendInput,
     parentSignal: AbortSignal | undefined,
@@ -2309,9 +2835,26 @@ export class ChatService {
     draftSessionId: string,
     queuedPrompt: boolean,
     replaceTailFromSeq?: number,
+    requestHashOverride?: string,
   ): Promise<{ runId: string }> {
     const runtime = this.options.runtimeService;
-    if (!runtime)
+    const replayRunId =
+      runtime && input.idempotencyKey
+        ? runtime.findAcceptedRunId(input.sessionId, input.idempotencyKey)
+        : null;
+    if (!replayRunId) {
+      if (this.closing) throw new Error("Application is shutting down.");
+      if (this.removingSessions.has(input.sessionId)) throw new Error("该会话正在删除。");
+    }
+    const admissionSession = this.options.repository.getSession(input.sessionId);
+    if (!replayRunId && admissionSession)
+      this.assertGoalMentionDispatchSupported(admissionSession, input.goalId, input.text.trim());
+    if (!replayRunId) this.assertRunSettlementAdmission(input.sessionId, "Starting a new run");
+    if (!runtime) {
+      if (this.isSessionBusy(input.sessionId))
+        throw new Error("该会话正在运行，请先停止或等待完成。");
+      if (admissionSession?.parentSessionId) this.assertSubagentsEnabled();
+      this.refreshSubagentSessionModel(input.sessionId);
       return await this.sendAcceptedWithContext(
         input,
         parentSignal,
@@ -2320,32 +2863,101 @@ export class ChatService {
         queuedPrompt,
         replaceTailFromSeq,
       );
+    }
     const attachments = validateChatAttachments(input.attachments);
-    const hash = createHash("sha256").update(
-      JSON.stringify({
-        text: input.text,
-        temporaryInstruction: input.temporaryInstruction ?? null,
-        requestParts: input.requestParts ?? null,
-        draftRevision: input.draftRevision ?? null,
-        resumePlan,
-        replaceTailFromSeq: replaceTailFromSeq ?? null,
-      }),
-    );
-    for (const attachment of attachments) hash.update(JSON.stringify(attachment));
+    const requestedGoalId = input.goalId?.trim() ?? "";
+    if (input.goalId !== undefined && (!requestedGoalId || requestedGoalId.length > 160))
+      throw new Error("GOAL_BINDING_INVALID: choose a valid confirmed Goal.");
+    const goal = requestedGoalId ? this.options.goalService?.get(requestedGoalId) : null;
+    if (requestedGoalId && !goal)
+      throw new Error("GOAL_SERVICE_UNAVAILABLE: Goal execution is not available.");
+    const boundSession = admissionSession;
+    const collaborator = boundSession?.parentSessionId
+      ? this.managedCollaborators.get(input.sessionId)
+      : undefined;
+    const parentGoalLink =
+      goal &&
+      boundSession &&
+      goal.goal.sessionId !== boundSession.id &&
+      collaborator &&
+      collaborator.signal === parentSignal &&
+      input.runId &&
+      collaborator.expectedChildRunId === input.runId
+        ? this.inheritedGoalParentLink(boundSession, goal.goal.id, goal.goal.sessionId)
+        : null;
+    const inheritedGoal = Boolean(parentGoalLink);
+    if (goal && goal.goal.sessionId !== input.sessionId && !inheritedGoal)
+      throw new Error("GOAL_SESSION_MISMATCH: a Goal can only run in its owning session.");
+    if (goal && (goal.goal.status !== "active" || !goal.goal.confirmedAt))
+      throw new Error("GOAL_CONFIRMATION_REQUIRED: confirm the Goal before starting this run.");
+    const bindGoal = (runId: string): void => {
+      if (!goal || !this.options.goalService) return;
+      if (parentGoalLink) {
+        this.options.goalService.linkInheritedRun({
+          parentRunId: parentGoalLink.runtimeRunId,
+          runtimeRunId: runId,
+        });
+        return;
+      }
+      const session = this.options.repository.getSession(input.sessionId);
+      const relation = session?.parentSessionId ? "subagent" : resumePlan ? "resume" : "primary";
+      this.options.goalService.linkRun({
+        goalId: goal.goal.id,
+        runtimeRunId: runId,
+        relation,
+      });
+    };
+    const bindPlan = (runId: string): void => {
+      const context = this.runPlanBindingContext(runId, input.sessionId, false);
+      if (!context) return;
+      this.appendCurrentPlanBinding(
+        context,
+        runId,
+        resumePlan ? "resume_admission" : "run_admission",
+      );
+    };
+    let requestHash = requestHashOverride;
+    if (!requestHash) {
+      const hash = createHash("sha256").update(
+        JSON.stringify({
+          text: input.text,
+          goalId: requestedGoalId || null,
+          temporaryInstruction: input.temporaryInstruction ?? null,
+          requestParts: input.requestParts ?? null,
+          draftRevision: input.draftRevision ?? null,
+          resumePlan,
+          replaceTailFromSeq: replaceTailFromSeq ?? null,
+        }),
+      );
+      for (const attachment of attachments) hash.update(JSON.stringify(attachment));
+      requestHash = hash.digest("hex");
+    }
     const accepted = runtime.admitTurn({
       sessionId: input.sessionId,
       idempotencyKey: input.idempotencyKey ?? randomUUID(),
-      requestHash: hash.digest("hex"),
+      requestHash,
       source: queuedPrompt ? "queue" : "chat",
       ...(this.options.managedPolicy
         ? { policyRevision: this.options.managedPolicy.status().revision }
         : {}),
     });
-    if (accepted.duplicate) return { runId: accepted.runId };
+    if (accepted.duplicate) {
+      this.assertReplayPlanBindings(accepted.runId, input.sessionId);
+      bindGoal(accepted.runId);
+      return { runId: accepted.runId };
+    }
     try {
       this.options.managedPolicy?.assertOperational("send");
+      if (this.isSessionBusy(input.sessionId, true, accepted.runId))
+        throw new Error("该会话正在运行，请先停止或等待完成。");
+      if (collaborator && !collaborator.signal.aborted)
+        collaborator.expectedChildRunId = accepted.runId;
+      if (boundSession?.parentSessionId) this.assertSubagentsEnabled();
+      this.refreshSubagentSessionModel(input.sessionId);
       const session = this.options.repository.getSession(input.sessionId);
       if (!session) throw new Error("会话不存在。");
+      bindGoal(accepted.runId);
+      bindPlan(accepted.runId);
       this.options.managedPolicy?.assertPermissionMode(session.permissionMode);
       this.options.managedPolicy?.assertExecutionMode(session.executionMode);
       if (session.providerId)
@@ -2354,8 +2966,6 @@ export class ChatService {
           session.modelId ?? undefined,
           { approved: true },
         );
-      if (this.isSessionBusy(input.sessionId))
-        throw new Error("该会话正在运行，请先停止或等待完成。");
       this.acceptedRunIds.set(input.sessionId, accepted.runId);
       this.acceptedRequestKeys.set(input.sessionId, {
         runId: accepted.runId,
@@ -2372,6 +2982,14 @@ export class ChatService {
         replaceTailFromSeq,
       );
       if (started.runId !== accepted.runId) {
+        const delegatedSession = this.options.repository.getSession(
+          runtime.getRun(started.runId).sessionId,
+        );
+        if (delegatedSession?.parentSessionId === input.sessionId)
+          this.recordDelegatedRunLink(delegatedSession.id, started.runId, {
+            parentRunId: accepted.runId,
+            parentSessionId: input.sessionId,
+          });
         runtime.linkDelegatedRun(accepted.runId, started.runId);
         this.delegatedRunIds.set(accepted.runId, started.runId);
         this.publishRuntime(runtime.transitionRun(accepted.runId, "running", null));
@@ -2415,20 +3033,15 @@ export class ChatService {
       }
       return { runId: accepted.runId };
     } catch (error) {
-      this.recordManagedPolicyDenial(accepted.runId, error, "request-preparation");
-      const blocked =
-        error instanceof Error && "code" in error && String(error.code).startsWith("POLICY_");
-      this.publishRuntime(
-        runtime.transitionRun(
-          accepted.runId,
-          blocked
-            ? "blocked_policy"
-            : parentSignal?.aborted || (error instanceof Error && error.name === "AbortError")
-              ? "interrupted"
-              : "failed",
-          error instanceof Error ? error.message : String(error),
+      this.failAdmittedTurn({
+        sessionId: input.sessionId,
+        runId: accepted.runId,
+        error,
+        aborted: Boolean(
+          parentSignal?.aborted || (error instanceof Error && error.name === "AbortError"),
         ),
-      );
+        scope: "request-preparation",
+      });
       this.forgetAcceptedRun(input.sessionId, accepted.runId);
       throw error;
     }
@@ -2483,6 +3096,209 @@ export class ChatService {
     }
   }
 
+  private runPlanBindingContext(
+    runId: string,
+    ownerSessionId: string,
+    requireActiveRun: boolean,
+  ): RunPlanBindingContext | null {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return null;
+    const owner = this.options.repository.getSession(ownerSessionId);
+    if (!owner) throw new Error("会话不存在，无法冻结当前计划。");
+    if (requireActiveRun) {
+      const runtime = this.options.runtimeService;
+      if (!runtime)
+        throw new Error(
+          "RUN_PLAN_BINDING_RUNTIME_UNAVAILABLE: Plan history requires the active runtime.",
+        );
+      let run: import("../../shared/runtime").RuntimeRunView;
+      try {
+        run = runtime.getRun(runId);
+      } catch {
+        throw new Error(`RUN_PLAN_BINDING_RUN_NOT_FOUND: Runtime run ${runId} does not exist.`);
+      }
+      if (run.sessionId !== owner.id)
+        throw new Error(
+          `RUN_PLAN_BINDING_SESSION_MISMATCH: Run ${runId} belongs to ${run.sessionId}, not ${owner.id}.`,
+        );
+      if (RUNTIME_TERMINAL_STATUSES.has(run.status))
+        throw new Error(
+          `RUN_PLAN_BINDING_REQUIRES_ACTIVE_RUN: Run ${runId} is already ${run.status}.`,
+        );
+    }
+    return {
+      store,
+      owner,
+      planSessionId: owner.id,
+    };
+  }
+
+  private appendCurrentPlanBinding(
+    context: RunPlanBindingContext,
+    runId: string,
+    reason: string,
+  ): StoredRunPlanBinding {
+    const plan = this.workbench.state(context.planSessionId).plan;
+    const existing = context.store
+      .listPlanSnapshots(context.planSessionId)
+      .find(
+        (snapshot) =>
+          snapshot.generation === plan.generation && snapshot.revision === plan.revision,
+      );
+    if (existing && !this.planMatchesSnapshot(plan, existing)) {
+      throw new Error(
+        `RUN_PLAN_BINDING_CONFLICT: plan generation ${plan.generation} revision ${plan.revision} no longer matches immutable snapshot ${existing.id}.`,
+      );
+    }
+    const snapshot =
+      existing ??
+      context.store.insertPlanSnapshot(
+        createPlanSnapshot({
+          id: randomUUID(),
+          sessionId: context.planSessionId,
+          generation: plan.generation,
+          revision: plan.revision,
+          steps: plan.steps.map((step) => ({
+            ...step,
+            dependsOn: step.dependsOn ?? [],
+          })),
+          createdAt: new Date().toISOString(),
+        }),
+      );
+    const existingBinding = context.store
+      .listRunPlanBindings(runId)
+      .find((item) => item.binding.snapshotId === snapshot.id);
+    if (existingBinding) return existingBinding;
+    return context.store.insertRunPlanBinding({
+      id: randomUUID(),
+      runId,
+      ownerSessionId: context.owner.id,
+      snapshotId: snapshot.id,
+      reason,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  private planMatchesSnapshot(plan: SessionPlan, snapshot: PlanSnapshot): boolean {
+    if (
+      plan.generation !== snapshot.generation ||
+      plan.revision !== snapshot.revision ||
+      plan.steps.length !== snapshot.steps.length
+    )
+      return false;
+    return snapshot.steps.every((snapshotStep, index) => {
+      const step = plan.steps[index];
+      return Boolean(
+        step &&
+          snapshotStep.id === step.id &&
+          snapshotStep.content.trim() === step.content.trim() &&
+          snapshotStep.priority === step.priority &&
+          JSON.stringify(snapshotStep.dependsOn) ===
+            JSON.stringify([...(step.dependsOn ?? [])].sort()),
+      );
+    });
+  }
+
+  private assertReplayPlanBindings(runId: string, ownerSessionId: string): void {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return;
+    let bindings: StoredRunPlanBinding[];
+    try {
+      bindings = store.listRunPlanBindings(runId);
+    } catch (error) {
+      throw new Error(
+        `RUN_PLAN_BINDING_INVALID: immutable plan evidence for run ${runId} could not be verified. ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    // Historical runs may predate immutable plan evidence. Present evidence must
+    // still resolve exactly before an idempotent replay may return successfully.
+    for (const stored of bindings) {
+      if (stored.binding.ownerSessionId !== ownerSessionId)
+        throw new Error(
+          `RUN_PLAN_BINDING_SESSION_MISMATCH: run ${runId} plan evidence belongs to ${stored.binding.ownerSessionId}, not ${ownerSessionId}.`,
+        );
+      const snapshot = store.getPlanSnapshot(stored.binding.snapshotId);
+      if (!snapshot || !planSnapshotMatchesBinding(snapshot, stored.binding))
+        throw new Error(
+          `RUN_PLAN_BINDING_INVALID: run ${runId} references missing or mismatched immutable plan snapshot ${stored.binding.snapshotId}.`,
+        );
+    }
+  }
+
+  private sameRunPlanBinding(left: RunPlanBinding, right: RunPlanBinding): boolean {
+    return (
+      left.id === right.id &&
+      left.runId === right.runId &&
+      left.sessionId === right.sessionId &&
+      left.ownerSessionId === right.ownerSessionId &&
+      left.snapshotId === right.snapshotId &&
+      left.snapshotFingerprint === right.snapshotFingerprint &&
+      left.generation === right.generation &&
+      left.revision === right.revision &&
+      left.createdAt === right.createdAt
+    );
+  }
+
+  private checkpointPlanBindingEvidence(
+    checkpoint: ExecutionCheckpoint,
+  ): { binding: RunPlanBinding; snapshot: PlanSnapshot } | null {
+    const binding = checkpoint.planBinding;
+    if (binding === undefined) return null;
+    const validText = (value: unknown): value is string =>
+      typeof value === "string" && value.trim().length > 0 && value.length <= 240;
+    if (
+      !binding ||
+      typeof binding !== "object" ||
+      Array.isArray(binding) ||
+      Object.keys(binding).sort().join("\0") !==
+        [
+          "createdAt",
+          "generation",
+          "id",
+          "ownerSessionId",
+          "revision",
+          "runId",
+          "sessionId",
+          "snapshotFingerprint",
+          "snapshotId",
+        ].join("\0") ||
+      !validText(binding.id) ||
+      !validText(binding.runId) ||
+      binding.runId !== checkpoint.runId ||
+      !validText(binding.sessionId) ||
+      !validText(binding.ownerSessionId) ||
+      !validText(binding.snapshotId) ||
+      typeof binding.snapshotFingerprint !== "string" ||
+      !/^[a-f0-9]{64}$/.test(binding.snapshotFingerprint) ||
+      !Number.isSafeInteger(binding.generation) ||
+      binding.generation < 0 ||
+      !Number.isSafeInteger(binding.revision) ||
+      binding.revision < 0 ||
+      typeof binding.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(binding.createdAt))
+    )
+      throw new Error(
+        "CHECKPOINT_PLAN_BINDING_INVALID: checkpoint plan binding metadata is malformed.",
+      );
+    const store = this.options.executionEvidenceStore;
+    if (!store)
+      throw new Error(
+        "CHECKPOINT_PLAN_BINDING_UNAVAILABLE: immutable plan evidence storage is unavailable.",
+      );
+    const stored = store.getRunPlanBinding(binding.id);
+    if (!stored || !this.sameRunPlanBinding(stored.binding, binding))
+      throw new Error(
+        `CHECKPOINT_PLAN_BINDING_INVALID: checkpoint binding ${binding.id} does not match durable run evidence.`,
+      );
+    const snapshot = store.getPlanSnapshot(binding.snapshotId);
+    if (!snapshot || !planSnapshotMatchesBinding(snapshot, binding))
+      throw new Error(
+        `CHECKPOINT_PLAN_BINDING_INVALID: checkpoint snapshot ${binding.snapshotId} is missing or does not match its binding.`,
+      );
+    return { binding: stored.binding, snapshot };
+  }
+
   private async sendAcceptedWithContext(
     input: ChatSendInput,
     parentSignal: AbortSignal | undefined,
@@ -2514,6 +3330,10 @@ export class ChatService {
       this.managedCollaborators.get(input.sessionId)?.childRunId
     )
       throw new Error("该会话正在运行，请先停止或等待完成。");
+    // Capture before the first await: edits while workspace or attachments prepare affect the next turn.
+    const capturedTeam = this.options.agentTeamService?.captureSessionConfiguration(
+      input.sessionId,
+    );
     const controller = new AbortController();
     this.preparingControllers.set(input.sessionId, controller);
     const signal = parentSignal
@@ -2526,6 +3346,7 @@ export class ChatService {
       draftSessionId,
       queuedPrompt,
       replaceTailFromSeq,
+      capturedTeam,
     );
     this.preparingSends.set(input.sessionId, pending);
     try {
@@ -2555,6 +3376,16 @@ export class ChatService {
     if (!state.checkpoint || state.checkpoint.state === "completed")
       throw new Error("没有可恢复的中断任务。");
     const plan = state.plan;
+    const checkpointPlan = this.checkpointPlanBindingEvidence(state.checkpoint);
+    const currentPlanPrompt = this.persistedPlanPrompt(sessionId, plan);
+    const planContext = checkpointPlan
+      ? [
+          persistedPlanSnapshotPrompt(checkpointPlan.snapshot),
+          this.planMatchesSnapshot(plan, checkpointPlan.snapshot)
+            ? currentPlanPrompt
+            : `Current persisted plan after the interrupted snapshot, including later intentional user edits:\n${currentPlanPrompt}`,
+        ].join("\n\n")
+      : currentPlanPrompt;
     const inProgress = state.checkpoint.uncertainTools.filter((tool) => tool.state === "executing");
     const pending = state.checkpoint.uncertainTools.filter((tool) => tool.state === "pending");
     return this.send(
@@ -2570,7 +3401,7 @@ export class ChatService {
             ? `排队中的工具：${JSON.stringify(pending)}。根据宿主持久回执判断是否需要重新请求。`
             : "没有待派发的工具。",
           "继续会话不会自动恢复或回滚工作目录；文件快照恢复需由用户单独选择。",
-          persistedPlanPrompt(plan),
+          planContext,
         ].join("\n\n"),
       },
       undefined,
@@ -2597,6 +3428,7 @@ export class ChatService {
     deliveryId: string;
     startPage?: number;
   }): Promise<OfficeDeliveryReceipt> {
+    this.assertRunSettlementAdmission(input.sessionId, "Office visual continuation");
     const service = this.options.officeDelivery;
     if (!service) throw new Error("Office delivery service is unavailable.");
     if (this.closing) throw new Error("Application is shutting down.");
@@ -2644,6 +3476,7 @@ export class ChatService {
     });
     if (accepted?.duplicate) throw new Error("Office visual continuation was already accepted.");
     const runId = accepted?.runId ?? randomUUID();
+    this.beginRunSettlement(session.id, runId);
     let runStarted = false;
     let resolveActive!: () => void;
     const active = new Promise<void>((resolve) => {
@@ -2706,12 +3539,14 @@ export class ChatService {
     } catch (error) {
       if (!runStarted && runtime) {
         this.recordManagedPolicyDenial(runId, error, "office-visual-preparation");
-        const status =
+        const status: RunSettlementTerminalIntent =
           error instanceof Error && error.message.startsWith("POLICY_")
             ? "blocked_policy"
             : signal.aborted
               ? "interrupted"
               : "failed";
+        this.advanceRunSettlementEffects(runId);
+        this.advanceRunSettlementThrough(runId, "checkpoint_settled");
         this.publishRuntime(
           runtime.transitionRun(
             runId,
@@ -2719,6 +3554,19 @@ export class ChatService {
             error instanceof Error ? error.message : String(error),
           ),
         );
+        this.advanceRunSettlementThrough(runId, "runtime_settled", {
+          intendedTerminalStatus: status,
+          terminalReason: error instanceof Error ? error.message : String(error),
+        });
+        const terminalReason = error instanceof Error ? error.message : String(error);
+        this.settleAndPublishTerminalRun({
+          session,
+          runId,
+          outcome: status === "interrupted" ? "interrupted" : "failed",
+          finalAssistantMessageId: null,
+          artifactRevision: null,
+          terminalReason,
+        });
       }
       throw error;
     } finally {
@@ -2791,8 +3639,10 @@ export class ChatService {
   }
 
   compactSession(sessionId: string, acceptedRunId?: string): { runId: string } {
+    this.assertRunSettlementAdmission(sessionId, "Context compaction", acceptedRunId);
     if (this.closing) throw new Error("Application is shutting down.");
-    if (this.isSessionBusy(sessionId)) throw new Error("该会话正在运行，请先停止或等待完成。");
+    if (this.isSessionBusy(sessionId, true, acceptedRunId))
+      throw new Error("该会话正在运行，请先停止或等待完成。");
     const session = this.options.repository.getSession(sessionId);
     if (!session) throw new Error("会话不存在。");
     if (session.parentSessionId) this.assertSubagentsEnabled();
@@ -2820,6 +3670,7 @@ export class ChatService {
             : {}),
         });
     const runId = acceptedRunId ?? admitted?.runId ?? randomUUID();
+    this.beginRunSettlement(sessionId, runId);
     if (runtime && admitted) this.publishRuntime(runtime.getRun(admitted.runId));
     this.acceptedRunIds.set(sessionId, runId);
     const controller = new AbortController();
@@ -2831,6 +3682,7 @@ export class ChatService {
       let outcome: ChatRunOutcome = "failed";
       let terminalError = "上下文压缩清理失败。";
       let policyBlocked = false;
+      let cleanupFailed = false;
       try {
         await this.authorizeModelRequest(running, runId, model, controller.signal);
         // Summarizing must not start MCP servers, project hooks or workspace tools.
@@ -2857,10 +3709,6 @@ export class ChatService {
           manual: true,
         });
         controller.signal.throwIfAborted();
-        this.options.emit({
-          type: "session_updated",
-          session: this.options.repository.updateSession(sessionId, { status: "idle" }),
-        });
         outcome = "completed";
       } catch (cause) {
         this.recordManagedPolicyDenial(runId, cause, "context-compaction");
@@ -2869,17 +3717,11 @@ export class ChatService {
           cause instanceof Error && "code" in cause && String(cause.code).startsWith("POLICY_");
         terminalError = cause instanceof Error ? cause.message : String(cause);
         outcome = interrupted ? "interrupted" : "failed";
-        this.options.emit({
-          type: "session_updated",
-          session: this.options.repository.updateSession(sessionId, {
-            status: interrupted ? "interrupted" : "error",
-          }),
-        });
       } finally {
-        let cleanupFailed = false;
         this.runActivatedPlugins.delete(runId);
         try {
           this.contextCompaction.finishRun(sessionId);
+          this.advanceRunSettlementEffects(runId);
         } catch (cleanupError) {
           cleanupFailed = true;
           recordRuntimeError("chat.compaction.cleanup", cleanupError, { sessionId, runId });
@@ -2891,19 +3733,41 @@ export class ChatService {
         for (const key of this.managedApprovals.keys())
           if (key.startsWith(`${runId}:`)) this.managedApprovals.delete(key);
       }
-      if (runtime)
-        this.publishRuntime(
-          runtime.transitionRun(
-            runId,
-            policyBlocked ? "blocked_policy" : outcome,
-            outcome === "failed" ? terminalError : null,
-          ),
+      if (cleanupFailed) {
+        outcome = "failed";
+        this.markRunSettlementNeedsReconciliation(
+          runId,
+          "Context compaction cleanup was not confirmed.",
+          terminalError,
         );
-      if (outcome === "completed")
-        this.options.emit({ type: "run_completed", sessionId, runId, kind: "compaction" });
-      else if (outcome === "interrupted")
-        this.options.emit({ type: "run_interrupted", sessionId, runId });
-      else this.options.emit({ type: "run_failed", sessionId, runId, error: terminalError });
+        if (runtime) this.publishRuntime(runtime.transitionRun(runId, "failed", terminalError));
+      } else {
+        this.advanceRunSettlementThrough(runId, "checkpoint_settled");
+        if (runtime)
+          this.publishRuntime(
+            runtime.transitionRun(
+              runId,
+              policyBlocked ? "blocked_policy" : outcome,
+              outcome === "failed" ? terminalError : null,
+            ),
+          );
+        const terminalIntent: RunSettlementTerminalIntent = policyBlocked
+          ? "blocked_policy"
+          : outcome;
+        this.advanceRunSettlementThrough(runId, "runtime_settled", {
+          intendedTerminalStatus: terminalIntent,
+          terminalReason: terminalError,
+        });
+        this.settleAndPublishTerminalRun({
+          session,
+          runId,
+          outcome,
+          finalAssistantMessageId: null,
+          artifactRevision: null,
+          terminalReason: terminalError,
+          kind: "compaction",
+        });
+      }
       return outcome;
     })();
     this.activeExecutions.set(sessionId, completion);
@@ -2912,6 +3776,7 @@ export class ChatService {
       if (this.activeExecutions.get(sessionId) === completion)
         this.activeExecutions.delete(sessionId);
       this.runPromises.delete(runId);
+      if (this.terminalRunHandoffs.delete(runId)) return;
       this.deferRunSettlement({ sessionId, runId, outcome, isSubagent: false });
     };
     void completion.then(
@@ -2931,9 +3796,17 @@ export class ChatService {
     draftSessionId = input.sessionId,
     queuedPrompt = false,
     replaceTailFromSeq?: number,
+    capturedTeam?: AgentTeamView | null,
   ): Promise<{ runId: string }> {
-    const child = Boolean(this.options.repository.getSession(input.sessionId)?.parentSessionId);
+    const childSession = this.options.repository.getSession(input.sessionId);
+    const child = Boolean(childSession?.parentSessionId);
     let acquired = false;
+    let slotsReleased = false;
+    const releaseSlots = () => {
+      if (slotsReleased) return;
+      slotsReleased = true;
+      if (acquired) this.releaseSubagentSlot();
+    };
     try {
       if (child) {
         this.workbench.queued(input.sessionId, true);
@@ -2948,28 +3821,23 @@ export class ChatService {
         draftSessionId,
         queuedPrompt,
         replaceTailFromSeq,
+        capturedTeam,
       );
       if (child) {
         const completion = this.runPromises.get(result.runId);
         if (completion)
           void completion.then(
-            () => this.releaseSubagentSlot(),
-            () => this.releaseSubagentSlot(),
+            () => releaseSlots(),
+            () => releaseSlots(),
           );
-        else this.releaseSubagentSlot();
+        else releaseSlots();
       }
       return result;
     } catch (error) {
       this.failPreparingPlanStepClaim(input.sessionId, error);
       if (child && this.options.repository.getSession(input.sessionId))
         this.workbench.queued(input.sessionId, false);
-      if (acquired) this.releaseSubagentSlot();
-      if (child && signal.aborted && !this.activeRuns.has(input.sessionId)) {
-        const session = this.options.repository.updateSession(input.sessionId, {
-          status: "interrupted",
-        });
-        this.options.emit({ type: "session_updated", session });
-      }
+      releaseSlots();
       throw error;
     }
   }
@@ -2996,7 +3864,7 @@ export class ChatService {
         "plan_changed",
         "The delegated step changed while queued. Inspect the current plan before delegating again.",
       );
-    const started = this.workbench.beginStep({
+    const started = this.beginPlanStep({
       sessionId: pending.planSessionId,
       ownerSessionId: pending.ownerSessionId,
       agentProfileId: pending.agentProfileId,
@@ -3306,7 +4174,13 @@ export class ChatService {
       )
     )
       return false;
-    return this.knownRecoveryRecord(recovery, recoveryPresent);
+    if (!this.knownRecoveryRecord(recovery, recoveryPresent)) return false;
+    try {
+      this.checkpointPlanBindingEvidence(checkpoint);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private knownRecoveryRecord(recovery: unknown, recoveryPresent: boolean): boolean {
@@ -3604,7 +4478,11 @@ export class ChatService {
     draftSessionId = input.sessionId,
     queuedPrompt = false,
     replaceTailFromSeq?: number,
+    capturedTeam?: AgentTeamView | null,
   ): Promise<{ runId: string }> {
+    // Runtime-backed sends enter here with the run they just admitted. Rechecking
+    // admission would treat that current run as a stale predecessor.
+    if (!input.runId) this.assertRunSettlementAdmission(input.sessionId, "Sending a message");
     const temporaryInstruction = normalizeTemporaryInstruction(input.temporaryInstruction);
     let session = this.options.repository.getSession(input.sessionId);
     if (!session) {
@@ -3612,9 +4490,10 @@ export class ChatService {
     }
     if (
       session.workspacePath &&
-      this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath)
+      (this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath) ||
+        this.options.snapshotService?.isWorkspaceSnapshotting?.(session.workspacePath))
     )
-      throw new Error("该工作目录正在恢复快照，请等待恢复完成后再发送。");
+      throw new Error("该工作目录正在创建或恢复快照，请等待完成后再发送。");
     if (session.archived) throw new Error("请先从设置中恢复已归档会话，再继续任务。");
     const turnGuidance = resolveDraftTurnContext(
       this.options.repository,
@@ -3634,7 +4513,6 @@ export class ChatService {
     if (!session.providerId || !session.modelId) {
       throw new Error("会话尚未选择模型。");
     }
-
     let text = input.text.trim();
     const chatSession = isChatSession(session);
     const workspaceMode = session.agentMode === "work" ? "work" : "code";
@@ -3656,6 +4534,16 @@ export class ChatService {
         : null;
     preparationSignal.throwIfAborted();
     if (customCommand) {
+      this.assertGoalMentionDispatchSupported(session, input.goalId, customCommand.prompt);
+      const firstToken = customCommand.prompt.split(/\s/, 1)[0] ?? "";
+      if (
+        input.goalId &&
+        (firstToken.startsWith("@") || firstToken.startsWith("[[MINGSHEN_SHELL_")) &&
+        customCommand.shellCommands.some((shell) => firstToken.includes(shell.placeholder))
+      )
+        throw new Error(
+          "GOAL_MENTION_UNSUPPORTED: 目标模式下，自定义命令的首词不能由脚本生成子 Agent 派发。请先停用目标或修改命令。",
+        );
       if (session.permissionMode === "request_approval" && customCommand.shellCommands.length)
         throw new Error(
           "Protected sessions do not run host shell preprocessing. Use the approved isolated command tool instead.",
@@ -3741,6 +4629,7 @@ export class ChatService {
             : commandResult.output,
         );
       }
+      this.assertGoalMentionDispatchSupported(session, input.goalId, prompt);
       text = prompt;
       if (customCommand.command.agent) {
         const commandProfile = this.options.repository
@@ -3797,6 +4686,7 @@ export class ChatService {
             ),
         );
     if (mentionedProfile?.profile.role === "subagent" || mentionedProfile?.profile.role === "all") {
+      this.assertGoalMentionDispatchSupported(session, input.goalId, text);
       if (session.parentSessionId) throw new Error("子 Agent 会话不能继续创建子 Agent。");
       this.assertSubagentsEnabled();
       if (!mentionedProfile.text && attachments.length === 0)
@@ -3808,20 +4698,24 @@ export class ChatService {
         (parentProfile?.readOnly && !mentionedProfile.profile.readOnly)
       )
         throw new Error("当前 Agent 配置不允许调用该子 Agent。");
-      const requestedModelId = resolveSubagentModelId(
+      const requestedModel = resolveSubagentModel(
         mentionedProfile.profile.role,
         mentionedProfile.profile.modelId,
         session.modelId ?? "",
+        readSubagentModelOverride(
+          this.options.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING),
+        ),
       );
-      const requestedModel = requestedModelId
-        ? this.options.repository.getModel(requestedModelId)
+      const childModel = requestedModel.modelId
+        ? this.options.repository.getModel(requestedModel.modelId)
         : null;
-      if (mentionedProfile.profile.modelId && !requestedModel?.enabled) {
+      if (!childModel?.enabled) {
         throw new Error(
-          `子 Agent「${mentionedProfile.profile.name}」指定的模型不可用，请在设置中选择可用模型或改为继承主会话模型。`,
+          requestedModel.source === "global"
+            ? "全局 SubAgent 模型不可用，请在设置中重新选择已启用的文本模型。"
+            : `子 Agent「${mentionedProfile.profile.name}」指定的模型不可用，请在设置中选择可用模型或改为继承主会话模型。`,
         );
       }
-      const childModel = requestedModel ?? this.options.repository.getModel(session.modelId ?? "");
       const childProvider = childModel
         ? this.options.repository.getProvider(childModel.providerId)
         : null;
@@ -3843,6 +4737,12 @@ export class ChatService {
         executionMode: session.executionMode,
         patchOnly: session.patchOnly,
       });
+      this.recordSubagentSpawnModelSnapshot(
+        child.id,
+        mentionedProfile.profile.role,
+        mentionedProfile.profile.modelId,
+        session.modelId ?? childModel.id,
+      );
       if (session.approvalMode === "automatic")
         setApprovalMode(this.options.repository, child.id, "automatic");
       if (session.compactionModel)
@@ -3896,9 +4796,22 @@ export class ChatService {
     if (this.closing) throw new Error("Application is shutting down.");
     preparationSignal.throwIfAborted();
     const runId = input.runId ?? randomUUID();
+    const teamRun =
+      this.options.agentTeamService?.prepareRun(activeSession, runId, capturedTeam) ?? null;
     const collaborator = this.managedCollaborators.get(activeSession.id);
     if (collaborator && !collaborator.signal.aborted) {
       collaborator.childRunId = runId;
+      this.recordDelegatedRunLink(activeSession.id, runId, collaborator);
+      if (collaborator.teamMemberId)
+        this.options.agentTeamService?.updateMember(
+          collaborator.parentRunId,
+          collaborator.teamMemberId,
+          {
+            childRunId: runId,
+            status: "running",
+            startedAt: new Date().toISOString(),
+          },
+        );
       const tasks = this.delegatedTasks.get(collaborator.parentRunId);
       for (const task of tasks?.values() ?? [])
         if (task.childSessionId === activeSession.id)
@@ -3938,7 +4851,7 @@ export class ChatService {
         const previousFirstUser = this.options.repository.getFirstMessageByRole(session.id, "user");
         const generateTitle =
           previousFirstUser?.seq === replaceTailFromSeq || activeSession.title === "新会话";
-        this.workbench.prepareTurn(session.id, resumePlan, false);
+        this.preparePlanTurn(session.id, resumePlan, false);
         const replaced = this.options.repository.replaceMessagesFromSeq(
           session.id,
           replaceTailFromSeq,
@@ -3965,7 +4878,7 @@ export class ChatService {
         session: activeSession,
       });
     } else {
-      this.workbench.prepareTurn(session.id, resumePlan);
+      this.preparePlanTurn(session.id, resumePlan);
       userMessage = this.options.repository.appendMessage({
         sessionId: session.id,
         ...userMessageInput,
@@ -4015,6 +4928,7 @@ export class ChatService {
       turnGuidance,
       steeringEnabled,
       resumePreviousExecution: resumePlan,
+      teamRun,
     });
     this.activeExecutions.set(activeSession.id, completion);
     this.runPromises.set(runId, completion);
@@ -4023,6 +4937,7 @@ export class ChatService {
         this.activeExecutions.delete(activeSession.id);
       const cleanup = setTimeout(() => this.runPromises.delete(runId), 10 * 60_000);
       cleanup.unref();
+      if (this.terminalRunHandoffs.delete(runId)) return;
       this.deferRunSettlement({
         sessionId: activeSession.id,
         runId,
@@ -4048,6 +4963,29 @@ export class ChatService {
     if (!session) {
       throw new Error("会话不存在。");
     }
+    const text = input.text.trim();
+    const idempotencyKey = input.idempotencyKey ?? randomUUID();
+    const explicitAttachments =
+      input.attachments === undefined
+        ? undefined
+        : validateChatAttachments(input.attachments).map((attachment) =>
+            isChatSession(session) ? chatUpload(attachment) : attachment,
+          );
+    const requestHash = chatRewriteRequestHash({
+      sessionId: session.id,
+      messageId: input.messageId,
+      text,
+      attachmentMode: explicitAttachments === undefined ? "preserve" : "explicit",
+      attachments: explicitAttachments ?? [],
+    });
+    const existingAcceptance =
+      this.options.runtimeService?.findAcceptedTurn(session.id, idempotencyKey) ?? null;
+    if (existingAcceptance) {
+      if (existingAcceptance.source !== "chat" || existingAcceptance.requestHash !== requestHash)
+        throw new RuntimeIdempotencyConflictError();
+      this.assertReplayPlanBindings(existingAcceptance.runId, session.id);
+      return { runId: existingAcceptance.runId };
+    }
     if (this.isSessionBusy(session.id)) {
       throw new Error("该会话正在运行，请先停止任务。");
     }
@@ -4055,16 +4993,17 @@ export class ChatService {
     if (target?.role !== "user") {
       throw new Error("只能修改或重试用户消息。");
     }
-    const text = input.text.trim();
     const targetAttachments = target.parts
       .filter(
         (part): part is Extract<(typeof target.parts)[number], { type: "attachment" }> =>
           part.type === "attachment",
       )
       .map((part) => part.attachment);
-    const attachments = validateChatAttachments(
-      input.attachments === undefined ? targetAttachments : input.attachments,
-    ).map((attachment) => (isChatSession(session) ? chatUpload(attachment) : attachment));
+    const attachments =
+      explicitAttachments ??
+      validateChatAttachments(targetAttachments).map((attachment) =>
+        isChatSession(session) ? chatUpload(attachment) : attachment,
+      );
     if (!text && attachments.length === 0) {
       throw new Error("消息和附件不能同时为空。");
     }
@@ -4088,13 +5027,14 @@ export class ChatService {
         sessionId: session.id,
         text,
         attachments,
-        ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+        idempotencyKey,
       },
       undefined,
       false,
       session.id,
       false,
       target.seq,
+      requestHash,
     );
   }
 
@@ -4307,7 +5247,7 @@ export class ChatService {
         "Command cleanup state could not be verified, so the claim remains protected.",
       );
     }
-    if (this.isSessionBusy(claim.ownerSessionId))
+    if (this.isSessionBusy(claim.ownerSessionId, true, claim.ownerRunId))
       throw new PlanClaimError(
         "claim_recovery_invalid",
         "The execution-owner session still has an active or preparing run. Stop it and wait for cleanup before recovery.",
@@ -4327,7 +5267,7 @@ export class ChatService {
           "claim_recovery_invalid",
           `The delegated run is still ${delegatedRun.status}; wait for it to finish before recovery.`,
         );
-      if (this.isSessionBusy(delegatedRun.sessionId))
+      if (this.isSessionBusy(delegatedRun.sessionId, true, delegatedRun.runId))
         throw new PlanClaimError(
           "claim_recovery_invalid",
           "The delegated session still has an active run or cleanup in progress.",
@@ -4379,7 +5319,7 @@ export class ChatService {
       }
       if (
         !RUNTIME_TERMINAL_STATUSES.has(barrierRun.status) ||
-        this.isSessionBusy(barrierOwner.sessionId)
+        this.isSessionBusy(barrierOwner.sessionId, true, barrierOwner.runId)
       )
         throw new PlanClaimError(
           "claim_recovery_invalid",
@@ -4454,11 +5394,15 @@ export class ChatService {
         "Execution resources changed while inspection evidence was being read; retry recovery.",
       );
     if (
-      this.isSessionBusy(claim.ownerSessionId) ||
-      barrierOwners.some((owner) => this.isSessionBusy(owner.sessionId)) ||
+      this.isSessionBusy(claim.ownerSessionId, true, claim.ownerRunId) ||
+      barrierOwners.some((owner) => this.isSessionBusy(owner.sessionId, true, owner.runId)) ||
       (this.activeToolCalls.get(claim.ownerRunId) ?? 0) > 0 ||
       (ownerRun.delegatedRunId &&
-        this.isSessionBusy(runtime.getRun(ownerRun.delegatedRunId).sessionId))
+        this.isSessionBusy(
+          runtime.getRun(ownerRun.delegatedRunId).sessionId,
+          true,
+          ownerRun.delegatedRunId,
+        ))
     )
       throw new PlanClaimError(
         "claim_recovery_invalid",
@@ -4699,12 +5643,21 @@ export class ChatService {
     });
   }
 
-  isSessionBusy(sessionId: string, includeRemoval = true): boolean {
+  isSessionBusy(
+    sessionId: string,
+    includeRemoval = true,
+    ignoredSettlementRunId?: string,
+  ): boolean {
+    const hasIncompleteSettlement =
+      this.options.runSettlementService
+        ?.listIncomplete({ sessionId, limit: 1_000 })
+        .some((settlement) => settlement.runId !== ignoredSettlementRunId) ?? false;
     return (
       this.activeRuns.has(sessionId) ||
       this.preparingSends.has(sessionId) ||
       Boolean(this.managedCollaborators.get(sessionId)?.childRunId) ||
       this.autoDrives.has(sessionId) ||
+      hasIncompleteSettlement ||
       (includeRemoval && this.removingSessions.has(sessionId))
     );
   }
@@ -4849,11 +5802,13 @@ export class ChatService {
 
   async removeSession(sessionId: string, shouldRemove?: () => boolean): Promise<void> {
     if (shouldRemove && !shouldRemove()) return;
+    this.assertSessionSettlementRemovable(sessionId);
     const existing = this.removingSessions.get(sessionId);
     if (existing) return existing;
     const removal = (async () => {
       await this.stopAndWait(sessionId);
       if (shouldRemove && !shouldRemove()) return;
+      this.assertSessionSettlementRemovable(sessionId);
       await Promise.all(
         this.options.repository
           .listChildSessions(sessionId)
@@ -4862,6 +5817,7 @@ export class ChatService {
       if (shouldRemove && !shouldRemove()) return;
       await this.options.beforeSessionRemoved?.(sessionId);
       if (shouldRemove && !shouldRemove()) return;
+      this.assertSessionSettlementRemovable(sessionId);
       this.options.repository.removeSession(sessionId);
       this.options.onSessionRemoved?.(sessionId);
       this.contextCompaction.forgetRequest(sessionId);
@@ -4886,6 +5842,11 @@ export class ChatService {
     await this.activeExecutions.get(sessionId);
   }
 
+  private assertSessionSettlementRemovable(sessionId: string): void {
+    if (this.options.runSettlementService?.listIncomplete({ sessionId, limit: 1 }).length)
+      throw new Error("该会话仍有未完成的运行结算。请先完成恢复核对，不能删除结算证据。");
+  }
+
   async shutdown(): Promise<void> {
     this.closing = true;
     this.stopAll();
@@ -4899,6 +5860,9 @@ export class ChatService {
     } finally {
       this.runPromises.clear();
       this.pendingRunSettlements.clear();
+      this.terminalRunHandoffs.clear();
+      for (const timer of this.pendingRunSettlementRetries.values()) clearTimeout(timer);
+      this.pendingRunSettlementRetries.clear();
     }
   }
 
@@ -4915,33 +5879,508 @@ export class ChatService {
     }
   }
 
-  private deferRunSettlement(input: PendingRunSettlement & { isSubagent: boolean }): void {
-    if (input.isSubagent || this.closing || this.removingSessions.has(input.sessionId)) return;
-    this.pendingRunSettlements.set(input.sessionId, {
-      sessionId: input.sessionId,
-      runId: input.runId,
-      outcome: input.outcome,
-    });
-    this.flushRunSettlement(input.sessionId);
+  private beginRunSettlement(sessionId: string, runId: string): void {
+    this.options.runSettlementService?.begin({ sessionId, runId });
   }
 
-  private flushRunSettlement(sessionId: string): void {
-    if (this.closing || this.removingSessions.has(sessionId)) {
-      this.pendingRunSettlements.delete(sessionId);
+  private assertRunSettlementAdmission(
+    sessionId: string,
+    operation: string,
+    ignoredRunId?: string | null,
+  ): void {
+    const incomplete = this.options.runSettlementService
+      ?.listIncomplete({ sessionId, limit: 1_000 })
+      .some((settlement) => settlement.runId !== ignoredRunId);
+    if (!incomplete) return;
+    throw new Error(
+      `RUN_SETTLEMENT_INCOMPLETE: ${operation} is blocked until the previous run settlement is reconciled and settled.`,
+    );
+  }
+
+  private advanceRunSettlementEffects(runId: string): void {
+    // Child terminal activities must be durable before the effect observer reads them.
+    this.options.flushRuntimeEvents?.();
+    this.options.runSettlementService?.advanceThroughEffectDomains(runId);
+  }
+
+  private advanceRunSettlementThrough(
+    runId: string,
+    phase: RunSettlementPhase,
+    input: {
+      intendedTerminalStatus?: RunSettlementTerminalIntent;
+      terminalReason?: string | null;
+    } = {},
+  ): RunSettlement | null {
+    return this.options.runSettlementService?.advanceThrough(runId, phase, input) ?? null;
+  }
+
+  private advanceCompletionSettlementAfterDecision(input: {
+    session: SessionView;
+    runId: string;
+    outcome: ChatRunOutcome;
+    finalAssistantMessageId: string | null;
+    artifactRevision: string | null;
+    terminalReason: string | null;
+  }): CompletionSettlementAdvance {
+    const result = this.recordCompletionDecision(
+      input.session,
+      input.runId,
+      input.outcome,
+      input.finalAssistantMessageId,
+      input.artifactRevision,
+    );
+    if (
+      result.status === "deferred" &&
+      (result.deferral.runtimeRunId !== input.runId ||
+        result.deferral.sessionId !== input.session.id)
+    ) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        "Completion deferral does not match its Runtime run and session.",
+        input.terminalReason,
+      );
+      return { settled: false };
+    }
+    if (result.status === "deferred") return { settled: false };
+    if (result.status === "failed") {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        `Completion decision could not be durably recorded: ${result.reason}`,
+        input.terminalReason,
+      );
+      return { settled: false };
+    }
+
+    const service = this.options.runSettlementService;
+    if (!service)
+      return {
+        settled: true,
+        decision: result.status === "recorded" ? result.decision : null,
+      };
+    const current = service.get(input.runId);
+    if (!current) {
+      service.advanceThrough(input.runId, "completion_settled");
+      return {
+        settled: true,
+        decision: result.status === "recorded" ? result.decision : null,
+      };
+    }
+    if (current.reconciliationState === "needs_reconciliation") return { settled: false };
+    const completionIndex = RUN_SETTLEMENT_PHASES.indexOf("completion_settled");
+    const currentIndex = RUN_SETTLEMENT_PHASES.indexOf(current.phase);
+    if (currentIndex < completionIndex) service.advanceThrough(input.runId, "completion_settled");
+    return {
+      settled: true,
+      decision: result.status === "recorded" ? result.decision : null,
+    };
+  }
+
+  private publishSettledTerminalRun(input: {
+    session: SessionView;
+    runId: string;
+    outcome: ChatRunOutcome;
+    terminalReason: string | null;
+    kind?: "compaction";
+    completionDecision?: CompletionDecision | null;
+  }): boolean {
+    const completionNotDelivered =
+      Boolean(input.completionDecision) && input.completionDecision?.deliveryStatus !== "delivered";
+    const terminalOutcome: ChatRunOutcome =
+      input.outcome === "completed" && completionNotDelivered ? "failed" : input.outcome;
+    const completionError = completionNotDelivered
+      ? `COMPLETION_${input.completionDecision?.reasonCode ?? "NOT_DELIVERED"}: delivery status is ${input.completionDecision?.deliveryStatus ?? "unknown"}.`
+      : null;
+    let updated: SessionView;
+    try {
+      updated = this.options.repository.runInSavepoint(() =>
+        this.options.repository.updateSession(input.session.id, {
+          status:
+            terminalOutcome === "completed"
+              ? "idle"
+              : terminalOutcome === "interrupted"
+                ? "interrupted"
+                : "error",
+        }),
+      );
+    } catch (error) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        error instanceof Error ? error.message : String(error),
+        input.terminalReason,
+      );
+      return false;
+    }
+    this.options.emit({ type: "session_updated", session: updated });
+    if (terminalOutcome === "completed") {
+      this.options.emit({
+        type: "run_completed",
+        sessionId: input.session.id,
+        runId: input.runId,
+        ...(input.kind ? { kind: input.kind } : {}),
+      });
+    } else if (terminalOutcome === "interrupted") {
+      this.options.emit({
+        type: "run_interrupted",
+        sessionId: input.session.id,
+        runId: input.runId,
+      });
+    } else {
+      this.options.emit({
+        type: "run_failed",
+        sessionId: input.session.id,
+        runId: input.runId,
+        error: completionError ?? input.terminalReason ?? "Run failed.",
+      });
+    }
+    return true;
+  }
+
+  private advanceSessionSettlementBeforeQueue(input: {
+    runId: string;
+    terminalReason: string | null;
+  }): boolean {
+    try {
+      this.advanceRunSettlementThrough(input.runId, "session_settled");
+      return true;
+    } catch (error) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        error instanceof Error ? error.message : String(error),
+        input.terminalReason,
+      );
+      return false;
+    }
+  }
+
+  private settledTerminalOutcome(
+    outcome: ChatRunOutcome,
+    completionDecision: CompletionDecision | null,
+  ): ChatRunOutcome {
+    return outcome === "completed" &&
+      completionDecision !== null &&
+      completionDecision.deliveryStatus !== "delivered"
+      ? "failed"
+      : outcome;
+  }
+
+  private settleAndPublishTerminalRun(input: {
+    session: SessionView;
+    runId: string;
+    outcome: ChatRunOutcome;
+    finalAssistantMessageId: string | null;
+    artifactRevision: string | null;
+    terminalReason: string | null;
+    kind?: "compaction";
+  }): boolean {
+    const completion = this.advanceCompletionSettlementAfterDecision(input);
+    if (!completion.settled) return false;
+    if (!this.advanceSessionSettlementBeforeQueue(input)) return false;
+    const terminalOutcome = this.settledTerminalOutcome(input.outcome, completion.decision);
+    const terminalPublication: TerminalRunPublication = {
+      session: input.session,
+      runId: input.runId,
+      outcome: terminalOutcome,
+      terminalReason: input.terminalReason,
+      ...(input.kind ? { kind: input.kind } : {}),
+      completionDecision: completion.decision,
+    };
+    if (this.runPromises.has(input.runId)) this.terminalRunHandoffs.add(input.runId);
+    return this.deferRunSettlement({
+      sessionId: input.session.id,
+      runId: input.runId,
+      outcome: terminalOutcome,
+      isSubagent: Boolean(input.session.parentSessionId),
+      terminalPublication,
+    });
+  }
+
+  /**
+   * Manual evidence can resolve after the owning model run and its in-memory
+   * promise have both ended. Resume the same completion gate here so a
+   * deferred run cannot remain permanently busy or bypass queue settlement.
+   */
+  reconcileCompletionDecision(decision: CompletionDecision): boolean {
+    const settlements = this.options.runSettlementService;
+    const runtime = this.options.runtimeService;
+    if (!settlements || !runtime) return false;
+    const settlement = settlements.get(decision.runtimeRunId);
+    if (
+      !settlement ||
+      settlement.sessionId !== decision.sessionId ||
+      settlement.reconciliationState !== "active" ||
+      RUN_SETTLEMENT_PHASES.indexOf(settlement.phase) <
+        RUN_SETTLEMENT_PHASES.indexOf("runtime_settled") ||
+      RUN_SETTLEMENT_PHASES.indexOf(settlement.phase) >=
+        RUN_SETTLEMENT_PHASES.indexOf("session_settled")
+    )
+      return false;
+    if (
+      this.activeExecutions.has(decision.sessionId) ||
+      this.activeRuns.has(decision.sessionId) ||
+      this.preparingSends.has(decision.sessionId)
+    )
+      return false;
+    const run = runtime.getRun(decision.runtimeRunId);
+    if (run.sessionId !== decision.sessionId) {
+      this.markRunSettlementNeedsReconciliation(
+        decision.runtimeRunId,
+        "Completion decision and Runtime run belong to different sessions.",
+        settlement.terminalReason,
+      );
+      return false;
+    }
+    if (!RUNTIME_TERMINAL_STATUSES.has(run.status)) return false;
+    const session = this.options.repository.getSession(decision.sessionId);
+    if (!session) {
+      this.markRunSettlementNeedsReconciliation(
+        decision.runtimeRunId,
+        "The deferred completion session no longer exists.",
+        settlement.terminalReason,
+      );
+      return false;
+    }
+    const outcome: ChatRunOutcome =
+      run.status === "completed"
+        ? "completed"
+        : run.status === "interrupted"
+          ? "interrupted"
+          : "failed";
+    const terminalOutcome = this.settledTerminalOutcome(outcome, decision);
+    if (
+      RUN_SETTLEMENT_PHASES.indexOf(settlement.phase) <
+      RUN_SETTLEMENT_PHASES.indexOf("completion_settled")
+    )
+      settlements.advanceThrough(decision.runtimeRunId, "completion_settled");
+    if (
+      !this.advanceSessionSettlementBeforeQueue({
+        runId: decision.runtimeRunId,
+        terminalReason: run.terminalReason,
+      })
+    )
+      return false;
+    return this.deferRunSettlement({
+      sessionId: decision.sessionId,
+      runId: decision.runtimeRunId,
+      outcome: terminalOutcome,
+      isSubagent: Boolean(session.parentSessionId),
+      terminalPublication: {
+        session,
+        runId: decision.runtimeRunId,
+        outcome: terminalOutcome,
+        terminalReason: run.terminalReason,
+        completionDecision: decision,
+      },
+    });
+  }
+
+  private isCompletionSettlementReady(runId: string): boolean {
+    const settlement = this.options.runSettlementService?.get(runId);
+    if (!settlement) return true;
+    if (settlement.reconciliationState === "needs_reconciliation") return false;
+    return (
+      RUN_SETTLEMENT_PHASES.indexOf(settlement.phase) >=
+      RUN_SETTLEMENT_PHASES.indexOf("completion_settled")
+    );
+  }
+
+  private markRunSettlementNeedsReconciliation(
+    runId: string,
+    reason: string,
+    terminalReason?: string | null,
+  ): void {
+    const service = this.options.runSettlementService;
+    if (!service) return;
+    const current = service.get(runId);
+    if (!current || current.reconciliationState === "settled") return;
+    if (current.reconciliationState === "needs_reconciliation") return;
+    service.markNeedsReconciliation({
+      runId,
+      expectedRevision: current.revision,
+      reason,
+      ...(terminalReason === undefined ? {} : { terminalReason }),
+    });
+  }
+
+  private failAdmittedTurn(input: {
+    sessionId: string;
+    runId: string;
+    error: unknown;
+    aborted: boolean;
+    scope: string;
+  }): void {
+    const runtime = this.options.runtimeService;
+    const settlements = this.options.runSettlementService;
+    const settlement = settlements?.get(input.runId) ?? null;
+    const currentRun = runtime
+      ? (() => {
+          try {
+            return runtime.getRun(input.runId);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    const policyBlocked =
+      input.error instanceof Error &&
+      "code" in input.error &&
+      String(input.error.code).startsWith("POLICY_");
+    const terminalStatus: RunSettlementTerminalIntent = policyBlocked
+      ? "blocked_policy"
+      : input.aborted
+        ? "interrupted"
+        : "failed";
+    const message = input.error instanceof Error ? input.error.message : String(input.error);
+    this.recordManagedPolicyDenial(input.runId, input.error, input.scope);
+    if (runtime) {
+      this.publishRuntime(runtime.transitionRun(input.runId, terminalStatus, message));
+    }
+    if (!runtime || !settlements || !settlement) return;
+
+    const preparationOnly = currentRun?.status === "accepted" || currentRun?.status === "preparing";
+    if (!preparationOnly) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        "Execution advanced before admission cleanup completed.",
+        message,
+      );
+      this.deferRunSettlement({
+        sessionId: input.sessionId,
+        runId: input.runId,
+        outcome: terminalStatus === "interrupted" ? "interrupted" : "failed",
+        isSubagent: false,
+      });
       return;
     }
-    if (this.activeRuns.has(sessionId) || this.preparingSends.has(sessionId)) return;
-    const settlement = this.pendingRunSettlements.get(sessionId);
-    if (!settlement) return;
-    this.pendingRunSettlements.delete(sessionId);
+
     try {
-      this.options.onRunSettled?.(settlement);
+      this.advanceRunSettlementEffects(input.runId);
+      this.advanceRunSettlementThrough(input.runId, "checkpoint_settled");
+      this.advanceRunSettlementThrough(input.runId, "runtime_settled", {
+        intendedTerminalStatus: terminalStatus,
+        terminalReason: message,
+      });
+      const session = this.options.repository.getSession(input.sessionId);
+      if (session)
+        this.settleAndPublishTerminalRun({
+          session,
+          runId: input.runId,
+          outcome: terminalStatus === "interrupted" ? "interrupted" : "failed",
+          finalAssistantMessageId: null,
+          artifactRevision: null,
+          terminalReason: message,
+        });
+      if (session?.parentSessionId) {
+        if (this.isCompletionSettlementReady(input.runId))
+          this.advanceRunSettlementThrough(input.runId, "queue_settled");
+      }
+    } catch (settlementError) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        settlementError instanceof Error ? settlementError.message : String(settlementError),
+        message,
+      );
+      this.deferRunSettlement({
+        sessionId: input.sessionId,
+        runId: input.runId,
+        outcome: "failed",
+        isSubagent: false,
+      });
+    }
+  }
+
+  private deferRunSettlement(input: PendingRunSettlement & { isSubagent: boolean }): boolean {
+    if (this.closing || this.removingSessions.has(input.sessionId)) return false;
+    const existing = this.pendingRunSettlements.get(input.sessionId);
+    if (existing?.runId === input.runId) {
+      this.pendingRunSettlements.set(input.sessionId, {
+        ...existing,
+        outcome: input.outcome,
+        ...(input.terminalPublication ? { terminalPublication: input.terminalPublication } : {}),
+      });
+    } else {
+      this.clearRunSettlementRetry(input.sessionId);
+      this.pendingRunSettlements.set(input.sessionId, input);
+    }
+    return this.flushRunSettlement(input.sessionId);
+  }
+
+  private flushRunSettlement(sessionId: string): boolean {
+    if (this.closing || this.removingSessions.has(sessionId)) {
+      this.pendingRunSettlements.delete(sessionId);
+      this.clearRunSettlementRetry(sessionId);
+      return true;
+    }
+    if (this.activeRuns.has(sessionId) || this.preparingSends.has(sessionId)) return false;
+    const settlement = this.pendingRunSettlements.get(sessionId);
+    if (!settlement) return true;
+    try {
+      const runSettlementService = this.options.runSettlementService;
+      const durableSettlement = runSettlementService?.get(settlement.runId);
+      if (runSettlementService && !durableSettlement)
+        throw new Error("Run settlement disappeared before queue settlement completed.");
+      if (
+        durableSettlement &&
+        (durableSettlement.reconciliationState === "needs_reconciliation" ||
+          RUN_SETTLEMENT_PHASES.indexOf(durableSettlement.phase) <
+            RUN_SETTLEMENT_PHASES.indexOf("completion_settled"))
+      )
+        return false;
+      if (!settlement.queueSettled) {
+        this.options.onRunSettled?.({
+          sessionId: settlement.sessionId,
+          runId: settlement.runId,
+          outcome: settlement.outcome,
+        });
+        const durableQueueSettlement = runSettlementService?.get(settlement.runId);
+        const queueSettlementComplete =
+          durableQueueSettlement?.phase === "queue_settled" &&
+          durableQueueSettlement.reconciliationState === "settled";
+        if (runSettlementService && !queueSettlementComplete)
+          throw new Error(
+            "Queue settlement callback returned before durable queue settlement completed.",
+          );
+        settlement.queueSettled = true;
+      }
+      if (
+        settlement.terminalPublication &&
+        !this.publishSettledTerminalRun(settlement.terminalPublication)
+      ) {
+        this.scheduleRunSettlementRetry(sessionId);
+        return false;
+      }
+      this.pendingRunSettlements.delete(sessionId);
+      this.clearRunSettlementRetry(sessionId);
+      return true;
     } catch (error) {
       recordRuntimeError("chat.run.settled", error, {
         sessionId: settlement.sessionId,
         runId: settlement.runId,
       });
+      this.scheduleRunSettlementRetry(sessionId);
+      return false;
     }
+  }
+
+  private scheduleRunSettlementRetry(sessionId: string): void {
+    if (
+      this.closing ||
+      this.removingSessions.has(sessionId) ||
+      this.pendingRunSettlementRetries.has(sessionId)
+    )
+      return;
+    const timer = setTimeout(() => {
+      this.pendingRunSettlementRetries.delete(sessionId);
+      this.flushRunSettlement(sessionId);
+    }, 1_000);
+    timer.unref?.();
+    this.pendingRunSettlementRetries.set(sessionId, timer);
+  }
+
+  private clearRunSettlementRetry(sessionId: string): void {
+    const timer = this.pendingRunSettlementRetries.get(sessionId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.pendingRunSettlementRetries.delete(sessionId);
   }
 
   private getOfficeDeliverySettings(): OfficeDeliverySettings {
@@ -5646,6 +7085,7 @@ export class ChatService {
 
     try {
       await this.options.toolRegistry.cancelRun?.(input.runId);
+      this.advanceRunSettlementEffects(input.runId);
     } catch (cleanupError) {
       cleanupFailed = true;
       recordRuntimeError("office-visual.cleanup", cleanupError, {
@@ -5664,43 +7104,34 @@ export class ChatService {
           ? "interrupted"
           : "failed";
     const message = failure instanceof Error ? failure.message : failure ? String(failure) : null;
-    const updated = this.options.repository.updateSession(input.session.id, {
-      status:
-        outcome === "completed" ? "idle" : outcome === "interrupted" ? "interrupted" : "error",
-    });
-    this.options.emit({ type: "session_updated", session: updated });
-
     const runtime = this.options.runtimeService;
-    if (runtime)
-      this.publishRuntime(
-        runtime.transitionRun(input.runId, blockedByPolicy ? "blocked_policy" : outcome, message),
+    if (cleanupFailed) {
+      this.markRunSettlementNeedsReconciliation(
+        input.runId,
+        "Office visual continuation cleanup was not confirmed.",
+        message,
       );
-    if (outcome === "completed")
-      this.options.emit({
-        type: "run_completed",
-        sessionId: input.session.id,
-        runId: input.runId,
+      if (runtime) this.publishRuntime(runtime.transitionRun(input.runId, "failed", message));
+    } else {
+      this.advanceRunSettlementThrough(input.runId, "checkpoint_settled");
+      if (runtime)
+        this.publishRuntime(
+          runtime.transitionRun(input.runId, blockedByPolicy ? "blocked_policy" : outcome, message),
+        );
+      this.advanceRunSettlementThrough(input.runId, "runtime_settled", {
+        intendedTerminalStatus: blockedByPolicy ? "blocked_policy" : outcome,
+        terminalReason: message,
       });
-    else if (outcome === "interrupted")
-      this.options.emit({
-        type: "run_interrupted",
-        sessionId: input.session.id,
+      this.settleAndPublishTerminalRun({
+        session: input.session,
         runId: input.runId,
+        outcome,
+        finalAssistantMessageId: null,
+        artifactRevision: null,
+        terminalReason: message,
       });
-    else
-      this.options.emit({
-        type: "run_failed",
-        sessionId: input.session.id,
-        runId: input.runId,
-        error: message ?? "Office visual continuation failed.",
-      });
+    }
 
-    this.deferRunSettlement({
-      sessionId: input.session.id,
-      runId: input.runId,
-      outcome,
-      isSubagent: false,
-    });
     if (failure) throw failure;
     return result as OfficeDeliveryReceipt;
   }
@@ -5715,17 +7146,82 @@ export class ChatService {
     turnGuidance?: string;
     steeringEnabled: boolean;
     resumePreviousExecution?: boolean;
+    teamRun?: AgentTeamRunRecord | null;
   }): Promise<ChatRunOutcome> {
     const { session: baseSession, provider, model, runId, signal, generateTitle } = input;
+    this.beginRunSettlement(baseSession.id, runId);
     let session = baseSession;
     let outcome: ChatRunOutcome = "failed";
     let terminalError = "运行清理失败，已保留恢复检查点。";
     let blockedByPolicy = false;
+    let cleanupFailed = false;
     let finalRound = emptyRound();
     let finalRoundPersisted = false;
+    let deferredFinalAssistantParts: MessagePart[] | null = null;
+    let deferredFinalAssistantText: string | null = null;
+    let finalAssistantMessageId: string | null = null;
+    let finalArtifactRevision: string | null = null;
     const runStartedAt = Date.now();
     const fileChanges = new Map<string, FileChange>();
     let toolCount = 0;
+    const goalBinding = this.options.goalService?.getRunLink(runId) ?? null;
+    const evaluatesGoal = Boolean(goalBinding && goalBinding.relation !== "subagent");
+    const liveGoalInstruction = (): string => {
+      if (!goalBinding || !this.options.goalService) return "";
+      try {
+        const aggregate = this.options.goalService.get(goalBinding.goalId);
+        if (aggregate.goal.sessionId !== session.id) {
+          const parentLink = this.inheritedGoalParentLink(
+            session,
+            aggregate.goal.id,
+            aggregate.goal.sessionId,
+            runId,
+          );
+          if (
+            !parentLink ||
+            goalBinding.relation !== "subagent" ||
+            goalBinding.goalRevision !== parentLink.goalRevision ||
+            goalBinding.acceptanceContractSha256 !== parentLink.acceptanceContractSha256
+          )
+            throw new Error("The bound Goal is not owned by this managed parent run.");
+        }
+        const acceptanceContract = this.options.goalService.getRunAcceptanceContract(runId);
+        return [
+          "## Current user delivery target (live)",
+          "This is the user's latest editable target for the current run. It supersedes older target text. Re-read this section on every model request and follow its current objective and constraints. An in-flight request cannot be retroactively rewritten; apply target changes from the next model request. The acceptance criteria remain bound to the version recorded when this run began.",
+          `Objective: ${aggregate.goal.objective}`,
+          "Constraints:",
+          ...(aggregate.goal.constraints.length
+            ? aggregate.goal.constraints.map((constraint) => `- ${constraint}`)
+            : ["- None specified."]),
+          "Frozen acceptance contract for this run (criteria, verifier kinds and required parameters):",
+          acceptanceContract,
+        ].join("\n");
+      } catch (error) {
+        recordRuntimeError("chat.goal-prompt", error, { sessionId: session.id, runId });
+        throw new Error(
+          "The bound Goal acceptance contract could not be verified; the model request was stopped.",
+          {
+            cause: error,
+          },
+        );
+      }
+    };
+    let goalRequiresCommandVerification = false;
+    if (evaluatesGoal && goalBinding && this.options.goalService) {
+      try {
+        goalRequiresCommandVerification = this.options.goalService
+          .get(goalBinding.goalId)
+          .acceptanceCriteria.some(
+            (criterion) =>
+              criterion.verifierKind === "command_exit" || criterion.verifierKind === "test_result",
+          );
+      } catch {
+        // Let runVerification persist the contract failure without starting unbound checks.
+        goalRequiresCommandVerification = true;
+      }
+    }
+    const deferFinalAssistantForEvidence = Boolean(evaluatesGoal || input.teamRun);
     const activeProfile = isChatSession(session)
       ? null
       : this.options.repository.getAgentProfile(session.agentProfileId);
@@ -5742,6 +7238,14 @@ export class ChatService {
     let checkpointInstalled = false;
     const saveCheckpoint = () => {
       if (!checkpointInstalled) return;
+      const bindingContext = this.runPlanBindingContext(runId, session.id, false);
+      if (bindingContext) {
+        checkpoint.planBinding = this.appendCurrentPlanBinding(
+          bindingContext,
+          runId,
+          input.resumePreviousExecution ? "resume_checkpoint" : "run_checkpoint",
+        ).binding;
+      }
       checkpoint.updatedAt = new Date().toISOString();
       this.workbench.checkpoint(session.id, {
         ...checkpoint,
@@ -5775,9 +7279,10 @@ export class ChatService {
     try {
       if (
         session.workspacePath &&
-        this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath)
+        (this.options.snapshotService?.isWorkspaceRestoring?.(session.workspacePath) ||
+          this.options.snapshotService?.isWorkspaceSnapshotting?.(session.workspacePath))
       )
-        throw new Error("该工作目录正在恢复快照，请等待恢复完成后再运行。");
+        throw new Error("该工作目录正在创建或恢复快照，请等待完成后再运行。");
       this.preservePlanClaimCheckpoint(session, runId);
       this.preparingPlanClaimRuns.delete(runId);
       this.executionSafety.begin(session.id, runId, input.resumePreviousExecution === true);
@@ -5791,6 +7296,11 @@ export class ChatService {
           session.workspacePath,
         );
         session = { ...session, workspacePath: isolatedPath };
+        if (
+          this.options.snapshotService?.isWorkspaceRestoring?.(isolatedPath) ||
+          this.options.snapshotService?.isWorkspaceSnapshotting?.(isolatedPath)
+        )
+          throw new Error("该工作目录正在创建或恢复快照，请等待完成后再运行。");
       }
       this.syncWorkspaceRecoveryBarrier(session, runId);
 
@@ -5925,9 +7435,22 @@ export class ChatService {
         }
       }
       const plan = this.workbench.state(session.id).plan;
+      saveCheckpoint();
+      if (input.teamRun)
+        await this.startTeamRun(
+          session,
+          runId,
+          signal,
+          goal,
+          input.teamRun,
+          checkpoint,
+          saveCheckpoint,
+        );
+      if (input.teamRun) toolCount += input.teamRun.snapshot.members.length;
       const baseSystemPrompt = [
         await this.buildSystemPrompt(session, model, runId, tools),
         input.turnGuidance,
+        input.teamRun ? this.teamLeaderPrompt(input.teamRun) : "",
         isChatSession(session)
           ? session.chatNetworkEnabled === false
             ? "Internet access is disabled. Do not use web_search or web_fetch, and do not present current information as verified. Uploaded files are read-only message content."
@@ -5979,10 +7502,6 @@ export class ChatService {
           throw new Error("计划已暂停，请从任务面板继续。");
         }
         const saverSettings = this.tokenSaver.settings();
-        systemPrompt = [baseSystemPrompt, tokenSaverPrompt(saverSettings, currentQuestion)]
-          .filter(Boolean)
-          .join("\n\n");
-        const baseRequestSystemPrompt = systemPrompt;
         const beforeEachRequest = this.beforeModelRequestHook(
           session,
           runId,
@@ -6008,11 +7527,6 @@ export class ChatService {
             { cause },
           );
         }
-        const requestContextInput = withModelRequestContext(
-          { systemPrompt: baseRequestSystemPrompt },
-          firstRequestContext,
-        );
-        systemPrompt = requestContextInput.systemPrompt;
         const memoryRoot = this.memoryRoots.get(runId);
         let requestTools =
           memoryRoot && this.options.repository.getSetting(this.memoryKey(memoryRoot)) !== false
@@ -6025,12 +7539,14 @@ export class ChatService {
         const roundChangedPaths = new Set<string>();
         finalRound = round;
         finalRoundPersisted = false;
+        deferredFinalAssistantParts = null;
+        deferredFinalAssistantText = null;
         this.syncWorkspaceRecoveryBarrier(session, runId);
         if (!isChatSession(session))
           await hostContext.append(
             session.id,
             {
-              plan: persistedPlanPrompt(currentPlan),
+              plan: this.persistedPlanPrompt(session.id, currentPlan),
               memory: await this.memoryPrompt(session, runId),
               coding: codingModule,
               permissions: JSON.stringify({
@@ -6061,6 +7577,20 @@ export class ChatService {
         const pendingSteering = input.steeringEnabled
           ? this.runSteering.pending(session.id, runId)
           : [];
+        // Capture the live target and its steering notifications together: an
+        // update during an earlier await must not deliver a stale target.
+        const baseRequestSystemPrompt = [
+          baseSystemPrompt,
+          liveGoalInstruction(),
+          tokenSaverPrompt(saverSettings, currentQuestion),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const requestContextInput = withModelRequestContext(
+          { systemPrompt: baseRequestSystemPrompt },
+          firstRequestContext,
+        );
+        systemPrompt = requestContextInput.systemPrompt;
         const pendingCollaboration = this.pendingCollaboration(session.id, runId);
         const lastSeq =
           pendingSteering.length || pendingCollaboration.length
@@ -6131,6 +7661,7 @@ export class ChatService {
 
         const retryActivity: { current: ActivityEvent | null } = { current: null };
         const english = this.options.repository.getSetting("desktop.locale") === "en";
+        const recordModelUsage = usageRecorder(this.options.repository, session.id, "agent");
         const markRecovered = () => {
           if (retryActivity.current?.status !== "running") return;
           retryActivity.current = {
@@ -6179,7 +7710,9 @@ export class ChatService {
             signal,
             beforeEachRequest,
             onWireRequestStarted: runPhase.requestStarted,
-            onRequestUsage: usageRecorder(this.options.repository, session.id, "agent"),
+            onRequestUsage: (usage) => {
+              recordModelUsage(usage);
+            },
             onRequestPrepared: (request) =>
               this.contextCompaction.rememberRequest(session, request, [
                 ...messages,
@@ -6242,7 +7775,7 @@ export class ChatService {
               : {}),
           })) {
             runPhase.progress(event);
-            this.consumeStreamEvent(session, runId, round, event);
+            this.consumeStreamEvent(session, runId, round, event, deferFinalAssistantForEvidence);
           }
         } catch (cause) {
           discardIncompleteCalls();
@@ -6301,14 +7834,37 @@ export class ChatService {
         if (round.responsesState) assistantParts.push(round.responsesState);
         if (round.providerState) assistantParts.push(round.providerState);
         if (assistantParts.length > 0) {
-          const assistantMessage = this.commitAssistantTurn(session.id, runId, assistantParts);
-          finalRoundPersisted = true;
-          this.options.emit({
-            type: "assistant_message",
-            sessionId: session.id,
-            runId,
-            message: assistantMessage,
-          });
+          const commentaryContinuation = Boolean(
+            round.responsesState && commentaryOnly(round.responsesState.items),
+          );
+          if (
+            deferFinalAssistantForEvidence &&
+            round.toolCalls.size === 0 &&
+            round.text.trim() &&
+            !commentaryContinuation
+          ) {
+            deferredFinalAssistantParts = assistantParts;
+            deferredFinalAssistantText = round.text;
+          } else {
+            if (deferFinalAssistantForEvidence && round.text) {
+              this.options.emit({
+                type: "assistant_delta",
+                sessionId: session.id,
+                runId,
+                text: round.text,
+              });
+            }
+            const assistantMessage = this.commitAssistantTurn(session.id, runId, assistantParts);
+            finalRoundPersisted = true;
+            if (round.toolCalls.size === 0 && round.text.trim())
+              finalAssistantMessageId = assistantMessage.id;
+            this.options.emit({
+              type: "assistant_message",
+              sessionId: session.id,
+              runId,
+              message: assistantMessage,
+            });
+          }
         }
 
         this.contextCompaction.recordResponse(
@@ -6355,10 +7911,51 @@ export class ChatService {
               message: waitMessage,
             });
             this.options.repository.toolDispatch.dispatch(session.id, runId, callId, true);
-            const results = await this.waitSubagents(runId, {}, session, signal, {
-              finalJoin: true,
+            let results: { output: string; isError: boolean };
+            try {
+              results = await this.waitSubagents(runId, {}, session, signal, {
+                finalJoin: true,
+              });
+            } catch (error) {
+              if (!signal.aborted) throw error;
+              this.persistToolResult(session.id, runId, callId, {
+                output:
+                  "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
+                isError: true,
+                outcome: {
+                  output:
+                    "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
+                  isError: true,
+                  status: "cancelled",
+                  effect: "none",
+                  retryable: false,
+                  codes: ["TOOL_CANCELLED"],
+                  validation: { status: "validated", source: "builtin" },
+                  evidence: [
+                    {
+                      kind: "recovery",
+                      summary:
+                        "The host-owned final child-result join was interrupted by parent cancellation.",
+                    },
+                  ],
+                },
+              });
+              throw error;
+            }
+            const normalized = (
+              await this.toolOutcomes.normalize(results, {
+                source: "builtin",
+                toolName: "wait_subagents",
+                mayHaveSideEffect: false,
+                effect: "none",
+                signal,
+              })
+            ).outcome;
+            this.persistToolResult(session.id, runId, callId, {
+              output: normalized.output,
+              isError: normalized.isError,
+              outcome: normalized,
             });
-            this.persistToolResult(session.id, runId, callId, results);
             await this.drainCoordinationVerification(runId);
             pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
             const latest = this.workbench.state(session.id).checkpoint;
@@ -6580,7 +8177,7 @@ export class ChatService {
             }
           }
           if (
-            (fileChanges.size || executedProjectCommand) &&
+            (fileChanges.size || executedProjectCommand || goalRequiresCommandVerification) &&
             (verifiedRevision !== verificationRevision ||
               (lastVerificationFailed && verifiedToolCount !== toolCount)) &&
             verificationAttempts < 3
@@ -6997,9 +8594,6 @@ export class ChatService {
         finalRound.text,
         signal,
       );
-      const idle = this.options.repository.updateSession(session.id, { status: "idle" });
-      this.options.emit({ type: "session_updated", session: idle });
-
       if (fileChanges.size > 0) {
         const summary: RunSummary = {
           runId,
@@ -7024,7 +8618,7 @@ export class ChatService {
 
       if (generateTitle) {
         await this.maybeGenerateTitle({
-          session: idle,
+          session,
           provider,
           model,
           signal,
@@ -7037,10 +8631,105 @@ export class ChatService {
         signal,
         changes: [...fileChanges.values()],
       });
+      if (evaluatesGoal) {
+        const finalWorkspaceSnapshot = session.workspacePath
+          ? await snapshotWorkspaceChanges(session.workspacePath, signal)
+          : undefined;
+        finalArtifactRevision = finalArtifactRevisionForRun(finalWorkspaceSnapshot, runId);
+        const artifactEvidenceService = this.options.artifactEvidenceService;
+        if (artifactEvidenceService)
+          artifactEvidenceService.recordFinalArtifactRevision(runId, finalArtifactRevision);
+        else {
+          const recordedAt = new Date().toISOString();
+          this.options.repository.setSetting(finalArtifactRevisionSettingKey(runId), {
+            schemaVersion: 1,
+            revision: finalArtifactRevision,
+            recordedAt,
+          });
+        }
+        const toolOutcomeResults = this.options.toolOutcomeEvidenceService?.produce({
+          sessionId: session.id,
+          runId,
+          artifactRevision: finalArtifactRevision,
+          signal,
+        });
+        if (toolOutcomeResults?.length) {
+          const failed = toolOutcomeResults.filter((result) => result.verdict !== "passed");
+          const startedAt = new Date().toISOString();
+          this.emitActivity({
+            id: `${runId}:tool-outcome-evidence`,
+            sessionId: session.id,
+            runId,
+            toolName: "tool_outcome_evidence",
+            kind: "tool",
+            title: failed.length ? "命令验收证据未通过" : "命令验收证据已生成",
+            detail: toolOutcomeResults
+              .map((result) => `${result.verifierKind}: ${result.verdict}\n${result.summary}`)
+              .join("\n\n"),
+            status: failed.length ? "failed" : "completed",
+            startedAt,
+            completedAt: startedAt,
+            durationMs: 0,
+            fileChange: null,
+          });
+        }
+        if (artifactEvidenceService && session.workspacePath) {
+          const results = await artifactEvidenceService.produce({
+            sessionId: session.id,
+            runId,
+            workspacePath: session.workspacePath,
+            artifactRevision: finalArtifactRevision,
+            signal,
+          });
+          if (results.length) {
+            const failed = results.filter((result) => result.verdict !== "passed");
+            const startedAt = new Date().toISOString();
+            this.emitActivity({
+              id: `${runId}:artifact-evidence`,
+              sessionId: session.id,
+              runId,
+              toolName: "artifact_evidence",
+              kind: "tool",
+              title: failed.length ? "产物验收证据未通过" : "产物验收证据已生成",
+              detail: results
+                .map((result) => `${result.verifierKind}: ${result.verdict}\n${result.summary}`)
+                .join("\n\n"),
+              status: failed.length ? "failed" : "completed",
+              startedAt,
+              completedAt: startedAt,
+              durationMs: 0,
+              fileChange: null,
+            });
+          }
+        }
+      }
+      if (deferredFinalAssistantParts) {
+        if (deferredFinalAssistantText) {
+          this.options.emit({
+            type: "assistant_delta",
+            sessionId: session.id,
+            runId,
+            text: deferredFinalAssistantText,
+          });
+        }
+        const assistantMessage = this.commitAssistantTurn(
+          session.id,
+          runId,
+          deferredFinalAssistantParts,
+        );
+        finalRoundPersisted = true;
+        finalAssistantMessageId = assistantMessage.id;
+        this.options.emit({
+          type: "assistant_message",
+          sessionId: session.id,
+          runId,
+          message: assistantMessage,
+        });
+        deferredFinalAssistantParts = null;
+        deferredFinalAssistantText = null;
+      }
       await this.options.toolRegistry.cancelRun?.(runId);
       signal.throwIfAborted();
-      checkpoint.state = "completed";
-      saveCheckpoint();
       outcome = "completed";
     } catch (error) {
       this.recordManagedPolicyDenial(runId, error, "agent-run");
@@ -7058,17 +8747,15 @@ export class ChatService {
       blockedByPolicy =
         error instanceof Error && "code" in error && String(error.code).startsWith("POLICY_");
       outcome = interrupted ? "interrupted" : "failed";
-      const status = interrupted ? "interrupted" : "error";
       const latestCheckpoint = this.workbench.state(session.id).checkpoint;
       if (latestCheckpoint?.runId === runId) Object.assign(checkpoint, latestCheckpoint);
       checkpoint.state = interrupted ? "interrupted" : "failed";
       saveCheckpoint();
-      const updatedSession = this.options.repository.updateSession(session.id, { status });
-      this.options.emit({ type: "session_updated", session: updatedSession });
 
       if (
         interrupted &&
         !finalRoundPersisted &&
+        !deferFinalAssistantForEvidence &&
         (finalRound.text.trim() || finalRound.reasoning.trim())
       ) {
         const parts: MessagePart[] = [];
@@ -7111,8 +8798,11 @@ export class ChatService {
           message: errorMessage,
         });
       }
+      if (deferFinalAssistantForEvidence) {
+        deferredFinalAssistantParts = null;
+        deferredFinalAssistantText = null;
+      }
     } finally {
-      let cleanupFailed = false;
       this.runActivatedPlugins.delete(runId);
       try {
         const tasks = this.delegatedTasks.get(runId);
@@ -7123,6 +8813,29 @@ export class ChatService {
           this.coordinationVerificationQueue.delete(runId);
           await Promise.allSettled([...tasks.values()].map((task) => task.promise));
           this.delegatedTasks.delete(runId);
+        }
+        if (input.teamRun) {
+          const teamEvidenceUnresolved = this.closeUnsettledTeamMemberBindings(
+            runId,
+            signal.aborted ? "cancelled" : "failed",
+            signal.aborted
+              ? "Parent run was cancelled before the member settled."
+              : "Parent run ended before the member reached a completed durable result.",
+          );
+          if (teamEvidenceUnresolved) {
+            cleanupFailed = true;
+            terminalError = `${terminalError}\nAGENT_TEAM_EVIDENCE_UNRESOLVED: One or more dispatched members could not be reconciled before the run ended.`;
+          }
+          const record = this.options.agentTeamService?.getRunRecord(runId);
+          for (const member of record?.members ?? [])
+            if (member.status === "queued" || member.status === "running")
+              this.options.agentTeamService?.updateMember(runId, member.memberId, {
+                status: signal.aborted ? "cancelled" : "failed",
+                completedAt: new Date().toISOString(),
+                error: signal.aborted
+                  ? "Parent run was cancelled before this member completed."
+                  : terminalError,
+              });
         }
         this.collaborationInbox.delete(session.id);
         this.approvedMcpProcesses.delete(runId);
@@ -7168,33 +8881,195 @@ export class ChatService {
         runPhase.finish();
         this.activeRuns.delete(session.id);
       }
+      if (!cleanupFailed) {
+        try {
+          this.advanceRunSettlementEffects(runId);
+        } catch (settlementError) {
+          cleanupFailed = true;
+          terminalError =
+            "Run effect settlement could not be recorded; inspect recovery before continuing.";
+          recordRuntimeError("chat.cleanup.settlement-effects", settlementError, {
+            sessionId: session.id,
+            runId,
+          });
+        }
+      }
       if (cleanupFailed) outcome = "failed";
+      if (!cleanupFailed && outcome === "completed") {
+        checkpoint.state = "completed";
+        try {
+          saveCheckpoint();
+        } catch (checkpointError) {
+          cleanupFailed = true;
+          outcome = "failed";
+          terminalError =
+            "Execution checkpoint could not be settled; inspect recovery before continuing.";
+          recordRuntimeError("chat.cleanup.checkpoint-settle", checkpointError, {
+            sessionId: session.id,
+            runId,
+          });
+        }
+      }
       if (cleanupFailed) {
         checkpoint.state = "failed";
-        saveCheckpoint();
-        const updated = this.options.repository.updateSession(session.id, { status: "error" });
-        this.options.emit({ type: "session_updated", session: updated });
+        try {
+          saveCheckpoint();
+        } catch (checkpointError) {
+          recordRuntimeError("chat.cleanup.checkpoint-failure", checkpointError, {
+            sessionId: session.id,
+            runId,
+          });
+        }
       }
       this.forgetAcceptedRun(session.id, runId);
       for (const key of this.managedApprovals.keys())
         if (key.startsWith(`${runId}:`)) this.managedApprovals.delete(key);
     }
     const runtime = this.options.runtimeService;
-    if (runtime)
-      this.publishRuntime(
-        runtime.transitionRun(
-          runId,
-          blockedByPolicy ? "blocked_policy" : outcome,
-          outcome === "failed" ? terminalError : null,
-        ),
+    if (cleanupFailed) {
+      this.markRunSettlementNeedsReconciliation(
+        runId,
+        "One or more run cleanup domains could not be confirmed.",
+        terminalError,
       );
-    if (outcome === "completed")
-      this.options.emit({ type: "run_completed", sessionId: session.id, runId });
-    else if (outcome === "interrupted")
-      this.options.emit({ type: "run_interrupted", sessionId: session.id, runId });
-    else
-      this.options.emit({ type: "run_failed", sessionId: session.id, runId, error: terminalError });
+      if (runtime) this.publishRuntime(runtime.transitionRun(runId, "failed", terminalError));
+    } else {
+      this.advanceRunSettlementThrough(runId, "checkpoint_settled");
+      if (runtime) {
+        this.publishRuntime(
+          runtime.transitionRun(
+            runId,
+            blockedByPolicy ? "blocked_policy" : outcome,
+            outcome === "failed" ? terminalError : null,
+          ),
+        );
+      }
+      this.advanceRunSettlementThrough(runId, "runtime_settled", {
+        intendedTerminalStatus: blockedByPolicy ? "blocked_policy" : outcome,
+        terminalReason: outcome === "failed" ? terminalError : null,
+      });
+      this.settleAndPublishTerminalRun({
+        session,
+        runId,
+        outcome,
+        finalAssistantMessageId,
+        artifactRevision: finalArtifactRevision,
+        terminalReason: terminalError,
+      });
+    }
     return outcome;
+  }
+
+  private recordCompletionDecision(
+    session: SessionView,
+    runId: string,
+    outcome: ChatRunOutcome,
+    finalAssistantMessageId: string | null,
+    artifactRevision: string | null,
+  ): CompletionDecisionRecordingResult {
+    const goalService = this.options.goalService;
+    const completionDecisionService = this.options.completionDecisionService;
+    if (!goalService) {
+      return completionDecisionService
+        ? { status: "failed", reason: "Goal service is unavailable." }
+        : { status: "not_required" };
+    }
+    try {
+      const goalLink = goalService.getRunLink(runId);
+      if (!goalLink) return { status: "not_required" };
+      // Subagent runs share the parent's Goal for budget and provenance, but only the
+      // primary/resume run may emit the Goal's authoritative completion decision.
+      if (goalLink.relation === "subagent") return { status: "not_required" };
+      if (!completionDecisionService)
+        return { status: "failed", reason: "Completion decision service is unavailable." };
+      if (outcome === "completed" && finalAssistantMessageId && this.options.manualEvidenceService)
+        this.options.manualEvidenceService.recordResponseOnly({
+          sessionId: session.id,
+          runId,
+          assistantMessageId: finalAssistantMessageId,
+        });
+      if (
+        outcome === "completed" &&
+        this.options.manualEvidenceService?.hasOutstandingMandatoryCriteria({
+          sessionId: session.id,
+          runId,
+        })
+      )
+        return {
+          status: "deferred",
+          reason: "outstanding_mandatory_evidence",
+          deferral: completionDecisionService.deferForManualEvidence(runId),
+        };
+      const decision: CompletionDecision = completionDecisionService.decide({
+        runtimeRunId: runId,
+        artifactRevision,
+      });
+      const mandatory = decision.evidenceSnapshot.criteria.filter(
+        (criterion) => criterion.mandatory,
+      );
+      const passed = mandatory.filter((criterion) => criterion.covered).length;
+      const statusLabel = this.completionStatusLabel(decision.deliveryStatus);
+      const detail = [
+        `Receipt ${decision.id}`,
+        `status=${decision.deliveryStatus}`,
+        `reason=${decision.reasonCode}`,
+        `acceptance=${passed}/${mandatory.length}`,
+        `team_members=${decision.evidenceSnapshot.teams.length}`,
+        `unresolved_risks=${decision.unresolvedRisks.length}`,
+      ].join("; ");
+      const now = decision.createdAt;
+      this.emitActivity({
+        id: `${runId}:completion-decision`,
+        sessionId: session.id,
+        runId,
+        toolName: "completion_decision",
+        kind: "tool",
+        title: `交付判定：${statusLabel}`,
+        detail,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+        durationMs: 0,
+        fileChange: null,
+      });
+      return { status: "recorded", decision };
+    } catch (error) {
+      recordRuntimeError("completion.decision", error, { sessionId: session.id, runId });
+      const now = new Date().toISOString();
+      this.emitActivity({
+        id: `${runId}:completion-decision-error`,
+        sessionId: session.id,
+        runId,
+        toolName: "completion_decision",
+        kind: "tool",
+        title: "交付判定未能保存",
+        detail: "判定服务发生错误。运行结果不会被标记为已交付，请检查本地运行日志。",
+        status: "failed",
+        startedAt: now,
+        completedAt: now,
+        durationMs: 0,
+        fileChange: null,
+      });
+      return {
+        status: "failed",
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  private completionStatusLabel(status: CompletionDecision["deliveryStatus"]): string {
+    switch (status) {
+      case "delivered":
+        return "已验收";
+      case "partial":
+        return "部分完成";
+      case "failed":
+        return "失败";
+      case "blocked":
+        return "阻塞／证据不足";
+      case "unknown":
+        return "未知";
+    }
   }
 
   private consumeStreamEvent(
@@ -7202,15 +9077,18 @@ export class ChatService {
     runId: string,
     round: RoundState,
     event: ModelStreamEvent,
+    suppressTextDelta = false,
   ): void {
     if (event.type === "text_delta") {
       round.text += event.text;
-      this.options.emit({
-        type: "assistant_delta",
-        sessionId: session.id,
-        runId,
-        text: event.text,
-      });
+      if (!suppressTextDelta) {
+        this.options.emit({
+          type: "assistant_delta",
+          sessionId: session.id,
+          runId,
+          text: event.text,
+        });
+      }
       return;
     }
 
@@ -7303,11 +9181,12 @@ export class ChatService {
       images?: ToolResultImage[];
       outcome?: import("../../shared/tool-outcome").ToolOutcome;
     },
-    metadata: { synthetic?: boolean; chainRootCallId?: string } = {},
-  ): void {
+    metadata: { synthetic?: boolean; chainRootCallId?: string; messageId?: string } = {},
+  ): SessionMessage {
     const append = (includeImages: boolean) =>
       this.options.repository.runInSavepoint(() => {
         const message = this.options.repository.appendMessage({
+          ...(metadata.messageId ? { id: metadata.messageId } : {}),
           sessionId,
           role: "tool",
           parts: [
@@ -7372,6 +9251,7 @@ export class ChatService {
     } catch (error) {
       recordRuntimeError("tool.result-notification", error, { sessionId, runId });
     }
+    return toolMessage;
   }
 
   private async runHostTool(
@@ -7380,8 +9260,15 @@ export class ChatService {
     signal: AbortSignal,
     name: string,
     args: Record<string, unknown>,
+    options: {
+      callId?: string;
+      resultMessageId?: string;
+      allowCancelledResult?: boolean;
+      onDispatchStart?: () => void;
+    } = {},
   ): Promise<ToolExecutionResult> {
-    const callId = randomUUID();
+    const callId = options.callId ?? randomUUID();
+    const resultMessageId = options.resultMessageId ?? randomUUID();
     const commandBeingPolled =
       name === "write_stdin" && typeof args.session_id === "string"
         ? this.commandEffects.get(runId)?.get(args.session_id)?.callId
@@ -7427,6 +9314,7 @@ export class ChatService {
               tool.callId === callId ? { ...tool, state: "executing" } : tool,
             ),
           });
+        options.onDispatchStart?.();
       },
       onOutcomeSettled: (settled) => {
         this.settleToolCheckpoint(checkpoint(), name, callId, settled, (settledCheckpoint) => {
@@ -7437,7 +9325,7 @@ export class ChatService {
         });
       },
     });
-    this.persistToolResult(session.id, runId, callId, result);
+    this.persistToolResult(session.id, runId, callId, result, { messageId: resultMessageId });
     this.emitActivity({
       id: `${runId}:${callId}`,
       sessionId: session.id,
@@ -7450,7 +9338,7 @@ export class ChatService {
       durationMs: Date.now() - started.getTime(),
       fileChange: null,
     });
-    signal.throwIfAborted();
+    if (!options.allowCancelledResult) signal.throwIfAborted();
     const current = checkpoint();
     if (
       current &&
@@ -8026,12 +9914,10 @@ export class ChatService {
     runId: string;
     toolCall: PendingToolCall;
   }): Promise<ToolExecutionResult | null> {
-    const plan = this.workbench.reviewGateState(input.session.id);
-    if (!plan.reviewRequired) return null;
+    const blocked = this.planEffectBlocker(input.session.id);
+    if (!blocked) return null;
     const name = input.toolCall.name;
-    // Reviewing the plan was already permitted before this guard existed;
-    // retain its normal plugin hooks and approval flow to avoid a deadlock.
-    if (name === "review_plan") return null;
+    if (name === "review_plan" && !this.planEffectBlocker(input.session.id, true)) return null;
     const args = parseArgumentsForActivity(input.toolCall.arguments);
     const inspection =
       PLAN_REVIEW_INSPECTION_TOOLS.has(name) ||
@@ -8039,15 +9925,120 @@ export class ChatService {
       (name === "run_command" &&
         Boolean(input.session.workspacePath) &&
         Boolean(readonlyCommand(String(args.command ?? ""))));
+    const legacyReview = blocked.output.startsWith("PLAN_REVIEW_REQUIRED:");
     const permitted =
-      name === "resolve_interrupted" ||
+      (name === "update_todos" && !legacyReview) ||
+      ["review_plan", "resolve_interrupted"].includes(name) ||
       (inspection && !(await this.isMutatingTool(input.session, name, args, input.runId)));
-    if (!permitted)
-      return {
-        output: `PLAN_REVIEW_REQUIRED: before changing the plan or performing this operation, call review_plan with revision ${plan.revision}, action keep/discard and a reason based on the latest request. Local inspection and ordinary answers remain available. No operation was executed.`,
-        isError: true,
-      };
+    if (permitted) return await this.planReviewHookBlocker(input);
+    return {
+      output: `${blocked.output} Local inspection, review_plan and resolve_interrupted remain available.`,
+      isError: true,
+    };
+  }
 
+  private planEffectBlocker(
+    sessionId: string,
+    allowLegacyReview = false,
+    includeParent = true,
+  ): ToolExecutionResult | null {
+    const session = this.options.repository.getSession(sessionId);
+    const sessionIds = [
+      sessionId,
+      ...(includeParent && session?.parentSessionId ? [session.parentSessionId] : []),
+    ];
+    for (const ownerId of sessionIds) {
+      const mode = this.planApprovals.mode(ownerId);
+      const review = this.workbench.reviewGateState(ownerId);
+      const storedApproval = this.planApprovals.hasStoredApproval(ownerId);
+      const legacyReview =
+        review.reviewRequired &&
+        mode.mode === "autonomous" &&
+        !mode.approvedApprovalKey &&
+        !storedApproval;
+      if (legacyReview) {
+        if (allowLegacyReview) continue;
+        return {
+          output: `PLAN_REVIEW_REQUIRED: Review the previous plan at revision ${review.revision} before performing external effects.`,
+          isError: true,
+        };
+      }
+      if (
+        mode.mode !== "plan" &&
+        !review.reviewRequired &&
+        !mode.approvedApprovalKey &&
+        !storedApproval
+      )
+        continue;
+      const gate = this.planApprovals.gate(ownerId);
+      if (!gate.allowed) {
+        const status =
+          gate.status === "revoked"
+            ? "PLAN_APPROVAL_REVOKED"
+            : gate.status === "superseded"
+              ? "PLAN_APPROVAL_SUPERSEDED"
+              : gate.status === "mismatch"
+                ? "PLAN_APPROVAL_MISMATCH"
+                : "PLAN_APPROVAL_REQUIRED";
+        return {
+          output: `${status}: ${gate.reason ?? "the current plan has no valid user approval"} No external effect was performed.`,
+          isError: true,
+        };
+      }
+      if (mode.mode === "plan")
+        return {
+          output:
+            "PLAN_MODE_EFFECT_BLOCKED: Plan mode never permits external side effects. Approve the plan and leave Plan mode first. No operation was executed.",
+          isError: true,
+        };
+    }
+    return null;
+  }
+
+  private assertPlanEffectAllowed(sessionId: string): void {
+    const blocker = this.planEffectBlocker(sessionId);
+    if (blocker) throw new Error(blocker.output);
+  }
+
+  private persistedPlanPrompt(sessionId: string, plan: SessionPlan): string {
+    const blocker = this.planEffectBlocker(sessionId);
+    const policy = blocker
+      ? blocker.output.startsWith("PLAN_REVIEW_REQUIRED:")
+        ? this.planEffectBlocker(sessionId, false, false)
+          ? "legacy"
+          : "parent_review"
+        : "user_approval"
+      : plan.reviewRequired
+        ? "approved"
+        : "legacy";
+    return persistedPlanPrompt(plan, policy);
+  }
+
+  private preparePlanTurn(sessionId: string, resume: boolean, emitUpdates = true): SessionPlan {
+    const current = this.workbench.state(sessionId).plan;
+    if (
+      current.steps.some((step) => step.status === "pending" || step.status === "in_progress") &&
+      this.planApprovals.mode(sessionId).mode === "autonomous" &&
+      this.planApprovals.gate(sessionId).status === "approved"
+    )
+      return current;
+    return this.workbench.prepareTurn(sessionId, resume, emitUpdates);
+  }
+
+  private beginPlanStep(input: Parameters<SessionWorkbenchService["beginStep"]>[0]) {
+    this.assertPlanEffectAllowed(input.ownerSessionId);
+    this.assertPlanEffectAllowed(input.sessionId);
+    const result = this.planApprovals.beginApprovedStep(input);
+    this.workbench.publishState(input.sessionId);
+    return result;
+  }
+  private async planReviewHookBlocker(input: {
+    session: SessionView;
+    runId: string;
+    toolCall: PendingToolCall;
+  }): Promise<ToolExecutionResult | null> {
+    const name = input.toolCall.name;
+    const args = parseArgumentsForActivity(input.toolCall.arguments);
     const hooks = this.options.pluginHookService;
     const session = input.session;
     if (
@@ -8131,6 +10122,8 @@ export class ChatService {
       if (planReviewBlocked) return planReviewBlocked;
       const kind = this.isMutatingTool(input.session, input.toolCall.name, args, input.runId);
       const mutation = typeof kind === "boolean" ? kind : await kind;
+      const effectBlocker = mutation ? this.planEffectBlocker(input.session.id) : null;
+      if (effectBlocker) return effectBlocker;
       const inspectionState = this.executionSafety.inspect(input.runId);
       const inspectionRevision =
         inspectionState?.resolved === false ? JSON.stringify(inspectionState.uncertain) : null;
@@ -8179,6 +10172,7 @@ export class ChatService {
             input.signal.throwIfAborted();
             const planBlocker = await this.planReviewBlocker(input);
             if (planBlocker) throw new Error(planBlocker.output);
+            if (mutation) this.assertPlanEffectAllowed(input.session.id);
             const blocker = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
             if (blocker) throw new Error(blocker);
             if (mutation && !["spawn_subagent", "coordinate_agents"].includes(input.toolCall.name))
@@ -8448,18 +10442,24 @@ export class ChatService {
         : this.workspacePreparations.get(runId);
     if (!state?.session.workspacePath) return;
     signal.throwIfAborted();
-    if (this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath))
-      throw new Error("该工作目录正在恢复快照，本次修改尚未执行。");
+    if (
+      this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath) ||
+      this.options.snapshotService?.isWorkspaceSnapshotting?.(state.session.workspacePath)
+    )
+      throw new Error("该工作目录正在创建或恢复快照，本次修改尚未执行。");
     state.pending ??= (async () => {
       const started = Date.now();
+      const autoCreate = this.options.snapshotService?.getPreferences?.().autoCreate !== false;
       const activity: ActivityEvent = {
         id: `${state.session.id}:${runId}:workspace-baseline`,
         sessionId: state.session.id,
         runId: root?.runId ?? runId,
         toolName: "workspace_prepare",
         kind: "tool",
-        title: "正在准备修改前快照",
-        detail: "仅首次可能修改工作区时创建快照和有界 Git 基线；只读对话不扫描整个目录。",
+        title: autoCreate ? "正在准备修改前快照" : "正在准备修改前基线",
+        detail: autoCreate
+          ? "仅首次可能修改工作区时创建快照和有界 Git 基线；只读对话不扫描整个目录。"
+          : "已关闭自动完整快照；仅收集有界 Git 基线，受管文件仍保留局部检查点。",
         status: "running",
         startedAt: new Date(started).toISOString(),
         completedAt: null,
@@ -8470,12 +10470,13 @@ export class ChatService {
       let snapshotError: string | null = null;
       try {
         try {
-          await this.options.snapshotService.create({
-            sessionId: state.session.id,
-            runId: root?.runId ?? runId,
-            workspacePath: state.session.workspacePath as string,
-            signal: state.signal,
-          });
+          if (autoCreate)
+            await this.options.snapshotService.create({
+              sessionId: state.session.id,
+              runId: root?.runId ?? runId,
+              workspacePath: state.session.workspacePath as string,
+              signal: state.signal,
+            });
         } catch (cause) {
           state.signal.throwIfAborted();
           snapshotError = cause instanceof Error ? cause.message : String(cause);
@@ -8538,8 +10539,11 @@ export class ChatService {
       if (signal.aborted) onAbort();
     });
     signal.throwIfAborted();
-    if (this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath))
-      throw new Error("该工作目录正在恢复快照，本次修改尚未执行。");
+    if (
+      this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath) ||
+      this.options.snapshotService?.isWorkspaceSnapshotting?.(state.session.workspacePath)
+    )
+      throw new Error("该工作目录正在创建或恢复快照，本次修改尚未执行。");
   }
 
   private collaborationRoot(runId: string): { runId: string; sessionId: string } | null {
@@ -9233,6 +11237,7 @@ export class ChatService {
     }
     if (name === "spawn_subagent" || name === "coordinate_agents") return true;
     if (LOCAL_EDIT_TOOLS.has(name)) return true;
+    if (name === "propose_goal") return true;
     if (READ_ONLY_TOOLS.has(name)) return false;
     if (name.startsWith("browser_"))
       return ![
@@ -9739,6 +11744,58 @@ export class ChatService {
         output: "Subagents can only read project memory. Return proposed memory to the parent.",
         isError: true,
       };
+    if (input.toolCall.name === "propose_goal") {
+      if (
+        !this.options.goalService ||
+        input.session.parentSessionId ||
+        isChatSession(input.session) ||
+        profile?.readOnly ||
+        !allowedByProfile(profile, "propose_goal") ||
+        agentPermission(profile, "propose_goal") === "deny"
+      )
+        return {
+          output:
+            "GOAL_PROPOSAL_REJECTED: propose_goal is available only to a writable root Code/Work Agent with this tool permitted.",
+          isError: true,
+        };
+      const parsed = proposeGoalArgumentsSchema.safeParse(args);
+      if (!parsed.success)
+        return {
+          output: `TOOL_ARGUMENTS_INVALID: ${parsed.error.message}`,
+          isError: true,
+        };
+      input.signal.throwIfAborted();
+      await input.beforeEffect?.();
+      input.signal.throwIfAborted();
+      input.onEffectStart?.();
+      try {
+        const proposal = this.options.goalService.proposeGoal({
+          sessionId: input.session.id,
+          objective: parsed.data.objective,
+          constraints: parsed.data.constraints,
+          acceptanceCriteria: parsed.data.acceptanceCriteria,
+        });
+        this.options.emit({
+          type: "goal_updated",
+          sessionId: input.session.id,
+          goalId: proposal.goal.id,
+          reason: "proposed",
+        });
+        return {
+          output: JSON.stringify({
+            goalId: proposal.goal.id,
+            status: proposal.goal.status,
+            revision: proposal.goal.revision,
+            createdBy: proposal.goal.createdBy,
+            confirmationRequired: true,
+            note: "Draft only. The user must confirm it in the Goal panel before it can become active or be linked.",
+          }),
+          isError: false,
+        };
+      } catch (error) {
+        return { output: error instanceof Error ? error.message : String(error), isError: true };
+      }
+    }
     if (input.toolCall.name === "coordinate_agents")
       return await this.startCoordinatedAgents(input, args);
     if (input.toolCall.name === "resolve_interrupted") {
@@ -9808,6 +11865,20 @@ export class ChatService {
         return {
           output:
             "RECOVERY_RECORD_INVALID: the retained recovery record is unrecognized. It has not been cleared; inspect diagnostics before continuing.",
+          isError: true,
+        };
+      if (
+        ownCheckpoint &&
+        !this.knownPlanClaimSnapshot({
+          checkpoint: ownCheckpoint,
+          recovery: null,
+          recoveryPresent: false,
+          missing: false,
+        })
+      )
+        return {
+          output:
+            "RECOVERY_RECORD_INVALID: the retained checkpoint plan binding is missing, malformed, or does not match immutable plan evidence. Nothing was cleared.",
           isError: true,
         };
       const recoveryOwners = new Map(
@@ -10013,6 +12084,13 @@ export class ChatService {
         ) ||
         JSON.stringify(this.recoveryPlanClaims(input.session, input.runId)) !==
           JSON.stringify(planClaims) ||
+        (ownCheckpoint != null &&
+          !this.knownPlanClaimSnapshot({
+            checkpoint: ownCheckpoint,
+            recovery: null,
+            recoveryPresent: false,
+            missing: false,
+          })) ||
         JSON.stringify(
           this.options.repository.getSetting(`workbench.checkpoint.${input.session.id}`),
         ) !== JSON.stringify(ownCheckpoint) ||
@@ -10032,7 +12110,8 @@ export class ChatService {
                 this.options.repository.getSession(owner.sessionId) as SessionView,
                 owner.runId,
               ),
-            ) !== JSON.stringify(owner.snapshot),
+            ) !== JSON.stringify(owner.snapshot) ||
+            (!owner.snapshot.missing && !this.knownPlanClaimSnapshot(owner.snapshot)),
         ) ||
         (barrierKey &&
           (JSON.stringify(this.options.repository.getSetting(barrierKey)) !==
@@ -10055,6 +12134,22 @@ export class ChatService {
           else this.fileLocks.releaseRun(runId);
         }
         this.options.repository.runInSavepoint(() => {
+          if (
+            ownCheckpoint &&
+            !this.knownPlanClaimSnapshot({
+              checkpoint: ownCheckpoint,
+              recovery: null,
+              recoveryPresent: false,
+              missing: false,
+            })
+          )
+            throw new Error("Checkpoint plan binding changed before recovery release.");
+          if (
+            ownerRecoveries.some(
+              (owner) => !owner.snapshot.missing && !this.knownPlanClaimSnapshot(owner.snapshot),
+            )
+          )
+            throw new Error("An owner checkpoint plan binding changed before recovery release.");
           for (const claim of planClaims) {
             this.workbench.recoverClaim({
               sessionId: claim.sessionId,
@@ -10527,7 +12622,11 @@ export class ChatService {
           isError: true,
         };
       input.onEffectStart?.();
-      const taskId = randomUUID();
+      const teamDispatch = this.teamDispatches.get(input.toolCall.callId);
+      const teamMemberRun = teamDispatch?.run.members.find(
+        (member) => member.memberId === teamDispatch.member.id,
+      );
+      const taskId = teamMemberRun?.taskId ?? randomUUID();
       const tasks =
         this.delegatedTasks.get(input.runId) ?? new DelegatedTaskRegistry<DelegatedResult>();
       this.delegatedTasks.set(input.runId, tasks);
@@ -10540,17 +12639,94 @@ export class ChatService {
         args,
         input.runId,
         (childId) => {
+          if (teamDispatch)
+            this.options.agentTeamService?.updateMember(input.runId, teamDispatch.member.id, {
+              childSessionId: childId,
+            });
+          this.emitActivity({
+            id: `${input.runId}:subagent:${taskId}`,
+            sessionId: input.session.id,
+            runId: input.runId,
+            childSessionId: childId,
+            toolName: "subagent",
+            kind: "subagent",
+            title: teamDispatch
+              ? english
+                ? "Team member scheduled"
+                : "团队成员已安排"
+              : english
+                ? "Subagent scheduled"
+                : "子 Agent 已安排",
+            detail: `${label} · ${taskId}`,
+            status: "running",
+            startedAt,
+            completedAt: null,
+            durationMs: null,
+            fileChange: null,
+          });
           queueMicrotask(() => {
             const task = tasks.get(taskId);
             if (task) task.childSessionId = childId;
           });
         },
+        undefined,
+        teamDispatch?.member,
       )
         .catch((error) => ({
           output: String(error),
           isError: true,
         }))
-        .then((result: DelegatedResult) => {
+        .then(async (result: DelegatedResult) => {
+          const spawnResultPersisted = teamDispatch ? await teamDispatch.spawnResultReady : false;
+          if (teamDispatch) {
+            const binding = this.currentTeamMemberBinding(input.runId, teamDispatch.member.id);
+            if (
+              !input.signal.aborted &&
+              result.childSessionId &&
+              !result.childRunId &&
+              binding?.state === "dispatched"
+            )
+              this.markTeamMemberBindingUnknown(
+                input.runId,
+                teamDispatch.member.id,
+                `Child session ${result.childSessionId} was created but its runtime run identity could not be confirmed. Do not redispatch this member.`,
+              );
+            else
+              this.settleTeamMemberBinding(
+                input.runId,
+                teamDispatch.member.id,
+                input.signal.aborted ? "cancelled" : result.isError ? "failed" : "completed",
+                result.isError ? result.output : null,
+                {
+                  ...(spawnResultPersisted
+                    ? { spawnResultMessageId: teamDispatch.spawnResultMessageId }
+                    : {}),
+                  ...(result.resultMessageId ? { resultMessageId: result.resultMessageId } : {}),
+                },
+              );
+          }
+          if (teamDispatch) {
+            try {
+              this.options.agentTeamService?.updateMember(input.runId, teamDispatch.member.id, {
+                status: input.signal.aborted
+                  ? "cancelled"
+                  : result.isError
+                    ? "failed"
+                    : "completed",
+                completedAt: new Date().toISOString(),
+                error: result.isError ? result.output.slice(0, 2_000) : null,
+              });
+            } catch (error) {
+              recordRuntimeError("chat.team-projection", error, {
+                sessionId: input.session.id,
+                runId: input.runId,
+              });
+              result.hookWarnings = [
+                ...(result.hookWarnings ?? []),
+                "Agent Team display state could not be updated; the durable member binding remains authoritative.",
+              ];
+            }
+          }
           if (!input.signal.aborted) {
             try {
               this.queueSubagentNotice(input.session.id, input.runId, taskId, label, result);
@@ -10570,6 +12746,7 @@ export class ChatService {
             id: `${input.runId}:subagent:${taskId}`,
             sessionId: input.session.id,
             runId: input.runId,
+            ...(result.childSessionId ? { childSessionId: result.childSessionId } : {}),
             toolName: "subagent",
             kind: "subagent",
             title: result.isError
@@ -10591,10 +12768,27 @@ export class ChatService {
           return result;
         });
       tasks.add({ id: taskId, promise, label, startedAt, cancellationSignal: input.signal });
-      return {
+      return withToolOutcome({
         output: `子 Agent 任务已安排：${taskId}。你可以继续独立工作；汇总前调用 wait_subagents 获取结果。超出并发上限的任务会排队。`,
         isError: false,
-      };
+        status: "success",
+        effect: "confirmed",
+        retryable: false,
+        codes: ["SUBAGENT_DISPATCH_ACCEPTED"],
+        validation: { status: "validated", source: "builtin" },
+        evidence: [
+          {
+            kind: "tool-envelope",
+            summary:
+              "The host accepted the subagent dispatch and returned a bounded scheduling receipt.",
+          },
+          {
+            kind: "side-effect",
+            summary:
+              "The child dispatch is tracked by the host; child completion is settled separately.",
+          },
+        ],
+      });
     }
     if (input.toolCall.name === "subagents_status") return this.subagentStatus(input.runId, args);
     if (input.toolCall.name === "send_subagent_message")
@@ -10604,10 +12798,24 @@ export class ChatService {
     if (input.toolCall.name === "review_plan") {
       if (!Number.isInteger(args.revision))
         return { output: "review_plan requires the current integer revision.", isError: true };
+      const blocked = this.planEffectBlocker(input.session.id, true);
+      const reviewed = this.options.repository.runInSavepoint(() => {
+        if (blocked && args.action === "discard")
+          this.planApprovals.setMode({ sessionId: input.session.id, mode: "plan" });
+        const plan = this.workbench.review(
+          input.session.id,
+          Number(args.revision),
+          args.action,
+          args.reason,
+          Boolean(blocked),
+          false,
+        );
+        this.planApprovals.reconcile(input.session.id);
+        return plan;
+      });
+      this.workbench.publishState(input.session.id);
       return {
-        output: JSON.stringify(
-          this.workbench.review(input.session.id, Number(args.revision), args.action, args.reason),
-        ),
+        output: JSON.stringify(reviewed),
         isError: false,
       };
     }
@@ -10621,7 +12829,7 @@ export class ChatService {
       const step = current.steps.find((item) => item.id === args.step_id);
       if (!step)
         return { output: "Plan step not found. Read the current structured plan.", isError: true };
-      const saved = this.workbench.beginStep({
+      const saved = this.beginPlanStep({
         sessionId: input.session.id,
         ownerSessionId: input.session.id,
         runId: input.runId,
@@ -10633,6 +12841,12 @@ export class ChatService {
       return { output: JSON.stringify(saved), isError: false };
     }
     if (input.toolCall.name === "update_todos") {
+      let bindingContext: RunPlanBindingContext | null;
+      try {
+        bindingContext = this.runPlanBindingContext(input.runId, input.session.id, true);
+      } catch (error) {
+        return { output: String(error), isError: true };
+      }
       const plan = this.workbench.state(input.session.id).plan;
       if (
         !Array.isArray(args.todos) ||
@@ -10676,19 +12890,48 @@ export class ChatService {
             )
             .filter((todo) => todo.content)
         : [];
-      let saved: SessionTodo[];
+      let savedPlan: SessionPlan;
       try {
-        saved = this.workbench.updateWithOwner(
-          { sessionId: input.session.id, revision: plan.revision, steps: todos },
-          input.runId,
-          true,
-        ).steps;
+        const previousGate = this.planApprovals.gate(input.session.id);
+        const mode = this.planApprovals.mode(input.session.id);
+        savedPlan = this.options.repository.runInSavepoint(() => {
+          if (!previousGate.allowed && todos.length === 0 && mode.mode !== "plan")
+            this.planApprovals.setMode({ sessionId: input.session.id, mode: "plan" });
+          const saved = this.workbench.updateWithOwner(
+            { sessionId: input.session.id, revision: plan.revision, steps: todos },
+            input.runId,
+            true,
+            plan.reviewRequired || mode.mode === "plan" || !previousGate.allowed,
+            false,
+          );
+          this.planApprovals.reconcile(
+            input.session.id,
+            previousGate.status === "approved" && mode.mode === "autonomous" ? plan : undefined,
+          );
+          return saved;
+        });
+        this.workbench.publishState(input.session.id);
       } catch (error) {
         return { output: String(error), isError: true };
       }
       this.forgetSettledPlanStepClaims(input.runId);
+      if (bindingContext) {
+        try {
+          this.appendCurrentPlanBinding(bindingContext, input.runId, "agent_update_todos");
+        } catch (error) {
+          recordRuntimeError("plan-history.update-todos", error, {
+            sessionId: input.session.id,
+            runId: input.runId,
+            operation: "agent_update_todos",
+          });
+          return {
+            output: `PLAN_UPDATED_WITHOUT_EVIDENCE_BINDING: The plan revision was saved, but its immutable runtime binding failed. ${String(error)}`,
+            isError: true,
+          };
+        }
+      }
       return {
-        output: `已更新待办：${saved.filter((todo) => todo.status === "completed").length}/${saved.length} 已完成。revision=${plan.revision + 1}\n${JSON.stringify(saved)}`,
+        output: `已更新待办：${savedPlan.steps.filter((todo) => todo.status === "completed").length}/${savedPlan.steps.length} 已完成。revision=${savedPlan.revision}\n${JSON.stringify(savedPlan.steps)}`,
         isError: false,
       };
     }
@@ -11535,6 +13778,114 @@ export class ChatService {
     attempt: number,
     commandWork = false,
   ): Promise<string> {
+    const linkedGoal = this.options.goalService?.getRunLink(runId);
+    const goalLink = linkedGoal?.relation === "subagent" ? null : linkedGoal;
+    const verificationService = this.options.verificationRecordService;
+    let verificationJob: VerificationJob | null = null;
+    let artifactRevision = finalArtifactRevisionForRun(undefined, runId);
+    if (goalLink && verificationService) {
+      if (session.workspacePath) {
+        try {
+          artifactRevision =
+            workspaceArtifactRevision(
+              await snapshotWorkspaceChanges(session.workspacePath, signal),
+            ) ?? artifactRevision;
+        } catch (error) {
+          if (signal.aborted) signal.throwIfAborted();
+          recordRuntimeError("verification.workspace-snapshot", error, {
+            sessionId: session.id,
+            runId,
+          });
+        }
+      }
+      try {
+        verificationJob = verificationService.createJob({
+          goalId: goalLink.goalId,
+          sessionId: session.id,
+          runId,
+          goalRevision: goalLink.goalRevision,
+          acceptanceContractSha256: goalLink.acceptanceContractSha256,
+          attempt,
+          artifactRevision,
+        });
+      } catch (error) {
+        recordRuntimeError("verification.job", error, { sessionId: session.id, runId });
+        return "Verification was not run because its durable Goal-bound job could not be created.";
+      }
+    }
+    const trackedCriteriaByCommand = new Map<string, AcceptanceCriterion[]>();
+    const invalidCommandCriteria: Array<{ criterion: AcceptanceCriterion; reason: string }> = [];
+    let goalContractFailure = "";
+    if (goalLink && this.options.goalService) {
+      try {
+        const aggregate = this.options.goalService.get(goalLink.goalId);
+        const currentContractHash = createHash("sha256")
+          .update(
+            canonicalAcceptanceContract(
+              aggregate.goal.id,
+              aggregate.goal.revision,
+              aggregate.acceptanceCriteria,
+            ),
+          )
+          .digest("hex");
+        if (
+          aggregate.goal.sessionId !== session.id ||
+          aggregate.goal.revision !== goalLink.goalRevision ||
+          currentContractHash !== goalLink.acceptanceContractSha256
+        )
+          throw new Error("The Goal acceptance contract is stale for this run.");
+        for (const criterion of aggregate.acceptanceCriteria) {
+          if (criterion.verifierKind !== "command_exit" && criterion.verifierKind !== "test_result")
+            continue;
+          const command = criterion.specJson.command;
+          if (typeof command !== "string" || !command.trim() || command.trim().length > 2_000) {
+            invalidCommandCriteria.push({
+              criterion,
+              reason: `Acceptance criterion ${criterion.id} has an invalid mandatory command specification.`,
+            });
+            continue;
+          }
+          const normalized = command.trim();
+          const criteria = trackedCriteriaByCommand.get(normalized) ?? [];
+          criteria.push(criterion);
+          trackedCriteriaByCommand.set(normalized, criteria);
+        }
+      } catch (error) {
+        goalContractFailure =
+          error instanceof Error ? error.message : "The Goal acceptance contract is unavailable.";
+        recordRuntimeError("verification.goal-contract", error, { sessionId: session.id, runId });
+      }
+    }
+    const gapCriteria = [
+      ...invalidCommandCriteria.map((entry) => entry.criterion),
+      ...[...trackedCriteriaByCommand.values()].flat(),
+    ];
+    const recordGap = async (
+      coverage: VerificationCoverage,
+      reason: string,
+      criteria: readonly AcceptanceCriterion[] = gapCriteria,
+    ): Promise<string> => {
+      if (!verificationJob || !verificationService) return "";
+      try {
+        await this.recordVerificationGap({
+          session,
+          job: verificationJob,
+          coverage,
+          reason,
+          criteria,
+        });
+        return "";
+      } catch (error) {
+        recordRuntimeError("verification.gap", error, { sessionId: session.id, runId });
+        return `Verification evidence could not be persisted: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    };
+    if (goalContractFailure) {
+      const persistenceFailure = await recordGap("unsupported", goalContractFailure);
+      return `Verification was not run because the Goal acceptance contract could not be resolved: ${goalContractFailure}${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
+    }
+    for (const invalid of invalidCommandCriteria)
+      await recordGap("unsupported", invalid.reason, [invalid.criterion]);
     if (
       !session.workspacePath ||
       isChatSession(session) ||
@@ -11544,16 +13895,23 @@ export class ChatService {
           /\.(?:[cm]?[jt]sx?|pyi?|rs|go|c|cpp|h|java|cs|vue|svelte|json|css|html|sql|sh|ps1)$/i.test(
             path,
           ),
-        ))
+        ) &&
+        trackedCriteriaByCommand.size === 0)
     )
-      return "";
+      return await recordGap(
+        "unsupported",
+        "Automatic command verification is not supported for this session or changed-file set.",
+      );
     const profile = this.options.repository.getAgentProfile(session.agentProfileId);
     if (
       profile?.readOnly ||
       !allowedByProfile(profile, "run_command") ||
       agentPermission(profile, "run_command", "*") === "deny"
     )
-      return "";
+      return await recordGap(
+        "unsupported",
+        "The active Agent profile is read-only or does not permit host command verification.",
+      );
     const id = `${runId}:verification:${attempt}`;
     const started = new Date();
     const activity = (status: ActivityEvent["status"], detail: string) =>
@@ -11582,7 +13940,11 @@ export class ChatService {
     const listing = await execute("list_files", { path: ".", depth: 1 });
     if (listing.isError) {
       activity("failed", `未运行：无法读取项目检查配置。\n${listing.output}`);
-      return `Verification was not run because project discovery failed or was denied:\n${listing.output.slice(0, 1500)}`;
+      const persistenceFailure = await recordGap(
+        "unsupported",
+        `Project discovery failed or was denied: ${safePrefix(listing.output, 2_000)}`,
+      );
+      return `Verification was not run because project discovery failed or was denied:\n${listing.output.slice(0, 1500)}${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
     }
     let declaredCommands: string[] = [];
     if (/(?:^|[\\/\s])mingshen\.verify\.json\b/m.test(listing.output)) {
@@ -11592,7 +13954,11 @@ export class ChatService {
       });
       if (configured.isError) {
         activity("failed", configured.output);
-        return `Verification configuration could not be read: ${configured.output}`;
+        const persistenceFailure = await recordGap(
+          "unsupported",
+          `Verification configuration could not be read: ${safePrefix(configured.output, 2_000)}`,
+        );
+        return `Verification configuration could not be read: ${configured.output}${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
       }
       try {
         const text = configured.output
@@ -11609,10 +13975,14 @@ export class ChatService {
           )
         )
           throw new Error("Expected commands: string[1..6]");
-        declaredCommands = config.commands as string[];
+        declaredCommands = (config.commands as string[]).map((command) => command.trim());
       } catch (error) {
         activity("failed", String(error));
-        return `Invalid mingshen.verify.json: ${String(error)}. Correct configuration instead of inventing code diagnostics.`;
+        const persistenceFailure = await recordGap(
+          "unsupported",
+          `Invalid mingshen.verify.json: ${String(error)}.`,
+        );
+        return `Invalid mingshen.verify.json: ${String(error)}. Correct configuration instead of inventing code diagnostics.${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
       }
     }
     let names: string[] = [];
@@ -11624,7 +13994,11 @@ export class ChatService {
       if (signal.aborted) signal.throwIfAborted();
       if (manifest.isError) {
         activity("failed", `未运行：无法读取项目检查配置。\n${manifest.output}`);
-        return `Verification was not run because package.json could not be read:\n${manifest.output.slice(0, 1500)}`;
+        const persistenceFailure = await recordGap(
+          "unsupported",
+          `package.json could not be read: ${safePrefix(manifest.output, 2_000)}`,
+        );
+        return `Verification was not run because package.json could not be read:\n${manifest.output.slice(0, 1500)}${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
       }
       const json = manifest.output
         .split(/\r?\n/)
@@ -11642,7 +14016,11 @@ export class ChatService {
         else if (/^bun@/.test(parsed.packageManager ?? "")) manager = "bun";
       } catch {
         activity("failed", "未运行：项目 package.json 无效或超出读取范围。");
-        return "Verification was not run because package.json is invalid or truncated. Inspect the actual manifest before changing task-related code.";
+        const persistenceFailure = await recordGap(
+          "unsupported",
+          "package.json is invalid or truncated.",
+        );
+        return `Verification was not run because package.json is invalid or truncated. Inspect the actual manifest before changing task-related code.${persistenceFailure ? `\n${persistenceFailure}` : ""}`;
       }
       names = ["test", "lint", "typecheck"].filter(
         (name) =>
@@ -11668,18 +14046,30 @@ export class ChatService {
           (name) =>
             `${manager} run ${name}${name === "test" && /\bvitest\b(?!\s+run)/.test(String(scripts[name])) ? " -- --run" : ""}`,
         );
+    for (const command of trackedCriteriaByCommand.keys())
+      if (!commands.includes(command)) commands.push(command);
     if (!commands.length) {
+      const reason =
+        "The project has no mingshen.verify.json commands or package test/lint/typecheck scripts.";
       activity(
         "completed",
         "项目未配置 test / lint / typecheck 或 mingshen.verify.json；未声称检查通过。",
       );
-      return "";
+      return await recordGap("not-covered", reason, []);
     }
     const failures: string[] = [];
     const results: string[] = [];
     for (const command of commands) {
       signal.throwIfAborted();
-      const output = await execute("run_command", { command, timeout_ms: 120000 });
+      const trackedCriteria = trackedCriteriaByCommand.get(command) ?? [];
+      const output = await this.runPersistentVerificationCommand({
+        session,
+        runId,
+        job: verificationJob,
+        signal,
+        command,
+        criteria: trackedCriteria,
+      });
       results.push(`${command}\n${output.output}`);
       if (output.isError) failures.push(`${command}\n${output.output.slice(0, 12000)}`);
       activity("running", results.join("\n\n"));
@@ -11688,6 +14078,278 @@ export class ChatService {
     return failures.length
       ? `Explicit verification attempt ${attempt}/3 failed. Fix only task-related failures, rerun checks and report unresolved/environment/approval issues honestly:\n${failures.join("\n\n")}`
       : "";
+  }
+
+  private async runPersistentVerificationCommand(input: {
+    session: SessionView;
+    runId: string;
+    job: VerificationJob | null;
+    signal: AbortSignal;
+    command: string;
+    criteria: readonly AcceptanceCriterion[];
+  }): Promise<ToolExecutionResult> {
+    const service = this.options.verificationRecordService;
+    if (!service || !input.job)
+      return await this.runHostTool(input.session, input.runId, input.signal, "run_command", {
+        command: input.command,
+        timeout_ms: 120000,
+      });
+
+    const job = input.job;
+    let before: WorkspaceChangeSnapshot | null = null;
+    try {
+      before = await snapshotWorkspaceChanges(input.session.workspacePath, input.signal);
+    } catch (error) {
+      if (input.signal.aborted) input.signal.throwIfAborted();
+      recordRuntimeError("verification.workspace-snapshot", error, {
+        sessionId: input.session.id,
+        runId: job.runId,
+      });
+    }
+    const beforeRevision = before ? workspaceArtifactRevision(before) : null;
+    const callId = randomUUID();
+    const resultMessageId = randomUUID();
+    let verificationCommand = service.addCommand({
+      jobId: job.id,
+      label:
+        input.criteria
+          .map((criterion) => criterion.statement)
+          .join("; ")
+          .slice(0, 256) || `Automatic check: ${safePrefix(input.command, 230)}`,
+      command: input.command,
+      mandatory: input.criteria.some((criterion) => criterion.mandatory),
+      coverage: "covered",
+      toolCallId: callId,
+      resultReference: resultMessageId,
+    });
+    this.emitVerificationActivity(job.id, verificationCommand.id);
+    verificationCommand = service.transitionCommand(
+      verificationCommand.id,
+      verificationCommand.revision,
+      "reading",
+    );
+    this.emitVerificationActivity(job.id, verificationCommand.id);
+
+    let dispatchStarted = false;
+    let result: ToolExecutionResult;
+    try {
+      result = await this.runHostTool(
+        input.session,
+        input.runId,
+        input.signal,
+        "run_command",
+        { command: input.command, timeout_ms: 120000 },
+        {
+          callId,
+          resultMessageId,
+          allowCancelledResult: true,
+          onDispatchStart: () => {
+            if (dispatchStarted) return;
+            dispatchStarted = true;
+            verificationCommand = service.transitionCommand(
+              verificationCommand.id,
+              verificationCommand.revision,
+              "dispatched",
+            );
+            this.emitVerificationActivity(job.id, verificationCommand.id);
+          },
+        },
+      );
+    } catch (error) {
+      const message = `Verification execution did not return a settled host result: ${error instanceof Error ? error.message : String(error)}`;
+      const termination: VerificationTermination = {
+        kind: "unknown",
+        reason: message.slice(0, 4_000),
+      };
+      result = withToolOutcome({
+        output: message,
+        isError: true,
+        status: "unverified",
+        effect: dispatchStarted ? "uncertain" : "none",
+        retryable: false,
+        codes: ["VERIFICATION_OUTCOME_UNKNOWN"],
+        validation: { status: "unverified", source: "builtin" },
+        evidence: [
+          {
+            kind: "process-termination",
+            summary: "The host did not confirm verification command termination.",
+            commandTermination: termination,
+          },
+        ],
+      });
+      result.commandTermination = termination;
+      const createdSyntheticCall = !this.options.repository.hasDurableToolCall(
+        input.session.id,
+        callId,
+      );
+      if (createdSyntheticCall) {
+        const toolCallMessage = this.commitAssistantTurn(input.session.id, input.runId, [
+          {
+            type: "tool_call",
+            callId,
+            name: "verification_command",
+            arguments: JSON.stringify({
+              command: input.command,
+              timeout_ms: 120000,
+            }),
+            status: "failed",
+            synthetic: true,
+          },
+        ]);
+        this.options.emit({
+          type: "assistant_message",
+          sessionId: input.session.id,
+          runId: input.runId,
+          message: toolCallMessage,
+        });
+      }
+      if (!this.options.repository.getMessage(input.session.id, resultMessageId))
+        this.persistToolResult(input.session.id, input.runId, callId, result, {
+          messageId: resultMessageId,
+          synthetic: createdSyntheticCall,
+        });
+    }
+
+    let after: WorkspaceChangeSnapshot | null = null;
+    try {
+      after = await snapshotWorkspaceChanges(input.session.workspacePath, input.signal);
+    } catch (error) {
+      if (input.signal.aborted) input.signal.throwIfAborted();
+      recordRuntimeError("verification.workspace-snapshot", error, {
+        sessionId: input.session.id,
+        runId: input.runId,
+      });
+    }
+    const afterRevision = after ? workspaceArtifactRevision(after) : null;
+    const workspaceStable = Boolean(
+      beforeRevision &&
+        afterRevision &&
+        before?.complete &&
+        before.pathsComplete &&
+        after?.complete &&
+        after.pathsComplete &&
+        beforeRevision === afterRevision &&
+        beforeRevision === job.artifactRevision &&
+        afterRevision === job.artifactRevision,
+    );
+    const termination = result.commandTermination ?? {
+      kind: "unknown" as const,
+      reason: dispatchStarted
+        ? "The host did not provide structured command termination."
+        : "The command did not cross the host dispatch boundary.",
+    };
+    const receipt = service.settleCommand({
+      commandId: verificationCommand.id,
+      expectedRevision: verificationCommand.revision,
+      receiptId: randomUUID(),
+      observedAt: new Date().toISOString(),
+      termination,
+      workspaceStable,
+      output: {
+        stdoutDigest: createHash("sha256").update(result.output, "utf8").digest("hex"),
+        stderrDigest: null,
+        summary: safePrefix(result.output, 32_768),
+        truncated: result.output.length > 32_768,
+      },
+      result: {
+        toolCallId: callId,
+        resultReference: resultMessageId,
+        artifactRevision: job.artifactRevision,
+        isError: result.isError,
+        running: Boolean(result.commandSession?.running),
+        cleanupUnconfirmed: Boolean(result.cleanupUnconfirmed),
+        commandExecutionSettled: Boolean(result.commandExecutionSettled),
+        status: result.outcome?.status ?? null,
+        effect: result.outcome?.effect ?? null,
+        validationStatus: result.outcome?.validation.status ?? null,
+      },
+    });
+    this.emitVerificationActivity(job.id, verificationCommand.id);
+
+    if (this.options.repository.getMessage(input.session.id, resultMessageId)) {
+      for (const criterion of input.criteria)
+        service.linkEvidence({
+          jobId: job.id,
+          receiptId: receipt.id,
+          criterionId: criterion.id,
+          criterionRevision: criterion.revision,
+          verdict:
+            receipt.status === "passed"
+              ? "passed"
+              : receipt.status === "failed"
+                ? "failed"
+                : "unknown",
+          summary: `Host verification ${receipt.status}; command=${input.command}; termination=${verificationReceiptStatus(termination)}; workspaceStable=${workspaceStable}.`,
+        });
+    }
+    return result;
+  }
+
+  private async recordVerificationGap(input: {
+    session: SessionView;
+    job: VerificationJob;
+    coverage: VerificationCoverage;
+    reason: string;
+    criteria: readonly AcceptanceCriterion[];
+  }): Promise<void> {
+    const service = this.options.verificationRecordService;
+    if (!service) return;
+    const reason = safePrefix(input.reason, 4_000);
+    const callId = randomUUID();
+    const resultMessageId = randomUUID();
+    let command = service.addCommand({
+      jobId: input.job.id,
+      label: safePrefix(`Verification ${input.coverage}: ${reason}`, 256),
+      command: safePrefix(`verification-gap:${input.coverage}: ${reason}`, 32_768),
+      mandatory: input.criteria.some((criterion) => criterion.mandatory),
+      coverage: input.coverage,
+      toolCallId: callId,
+      resultReference: resultMessageId,
+    });
+    this.emitVerificationActivity(input.job.id, command.id);
+    const result = withToolOutcome({
+      output: reason,
+      isError: true,
+      status: "failed",
+      effect: "none",
+      retryable: false,
+      codes: [`VERIFICATION_${input.coverage.toUpperCase().replaceAll("-", "_")}`],
+      validation: { status: "unverified", source: "builtin" },
+      evidence: [],
+    });
+    this.persistToolResult(input.session.id, input.job.runId, callId, result, {
+      messageId: resultMessageId,
+      synthetic: true,
+    });
+    if (!this.options.repository.getMessage(input.session.id, resultMessageId))
+      throw new Error("The synthetic verification gap result was not persisted.");
+    const receipt = service.finalizeCommand(command.id, {
+      expectedRevision: command.revision,
+      receipt: {
+        id: randomUUID(),
+        status: "blocked",
+        termination: { kind: "unknown", reason },
+        output: {
+          stdoutDigest: null,
+          stderrDigest: null,
+          summary: reason,
+          truncated: input.reason.length > 4_000,
+        },
+        observedAt: new Date().toISOString(),
+      },
+    });
+    command = service.getCommand(command.id);
+    this.emitVerificationActivity(input.job.id, command.id);
+    const verdict = input.coverage === "not-covered" ? "not_covered" : "blocked";
+    for (const criterion of input.criteria)
+      service.linkEvidence({
+        jobId: input.job.id,
+        receiptId: receipt.id,
+        criterionId: criterion.id,
+        criterionRevision: criterion.revision,
+        verdict,
+        summary: reason,
+      });
   }
 
   private async startCoordinatedAgents(
@@ -11792,7 +14454,14 @@ export class ChatService {
     };
     const hasTextModel = (profile: AgentProfileView): boolean => {
       const model = this.options.repository.getModel(
-        resolveSubagentModelId(profile.role, profile.modelId, session.modelId as string),
+        resolveSubagentModel(
+          profile.role,
+          profile.modelId,
+          session.modelId as string,
+          readSubagentModelOverride(
+            this.options.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING),
+          ),
+        ).modelId ?? "",
       );
       return Boolean(
         model?.enabled &&
@@ -12135,7 +14804,7 @@ export class ChatService {
                   "plan_changed",
                   "The authorized verification step changed. No verification command was executed.",
                 );
-              const startedClaim = this.workbench.beginStep({
+              const startedClaim = this.beginPlanStep({
                 sessionId: session.id,
                 ownerSessionId: session.id,
                 runId: parentRunId,
@@ -12549,6 +15218,407 @@ export class ChatService {
     }
   }
 
+  private recordDelegatedRunLink(
+    childSessionId: string,
+    childRunId: string,
+    parent: { parentSessionId: string; parentRunId: string; teamMemberId?: string },
+  ): void {
+    if (!this.options.repository.setSetting) return;
+    const key = `scheduler.parentRun.${childRunId}`;
+    const existing = this.options.repository.getSetting(key);
+    if (existing) {
+      const link = existing as { parentRunId?: string; childSessionId?: string };
+      if (link.parentRunId !== parent.parentRunId || link.childSessionId !== childSessionId)
+        throw new Error(
+          "DELEGATED_RUN_PARENT_CONFLICT: A child run cannot be assigned to another parent.",
+        );
+      return;
+    }
+    const indexKey = `scheduler.children.${parent.parentRunId}`;
+    const index = this.options.repository.getSetting(indexKey) as {
+      runIds?: unknown;
+      total?: unknown;
+    } | null;
+    const runIds = Array.isArray(index?.runIds)
+      ? index.runIds.filter((entry): entry is string => typeof entry === "string").slice(-79)
+      : [];
+    const total =
+      Number.isSafeInteger(index?.total) && Number(index?.total) >= 0 ? Number(index?.total) : 0;
+    const persist = () => {
+      this.options.repository.setSetting(key, {
+        parentRunId: parent.parentRunId,
+        parentSessionId: parent.parentSessionId,
+        childSessionId,
+        kind: parent.teamMemberId ? "team" : "subagent",
+        createdAt: new Date().toISOString(),
+      });
+      this.options.repository.setSetting(indexKey, {
+        runIds: [...runIds, childRunId],
+        total: total + 1,
+      });
+    };
+    if (this.options.repository.runInSavepoint) this.options.repository.runInSavepoint(persist);
+    else persist();
+  }
+
+  private currentTeamMemberBinding(
+    parentRunId: string,
+    memberId: string,
+  ): StoredTeamMemberBinding | null {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return null;
+    return (
+      store
+        .listTeamMemberBindings(parentRunId)
+        .filter((binding) => binding.memberId === memberId)
+        .at(-1) ?? null
+    );
+  }
+
+  private teamMemberBindingResultRef(binding: StoredTeamMemberBinding): string | null {
+    return binding.childRunId
+      ? `child-run:${binding.childRunId}`
+      : binding.childSessionId
+        ? `child-session:${binding.childSessionId}`
+        : null;
+  }
+
+  private teamMemberPersistedResult(
+    binding: StoredTeamMemberBinding,
+  ): { resultMessageId: string; output: string } | null {
+    if (!binding.childSessionId) return null;
+    try {
+      const output = this.options.repository.getAssistantFinalOutput(
+        binding.childSessionId,
+        MAX_SUBAGENT_OUTPUT,
+      );
+      if (!output.messageId || output.truncated || output.scanLimited || !output.output.trim())
+        return null;
+      return { resultMessageId: output.messageId, output: output.output };
+    } catch {
+      return null;
+    }
+  }
+
+  private advanceTeamMemberBinding(
+    parentRunId: string,
+    memberId: string,
+    state: TransitionTeamMemberBindingInput["state"],
+    transition: TeamMemberBindingTransition,
+  ): StoredTeamMemberBinding | null {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return null;
+    const current = this.currentTeamMemberBinding(parentRunId, memberId);
+    if (!current)
+      throw new Error(
+        `AGENT_TEAM_BINDING_MISSING: ${memberId} has no durable dispatch intent; the member was not started.`,
+      );
+    if (TERMINAL_TEAM_MEMBER_BINDING_STATES.has(current.state) || current.state === state)
+      return current;
+    return store.transitionTeamMemberBinding({
+      id: current.id,
+      expectedVersion: current.stateVersion,
+      state,
+      ...transition,
+    });
+  }
+
+  private markTeamMemberBindingUnknown(
+    parentRunId: string,
+    memberId: string,
+    reason: string,
+  ): StoredTeamMemberBinding | null {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return null;
+    const current = this.currentTeamMemberBinding(parentRunId, memberId);
+    if (!current)
+      throw new Error(`AGENT_TEAM_BINDING_MISSING: ${memberId} has no durable dispatch intent.`);
+    if (TERMINAL_TEAM_MEMBER_BINDING_STATES.has(current.state)) return current;
+    return store.markTeamMemberBindingUnknown({
+      id: current.id,
+      expectedVersion: current.stateVersion,
+      updatedAt: new Date().toISOString(),
+      reason,
+    });
+  }
+
+  private settleTeamMemberBinding(
+    parentRunId: string,
+    memberId: string,
+    outcome: "completed" | "failed" | "cancelled",
+    error: string | null = null,
+    refs: { spawnResultMessageId?: string | null; resultMessageId?: string | null } = {},
+  ): StoredTeamMemberBinding | null {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return null;
+    const current = this.currentTeamMemberBinding(parentRunId, memberId);
+    if (!current)
+      throw new Error(`AGENT_TEAM_BINDING_MISSING: ${memberId} has no durable dispatch intent.`);
+    if (TERMINAL_TEAM_MEMBER_BINDING_STATES.has(current.state)) return current;
+    return this.advanceTeamMemberBinding(
+      parentRunId,
+      memberId,
+      outcome === "completed" ? "settled" : outcome === "cancelled" ? "cancelled" : "failed",
+      {
+        updatedAt: new Date().toISOString(),
+        ...(refs.spawnResultMessageId ? { spawnResultMessageId: refs.spawnResultMessageId } : {}),
+        ...(refs.resultMessageId ? { resultMessageId: refs.resultMessageId } : {}),
+        result: {
+          outcome,
+          resultRef: this.teamMemberBindingResultRef(current),
+          ...(error ? { error: error.slice(0, 4_000) } : {}),
+        },
+      },
+    );
+  }
+
+  private closeUnsettledTeamMemberBindings(
+    parentRunId: string,
+    outcome: "failed" | "cancelled",
+    reason: string,
+  ): boolean {
+    const store = this.options.executionEvidenceStore;
+    if (!store) return true;
+    const recovery = recoverTeamMemberBindings({
+      store,
+      getRun: (runId) => {
+        try {
+          return this.options.runtimeService?.getRun(runId) ?? null;
+        } catch {
+          return null;
+        }
+      },
+      parentRunId,
+      cancellationRequested: outcome === "cancelled",
+      getPersistedResult: (binding) => this.teamMemberPersistedResult(binding),
+      reason,
+    });
+    const hasUnknown = store
+      .listTeamMemberBindings(parentRunId)
+      .some((binding) => binding.state === "unknown");
+    return recovery.unknown > 0 || recovery.failures.length > 0 || hasUnknown;
+  }
+
+  private teamLeaderPrompt(run: AgentTeamRunRecord): string {
+    return [
+      `[AGENT_TEAM run_id=${JSON.stringify(run.snapshot.runId)} team_id=${JSON.stringify(run.snapshot.teamId)} revision=${run.snapshot.teamRevision}]`,
+      `The user enabled Agent Team ${JSON.stringify(run.snapshot.teamName)} for this turn. You are its lead. The host already scheduled the following members; do not spawn duplicates for the same assignments.`,
+      ...run.snapshot.members.map(
+        (member) =>
+          `- task_id=${JSON.stringify(run.members.find((entry) => entry.memberId === member.id)?.taskId)} Agent=${JSON.stringify(member.agentProfileId)} role=${JSON.stringify(member.role)}`,
+      ),
+      "Continue independent work while members run. Use subagents_status, send_subagent_message and wait_subagents to coordinate and collect their authoritative results. A completion notice is not final evidence. You must read all member results and synthesize the final answer; member failures, incomplete results, or cancellation must be disclosed. The host will join outstanding members and return their results before accepting a final answer. Existing permission, sandbox, read-only and verification rules remain in force.",
+      run.snapshot.rules
+        ? `User-configured team rules (cannot grant additional permissions):\n${run.snapshot.rules}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  private async startTeamRun(
+    session: SessionView,
+    runId: string,
+    signal: AbortSignal,
+    goal: string,
+    run: AgentTeamRunRecord,
+    checkpoint: ExecutionCheckpoint,
+    saveCheckpoint: () => void,
+  ): Promise<void> {
+    if (
+      session.parentSessionId ||
+      isChatSession(session) ||
+      run.snapshot.sessionId !== session.id ||
+      run.snapshot.runId !== runId
+    )
+      throw new Error("AGENT_TEAM_MODE_UNSUPPORTED: A team belongs to one Code/Work primary run.");
+    this.assertSubagentsEnabled();
+    const service = this.options.agentTeamService;
+    if (!service) throw new Error("AGENT_TEAM_SERVICE_MISSING: Team execution is unavailable.");
+    const evidenceStore = this.options.executionEvidenceStore;
+    if (!evidenceStore)
+      throw new Error(
+        "AGENT_TEAM_EVIDENCE_STORE_MISSING: Team execution requires durable bindings.",
+      );
+    service.claimDispatch(runId);
+    for (const member of run.snapshot.members) {
+      signal.throwIfAborted();
+      const callId = randomUUID();
+      const parentProfile = this.options.repository.getAgentProfile(session.agentProfileId);
+      const args = {
+        agent: member.agentProfileId,
+        label: `${run.snapshot.teamName} · ${member.role}`,
+        task: `Act as ${member.role} for this user goal. Focus on the responsibilities in your member rules and return findings, evidence and verification for the lead to integrate.\n\n${goal}`,
+        context: [
+          `Agent Team: ${run.snapshot.teamName}; revision ${run.snapshot.teamRevision}; parent run ${runId}.`,
+          run.snapshot.rules ? `Team rules:\n${run.snapshot.rules}` : "",
+          member.rules ? `Your member rules:\n${member.rules}` : "",
+          "Do not repeat other members' work or overwrite their files. Report blockers to the lead. Do not create another Agent or team. Return a bounded result with concrete evidence; do not claim verification that did not run.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+      const toolCall: PendingToolCall = {
+        index: 0,
+        callId,
+        name: "spawn_subagent",
+        arguments: JSON.stringify(args),
+      };
+      const { message, binding } = this.options.repository.runInSavepoint(() => {
+        const message = this.commitAssistantTurn(session.id, runId, [
+          {
+            type: "tool_call",
+            callId,
+            name: toolCall.name,
+            arguments: toolCall.arguments,
+            status: "pending",
+          },
+        ]);
+        const binding = evidenceStore.insertTeamMemberBinding({
+          id: randomUUID(),
+          parentRunId: runId,
+          parentSessionId: session.id,
+          teamId: run.snapshot.teamId,
+          teamRevision: run.snapshot.teamRevision,
+          memberId: member.id,
+          wave: 0,
+          dispatchAttemptId: randomUUID(),
+          callId,
+          spawnInputSha256: createHash("sha256").update(toolCall.arguments).digest("hex"),
+          spawnCallMessageId: message.id,
+          createdAt: new Date().toISOString(),
+        });
+        return { message, binding };
+      });
+      const spawnResultMessageId = randomUUID();
+      let markSpawnResultReady!: (persisted: boolean) => void;
+      const spawnResultReady = new Promise<boolean>((resolve) => {
+        markSpawnResultReady = resolve;
+      });
+      this.options.emit({ type: "assistant_message", sessionId: session.id, runId, message });
+      checkpoint.uncertainTools.push({ callId, name: toolCall.name, state: "pending" });
+      saveCheckpoint();
+      this.options.repository.toolDispatch?.dispatch(session.id, runId, callId, true);
+      const teamDispatch = {
+        run,
+        member,
+        bindingId: binding.id,
+        spawnResultMessageId,
+        spawnResultReady,
+        markSpawnResultReady,
+      };
+      this.teamDispatches.set(callId, teamDispatch);
+      try {
+        let declined = false;
+        const permission = agentPermission(parentProfile, "spawn_subagent", member.agentProfileId);
+        if (permission === "ask") {
+          const decision = await this.requestApproval(
+            {
+              id: randomUUID(),
+              sessionId: session.id,
+              runId,
+              toolCallId: callId,
+              toolName: "spawn_subagent",
+              summary: `启动团队成员 ${member.role}`,
+              detail: `${run.snapshot.teamName}\n${member.profileName}\n${member.rules}`,
+              pathScope: null,
+              commandPrefix: null,
+              risk: "elevated",
+              manualOnly: true,
+              createdAt: new Date().toISOString(),
+            },
+            signal,
+          );
+          declined = decision.decision === "deny";
+        }
+        let result: ToolExecutionResult;
+        try {
+          result = declined
+            ? withToolOutcome({
+                output:
+                  "AGENT_TEAM_PERMISSION_DENIED: The user declined this team member. No member was started.",
+                isError: true,
+                status: "denied",
+                effect: "none",
+                retryable: false,
+                codes: ["AGENT_TEAM_PERMISSION_DENIED"],
+                validation: { status: "validated", source: "builtin" },
+                evidence: [],
+              })
+            : await this.executeToolCall({
+                session,
+                runId,
+                signal,
+                toolCall,
+                onDispatchStart: () => {
+                  const pending = checkpoint.uncertainTools.find((tool) => tool.callId === callId);
+                  if (pending) pending.state = "executing";
+                  this.advanceTeamMemberBinding(runId, member.id, "dispatched", {
+                    spawnCallMessageId: message.id,
+                    updatedAt: new Date().toISOString(),
+                  });
+                  saveCheckpoint();
+                },
+                onOutcomeSettled: (settled) =>
+                  this.settleToolCheckpoint(
+                    checkpoint,
+                    toolCall.name,
+                    callId,
+                    settled,
+                    saveCheckpoint,
+                  ),
+              });
+        } catch (error) {
+          const current = this.currentTeamMemberBinding(runId, member.id);
+          if (
+            !signal.aborted &&
+            (current?.state === "dispatched" || current?.state === "child_started")
+          )
+            this.markTeamMemberBindingUnknown(
+              runId,
+              member.id,
+              `Team member dispatch did not return a settled host result: ${
+                error instanceof Error ? error.message : String(error)
+              }`.slice(0, 4_000),
+            );
+          throw error;
+        }
+        if (declined) {
+          if (result.outcome)
+            this.options.repository.toolDispatch?.settle(
+              session.id,
+              runId,
+              callId,
+              result.outcome,
+              false,
+            );
+          this.settleToolCheckpoint(checkpoint, toolCall.name, callId, result, saveCheckpoint);
+        }
+        this.persistToolResult(session.id, runId, callId, result, {
+          messageId: spawnResultMessageId,
+        });
+        teamDispatch.markSpawnResultReady(true);
+        if (result.isError) {
+          this.settleTeamMemberBinding(
+            runId,
+            member.id,
+            signal.aborted ? "cancelled" : "failed",
+            result.output,
+            { spawnResultMessageId },
+          );
+          service.updateMember(runId, member.id, {
+            status: signal.aborted ? "cancelled" : "failed",
+            completedAt: new Date().toISOString(),
+            error: result.output.slice(0, 2_000),
+          });
+        }
+      } finally {
+        teamDispatch.markSpawnResultReady(false);
+        this.teamDispatches.delete(callId);
+      }
+    }
+  }
+
   private async runSubagent(
     session: SessionView,
     parentSignal: AbortSignal,
@@ -12562,6 +15632,7 @@ export class ChatService {
       generation?: number | undefined;
       stepFingerprint?: string | undefined;
     },
+    teamMember?: AgentTeamMemberSnapshot,
   ): Promise<DelegatedResult> {
     if (this.getAgentRuntimeSettings().maxConcurrentSubagents === 0)
       return {
@@ -12613,7 +15684,13 @@ export class ChatService {
 
     const subagentProfiles = this.options.repository
       .listAgentProfiles()
-      .filter((item) => item.enabled && (item.role === "subagent" || item.role === "all"))
+      .filter(
+        (item) =>
+          item.enabled &&
+          (item.role === "subagent" ||
+            item.role === "all" ||
+            (teamMember?.agentProfileId === item.id && requestedAgent === item.id)),
+      )
       .filter(
         (item) =>
           !item.applicableModes?.length ||
@@ -12630,18 +15707,38 @@ export class ChatService {
           (item) => item.id === (parentProfile?.readOnly ? "explore" : "general"),
         ) ?? subagentProfiles.find((item) => !parentProfile?.readOnly || item.readOnly));
     if (!profile) return { output: "没有已启用且符合当前权限的子 Agent 配置。", isError: true };
-    if (requestedAgent && profile?.role !== "subagent" && profile?.role !== "all") {
+    if (requestedAgent && profile?.role !== "subagent" && profile?.role !== "all" && !teamMember) {
       return { output: `未找到可用的 Subagent 配置：${requestedAgent}`, isError: true };
     }
     if (parentProfile?.readOnly && !profile?.readOnly)
       return { output: "只读 Agent 只能调用只读子 Agent，请选择 explore。", isError: true };
-    const model = this.options.repository.getModel(
-      resolveSubagentModelId(profile.role, profile.modelId, session.modelId),
-    );
-    const provider = this.options.repository.getProvider(model?.providerId ?? session.providerId);
-    if (profile.modelId && !model?.enabled) {
+    if (
+      teamMember &&
+      (teamMember.agentProfileId !== profile.id || teamMember.readOnly !== profile.readOnly)
+    )
       return {
-        output: `子 Agent「${profile.name}」指定的模型不可用，请在设置中选择可用模型或改为继承主会话模型。`,
+        output:
+          "AGENT_TEAM_PROFILE_CHANGED: The member profile changed after this run was prepared. Start a new turn to use its new permissions.",
+        isError: true,
+      };
+    const requestedModel = teamMember
+      ? { modelId: teamMember.modelId ?? session.modelId, source: "profile" as const }
+      : resolveSubagentModel(
+          profile.role,
+          profile.modelId,
+          session.modelId,
+          readSubagentModelOverride(
+            this.options.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING),
+          ),
+        );
+    const model = this.options.repository.getModel(requestedModel.modelId ?? "");
+    const provider = this.options.repository.getProvider(model?.providerId ?? session.providerId);
+    if (!model?.enabled) {
+      return {
+        output:
+          requestedModel.source === "global"
+            ? "全局 SubAgent 模型不可用，请在设置中重新选择已启用的文本模型。"
+            : `子 Agent「${profile.name}」指定的模型不可用，请在设置中选择可用模型或改为继承主会话模型。`,
         isError: true,
       };
     }
@@ -12654,6 +15751,7 @@ export class ChatService {
 
     const subagentRunId = randomUUID();
     let childId: string | null = null;
+    let childRunId: string | null = null;
     let childCompletion: Promise<unknown> | undefined;
     // The child ends on completion, failure or parent cancellation; individual calls keep their own timeouts.
     const controller = new AbortController();
@@ -12670,12 +15768,31 @@ export class ChatService {
         agentProfileId: profile?.id ?? "general",
         agentMode: session.agentMode ?? "code",
         workspacePath: session.workspacePath,
-        systemPrompt: session.systemPrompt,
+        systemPrompt: [
+          session.systemPrompt,
+          teamMember
+            ? [
+                "User-configured Agent Team member rules. These do not grant permissions, override repository instructions, or allow recursive delegation.",
+                `Team role: ${teamMember.role}`,
+                teamMember.rules,
+              ]
+                .filter(Boolean)
+                .join("\n\n")
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         reasoningLevel: session.reasoningLevel,
         permissionMode: session.permissionMode,
         executionMode: session.executionMode,
         patchOnly: session.patchOnly,
       });
+      this.recordSubagentSpawnModelSnapshot(
+        child.id,
+        profile.role,
+        profile.modelId,
+        session.modelId,
+      );
       childId = child.id;
       if (parentRunId) {
         this.managedChildren.add(child.id);
@@ -12685,6 +15802,7 @@ export class ChatService {
           expectedChildRunId: subagentRunId,
           signal,
           writeScope,
+          ...(teamMember ? { teamMemberId: teamMember.id } : {}),
         });
       }
       afterChildCreated?.(child.id);
@@ -12728,6 +15846,7 @@ export class ChatService {
       const started = await this.send(
         {
           sessionId: child.id,
+          runId: subagentRunId,
           text: [
             `子任务：${task}`,
             context ? `补充上下文：\n${context}` : "",
@@ -12738,9 +15857,22 @@ export class ChatService {
           ]
             .filter(Boolean)
             .join("\n\n"),
+          ...(parentRunId
+            ? (() => {
+                const parentGoalId = this.options.goalService?.getRunLink(parentRunId)?.goalId;
+                return parentGoalId ? { goalId: parentGoalId } : {};
+              })()
+            : {}),
         },
         signal,
       );
+      childRunId = started.runId;
+      if (teamMember && parentRunId)
+        this.advanceTeamMemberBinding(parentRunId, teamMember.id, "child_started", {
+          childSessionId: child.id,
+          childRunId: started.runId,
+          updatedAt: new Date().toISOString(),
+        });
       childCompletion = this.runPromises.get(started.runId);
       await this.waitForRun(started.runId, signal);
       signal.throwIfAborted();
@@ -12752,7 +15884,10 @@ export class ChatService {
       signal.throwIfAborted();
       const childSession = this.options.repository.getSession(child.id) ?? child;
       const failed =
-        childSession.status !== "idle" || finalOutput.truncated || finalOutput.scanLimited;
+        childSession.status !== "idle" ||
+        finalOutput.truncated ||
+        finalOutput.scanLimited ||
+        (teamMember !== undefined && !output.trim());
       const hookWarnings: string[] = [];
       try {
         await this.runPluginHooks("SubagentStop", session, parentRunId ?? subagentRunId, signal, {
@@ -12783,6 +15918,8 @@ export class ChatService {
             : ""),
         isError: failed,
         childSessionId: child.id,
+        childRunId: started.runId,
+        resultMessageId: finalOutput.messageId,
         ...(hookWarnings.length ? { hookWarnings } : {}),
         ...(!failed && this.verificationRequests.get(child.id)?.length
           ? {
@@ -12794,19 +15931,11 @@ export class ChatService {
           : {}),
       };
     } catch (error) {
-      if (childId && signal.aborted) {
-        const child = this.options.repository.getSession(childId);
-        if (child && child.status !== "running" && child.status !== "waiting_approval") {
-          const interrupted = this.options.repository.updateSession(childId, {
-            status: "interrupted",
-          });
-          this.options.emit({ type: "session_updated", session: interrupted });
-        }
-      }
       return {
         output: `子 Agent 执行失败：${error instanceof Error ? error.message : String(error)}`,
         isError: true,
-        childSessionId: childId,
+        ...(childId ? { childSessionId: childId } : {}),
+        ...(childRunId ? { childRunId } : {}),
       };
     } finally {
       try {
@@ -13024,7 +16153,7 @@ export class ChatService {
           "SUBAGENT_NOT_ACTIVE: only a current active child of this run can receive guidance; no task was restarted.",
         isError: true,
       };
-    const targetRunId = member.expectedChildRunId ?? member.childRunId;
+    const targetRunId = member.childRunId ?? member.expectedChildRunId;
     if (!targetRunId)
       return {
         output:
@@ -13283,7 +16412,7 @@ export class ChatService {
   }
 
   private async acquireSubagentSlot(signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw new Error("子 Agent 排队已取消。");
     this.assertSubagentsEnabled();
     const limit = this.getAgentRuntimeSettings().maxConcurrentSubagents;
     if (this.activeSubagents < limit && this.subagentWaiters.length === 0) {
@@ -13306,7 +16435,7 @@ export class ChatService {
     });
     if (signal?.aborted) {
       this.releaseSubagentSlot();
-      signal.throwIfAborted();
+      throw new Error("子 Agent 排队已取消。");
     }
   }
 
@@ -13661,11 +16790,8 @@ export class ChatService {
         )) === false
       )
         return;
-      if (
-        ["PreToolUse", "PostToolUse"].includes(event) &&
-        context.toolName !== "review_plan" &&
-        this.workbench.reviewGateState(session.id).reviewRequired
-      )
+      const allowLegacyReview = context.toolName === "review_plan";
+      if (event !== "Interrupt" && this.planEffectBlocker(session.id, allowLegacyReview))
         throw new PlanReviewHookBlockedError();
       await this.authorizeCapabilities(
         session,
@@ -13701,17 +16827,19 @@ export class ChatService {
                 {
                   policyApproved: true,
                   beforeEffect: async () => {
-                    if (
-                      ["PreToolUse", "PostToolUse"].includes(event) &&
-                      context.toolName !== "review_plan" &&
-                      this.workbench.reviewGateState(session.id).reviewRequired
-                    )
+                    if (this.planEffectBlocker(session.id, allowLegacyReview))
                       throw new PlanReviewHookBlockedError();
                     const blocker = this.workspaceRecoveryBlocker(session);
                     if (blocker) throw new Error(blocker);
                     await this.ensureWorkspaceBaseline(session, runId, signal);
+                    if (this.planEffectBlocker(session.id, allowLegacyReview))
+                      throw new PlanReviewHookBlockedError();
                     const changed = this.workspaceRecoveryBlocker(session);
                     if (changed) throw new Error(changed);
+                  },
+                  beforeAction: async () => {
+                    if (this.planEffectBlocker(session.id, allowLegacyReview))
+                      throw new PlanReviewHookBlockedError();
                   },
                 },
               );
@@ -13889,6 +17017,13 @@ export class ChatService {
         )
       : [];
     const profile = this.options.repository.getAgentProfile(session.agentProfileId);
+    const canProposeGoal =
+      Boolean(this.options.goalService) &&
+      !session.parentSessionId &&
+      !isChatSession(session) &&
+      !profile?.readOnly &&
+      allowedByProfile(profile, "propose_goal") &&
+      agentPermission(profile, "propose_goal") !== "deny";
     const hasCustomTools =
       !session.parentSessionId &&
       session.executionMode !== "docker" &&
@@ -13966,6 +17101,7 @@ export class ChatService {
       READ_TOOL_OUTPUT_TOOL,
       ...(this.tokenSaver.settings().enabled ? [RECALL_CONTEXT_TOOL] : []),
       ...(chainAvailable ? [TOOL_CHAIN_DESCRIPTOR] : []),
+      ...(canProposeGoal ? [PROPOSE_GOAL_TOOL] : []),
       COORDINATION_TOOL,
       ...(this.memoryRoots.has(runId ?? "") ? MEMORY_TOOL_DESCRIPTORS : []),
       ...customTools,

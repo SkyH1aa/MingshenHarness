@@ -139,6 +139,8 @@ function fixture() {
     ]),
     getSnapshotRetention: vi.fn(async () => ({ retentionDays: null as number | null })),
     setSnapshotRetention: vi.fn(async (settings: { retentionDays: number | null }) => settings),
+    getSnapshotPreferences: vi.fn(async () => ({ autoCreate: true })),
+    setSnapshotPreferences: vi.fn(async (settings: { autoCreate: boolean }) => settings),
     deleteSnapshot: vi.fn(async (_id: string, _workspacePath: string) => {}),
     restoreSnapshot: vi.fn(async (_id: string, _workspacePath: string) => ({
       restored: 2,
@@ -187,6 +189,55 @@ afterEach(() => {
 });
 
 describe("snapshot settings", () => {
+  it("saves automatic capture independently and retains the old choice on failure", async () => {
+    const f = fixture();
+    f.render();
+    await vi.waitFor(() => expect(f.control("自动创建完整工作区快照").props.disabled).toBe(false));
+    expect(f.control("自动创建完整工作区快照").props.checked).toBe(true);
+    const toggle = (checked: boolean) =>
+      (
+        f.control("自动创建完整工作区快照").props.onChange as (e: {
+          target: { checked: boolean };
+        }) => void
+      )({ target: { checked } });
+    toggle(false);
+    await vi.waitFor(() => expect(f.control("自动创建完整工作区快照").props.checked).toBe(false));
+    expect(f.api.setSnapshotPreferences).toHaveBeenCalledWith({ autoCreate: false });
+    expect(f.api.setSnapshotRetention).not.toHaveBeenCalled();
+    f.api.setSnapshotPreferences.mockRejectedValueOnce(new Error("fixture save failed"));
+    toggle(true);
+    await vi.waitFor(() =>
+      expect(
+        f
+          .render()
+          .some(
+            (node) =>
+              node.props.role === "alert" &&
+              text(node.props.children).includes("fixture save failed"),
+          ),
+      ).toBe(true),
+    );
+    expect(f.control("自动创建完整工作区快照").props.checked).toBe(false);
+    expect(f.control("自动创建完整工作区快照").props.disabled).toBe(false);
+  });
+
+  it("prevents duplicate saves while an automatic capture change is in flight", async () => {
+    const f = fixture();
+    const pending = deferred<{ autoCreate: boolean }>();
+    f.api.setSnapshotPreferences.mockReturnValueOnce(pending.promise);
+    f.render();
+    await vi.waitFor(() => expect(f.control("自动创建完整工作区快照").props.disabled).toBe(false));
+    const handler = f.control("自动创建完整工作区快照").props.onChange as (e: {
+      target: { checked: boolean };
+    }) => void;
+    handler({ target: { checked: false } });
+    handler({ target: { checked: false } });
+    expect(f.api.setSnapshotPreferences).toHaveBeenCalledOnce();
+    expect(f.control("自动创建完整工作区快照").props.disabled).toBe(true);
+    pending.resolve({ autoCreate: false });
+    await vi.waitFor(() => expect(f.control("自动创建完整工作区快照").props.disabled).toBe(false));
+  });
+
   it("keeps the selected workspace when an older list response arrives late", async () => {
     const f = fixture();
     const old = deferred<SnapshotView[]>();

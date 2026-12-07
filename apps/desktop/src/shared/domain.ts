@@ -39,6 +39,7 @@ export interface ContextUsageView {
   restored?: boolean;
   estimateScope?: "request" | "local";
   lastCompactedAt: string | null;
+  summaryTokens?: number;
   error: string | null;
   notice?: string | null;
   updatedAt: string;
@@ -288,6 +289,8 @@ export type MessagePart =
   | {
       type: "attachment";
       attachment: ChatAttachmentInput;
+      /** Ephemeral message-page marker used to load a large attachment on demand. */
+      storedPartIndex?: number;
     };
 
 export interface SessionMessage {
@@ -335,6 +338,7 @@ export interface ActivityEvent {
   id: string;
   sessionId: string;
   runId: string;
+  childSessionId?: string;
   toolName: string;
   kind: ActivityKind;
   title: string;
@@ -460,6 +464,10 @@ export interface SnapshotWorkspace {
 
 export interface SnapshotRetention {
   retentionDays: number | null;
+}
+
+export interface SnapshotPreferences {
+  autoCreate: boolean;
 }
 
 export interface SnapshotRestoreResult {
@@ -686,6 +694,8 @@ export interface ChatTurnOptions {
 export interface ChatSendInput extends ChatTurnOptions {
   sessionId: string;
   text: string;
+  /** Explicit user-confirmed Goal contract selected for this run. */
+  goalId?: string;
   attachments?: ChatAttachmentInput[];
   /** Identity-only request parts included by the host in idempotency hashing. */
   requestParts?: unknown;
@@ -717,6 +727,18 @@ export type ChatStreamEvent = (
       sessionId: string;
       runId: string;
       receipt: import("./office-delivery").OfficeDeliveryReceipt;
+    }
+  | {
+      type: "verification_updated";
+      sessionId: string;
+      runId: string;
+      verification: import("./verification-activity").VerificationActivityView;
+    }
+  | {
+      type: "goal_updated";
+      sessionId: string;
+      goalId: string;
+      reason: "proposed" | "target_updated";
     }
   | { type: "model_attempt_reset"; sessionId: string; runId: string }
   | { type: "composer_draft_consumed"; sessionId: string; revision: string }

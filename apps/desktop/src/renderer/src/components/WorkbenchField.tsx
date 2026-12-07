@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useRef } from "react";
 import type { ScenePowerSource } from "../../../shared/scene-power";
-import type { InterfaceStyle } from "../../../shared/ui-preferences";
+import { type InterfaceStyle, isSolidInterfaceStyle } from "../../../shared/ui-preferences";
 import { mountPersistentOrbitBackdrop } from "../lib/orbit-backdrop-lifecycle";
 import { getOrbitBackgroundSelection, mountOrbitBackground } from "../lib/orbit-background-scenes";
 import type { FlowState } from "../lib/orbit-flow-lifecycle";
@@ -26,7 +26,7 @@ export const WorkbenchField = memo(function WorkbenchField({
   const canvas = useRef<HTMLCanvasElement>(null);
   const sceneCanvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
-    if (!layer.current || !canvas.current) return;
+    if (isSolidInterfaceStyle(kind) || !layer.current || !canvas.current) return;
     const pattern =
       kind === "simple"
         ? mountWorkbenchCubes(canvas.current, history)
@@ -54,6 +54,8 @@ export const WorkbenchField = memo(function WorkbenchField({
       scene?.dispose();
     };
   }, [kind, history, waves, sceneKey]);
+
+  if (isSolidInterfaceStyle(kind)) return null;
 
   return (
     <div

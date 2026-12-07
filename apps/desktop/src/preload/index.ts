@@ -357,11 +357,31 @@ const api: MingshenDesktopApi = {
   getSessionMessages: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessages, sessionId),
   getSessionMessagePage: (input) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessagePage, input),
   getSessionMessageText: (input) => ipcRenderer.invoke(IPC_CHANNELS.sessionMessageText, input),
+  getSessionMessageAttachment: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.sessionMessageAttachment, input),
   markSessionOpened: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionOpened, sessionId),
   getSessionRunState: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.sessionRunState, sessionId),
   getSessionRetention: () => ipcRenderer.invoke(IPC_CHANNELS.sessionRetentionGet),
   setSessionRetention: (settings) => ipcRenderer.invoke(IPC_CHANNELS.sessionRetentionSet, settings),
   sendChat: (input) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, input),
+  listGoals: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.goalsList, sessionId),
+  getGoal: (sessionId, goalId) => ipcRenderer.invoke(IPC_CHANNELS.goalGet, sessionId, goalId),
+  getGoalCompletionDecision: (sessionId, runId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.goalCompletionDecisionGet, sessionId, runId),
+  getGoalManualEvidenceContext: (sessionId, runId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.goalManualEvidenceContext, sessionId, runId),
+  submitGoalManualEvidence: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.goalManualEvidenceSubmit, input),
+  createGoal: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalCreate, input),
+  proposeGoal: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalPropose, input),
+  confirmGoalProposal: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalConfirmProposal, input),
+  updateGoal: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalUpdate, input),
+  updateRunningGoal: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalUpdateTarget, input),
+  setGoalStatus: (input) => ipcRenderer.invoke(IPC_CHANNELS.goalSetStatus, input),
+  listRunSettlementRecoveries: (input = {}) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runSettlementRecoveryList, input),
+  resolveRunSettlementRecovery: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runSettlementRecoveryResolve, input),
   getAutoDriveSuggestions: (sessionId) =>
     ipcRenderer.invoke(IPC_CHANNELS.autoDriveSuggest, sessionId),
   cancelAutoDrive: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.autoDriveCancel, sessionId),
@@ -375,6 +395,8 @@ const api: MingshenDesktopApi = {
   setDraftAssistSettings: (settings) =>
     ipcRenderer.invoke(IPC_CHANNELS.draftAssistSettingsSet, settings),
   polishDraft: (input) => ipcRenderer.invoke(IPC_CHANNELS.draftAssistPolish, input),
+  generateGoalContractDraft: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.draftAssistGoalContract, input),
   cancelDraftPolish: (requestId) => ipcRenderer.invoke(IPC_CHANNELS.draftAssistCancel, requestId),
   getProjectTone: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.projectToneGet, sessionId),
   setProjectTone: (input) => ipcRenderer.invoke(IPC_CHANNELS.projectToneSet, input),
@@ -401,6 +423,16 @@ const api: MingshenDesktopApi = {
   stopChatRequest: (sessionId, idempotencyKey) =>
     ipcRenderer.invoke(IPC_CHANNELS.chatStopRequest, sessionId, idempotencyKey),
   getRunSteering: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringGet, sessionId),
+  listAgentTeams: () => ipcRenderer.invoke(IPC_CHANNELS.agentTeamsList),
+  saveAgentTeam: (input, sessionId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.agentTeamSave, input, sessionId),
+  removeAgentTeam: (teamId, sessionId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.agentTeamRemove, teamId, sessionId),
+  getSessionAgentTeam: (sessionId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.sessionAgentTeamGet, sessionId),
+  setSessionAgentTeam: (input) => ipcRenderer.invoke(IPC_CHANNELS.sessionAgentTeamSet, input),
+  listSchedulerTasks: (input) => ipcRenderer.invoke(IPC_CHANNELS.schedulerTasksList, input),
+  getSchedulerTaskDetail: (runId) => ipcRenderer.invoke(IPC_CHANNELS.schedulerTaskDetail, runId),
   steerRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringSend, input),
   listQueuedPrompts: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptList, sessionId),
   addQueuedPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptAdd, input),
@@ -520,6 +552,9 @@ const api: MingshenDesktopApi = {
   listAgentProfiles: () => ipcRenderer.invoke(IPC_CHANNELS.agentProfilesList),
   saveAgentProfile: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentProfileSave, input),
   removeAgentProfile: (id) => ipcRenderer.invoke(IPC_CHANNELS.agentProfileRemove, id),
+  getSubagentModelOverride: () => ipcRenderer.invoke(IPC_CHANNELS.subagentModelOverrideGet),
+  setSubagentModelOverride: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.subagentModelOverrideSet, input),
   discoverProjectInstructions: (workspacePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.projectInstructions, workspacePath),
   getProjectTrust: (workspacePath) =>
@@ -529,6 +564,9 @@ const api: MingshenDesktopApi = {
   runDiagnostics: (workspacePath, changedPaths) =>
     ipcRenderer.invoke(IPC_CHANNELS.diagnosticsRun, workspacePath, changedPaths),
   listSnapshots: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.snapshotsList, sessionId),
+  createSnapshot: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.snapshotCreate, sessionId),
+  getSnapshotPreferences: () => ipcRenderer.invoke(IPC_CHANNELS.snapshotPreferencesGet),
+  setSnapshotPreferences: (input) => ipcRenderer.invoke(IPC_CHANNELS.snapshotPreferencesSet, input),
   listSnapshotWorkspaces: () => ipcRenderer.invoke(IPC_CHANNELS.snapshotWorkspacesList),
   listWorkspaceSnapshots: (workspacePath) =>
     ipcRenderer.invoke(IPC_CHANNELS.workspaceSnapshotsList, workspacePath),
@@ -549,6 +587,10 @@ const api: MingshenDesktopApi = {
   getSubagentOutput: (parentId, sessionId) =>
     ipcRenderer.invoke(IPC_CHANNELS.subagentOutput, parentId, sessionId),
   updatePlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.workbenchPlanUpdate, input),
+  getPlanApproval: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.planApprovalGet, sessionId),
+  setPlanMode: (input) => ipcRenderer.invoke(IPC_CHANNELS.planModeSet, input),
+  approvePlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.planApprovalApprove, input),
+  revokePlanApproval: (input) => ipcRenderer.invoke(IPC_CHANNELS.planApprovalRevoke, input),
   resumeTask: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.workbenchResume, sessionId),
   listProjectPlans: (path) => ipcRenderer.invoke(IPC_CHANNELS.projectPlansList, path),
   saveProjectPlan: (id, name, planId) =>
@@ -577,7 +619,8 @@ const api: MingshenDesktopApi = {
   getRuntimeGovernance: () => ipcRenderer.invoke(IPC_CHANNELS.runtimeGovernanceGet),
   setModelWatchdogSettings: (settings) =>
     ipcRenderer.invoke(IPC_CHANNELS.modelWatchdogSet, settings),
-  saveManagedUserPolicy: (layer) => ipcRenderer.invoke(IPC_CHANNELS.managedPolicyUserSet, layer),
+  saveManagedUserPolicy: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.managedPolicyUserSet, request),
   setOfficeDeliverySettings: (settings) =>
     ipcRenderer.invoke(IPC_CHANNELS.officeDeliverySettingsSet, settings),
   listOfficeDeliveries: (sessionId) =>

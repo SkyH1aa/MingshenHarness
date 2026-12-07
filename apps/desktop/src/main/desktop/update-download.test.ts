@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractUpdateInstaller, fetchUpdateArchive } from "./update-package";
-import { parseRelease, UpdateService } from "./update-service";
+import { parseGitHubRelease, parseRelease, UpdateService } from "./update-service";
 
-const version = "998.998.998";
+const version = "1.4.01";
 const name = `MingshenHarness-${version}-x64.exe`;
+const updateName = `MingshenHarness-${version}-x64.zip`;
 function executable(): Uint8Array {
   const file = Buffer.alloc(2048);
   file.write("MZ");
@@ -26,18 +27,27 @@ async function directory() {
 }
 const validate = vi.fn(async (url: string | URL) => new URL(url));
 function metadata(bytes: Uint8Array, overrides: Record<string, unknown> = {}) {
-  return [
-    {
-      version,
-      download_page_url: "https://example.com/package.zip",
-      published_at: "2026-11-05T00:00:00Z",
-      notes: "Fixture",
-      package_format: "zip",
-      package_sha256: createHash("sha256").update(bytes).digest("hex"),
-      package_size: bytes.length,
-      ...overrides,
-    },
-  ];
+  const digest = Object.hasOwn(overrides, "package_sha256")
+    ? overrides.package_sha256
+    : createHash("sha256").update(bytes).digest("hex");
+  const size = overrides.package_size ?? 0;
+  return {
+    tag_name: `v${version}`,
+    draft: false,
+    prerelease: false,
+    published_at: "2026-11-05T00:00:00Z",
+    body: "Fixture",
+    assets: [
+      {
+        name: updateName,
+        size: size || bytes.length,
+        state: "uploaded",
+        digest: typeof digest === "string" ? `sha256:${digest}` : null,
+        browser_download_url: `https://github.com/SkyH1aa/MingshenHarness/releases/download/v${version}/${updateName}`,
+        ...(overrides.package_size ? { size: overrides.package_size } : {}),
+      },
+    ],
+  };
 }
 async function waitFor(service: UpdateService, states: string[]) {
   await vi.waitFor(() => expect(states).toContain(service.status().state), { timeout: 5000 });
@@ -200,15 +210,20 @@ describe("verified background ZIP updates", () => {
     expect((await service.cancel()).state).toBe("available");
     expect(handoff).not.toHaveBeenCalled();
   });
-  it("keeps legacy pages manual and refuses automatic execution without a release hash", async () => {
+  it("keeps legacy pages manual and refuses a GitHub release without a digest", async () => {
     const { service, handoff } = await fixture({ overrides: { package_sha256: null } });
-    await expect(service.download()).rejects.toThrow("SHA-256");
+    expect((await service.check()).state).toBe("error");
+    expect(service.status().error).toContain("SHA-256");
+    await expect(service.download()).rejects.toThrow("No newer release");
     expect(handoff).not.toHaveBeenCalled();
     expect(
       parseRelease([
         { version, download_page_url: "https://example.com/page", published_at: "2026-11-05" },
       ]),
     ).toMatchObject({ packageFormat: "page", packageSha256: null });
+    expect(() =>
+      parseGitHubRelease(metadata(new Uint8Array([1]), { package_sha256: null })),
+    ).toThrow("SHA-256");
   });
   it("retries a failed idleness handoff and cancels scheduling when the user quits", async () => {
     const handoff = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -232,7 +247,7 @@ describe("verified background ZIP updates", () => {
       .fn()
       .mockResolvedValueOnce(new Response("missing", { status: 404 }))
       .mockResolvedValueOnce(Response.json([]));
-    const service = new UpdateService(() => undefined, fetcher);
+    const service = new UpdateService(() => undefined, fetcher, undefined, undefined, "1.3.92");
     services.push(service);
     expect((await service.check()).state).toBe("current");
     expect(fetcher.mock.calls.map((call) => String(call[0]).split("/").at(-1))).toEqual([

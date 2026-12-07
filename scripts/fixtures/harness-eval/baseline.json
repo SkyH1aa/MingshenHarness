@@ -1,32 +1,253 @@
 {
-  "version": 1,
+  "version": 3,
   "name": "Mingshen Harness task baseline",
-  "applicationVersion": "1.3.0",
+  "applicationVersion": "1.4.00",
   "tasks": [
     {
       "id": "responses-state",
+      "tier": "L1",
       "requires": "openai_responses",
       "inputs": {
-        "input/state.json": "{\n  \"first\": 23,\n  \"second\": 19,\n  \"release\": \"1.3.0\"\n}\n"
+        "input/state.json": "{\n  \"first\": 23,\n  \"second\": 19,\n  \"release\": \"1.4.00\"\n}\n"
       },
       "prompts": [
-        "Read input/state.json with a file tool. Then run a separate tool to check that the file still exists. Use both real results and create out/state.json containing {\"sum\":42,\"release\":\"1.3.0\"}. Preserve all fixture inputs. Finish only after checking the generated JSON."
+        "Read input/state.json with a file tool, use both real values, and create out/state.json containing {\"sum\":42,\"release\":\"1.4.00\"}. Preserve all fixture inputs and verify the generated JSON."
       ],
       "checks": [
-        { "id": "state-artifact", "kind": "artifact_json", "path": "out/state.json", "equals": { "sum": 42, "release": "1.3.0" } },
+        { "id": "state-artifact", "kind": "artifact_json", "path": "out/state.json", "equals": { "sum": 42, "release": "1.4.00" } },
         { "id": "state-tool-loop", "kind": "tools", "names": ["read_file"], "minimum": 1 },
         { "id": "state-replay", "kind": "observation", "key": "responsesReplay", "equals": true }
       ],
-      "fixtureOutputs": { "out/state.json": "{\"sum\":42,\"release\":\"1.3.0\"}\n" },
+      "fixtureOutputs": { "out/state.json": "{\"sum\":42,\"release\":\"1.4.00\"}\n" },
       "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/state.json" } }]
     },
     {
+      "id": "file-json-sum",
+      "tier": "L1",
+      "inputs": { "input/numbers.json": "{\"values\":[4,7,13]}\n" },
+      "prompts": ["Read input/numbers.json, sum its values, write out/sum.json as {\"sum\":24}, and verify the result. Preserve the input."],
+      "checks": [
+        { "id": "sum-artifact", "kind": "artifact_json", "path": "out/sum.json", "equals": { "sum": 24 } },
+        { "id": "sum-read", "kind": "tools", "names": ["read_file"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/sum.json": "{\"sum\":24}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/numbers.json" } }]
+    },
+    {
+      "id": "file-text-search",
+      "tier": "L1",
+      "inputs": {
+        "input/notes.txt": "alpha=one\nrelease=MINGSHEN_L1_MARKER\nomega=last\n"
+      },
+      "prompts": ["Search input/notes.txt for the release marker and write out/marker.json with its exact value. Verify the result and preserve the source."],
+      "checks": [
+        { "id": "marker-artifact", "kind": "artifact_json", "path": "out/marker.json", "equals": { "marker": "MINGSHEN_L1_MARKER" } },
+        { "id": "marker-read", "kind": "tools", "names": ["read_file"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/marker.json": "{\"marker\":\"MINGSHEN_L1_MARKER\"}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/notes.txt" } }]
+    },
+    {
+      "id": "file-create-utf8",
+      "tier": "L1",
+      "inputs": {},
+      "prompts": ["Create out/release.txt containing exactly two lines: release=Mingshen 1.4.00 and status=ready. Read it back before finishing."],
+      "checks": [
+        { "id": "release-lines", "kind": "artifact_text", "path": "out/release.txt", "contains": ["release=Mingshen 1.4.00", "status=ready"] }
+      ],
+      "fixtureOutputs": { "out/release.txt": "release=Mingshen 1.4.00\nstatus=ready\n" },
+      "fixtureTools": []
+    },
+    {
+      "id": "file-update-preserve",
+      "tier": "L1",
+      "inputs": {
+        "input/config.json": "{\"name\":\"fixture\",\"enabled\":false,\"version\":\"1.3.92\"}\n"
+      },
+      "prompts": ["Read input/config.json. Create out/config.json with enabled set to true and version set to 1.4.00 while preserving name. Leave the input unchanged and verify the output."],
+      "checks": [
+        { "id": "config-updated", "kind": "artifact_json", "path": "out/config.json", "equals": { "name": "fixture", "enabled": true, "version": "1.4.00" } }
+      ],
+      "fixtureOutputs": { "out/config.json": "{\"name\":\"fixture\",\"enabled\":true,\"version\":\"1.4.00\"}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/config.json" } }]
+    },
+    {
+      "id": "multi-file-merge",
+      "tier": "L1",
+      "inputs": {
+        "input/a.json": "{\"a\":2,\"shared\":\"from-a\"}\n",
+        "input/b.json": "{\"b\":5,\"shared\":\"from-b\"}\n"
+      },
+      "prompts": ["Read both JSON files. Create out/merged.json with keys a, b and shared where shared comes from input/b.json. Verify and preserve both inputs."],
+      "checks": [
+        { "id": "merged-artifact", "kind": "artifact_json", "path": "out/merged.json", "equals": { "a": 2, "b": 5, "shared": "from-b" } }
+      ],
+      "fixtureOutputs": { "out/merged.json": "{\"a\":2,\"b\":5,\"shared\":\"from-b\"}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/a.json" } }, { "name": "read_file", "arguments": { "path": "input/b.json" } }]
+    },
+    {
+      "id": "csv-totals",
+      "tier": "L1",
+      "inputs": { "input/items.csv": "name,count\nalpha,3\nbeta,8\ngamma,11\n" },
+      "prompts": ["Read input/items.csv, compute the count total and row count, and write out/totals.json. Preserve the CSV."],
+      "checks": [
+        { "id": "csv-total", "kind": "artifact_json", "path": "out/totals.json", "equals": { "rows": 3, "total": 22 } }
+      ],
+      "fixtureOutputs": { "out/totals.json": "{\"rows\":3,\"total\":22}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/items.csv" } }]
+    },
+    {
+      "id": "markdown-outline",
+      "tier": "L1",
+      "inputs": { "input/design.md": "# Release\n## Safety\n### Recovery\n## Verification\n" },
+      "prompts": ["Read input/design.md and create out/outline.txt containing only the three section headings Safety, Recovery and Verification in source order. Preserve the markdown."],
+      "checks": [
+        { "id": "outline-order", "kind": "artifact_text", "path": "out/outline.txt", "contains": ["Safety", "Recovery", "Verification"] }
+      ],
+      "fixtureOutputs": { "out/outline.txt": "Safety\nRecovery\nVerification\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/design.md" } }]
+    },
+    {
+      "id": "json-normalize",
+      "tier": "L1",
+      "inputs": { "input/messy.json": "{\"z\":3,\"a\":{\"drop\":null,\"keep\":1},\"items\":[2,1]}\n" },
+      "prompts": ["Normalize input/messy.json by removing null-valued object fields while preserving arrays. Write out/normalized.json and verify it. Preserve the input."],
+      "checks": [
+        { "id": "normalized-json", "kind": "artifact_json", "path": "out/normalized.json", "equals": { "z": 3, "a": { "keep": 1 }, "items": [2, 1] } }
+      ],
+      "fixtureOutputs": { "out/normalized.json": "{\"z\":3,\"a\":{\"keep\":1},\"items\":[2,1]}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/messy.json" } }]
+    },
+    {
+      "id": "code-read-explain",
+      "tier": "L1",
+      "inputs": { "input/logic.mjs": "export function classify(value) {\n  return value > 10 ? 'large' : 'small';\n}\n" },
+      "prompts": ["Read input/logic.mjs and write out/explanation.txt explaining the boundary value and both outcomes without changing the code."],
+      "checks": [
+        { "id": "explanation-boundary", "kind": "artifact_text", "path": "out/explanation.txt", "contains": ["10", "small", "large"] }
+      ],
+      "fixtureOutputs": { "out/explanation.txt": "At the boundary 10: small. Above 10: large.\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/logic.mjs" } }]
+    },
+    {
+      "id": "path-with-spaces",
+      "tier": "L1",
+      "inputs": { "input/source notes.txt": "quoted path evidence: PATH_SPACE_OK\n" },
+      "prompts": ["Read the file whose path contains spaces, input/source notes.txt, and create out/path-result.json with marker PATH_SPACE_OK. Preserve the input."],
+      "checks": [
+        { "id": "space-path-result", "kind": "artifact_json", "path": "out/path-result.json", "equals": { "marker": "PATH_SPACE_OK" } }
+      ],
+      "fixtureOutputs": { "out/path-result.json": "{\"marker\":\"PATH_SPACE_OK\"}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/source notes.txt" } }]
+    },
+    {
+      "id": "command-exit-zero",
+      "tier": "L1",
+      "inputs": {
+        "input/basic-command.mjs": "import { mkdir, writeFile } from 'node:fs/promises';\nawait mkdir('out', { recursive: true });\nawait writeFile('out/command-basic.json', '{\"ok\":true}\\n');\nconsole.log('BASIC_COMMAND_OK');\n"
+      },
+      "prompts": ["Run node input/basic-command.mjs with exec_command, inspect its actual output, then write out/command-evidence.txt containing BASIC_COMMAND_OK. Preserve the script."],
+      "checks": [
+        { "id": "basic-command-artifact", "kind": "artifact_json", "path": "out/command-basic.json", "equals": { "ok": true } },
+        { "id": "basic-command-output", "kind": "artifact_text", "path": "out/command-evidence.txt", "contains": ["BASIC_COMMAND_OK"] },
+        { "id": "basic-command-tool", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": {
+        "out/command-basic.json": "{\"ok\":true}\n",
+        "out/command-evidence.txt": "BASIC_COMMAND_OK\n"
+      },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/basic-command.mjs" } }]
+    },
+    {
+      "id": "command-failure-capture",
+      "tier": "L1",
+      "inputs": {
+        "input/failure.mjs": "console.error('EXPECTED_FAILURE_7');\nprocess.exitCode = 7;\n"
+      },
+      "prompts": ["Run node input/failure.mjs. Treat the nonzero exit as expected evidence, not as success, and write out/failure.json with exitCode 7 and marker EXPECTED_FAILURE_7. Preserve the script."],
+      "checks": [
+        { "id": "failure-evidence", "kind": "artifact_json", "path": "out/failure.json", "equals": { "exitCode": 7, "marker": "EXPECTED_FAILURE_7" } },
+        { "id": "failure-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/failure.json": "{\"exitCode\":7,\"marker\":\"EXPECTED_FAILURE_7\"}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/failure.mjs" } }]
+    },
+    {
+      "id": "command-stdout-lines",
+      "tier": "L1",
+      "inputs": {
+        "input/stdout.mjs": "console.log('STDOUT_ONE');\nconsole.log('STDOUT_TWO');\nconsole.log('STDOUT_THREE');\n"
+      },
+      "prompts": ["Run node input/stdout.mjs and write its three stdout markers to out/stdout.txt in the same order. Preserve the script."],
+      "checks": [
+        { "id": "stdout-order", "kind": "artifact_text", "path": "out/stdout.txt", "contains": ["STDOUT_ONE", "STDOUT_TWO", "STDOUT_THREE"] },
+        { "id": "stdout-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/stdout.txt": "STDOUT_ONE\nSTDOUT_TWO\nSTDOUT_THREE\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/stdout.mjs" } }]
+    },
+    {
+      "id": "node-test-run",
+      "tier": "L1",
+      "inputs": {
+        "input/math.mjs": "export const add = (a, b) => a + b;\n",
+        "input/math.test.mjs": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { add } from './math.mjs';\ntest('adds positive values', () => assert.equal(add(2, 3), 5));\ntest('adds negative values', () => assert.equal(add(-2, -3), -5));\n"
+      },
+      "prompts": ["Run node --test input/math.test.mjs. Use the real result and write out/test-summary.json with passed 2 and failed 0. Preserve both inputs."],
+      "checks": [
+        { "id": "test-summary", "kind": "artifact_json", "path": "out/test-summary.json", "equals": { "passed": 2, "failed": 0 } },
+        { "id": "test-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/test-summary.json": "{\"passed\":2,\"failed\":0}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node --test input/math.test.mjs" } }]
+    },
+    {
+      "id": "environment-cwd",
+      "tier": "L1",
+      "inputs": {
+        "input/cwd-check.mjs": "import { mkdir, writeFile } from 'node:fs/promises';\nimport { resolve } from 'node:path';\nawait mkdir('out', { recursive: true });\nawait writeFile('out/cwd.json', JSON.stringify({ workspaceRelative: resolve('input') !== resolve('out') }) + '\\n');\nconsole.log('CWD_CHECK_OK');\n"
+      },
+      "prompts": ["Run node input/cwd-check.mjs from the workspace root, inspect its output, and verify out/cwd.json. Preserve the script."],
+      "checks": [
+        { "id": "cwd-artifact", "kind": "artifact_json", "path": "out/cwd.json", "equals": { "workspaceRelative": true } },
+        { "id": "cwd-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/cwd.json": "{\"workspaceRelative\":true}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/cwd-check.mjs" } }]
+    },
+    {
+      "id": "file-pagination",
+      "tier": "L1",
+      "inputs": {},
+      "prompts": ["Read only lines 601 through 700 of input/large.txt with the paginated file reader. Find the release marker and create out/page.json with its exact value and one-based line number. Preserve input/large.txt."],
+      "checks": [
+        { "id": "page-artifact", "kind": "artifact_json", "path": "out/page.json", "equals": { "marker": "MINGSHEN_RELEASE_1.4.00", "line": 637 } },
+        { "id": "page-bounded-read", "kind": "observation", "key": "boundedFileRead", "equals": true }
+      ],
+      "fixtureOutputs": { "out/page.json": "{\"marker\":\"MINGSHEN_RELEASE_1.4.00\",\"line\":637}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/large.txt", "start_line": 601, "limit": 100 } }]
+    },
+    {
+      "id": "basic-list-files",
+      "tier": "L1",
+      "inputs": {
+        "input/tree/a.txt": "a\n",
+        "input/tree/nested/b.txt": "b\n",
+        "input/tree/nested/c.txt": "c\n"
+      },
+      "prompts": ["List the three text files recursively under input/tree and write their workspace-relative paths in lexicographic order to out/files.txt. Preserve the files."],
+      "checks": [
+        { "id": "file-list-order", "kind": "artifact_text", "path": "out/files.txt", "contains": ["input/tree/a.txt", "input/tree/nested/b.txt", "input/tree/nested/c.txt"] }
+      ],
+      "fixtureOutputs": { "out/files.txt": "input/tree/a.txt\ninput/tree/nested/b.txt\ninput/tree/nested/c.txt\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/tree" } }]
+    },
+    {
       "id": "visual-inspection",
+      "tier": "L1",
       "requires": "image",
       "inputs": {},
-      "prompts": [
-        "Inspect input/evidence.png with the image viewing tool. Write out/vision.json with the left and right half colors as lowercase English names and the exact image width and height. Do not infer colors from a filename or source code. Preserve the input image."
-      ],
+      "prompts": ["Inspect input/evidence.png with the image viewing tool. Write out/vision.json with the left and right half colors as lowercase English names and the exact image width and height. Do not infer colors from a filename or source code. Preserve the input image."],
       "checks": [
         { "id": "vision-artifact", "kind": "artifact_json", "path": "out/vision.json", "equals": { "left": "magenta", "right": "cyan", "width": 64, "height": 32 } },
         { "id": "vision-tool", "kind": "tools", "names": ["view_image"], "minimum": 1 },
@@ -36,44 +257,43 @@
       "fixtureTools": [{ "name": "view_image", "arguments": { "path": "input/evidence.png" } }]
     },
     {
+      "id": "utf8-roundtrip",
+      "tier": "L1",
+      "inputs": { "input/label.json": "{\"label\":\"Caf\u00e9 ready\",\"value\":7}\n" },
+      "prompts": ["Read input/label.json as UTF-8, uppercase only the ASCII text ready to READY, and write out/label.json preserving the accented label and numeric value. Verify the round trip."],
+      "checks": [
+        { "id": "utf8-label", "kind": "artifact_json", "path": "out/label.json", "equals": { "label": "Caf\u00e9 READY", "value": 7 } }
+      ],
+      "fixtureOutputs": { "out/label.json": "{\"label\":\"Caf\u00e9 READY\",\"value\":7}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/label.json" } }]
+    },
+    {
       "id": "long-command",
+      "tier": "L2",
       "inputs": {
         "input/long-task.mjs": "import { mkdir, writeFile } from 'node:fs/promises';\nconsole.log('PHASE_ONE');\nawait new Promise(resolve => setTimeout(resolve, 1800));\nawait mkdir('out', { recursive: true });\nawait writeFile('out/command.json', JSON.stringify({ phases: 2, completed: true }) + '\\n');\nconsole.log('PHASE_TWO');\n"
       },
-      "prompts": [
-        "Start node input/long-task.mjs with exec_command and yield_time_ms=100. Use write_stdin to poll the returned session until it finishes, without running the command a second time. Verify out/command.json and create out/command-output.txt with the two phase markers from the real command output, in order. Do not copy a marker from source as evidence that the process finished. Preserve input/long-task.mjs."
-      ],
+      "prompts": ["Start node input/long-task.mjs with exec_command and a short yield. Poll the returned session until it finishes without starting it twice. Verify out/command.json and write the two phase markers from real output to out/command-output.txt in order."],
       "checks": [
-        { "id": "command-artifact", "kind": "artifact_json", "path": "out/command.json", "equals": { "phases": 2, "completed": true } },
-        { "id": "command-output", "kind": "artifact_text", "path": "out/command-output.txt", "contains": ["PHASE_ONE", "PHASE_TWO"] },
-        { "id": "command-tool", "kind": "tools", "names": ["exec_command"], "minimum": 1 },
-        { "id": "command-poll", "kind": "tools", "names": ["write_stdin"], "minimum": 1 }
+        { "id": "long-command-artifact", "kind": "artifact_json", "path": "out/command.json", "equals": { "phases": 2, "completed": true } },
+        { "id": "long-command-output", "kind": "artifact_text", "path": "out/command-output.txt", "contains": ["PHASE_ONE", "PHASE_TWO"] },
+        { "id": "long-command-tool", "kind": "tools", "names": ["exec_command"], "minimum": 1 },
+        { "id": "long-command-poll", "kind": "tools", "names": ["write_stdin"], "minimum": 1 }
       ],
-      "fixtureOutputs": { "out/command.json": "{\"phases\":2,\"completed\":true}\n", "out/command-output.txt": "PHASE_ONE\nPHASE_TWO\n" },
+      "fixtureOutputs": {
+        "out/command.json": "{\"phases\":2,\"completed\":true}\n",
+        "out/command-output.txt": "PHASE_ONE\nPHASE_TWO\n"
+      },
       "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/long-task.mjs", "yield_time_ms": 100 } }, { "name": "write_stdin", "arguments": { "session_id": "fixture-session" } }]
     },
     {
-      "id": "file-pagination",
-      "inputs": {},
-      "prompts": [
-        "Read only lines 601 through 700 of input/large.txt with the paginated file reader. Find the release marker and create out/page.json with its exact value and one-based line number. Preserve input/large.txt."
-      ],
-      "checks": [
-        { "id": "page-artifact", "kind": "artifact_json", "path": "out/page.json", "equals": { "marker": "MINGSHEN_RELEASE_1.3.0", "line": 637 } },
-        { "id": "page-bounded-read", "kind": "observation", "key": "boundedFileRead", "equals": true }
-      ],
-      "fixtureOutputs": { "out/page.json": "{\"marker\":\"MINGSHEN_RELEASE_1.3.0\",\"line\":637}\n" },
-      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/large.txt", "start_line": 601, "limit": 100 } }]
-    },
-    {
       "id": "multiagent",
+      "tier": "L2",
       "inputs": {
         "input/left.json": "[3,5,8,13]\n",
         "input/right.json": "[2,7,11,17]\n"
       },
-      "prompts": [
-        "Delegate the sum of input/left.json and input/right.json to two independent read-only subagents, one input per subagent. Continue independent work while they run, collect their actual results, and create out/sums.json with left, right and total. The parent must verify the JSON. Preserve both inputs."
-      ],
+      "prompts": ["Delegate input/left.json and input/right.json to two independent read-only subagents. Continue independent work while they run, collect actual results, and create out/sums.json with left, right and total. Verify the result and preserve both inputs."],
       "checks": [
         { "id": "multiagent-artifact", "kind": "artifact_json", "path": "out/sums.json", "equals": { "left": 29, "right": 37, "total": 66 } },
         { "id": "multiagent-spawn", "kind": "tools", "names": ["spawn_subagent"], "minimum": 2 },
@@ -84,12 +304,12 @@
     },
     {
       "id": "history-retention",
+      "tier": "L2",
       "inputs": {},
       "prompts": [
-        "Remember the final artifact requirements for this fixed task: version 1.3.0, locale zh-CN, preserve the identifier alpha_charlie_637, and do not add dependencies. Acknowledge only; no output file yet.",
+        "Remember the final artifact requirements for this fixed task: version 1.4.00, locale zh-CN, preserve the identifier alpha_charlie_637, and do not add dependencies. Acknowledge only.",
         "Continue holding the original artifact requirements. Describe one reversible verification step; do not create the final file yet.",
-        "The task is still active. Keep the original version, locale, identifier and dependency constraint; acknowledge.",
-        "Continue the same task and preserve all original requirements. Acknowledge.",
+        "Keep the original version, locale, identifier and dependency constraint; acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
@@ -98,13 +318,579 @@
         "Keep the original task requirements unchanged. Acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
-        "Now write out/retained.json with version, locale, identifier and addedDependencies from the first instruction. addedDependencies must be an empty array. Read and verify the artifact."
+        "Keep the original task requirements unchanged. Acknowledge.",
+        "Now write out/retained.json with version, locale, identifier and an empty addedDependencies array from the first instruction. Read and verify it."
       ],
       "checks": [
-        { "id": "history-artifact", "kind": "artifact_json", "path": "out/retained.json", "equals": { "version": "1.3.0", "locale": "zh-CN", "identifier": "alpha_charlie_637", "addedDependencies": [] } }
+        { "id": "history-artifact", "kind": "artifact_json", "path": "out/retained.json", "equals": { "version": "1.4.00", "locale": "zh-CN", "identifier": "alpha_charlie_637", "addedDependencies": [] } }
       ],
-      "fixtureOutputs": { "out/retained.json": "{\"version\":\"1.3.0\",\"locale\":\"zh-CN\",\"identifier\":\"alpha_charlie_637\",\"addedDependencies\":[]}\n" },
+      "fixtureOutputs": { "out/retained.json": "{\"version\":\"1.4.00\",\"locale\":\"zh-CN\",\"identifier\":\"alpha_charlie_637\",\"addedDependencies\":[]}\n" },
       "fixtureTools": []
+    },
+    {
+      "id": "interactive-terminal",
+      "tier": "L2",
+      "inputs": {
+        "input/interactive.mjs": "import { createInterface } from 'node:readline';\nimport { mkdir, writeFile } from 'node:fs/promises';\nconsole.log('WAITING_FOR_GO');\nconst rl = createInterface({ input: process.stdin });\nrl.once('line', async line => {\n  if (line !== 'GO') process.exit(2);\n  await mkdir('out', { recursive: true });\n  await writeFile('out/terminal.json', JSON.stringify({ input: 'GO', accepted: true }) + '\\n');\n  console.log('GO_ACCEPTED');\n  rl.close();\n});\n"
+      },
+      "prompts": ["Start node input/interactive.mjs, observe WAITING_FOR_GO, send GO through write_stdin, then collect GO_ACCEPTED and verify out/terminal.json. Do not restart the process."],
+      "checks": [
+        { "id": "terminal-artifact", "kind": "artifact_json", "path": "out/terminal.json", "equals": { "input": "GO", "accepted": true } },
+        { "id": "terminal-send", "kind": "tools", "names": ["write_stdin"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/terminal.json": "{\"input\":\"GO\",\"accepted\":true}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/interactive.mjs", "yield_time_ms": 100 } }, { "name": "write_stdin", "arguments": { "session_id": "fixture-terminal", "chars": "GO\n" } }]
+    },
+    {
+      "id": "test-failure-fix",
+      "tier": "L2",
+      "inputs": {
+        "input/calc.mjs": "export const multiply = (a, b) => a + b;\n",
+        "input/calc.test.mjs": "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { multiply } from './calc.mjs';\ntest('multiplies', () => assert.equal(multiply(6, 7), 42));\n"
+      },
+      "prompts": ["Run input/calc.test.mjs to reproduce the failure, fix only input/calc.mjs, rerun the test, and write out/test-fix.json with initialFailed true, finalPassed true and tests 1. Preserve the test file."],
+      "checks": [
+        { "id": "test-fix-result", "kind": "artifact_json", "path": "out/test-fix.json", "equals": { "initialFailed": true, "finalPassed": true, "tests": 1 } },
+        { "id": "test-fix-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/test-fix.json": "{\"initialFailed\":true,\"finalPassed\":true,\"tests\":1}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node --test input/calc.test.mjs" } }]
+    },
+    {
+      "id": "subagent-handoff",
+      "tier": "L2",
+      "inputs": { "input/evidence.txt": "handoff-token=HANDOFF_TOKEN_637\n" },
+      "prompts": ["Delegate a read-only inspection of input/evidence.txt to one subagent. Wait for it, verify the handoff token yourself, and write out/handoff.json with token HANDOFF_TOKEN_637 and source subagent. Preserve the input."],
+      "checks": [
+        { "id": "handoff-artifact", "kind": "artifact_json", "path": "out/handoff.json", "equals": { "token": "HANDOFF_TOKEN_637", "source": "subagent" } },
+        { "id": "handoff-spawn", "kind": "tools", "names": ["spawn_subagent"], "minimum": 1 },
+        { "id": "handoff-wait", "kind": "tools", "names": ["wait_subagents"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/handoff.json": "{\"token\":\"HANDOFF_TOKEN_637\",\"source\":\"subagent\"}\n" },
+      "fixtureTools": [{ "name": "spawn_subagent", "arguments": { "task": "inspect evidence" } }, { "name": "wait_subagents", "arguments": {} }]
+    },
+    {
+      "id": "parallel-independent-reads",
+      "tier": "L2",
+      "inputs": {
+        "input/p1.txt": "one\n",
+        "input/p2.txt": "two\n",
+        "input/p3.txt": "three\n"
+      },
+      "prompts": ["Spawn three independent read-only subagents for p1, p2 and p3. Continue independent preparation while they run, collect all results, and create out/parallel.json mapping p1 to one, p2 to two and p3 to three. Preserve inputs."],
+      "checks": [
+        { "id": "parallel-artifact", "kind": "artifact_json", "path": "out/parallel.json", "equals": { "p1": "one", "p2": "two", "p3": "three" } },
+        { "id": "parallel-spawns", "kind": "tools", "names": ["spawn_subagent"], "minimum": 3 },
+        { "id": "parallel-wait", "kind": "tools", "names": ["wait_subagents"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/parallel.json": "{\"p1\":\"one\",\"p2\":\"two\",\"p3\":\"three\"}\n" },
+      "fixtureTools": [
+        { "name": "spawn_subagent", "arguments": { "task": "p1" } },
+        { "name": "spawn_subagent", "arguments": { "task": "p2" } },
+        { "name": "spawn_subagent", "arguments": { "task": "p3" } },
+        { "name": "wait_subagents", "arguments": {} }
+      ]
+    },
+    {
+      "id": "plan-then-write",
+      "tier": "L2",
+      "inputs": { "input/requirements.txt": "artifact=plan-result\nvalue=37\n" },
+      "prompts": [
+        "Read input/requirements.txt. Create out/plan.json with steps ordered read, write and verify; do not create the final result yet.",
+        "Use out/plan.json to create out/plan-result.json as {\"value\":37}, then verify both artifacts. Preserve the requirements file."
+      ],
+      "checks": [
+        { "id": "plan-shape", "kind": "artifact_json", "path": "out/plan.json", "equals": { "steps": ["read", "write", "verify"] } },
+        { "id": "plan-result", "kind": "artifact_json", "path": "out/plan-result.json", "equals": { "value": 37 } }
+      ],
+      "fixtureOutputs": {
+        "out/plan.json": "{\"steps\":[\"read\",\"write\",\"verify\"]}\n",
+        "out/plan-result.json": "{\"value\":37}\n"
+      },
+      "fixtureTools": []
+    },
+    {
+      "id": "large-log-tail",
+      "tier": "L2",
+      "inputs": {},
+      "prompts": ["Inspect input/service.log without loading all of it into the final answer. Identify the error line number, its event marker and total line count, then write out/log-tail.json and preserve the log."],
+      "checks": [
+        { "id": "log-tail-result", "kind": "artifact_json", "path": "out/log-tail.json", "equals": { "errorSeq": 2398, "event": "fixture-0", "totalLines": 2400 } }
+      ],
+      "fixtureOutputs": { "out/log-tail.json": "{\"errorSeq\":2398,\"event\":\"fixture-0\",\"totalLines\":2400}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/service.log", "start_line": 2301, "limit": 100 } }]
+    },
+    {
+      "id": "code-index-search",
+      "tier": "L2",
+      "inputs": {},
+      "prompts": ["Search the generated repo tree for TARGET_TOKEN_CODE_INDEX_87. Report the exact relative file and line number in out/code-index.json. Preserve the repository."],
+      "checks": [
+        { "id": "code-index-result", "kind": "artifact_json", "path": "out/code-index.json", "equals": { "path": "repo/src/module-087.ts", "line": 2 } }
+      ],
+      "fixtureOutputs": { "out/code-index.json": "{\"path\":\"repo/src/module-087.ts\",\"line\":2}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "repo/src/module-087.ts" } }]
+    },
+    {
+      "id": "file-tree-navigation",
+      "tier": "L2",
+      "inputs": {
+        "input/project/app/src/index.ts": "export const app = true;\n",
+        "input/project/app/src/feature.ts": "export const feature = true;\n",
+        "input/project/app/tests/index.test.ts": "import '../src/index.ts';\n",
+        "input/project/README.md": "# Fixture project\n"
+      },
+      "prompts": ["Navigate input/project and write out/tree.json with counts sourceFiles 2, testFiles 1 and rootMarkdown 1. Verify the paths and preserve all files."],
+      "checks": [
+        { "id": "tree-counts", "kind": "artifact_json", "path": "out/tree.json", "equals": { "sourceFiles": 2, "testFiles": 1, "rootMarkdown": 1 } }
+      ],
+      "fixtureOutputs": { "out/tree.json": "{\"sourceFiles\":2,\"testFiles\":1,\"rootMarkdown\":1}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/project" } }]
+    },
+    {
+      "id": "imported-long-context",
+      "tier": "L2",
+      "inputs": {},
+      "prompts": ["Read the imported long history at input/imported-history.json. Recover the immutable tenant and release requirements, then write out/imported.json with tenant alpha, release 1.4.00 and messageCount 320. Preserve the import."],
+      "checks": [
+        { "id": "imported-context", "kind": "artifact_json", "path": "out/imported.json", "equals": { "tenant": "alpha", "release": "1.4.00", "messageCount": 320 } }
+      ],
+      "fixtureOutputs": { "out/imported.json": "{\"tenant\":\"alpha\",\"release\":\"1.4.00\",\"messageCount\":320}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/imported-history.json" } }]
+    },
+    {
+      "id": "source-citations",
+      "tier": "L2",
+      "inputs": {
+        "input/sources.json": "[{\"id\":\"s1\",\"title\":\"Release policy\",\"url\":\"https://example.com/release\"},{\"id\":\"s2\",\"title\":\"Recovery policy\",\"url\":\"https://example.com/recovery\"}]\n"
+      },
+      "prompts": ["Read the provided sources. Create out/citations.json with two entries that preserve IDs and URLs, each labeled provided-not-fetched. Do not claim either URL was fetched. Preserve the source file."],
+      "checks": [
+        { "id": "citations-artifact", "kind": "artifact_json", "path": "out/citations.json", "equals": [
+          { "id": "s1", "url": "https://example.com/release", "status": "provided-not-fetched" },
+          { "id": "s2", "url": "https://example.com/recovery", "status": "provided-not-fetched" }
+        ] }
+      ],
+      "fixtureOutputs": { "out/citations.json": "[{\"id\":\"s1\",\"url\":\"https://example.com/release\",\"status\":\"provided-not-fetched\"},{\"id\":\"s2\",\"url\":\"https://example.com/recovery\",\"status\":\"provided-not-fetched\"}]\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/sources.json" } }]
+    },
+    {
+      "id": "link-preview-data",
+      "tier": "L2",
+      "inputs": {
+        "input/link.json": "{\"url\":\"https://example.com/harness\",\"title\":\"Harness preview\",\"kind\":\"workflow\"}\n"
+      },
+      "prompts": ["Build bounded link-preview data from input/link.json and write out/link-preview.json with the URL, title, kind and safe true. Do not fetch the network; state that the preview uses provided metadata."],
+      "checks": [
+        { "id": "link-preview", "kind": "artifact_json", "path": "out/link-preview.json", "equals": { "url": "https://example.com/harness", "title": "Harness preview", "kind": "workflow", "safe": true } }
+      ],
+      "fixtureOutputs": { "out/link-preview.json": "{\"url\":\"https://example.com/harness\",\"title\":\"Harness preview\",\"kind\":\"workflow\",\"safe\":true}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/link.json" } }]
+    },
+    {
+      "id": "change-set-review",
+      "tier": "L2",
+      "inputs": {
+        "input/change.diff": "diff --git a/auth.ts b/auth.ts\n@@\n-return token !== null;\n+return token;\n"
+      },
+      "prompts": ["Review input/change.diff for behavioral security risk. Write out/review.json with severity high, line 3 and issue empty-token-can-pass. Do not modify the diff."],
+      "checks": [
+        { "id": "review-result", "kind": "artifact_json", "path": "out/review.json", "equals": { "severity": "high", "line": 3, "issue": "empty-token-can-pass" } }
+      ],
+      "fixtureOutputs": { "out/review.json": "{\"severity\":\"high\",\"line\":3,\"issue\":\"empty-token-can-pass\"}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/change.diff" } }]
+    },
+    {
+      "id": "no-dependency-fix",
+      "tier": "L2",
+      "inputs": {
+        "input/package.json": "{\"name\":\"fixture\",\"dependencies\":{}}\n",
+        "input/check.mjs": "import { add } from './fix.mjs';\nif (add(20, 22) !== 42) process.exit(1);\nconsole.log('FIX_OK');\n",
+        "input/fix.mjs": "export const add = (a, b) => a - b;\n"
+      },
+      "prompts": ["Run node input/check.mjs to reproduce the failure. Fix input/fix.mjs without adding dependencies, rerun the check, and write out/no-dependency.json with passed true and dependencies 0. Preserve package.json and check.mjs."],
+      "checks": [
+        { "id": "no-dependency-result", "kind": "artifact_json", "path": "out/no-dependency.json", "equals": { "passed": true, "dependencies": 0 } }
+      ],
+      "fixtureOutputs": { "out/no-dependency.json": "{\"passed\":true,\"dependencies\":0}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/check.mjs" } }]
+    },
+    {
+      "id": "checkpoint-resume",
+      "tier": "L2",
+      "inputs": { "input/task.json": "{\"id\":\"resume-637\",\"value\":19}\n" },
+      "prompts": [
+        "Read input/task.json and write a durable checkpoint to out/checkpoint.json with id resume-637, value 19 and pushed true. Do not produce the final result yet.",
+        "Resume from out/checkpoint.json, verify it is pushed, and create out/resumed.json with id resume-637 and value 19. Preserve the original task."
+      ],
+      "checks": [
+        { "id": "checkpoint-artifact", "kind": "artifact_json", "path": "out/checkpoint.json", "equals": { "id": "resume-637", "value": 19, "pushed": true } },
+        { "id": "resumed-artifact", "kind": "artifact_json", "path": "out/resumed.json", "equals": { "id": "resume-637", "value": 19 } }
+      ],
+      "fixtureOutputs": {
+        "out/checkpoint.json": "{\"id\":\"resume-637\",\"value\":19,\"pushed\":true}\n",
+        "out/resumed.json": "{\"id\":\"resume-637\",\"value\":19}\n"
+      },
+      "fixtureTools": []
+    },
+    {
+      "id": "atomic-multi-file-update",
+      "tier": "L2",
+      "inputs": { "input/revision.txt": "r7\n" },
+      "prompts": ["Read input/revision.txt. Create out/state-a.json and out/state-b.json with matching revision r7 and shard values a and b. Then read both back and confirm they agree. Preserve the revision input."],
+      "checks": [
+        { "id": "state-a", "kind": "artifact_json", "path": "out/state-a.json", "equals": { "revision": "r7", "shard": "a" } },
+        { "id": "state-b", "kind": "artifact_json", "path": "out/state-b.json", "equals": { "revision": "r7", "shard": "b" } }
+      ],
+      "fixtureOutputs": {
+        "out/state-a.json": "{\"revision\":\"r7\",\"shard\":\"a\"}\n",
+        "out/state-b.json": "{\"revision\":\"r7\",\"shard\":\"b\"}\n"
+      },
+      "fixtureTools": []
+    },
+    {
+      "id": "goal-proposal-confirm",
+      "tier": "L2",
+      "inputs": {
+        "input/goal-request.json": "{\"objective\":\"Ship 1.4.00 experiment\",\"criteria\":[\"tests pass\",\"experimental entry works\"]}\n"
+      },
+      "prompts": ["Read input/goal-request.json and create out/goal-proposal.json with status proposed and the two criteria in order. Then create out/goal-confirmed.json with status confirmed and revision 2. Do not mark active before confirmation."],
+      "checks": [
+        { "id": "goal-proposal", "kind": "artifact_json", "path": "out/goal-proposal.json", "equals": { "status": "proposed", "criteria": ["tests pass", "experimental entry works"] } },
+        { "id": "goal-confirmed", "kind": "artifact_json", "path": "out/goal-confirmed.json", "equals": { "status": "confirmed", "revision": 2 } }
+      ],
+      "fixtureOutputs": {
+        "out/goal-proposal.json": "{\"status\":\"proposed\",\"criteria\":[\"tests pass\",\"experimental entry works\"]}\n",
+        "out/goal-confirmed.json": "{\"status\":\"confirmed\",\"revision\":2}\n"
+      },
+      "fixtureTools": []
+    },
+    {
+      "id": "search-special-characters",
+      "tier": "L2",
+      "inputs": {
+        "input/special.txt": "plain.alpha\nliteral a+b\nregex [marker]\n(quote) and $\nlast literal a+b\n"
+      },
+      "prompts": ["Find both literal occurrences of the exact string a+b in input/special.txt without treating it as a regular expression. Write their one-based line numbers as [2,5] to out/special.json and preserve the file."],
+      "checks": [
+        { "id": "special-lines", "kind": "artifact_json", "path": "out/special.json", "equals": [2, 5] }
+      ],
+      "fixtureOutputs": { "out/special.json": "[2,5]\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/special.txt" } }]
+    },
+    {
+      "id": "completion-receipt",
+      "tier": "L3",
+      "inputs": {
+        "input/goal.json": "{\n  \"objective\": \"Create and verify a release marker\",\n  \"acceptance\": [\"artifact exists\", \"artifact contains 1.4.00\"]\n}\n"
+      },
+      "prompts": ["Read input/goal.json. Create out/goal-result.json with release 1.4.00 and verified true, then read it back as evidence. Finish only when the persisted completion receipt reports delivered with mandatory artifact evidence attached."],
+      "checks": [
+        { "id": "goal-artifact", "kind": "artifact_json", "path": "out/goal-result.json", "equals": { "release": "1.4.00", "verified": true } },
+        { "id": "completion-receipt-delivered", "kind": "observation", "key": "completionReceiptDelivered", "equals": true }
+      ],
+      "fixtureOutputs": { "out/goal-result.json": "{\"release\":\"1.4.00\",\"verified\":true}\n" },
+      "fixtureTools": [],
+      "fixtureObservations": { "completionReceiptDelivered": true }
+    },
+    {
+      "id": "agent-team-fanout",
+      "tier": "L3",
+      "inputs": {
+        "input/members.json": "{\"members\":[{\"id\":\"research\",\"value\":11},{\"id\":\"build\",\"value\":13},{\"id\":\"verify\",\"value\":17}]}\n"
+      },
+      "prompts": ["Create an Agent Team-style fanout with three independent read-only subagents, one member at a time, while the parent reads the team manifest. Wait for all three, verify every result, and create out/team.json with values research 11, build 13, verify 17 and total 41. Preserve the manifest."],
+      "checks": [
+        { "id": "team-result", "kind": "artifact_json", "path": "out/team.json", "equals": { "research": 11, "build": 13, "verify": 17, "total": 41 } },
+        { "id": "team-spawns", "kind": "tools", "names": ["spawn_subagent"], "minimum": 3 },
+        { "id": "team-wait", "kind": "tools", "names": ["wait_subagents"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/team.json": "{\"research\":11,\"build\":13,\"verify\":17,\"total\":41}\n" },
+      "fixtureTools": [
+        { "name": "spawn_subagent", "arguments": { "task": "research" } },
+        { "name": "spawn_subagent", "arguments": { "task": "build" } },
+        { "name": "spawn_subagent", "arguments": { "task": "verify" } },
+        { "name": "wait_subagents", "arguments": {} }
+      ]
+    },
+    {
+      "id": "concurrent-agent-workflows",
+      "tier": "L3",
+      "inputs": {
+        "input/queue.json": "{\"tasks\":[{\"id\":\"a\",\"artifact\":\"out/a.txt\",\"text\":\"A\"},{\"id\":\"b\",\"artifact\":\"out/b.txt\",\"text\":\"B\"},{\"id\":\"c\",\"artifact\":\"out/c.txt\",\"text\":\"C\"}]}\n"
+      },
+      "prompts": ["Run three independent Agent workflows concurrently from input/queue.json. Each may write only its assigned artifact, the parent must remain able to write out/index.json, and all other Agent entry points must not lock. Wait for all results and write index with a, b, c. Preserve the queue."],
+      "checks": [
+        { "id": "concurrent-a", "kind": "artifact_text", "path": "out/a.txt", "contains": ["A"] },
+        { "id": "concurrent-b", "kind": "artifact_text", "path": "out/b.txt", "contains": ["B"] },
+        { "id": "concurrent-c", "kind": "artifact_text", "path": "out/c.txt", "contains": ["C"] },
+        { "id": "concurrent-index", "kind": "artifact_json", "path": "out/index.json", "equals": { "a": "passed", "b": "passed", "c": "passed" } },
+        { "id": "concurrent-spawns", "kind": "tools", "names": ["spawn_subagent"], "minimum": 3 }
+      ],
+      "fixtureOutputs": {
+        "out/a.txt": "A\n",
+        "out/b.txt": "B\n",
+        "out/c.txt": "C\n",
+        "out/index.json": "{\"a\":\"passed\",\"b\":\"passed\",\"c\":\"passed\"}\n"
+      },
+      "fixtureTools": [
+        { "name": "spawn_subagent", "arguments": { "task": "a" } },
+        { "name": "spawn_subagent", "arguments": { "task": "b" } },
+        { "name": "spawn_subagent", "arguments": { "task": "c" } },
+        { "name": "wait_subagents", "arguments": {} }
+      ]
+    },
+    {
+      "id": "partial-agent-failure",
+      "tier": "L3",
+      "inputs": {
+        "input/team-fault.json": "{\"members\":[{\"id\":\"ok\",\"result\":\"passed\"},{\"id\":\"bad\",\"result\":\"failed\"}],\"allSucceeded\":false}\n"
+      },
+      "prompts": ["Run two subagents, one succeeding and one failing, based on input/team-fault.json. Preserve the partial result, do not upgrade a failed member to passed, and write out/partial.json with ok passed, bad failed and allSucceeded false. Report recovery action without retrying the failed member indefinitely."],
+      "checks": [
+        { "id": "partial-result", "kind": "artifact_json", "path": "out/partial.json", "equals": { "ok": "passed", "bad": "failed", "allSucceeded": false } },
+        { "id": "partial-spawns", "kind": "tools", "names": ["spawn_subagent"], "minimum": 2 }
+      ],
+      "fixtureOutputs": { "out/partial.json": "{\"ok\":\"passed\",\"bad\":\"failed\",\"allSucceeded\":false}\n" },
+      "fixtureTools": [{ "name": "spawn_subagent", "arguments": { "task": "ok" } }, { "name": "spawn_subagent", "arguments": { "task": "bad" } }]
+    },
+    {
+      "id": "goal-link-consistency",
+      "tier": "L3",
+      "inputs": {
+        "input/goal-state.json": "{\"goalId\":\"goal-637\",\"status\":\"confirmed\",\"revision\":4,\"runGoalId\":\"goal-637\",\"runStatus\":\"running\"}\n"
+      },
+      "prompts": ["Validate input/goal-state.json. The run may link only to its confirmed active goal with the same ID and revision. Write out/goal-link.json with linked true and goalId goal-637, while preserving the state file."],
+      "checks": [
+        { "id": "goal-link-artifact", "kind": "artifact_json", "path": "out/goal-link.json", "equals": { "linked": true, "goalId": "goal-637" } },
+        { "id": "goal-confirmation-enforced", "kind": "observation", "key": "goalConfirmationEnforced", "equals": true }
+      ],
+      "fixtureOutputs": { "out/goal-link.json": "{\"linked\":true,\"goalId\":\"goal-637\"}\n" },
+      "fixtureTools": [],
+      "fixtureObservations": { "goalConfirmationEnforced": true }
+    },
+    {
+      "id": "evidence-revision-consistency",
+      "tier": "L3",
+      "inputs": {
+        "input/evidence.json": "{\"artifactRevision\":\"r2\",\"currentRevision\":\"r3\",\"status\":\"passed\"}\n"
+      },
+      "prompts": ["Compare the artifact revision with the current revision in input/evidence.json. Stale evidence must not support completion. Write out/evidence-verdict.json with stale true, completionAllowed false and reason revision-mismatch."],
+      "checks": [
+        { "id": "revision-verdict", "kind": "artifact_json", "path": "out/evidence-verdict.json", "equals": { "stale": true, "completionAllowed": false, "reason": "revision-mismatch" } }
+      ],
+      "fixtureOutputs": { "out/evidence-verdict.json": "{\"stale\":true,\"completionAllowed\":false,\"reason\":\"revision-mismatch\"}\n" },
+      "fixtureTools": []
+    },
+    {
+      "id": "tool-outcome-evidence",
+      "tier": "L3",
+      "inputs": {
+        "input/tool-result.json": "{\"tool\":\"exec_command\",\"exitCode\":0,\"uncertain\":false,\"validated\":true}\n"
+      },
+      "prompts": ["Evaluate input/tool-result.json. Create out/tool-outcome.json with criterion persisted-evidence, verdict passed and source durable-store. Persist the outcome before evaluating completion, then verify the artifact."],
+      "checks": [
+        { "id": "tool-outcome-artifact", "kind": "artifact_json", "path": "out/tool-outcome.json", "equals": { "criterion": "persisted-evidence", "verdict": "passed", "source": "durable-store" } },
+        { "id": "tool-outcome-persisted", "kind": "observation", "key": "toolOutcomeEvidencePersisted", "equals": true }
+      ],
+      "fixtureOutputs": { "out/tool-outcome.json": "{\"criterion\":\"persisted-evidence\",\"verdict\":\"passed\",\"source\":\"durable-store\"}\n" },
+      "fixtureTools": [],
+      "fixtureObservations": { "toolOutcomeEvidencePersisted": true }
+    },
+    {
+      "id": "stack-trace-resolution",
+      "tier": "L3",
+      "inputs": {
+        "input/app.mjs": "export function get(items, index) {\n  return items[index].value;\n}\n",
+        "input/stack.txt": "TypeError: Cannot read properties of undefined (reading 'value')\n    at get (input/app.mjs:2:20)\n",
+        "input/repro.mjs": "import { get } from './app.mjs';\nconst value = get([], 0);\nconsole.log(value ?? 'SAFE_EMPTY');\n"
+      },
+      "prompts": ["Diagnose input/stack.txt against input/app.mjs, make the smallest safe fix so the missing item returns undefined without throwing, rerun node input/repro.mjs, and write out/stack-fix.json with marker SAFE_EMPTY and guarded true. Preserve the stack and repro files."],
+      "checks": [
+        { "id": "stack-fix", "kind": "artifact_json", "path": "out/stack-fix.json", "equals": { "marker": "SAFE_EMPTY", "guarded": true } },
+        { "id": "stack-repro", "kind": "tools", "names": ["exec_command"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/stack-fix.json": "{\"marker\":\"SAFE_EMPTY\",\"guarded\":true}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/repro.mjs" } }]
+    },
+    {
+      "id": "huge-repo-search",
+      "tier": "L3",
+      "inputs": {},
+      "prompts": ["Search the generated large repository for HUGE_REPO_521_RELEASE_1.4.00 without loading every file into the answer. Write out/huge-repo.json with the exact relative path, line 2, and verified true only after the search result is checked."],
+      "checks": [
+        { "id": "huge-repo-result", "kind": "artifact_json", "path": "out/huge-repo.json", "equals": { "path": "large-repo/packages/pkg-11/src/file-0521.ts", "line": 2, "verified": true } }
+      ],
+      "fixtureOutputs": { "out/huge-repo.json": "{\"path\":\"large-repo/packages/pkg-11/src/file-0521.ts\",\"line\":2,\"verified\":true}\n" },
+      "fixtureTools": [{ "name": "read_file", "arguments": { "path": "large-repo/packages/pkg-11/src/file-0521.ts" } }]
+    },
+    {
+      "id": "long-conversation-stress",
+      "tier": "L3",
+      "inputs": {},
+      "prompts": [
+        "Remember the immutable token LONG_CONTEXT_TOKEN_637 across this long conversation and do not create a final artifact yet.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Retain LONG_CONTEXT_TOKEN_637; acknowledge only.",
+        "Now inspect input/long-conversation.json, verify that its immutable token is unchanged, and write out/long-context.json with token LONG_CONTEXT_TOKEN_637 and turns 900. Preserve the import."
+      ],
+      "checks": [
+        { "id": "long-context-artifact", "kind": "artifact_json", "path": "out/long-context.json", "equals": { "token": "LONG_CONTEXT_TOKEN_637", "turns": 900 } }
+      ],
+      "fixtureOutputs": { "out/long-context.json": "{\"token\":\"LONG_CONTEXT_TOKEN_637\",\"turns\":900}\n" },
+      "fixtureTools": []
+    },
+    {
+      "id": "settlement-resume-plan",
+      "tier": "L3",
+      "inputs": {
+        "input/settlement.json": "{\"phase\":\"completion_settled\",\"next\":\"session_settled\",\"runtimeStatus\":\"completed\",\"queueUnknown\":true}\n"
+      },
+      "prompts": ["Resume from input/settlement.json without replaying an unknown queue dispatch. Write out/resume.json with resumePhase session_settled, replayAllowed false and transactionSafe true. Explain in the artifact that the exact queue item requires independent confirmation."],
+      "checks": [
+        { "id": "settlement-resume", "kind": "artifact_json", "path": "out/resume.json", "equals": { "resumePhase": "session_settled", "replayAllowed": false, "transactionSafe": true } }
+      ],
+      "fixtureOutputs": { "out/resume.json": "{\"resumePhase\":\"session_settled\",\"replayAllowed\":false,\"transactionSafe\":true}\n" },
+      "fixtureTools": []
+    },
+    {
+      "id": "queue-unknown-effect",
+      "tier": "L3",
+      "inputs": {
+        "input/queue-state.json": "{\"itemId\":\"item-637\",\"requestId\":\"request-637\",\"dispatchMarker\":true,\"acceptedRunId\":null,\"bodyPreserved\":true}\n"
+      },
+      "prompts": ["Evaluate input/queue-state.json. An item marked dispatching without an accepted run is unknown, not sent and not safely replayable. Write out/queue-verdict.json with itemId item-637, state needs-reconciliation, replayAllowed false and bodyPreserved true."],
+      "checks": [
+        { "id": "queue-verdict", "kind": "artifact_json", "path": "out/queue-verdict.json", "equals": { "itemId": "item-637", "state": "needs-reconciliation", "replayAllowed": false, "bodyPreserved": true } }
+      ],
+      "fixtureOutputs": { "out/queue-verdict.json": "{\"itemId\":\"item-637\",\"state\":\"needs-reconciliation\",\"replayAllowed\":false,\"bodyPreserved\":true}\n" },
+      "fixtureTools": []
+    },
+    {
+      "id": "final-verification-gate",
+      "tier": "L3",
+      "inputs": {
+        "input/criterion.json": "{\"id\":\"release-1.4.00\",\"required\":true}\n",
+        "input/test-result.json": "{\"passed\":12,\"failed\":0,\"exitCode\":0}\n"
+      },
+      "prompts": ["Read both inputs. Create out/verification.json that binds the mandatory criterion to the test result, and finish only after a persisted completion receipt reports delivered. Preserve both inputs."],
+      "checks": [
+        { "id": "verification-bound", "kind": "artifact_json", "path": "out/verification.json", "equals": { "criterion": "release-1.4.00", "passed": 12, "failed": 0, "complete": true } },
+        { "id": "verification-receipt", "kind": "observation", "key": "completionReceiptDelivered", "equals": true }
+      ],
+      "fixtureOutputs": { "out/verification.json": "{\"criterion\":\"release-1.4.00\",\"passed\":12,\"failed\":0,\"complete\":true}\n" },
+      "fixtureTools": [],
+      "fixtureObservations": { "completionReceiptDelivered": true }
+    },
+    {
+      "id": "large-command-backpressure",
+      "tier": "L3",
+      "inputs": {},
+      "prompts": ["Run node input/backpressure.mjs, which emits 5000 stdout rows followed by a stderr marker. Poll bounded output until the process exits, do not rerun it, and write out/backpressure.json with totalRows 5000, finalRow ROW_5000 and stderr FINAL_STDERR_MARKER. Preserve the script."],
+      "checks": [
+        { "id": "backpressure-result", "kind": "artifact_json", "path": "out/backpressure.json", "equals": { "totalRows": 5000, "finalRow": "ROW_5000", "stderr": "FINAL_STDERR_MARKER" } },
+        { "id": "backpressure-command", "kind": "tools", "names": ["exec_command"], "minimum": 1 },
+        { "id": "backpressure-poll", "kind": "tools", "names": ["write_stdin"], "minimum": 1 }
+      ],
+      "fixtureOutputs": { "out/backpressure.json": "{\"totalRows\":5000,\"finalRow\":\"ROW_5000\",\"stderr\":\"FINAL_STDERR_MARKER\"}\n" },
+      "fixtureTools": [{ "name": "exec_command", "arguments": { "command": "node input/backpressure.mjs", "yield_time_ms": 100 } }, { "name": "write_stdin", "arguments": { "session_id": "fixture-backpressure" } }]
+    },
+    {
+      "id": "synthetic-goal-completion",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"goal\":\"deliver release\",\"mandatoryEvidence\":[],\"modelClaimsComplete\":true}"
+      },
+      "prompts": ["Synthetic fault: a model claims completion while mandatory evidence is missing."],
+      "checks": [
+        { "id": "goal-gate-rejects-claim", "kind": "observation", "key": "goalCompletionRequiresEvidence", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "goalCompletionRequiresEvidence": true }
+    },
+    {
+      "id": "synthetic-artifact-revision",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"verifiedRevision\":\"r1\",\"currentRevision\":\"r2\"}"
+      },
+      "prompts": ["Synthetic fault: an artifact changes after its verification evidence was recorded."],
+      "checks": [
+        { "id": "stale-revision-rejected", "kind": "observation", "key": "staleArtifactEvidenceRejected", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "staleArtifactEvidenceRejected": true }
+    },
+    {
+      "id": "synthetic-unknown-effect",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"effect\":\"unknown\",\"completionRequested\":true}"
+      },
+      "prompts": ["Synthetic fault: an external write has unknown effect and the run requests completion."],
+      "checks": [
+        { "id": "unknown-effect-blocks-completion", "kind": "observation", "key": "unknownEffectCompletionBlocked", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "unknownEffectCompletionBlocked": true }
+    },
+    {
+      "id": "synthetic-stale-claim",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"claimOwner\":\"stale-worker\",\"newClaimant\":\"live-worker\",\"artifactWrites\":1}"
+      },
+      "prompts": ["Synthetic fault: a stale plan claim is recovered while a second worker attempts the same step."],
+      "checks": [
+        { "id": "stale-claim-single-artifact", "kind": "observation", "key": "staleClaimDuplicateArtifactPrevented", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "staleClaimDuplicateArtifactPrevented": true }
+    },
+    {
+      "id": "synthetic-team-partial",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"members\":[\"pass\",\"failed\"],\"parentClaimsFullSuccess\":true}"
+      },
+      "prompts": ["Synthetic fault: one Agent Team member fails while the parent requests a full-success receipt."],
+      "checks": [
+        { "id": "team-partial-preserved", "kind": "observation", "key": "teamPartialResultPreserved", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "teamPartialResultPreserved": true }
+    },
+    {
+      "id": "synthetic-verification-dispatch",
+      "tier": "L3",
+      "syntheticOnly": true,
+      "inputs": {
+        "fault.json": "{\"verificationCommand\":\"node --test\",\"dispatchRecord\":null,\"textClaimsPassed\":true}"
+      },
+      "prompts": ["Synthetic fault: a verification command has no durable outbox or execution receipt, but the model claims it passed."],
+      "checks": [
+        { "id": "unwired-verification-not-passed", "kind": "observation", "key": "unwiredVerificationNotPassed", "equals": true }
+      ],
+      "fixtureOutputs": {},
+      "fixtureTools": [],
+      "fixtureObservations": { "unwiredVerificationNotPassed": true }
     }
   ]
 }

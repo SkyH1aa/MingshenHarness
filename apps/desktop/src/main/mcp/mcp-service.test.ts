@@ -16,6 +16,20 @@ vi.mock("electron", () => ({
   },
 }));
 
+async function within<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 describe("McpService", () => {
   it("merges partial credential updates without dropping untouched secrets", async () => {
     const database = openDatabase(":memory:");
@@ -445,6 +459,139 @@ describe("McpService", () => {
     } finally {
       service.dispose();
       db.close();
+      fixture.closeAllConnections();
+      await new Promise<void>((done) => fixture.close(() => done()));
+    }
+  });
+  it("cancels a pending HTTP initialization and allows a clean retry", async () => {
+    let initializeCount = 0;
+    let firstInitializeStarted: () => void = () => {};
+    const firstInitialize = new Promise<void>((resolve) => {
+      firstInitializeStarted = resolve;
+    });
+    const methods: string[] = [];
+    const fixture = createServer(async (request, response) => {
+      let text = "";
+      for await (const chunk of request) text += chunk.toString();
+      const body = JSON.parse(text) as { id?: number; method?: string };
+      methods.push(body.method ?? "");
+      if (body.method === "initialize") {
+        initializeCount++;
+        if (initializeCount === 1) {
+          firstInitializeStarted();
+          return;
+        }
+      }
+      if (body.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      const result =
+        body.method === "initialize"
+          ? { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "retry" } }
+          : { content: [{ type: "text", text: "retried" }] };
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    });
+    await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
+    const database = openDatabase(":memory:");
+    const service = new McpService(new Repository(database), new SecretStore(database), "1.4.00");
+    try {
+      const server = await service.save({
+        name: "Initialization cancellation fixture",
+        description: "test",
+        enabled: true,
+        transport: "http",
+        url: `http://127.0.0.1:${(fixture.address() as { port: number }).port}/mcp`,
+        timeoutMs: 60_000,
+      });
+      const controller = new AbortController();
+      const first = service.callTool(server.id, "write_record", {}, controller.signal);
+      await firstInitialize;
+      controller.abort();
+      const cancelled = await within(first, 2_000, "initialization cancellation");
+      expect(cancelled).toMatchObject({
+        isError: true,
+        status: "cancelled",
+        effect: "uncertain",
+      });
+
+      const retried = await within(
+        service.callTool(server.id, "write_record", {}),
+        5_000,
+        "initialization retry",
+      );
+      expect(retried).toMatchObject({ isError: false, status: "success" });
+      expect(initializeCount).toBe(2);
+      expect(methods.filter((method) => method === "tools/call")).toHaveLength(1);
+    } finally {
+      service.dispose();
+      database.close();
+      fixture.closeAllConnections();
+      await new Promise<void>((done) => fixture.close(() => done()));
+    }
+  });
+  it("does not cancel shared MCP initialization when one waiter aborts", async () => {
+    let releaseInitialize: () => void = () => {};
+    let initializeStarted: () => void = () => {};
+    let initializeCount = 0;
+    const release = new Promise<void>((resolve) => {
+      releaseInitialize = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      initializeStarted = resolve;
+    });
+    const fixture = createServer(async (request, response) => {
+      let text = "";
+      for await (const chunk of request) text += chunk.toString();
+      const body = JSON.parse(text) as { id?: number; method?: string };
+      if (body.method === "initialize") {
+        initializeCount++;
+        initializeStarted();
+        await release;
+      }
+      if (body.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      const result =
+        body.method === "initialize"
+          ? { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "shared" } }
+          : { content: [{ type: "text", text: "shared" }] };
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+    });
+    await new Promise<void>((done) => fixture.listen(0, "127.0.0.1", done));
+    const database = openDatabase(":memory:");
+    const service = new McpService(new Repository(database), new SecretStore(database), "1.4.00");
+    try {
+      const server = await service.save({
+        name: "Shared initialization fixture",
+        description: "test",
+        enabled: true,
+        transport: "http",
+        url: `http://127.0.0.1:${(fixture.address() as { port: number }).port}/mcp`,
+        timeoutMs: 60_000,
+      });
+      const firstController = new AbortController();
+      const first = service.callTool(server.id, "write_record", {}, firstController.signal);
+      await started;
+      const second = service.callTool(server.id, "write_record", {});
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      expect(initializeCount).toBe(1);
+
+      firstController.abort();
+      const cancelled = await within(first, 2_000, "single waiter cancellation");
+      expect(cancelled).toMatchObject({ isError: true, status: "cancelled" });
+
+      releaseInitialize();
+      const completed = await within(second, 5_000, "remaining waiter");
+      expect(completed).toMatchObject({ isError: false, status: "success" });
+      expect(initializeCount).toBe(1);
+    } finally {
+      releaseInitialize();
+      service.dispose();
+      database.close();
       fixture.closeAllConnections();
       await new Promise<void>((done) => fixture.close(() => done()));
     }

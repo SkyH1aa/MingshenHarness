@@ -72,4 +72,104 @@ describe("QuestionBroker recovery", () => {
     controller.abort();
     await cancelled;
   });
+
+  it("rejects and detaches a question when initial state notification throws", async () => {
+    const changed = vi.fn().mockImplementationOnce(() => {
+      throw new Error("initial notification failed");
+    });
+    const broker = new QuestionBroker(undefined, changed);
+    const controller = new AbortController();
+    const result = broker.ask(request("initial-notification"), controller.signal);
+
+    await expect(result).rejects.toThrow("initial notification failed");
+    expect(broker.state()).toEqual({ revision: 1, requests: [] });
+    const callsAfterFailure = changed.mock.calls.length;
+    expect(() => controller.abort()).not.toThrow();
+    expect(changed).toHaveBeenCalledTimes(callsAfterFailure);
+  });
+
+  it("settles cancellation when the resolved notification throws", async () => {
+    const resolved = vi.fn();
+    const broker = new QuestionBroker(resolved);
+    const controller = new AbortController();
+    const result = broker.ask(request("abort-notification"), controller.signal);
+    resolved.mockImplementationOnce(() => {
+      throw new Error("abort resolved notification failed");
+    });
+    const cancelled = expect(result).rejects.toThrow("abort resolved notification failed");
+
+    expect(() => controller.abort()).not.toThrow();
+    await cancelled;
+    expect(broker.state().requests).toEqual([]);
+  });
+
+  it("rejects an answer whose notification fails and removes its abort listener", async () => {
+    const changed = vi.fn();
+    const broker = new QuestionBroker(undefined, changed);
+    const controller = new AbortController();
+    const result = broker.ask(request("answer-notification"), controller.signal);
+    changed.mockImplementationOnce(() => {
+      throw new Error("answer notification failed");
+    });
+
+    broker.answer({ questionId: "answer-notification", answer: "Yes" });
+    await expect(result).rejects.toThrow("answer notification failed");
+    expect(broker.state().requests).toEqual([]);
+    const callsAfterFailure = changed.mock.calls.length;
+    expect(() => broker.answer({ questionId: "answer-notification", answer: "Yes" })).not.toThrow();
+    expect(() => controller.abort()).not.toThrow();
+    expect(changed).toHaveBeenCalledTimes(callsAfterFailure);
+  });
+
+  it("still delivers the resolved notification when the state notification fails", async () => {
+    const resolved = vi.fn();
+    const changed = vi.fn();
+    const broker = new QuestionBroker(resolved, changed);
+    const controller = new AbortController();
+    const result = broker.ask(request("resolved-after-state-failure"), controller.signal);
+    changed.mockImplementationOnce(() => {
+      throw new Error("state notification failed");
+    });
+
+    broker.answer({ questionId: "resolved-after-state-failure", answer: "Yes" });
+    await expect(result).rejects.toThrow("state notification failed");
+    expect(resolved).toHaveBeenCalledOnce();
+    const callsAfterFailure = changed.mock.calls.length;
+    expect(() => controller.abort()).not.toThrow();
+    expect(changed).toHaveBeenCalledTimes(callsAfterFailure);
+    expect(resolved).toHaveBeenCalledOnce();
+  });
+
+  it("cancels every matching question even when completion notifications keep throwing", async () => {
+    const resolved = vi.fn().mockImplementation(() => {
+      throw new Error("resolved notification failed");
+    });
+    const broker = new QuestionBroker(resolved);
+    const controller = new AbortController();
+    const first = broker.ask(request("first", "target"), controller.signal);
+    const second = broker.ask(request("second", "target"), controller.signal);
+    const third = broker.ask(request("third", "other"), controller.signal);
+    const firstFailure = expect(first).rejects.toThrow("resolved notification failed");
+    const secondFailure = expect(second).rejects.toThrow("resolved notification failed");
+
+    expect(() => broker.cancelSession("target")).not.toThrow();
+    await Promise.all([firstFailure, secondFailure]);
+    expect(broker.list().map(({ id }) => id)).toEqual(["third"]);
+
+    const thirdFailure = expect(third).rejects.toThrow("resolved notification failed");
+    expect(() => controller.abort()).not.toThrow();
+    await thirdFailure;
+    expect(broker.state().requests).toEqual([]);
+  });
+
+  it("keeps an existing waiter when a duplicate question ID is attempted", async () => {
+    const broker = new QuestionBroker();
+    const controller = new AbortController();
+    const original = broker.ask(request("duplicate"), controller.signal);
+
+    await expect(broker.ask(request("duplicate"), controller.signal)).rejects.toThrow("已存在");
+    expect(broker.get("duplicate")?.id).toBe("duplicate");
+    broker.answer({ questionId: "duplicate", answer: "Yes" });
+    await expect(original).resolves.toMatchObject({ answer: "Yes" });
+  });
 });

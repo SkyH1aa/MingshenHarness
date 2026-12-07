@@ -1,13 +1,17 @@
-import { Bot, Pencil, Plus, Save, ShieldCheck, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { Bot, Pencil, Plus, RefreshCw, Save, ShieldCheck, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { DEFAULT_TOOL_ROUNDS, MAX_TOOL_ROUNDS } from "../../../shared/agent-limits";
-import { supportsSubagentModel } from "../../../shared/agent-profile-model";
+import {
+  type SubagentModelOverride,
+  supportsSubagentModel,
+} from "../../../shared/agent-profile-model";
 import type {
   AgentProfileRole,
   AgentProfileSaveInput,
   AgentProfileView,
   ProviderView,
 } from "../../../shared/domain";
+import { isTextModel } from "../../../shared/model-capabilities";
 import { tr } from "../i18n/index";
 import { profileApplicableModes, WORKSPACE_AGENT_MODES } from "../lib/agent-mode-ui";
 import { useDialog } from "./DialogProvider";
@@ -74,15 +78,88 @@ export function AgentSettings({ profiles, providers, onChanged }: AgentSettingsP
   const [draft, setDraft] = useState<AgentProfileSaveInput | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [globalModel, setGlobalModel] = useState<SubagentModelOverride>({
+    enabled: false,
+    modelId: null,
+  });
+  const [globalModelBusy, setGlobalModelBusy] = useState(false);
+  const [globalModelError, setGlobalModelError] = useState<string | null>(null);
+  const [globalModelSaved, setGlobalModelSaved] = useState(false);
+  const [globalModelLoadState, setGlobalModelLoadState] = useState<"loading" | "loaded" | "error">(
+    "loading",
+  );
+  const [globalModelLoadAttempt, setGlobalModelLoadAttempt] = useState(0);
+  const globalModelRequestRef = useRef(0);
   const modelProviders = providers
+    .filter((provider) => provider.protocol !== "openai_images")
     .map((provider) => ({
       ...provider,
-      models: provider.models.filter((model) => model.enabled),
+      models: provider.models.filter((model) => model.enabled && isTextModel(model)),
     }))
     .filter((provider) => provider.models.length > 0);
   const selectedModelProvider = modelProviders.find((provider) =>
     provider.models.some((model) => model.id === draft?.modelId),
   );
+  const selectedGlobalProvider = modelProviders.find((provider) =>
+    provider.models.some((model) => model.id === globalModel.modelId),
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: An explicit retry reloads the persisted setting.
+  useEffect(() => {
+    let active = true;
+    const request = ++globalModelRequestRef.current;
+    void Promise.resolve()
+      .then(() => window.mingshen.getSubagentModelOverride())
+      .then((settings) => {
+        if (!active || request !== globalModelRequestRef.current) return;
+        setGlobalModel(settings);
+        setGlobalModelLoadState("loaded");
+      })
+      .catch((cause) => {
+        if (active && request === globalModelRequestRef.current) {
+          setGlobalModelError(cause instanceof Error ? cause.message : String(cause));
+          setGlobalModelLoadState("error");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [globalModelLoadAttempt]);
+
+  const saveGlobalModel = async () => {
+    if (
+      globalModelLoadState !== "loaded" ||
+      globalModelBusy ||
+      (globalModel.enabled && !globalModel.modelId)
+    ) {
+      return;
+    }
+    setGlobalModelBusy(true);
+    setGlobalModelError(null);
+    setGlobalModelSaved(false);
+    const request = ++globalModelRequestRef.current;
+    try {
+      const saved = await window.mingshen.setSubagentModelOverride(globalModel);
+      if (request !== globalModelRequestRef.current) return;
+      setGlobalModel(saved);
+      setGlobalModelSaved(true);
+    } catch (cause) {
+      if (request !== globalModelRequestRef.current) return;
+      setGlobalModelError(cause instanceof Error ? cause.message : String(cause));
+      try {
+        const authoritative = await Promise.resolve().then(() =>
+          window.mingshen.getSubagentModelOverride(),
+        );
+        if (request === globalModelRequestRef.current) {
+          setGlobalModel(authoritative);
+        }
+      } catch {
+        // Preserve the save error and the user's unsaved input for a retry.
+      }
+    } finally {
+      if (request === globalModelRequestRef.current) setGlobalModelBusy(false);
+    }
+  };
 
   const save = async () => {
     if (!draft) {
@@ -385,6 +462,110 @@ export function AgentSettings({ profiles, providers, onChanged }: AgentSettingsP
 
   return (
     <div className="settings-page">
+      <section className="settings-block">
+        <div className="settings-block__heading">
+          <div>
+            <h3>{tr("全局 SubAgent 模型")}</h3>
+            <p>
+              {tr(
+                "启用后统一覆盖所有 Subagent 类型 Agent 的模型；主 Agent、Plan Agent、权限和会话模型不受影响。",
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="settings-form-grid" aria-busy={globalModelLoadState === "loading"}>
+          <div className="field settings-form-grid__full">
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={globalModel.enabled}
+                disabled={globalModelBusy || globalModelLoadState !== "loaded"}
+                onChange={(event) => {
+                  setGlobalModel({ ...globalModel, enabled: event.target.checked });
+                  setGlobalModelSaved(false);
+                }}
+              />
+              {tr("对所有含 SubAgent 属性的 Agent 使用统一模型")}
+            </label>
+            <small className="field__hint">
+              {tr("关闭时恢复各 Agent 独立模型；没有独立模型的 Agent 继续继承主会话模型。")}
+            </small>
+          </div>
+          <div className="field settings-form-grid__full">
+            <span>{tr("SubAgent 全局模型")}</span>
+            <ModelPicker
+              providers={modelProviders}
+              value={
+                selectedGlobalProvider && globalModel.modelId
+                  ? { providerId: selectedGlobalProvider.id, configId: globalModel.modelId }
+                  : null
+              }
+              onChange={({ configId }) => {
+                setGlobalModel({ ...globalModel, modelId: configId });
+                setGlobalModelSaved(false);
+              }}
+              disabled={
+                globalModelBusy || globalModelLoadState !== "loaded" || !globalModel.enabled
+              }
+              ariaLabel={tr("SubAgent 全局模型")}
+              placeholder={tr("选择支持文本的模型")}
+              onClear={() => {
+                setGlobalModel({ ...globalModel, modelId: null });
+                setGlobalModelSaved(false);
+              }}
+            />
+          </div>
+          {globalModelLoadState === "loading" ? (
+            <p className="settings-form-grid__full" role="status">
+              {tr("正在加载本地数据")}
+            </p>
+          ) : null}
+          {globalModelError ? (
+            <p className="form-error settings-form-grid__full" role="alert">
+              {globalModelError}
+            </p>
+          ) : null}
+          {globalModelSaved ? (
+            <p
+              className="settings-form-grid__full"
+              role="status"
+              data-testid="subagent-global-model-saved"
+            >
+              {tr("全局 SubAgent 模型设置已保存。")}
+            </p>
+          ) : null}
+          <div className="settings-actions settings-form-grid__full">
+            {globalModelLoadState === "error" ? (
+              <button
+                className="btn btn--ghost"
+                type="button"
+                onClick={() => {
+                  setGlobalModelLoadState("loading");
+                  setGlobalModelError(null);
+                  setGlobalModelLoadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                <RefreshCw aria-hidden="true" size={15} />
+                {tr("重试")}
+              </button>
+            ) : null}
+            <button
+              className="btn btn--primary"
+              type="button"
+              data-testid="subagent-global-model-save"
+              disabled={
+                globalModelLoadState !== "loaded" ||
+                globalModelBusy ||
+                (globalModel.enabled && !globalModel.modelId)
+              }
+              onClick={() => void saveGlobalModel()}
+            >
+              <Save aria-hidden="true" size={15} />
+              {globalModelBusy ? tr("保存中") : tr("保存全局模型设置")}
+            </button>
+          </div>
+        </div>
+      </section>
       <section className="settings-block">
         <div className="settings-block__heading">
           <div>

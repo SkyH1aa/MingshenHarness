@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ModelConfig, ProviderView } from "../../../shared/domain";
 import {
   catalogMoveBefore,
+  filterCatalogProviders,
+  filterDiscoveredModels,
   orderCatalogProviders,
   starredCatalogModels,
   starredModelLabel,
@@ -40,6 +42,32 @@ function provider(id: string, modelIds: string[]): ProviderView {
 }
 
 describe("visible model catalog", () => {
+  it("combines provider, display name and wire ID terms on the same model without mutating the catalog", () => {
+    const first = provider("North", ["第一个", "备用"]);
+    const second = provider("South", ["第一个"]);
+    const providers = [first, second, provider("Empty", [])];
+    expect(filterCatalogProviders(providers, "  ")).toBe(providers);
+    expect(filterCatalogProviders(providers, "ＮＯＲＴＨ")).toEqual([first]);
+    expect(filterCatalogProviders(providers, " empty ")).toEqual([providers[2]]);
+    const matches = filterCatalogProviders(providers, "SAME-WIRE north 第一");
+    expect(matches.map((p) => p.id)).toEqual([first.id]);
+    expect(matches[0]?.models).toEqual([first.models[0]]);
+    expect(filterCatalogProviders(providers, "第一个 备用")).toEqual([]);
+    expect(filterCatalogProviders(providers, "south 备用")).toEqual([]);
+    expect(filterCatalogProviders(providers, "catalog.invalid")).toEqual([]);
+    expect(first.models).toHaveLength(2);
+  });
+
+  it("includes fetched IDs for settings searches without turning them into selectable chat models", () => {
+    const providers = [provider("North", [])];
+    const ids = ["wire-2-mini", "wire-1"];
+    const query = "north MINI";
+    expect(filterCatalogProviders(providers, query)).toEqual([]);
+    expect(filterCatalogProviders(providers, query, new Map([["North", ids]]))).toEqual(providers);
+    expect(filterDiscoveredModels(ids, "Provider North", query)).toEqual([ids[0]]);
+    expect(filterDiscoveredModels(ids, "Provider North", "north")).toBe(ids);
+  });
+
   it("applies saved order once, ignores removed suppliers and appends newly created ones", () => {
     const providers = [provider("a", []), provider("b", []), provider("new", [])];
     const order = ["missing", "b", "b", "a"];

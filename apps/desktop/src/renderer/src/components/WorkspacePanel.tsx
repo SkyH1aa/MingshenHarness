@@ -693,7 +693,7 @@ export function WorkspacePanel({
       </section>
 
       <div className="workspace-tasks" hidden={tab !== "tasks"}>
-        {visitedTasks === sessionId || (active && tab === "tasks") ? taskContent : null}
+        {active && (visitedTasks === sessionId || tab === "tasks") ? taskContent : null}
       </div>
 
       {!root &&

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APP_VERSION } from "../../shared/release";
 import type { ManagedPolicyService } from "../policy/managed-policy-service";
-import { isNewerVersion, parseRelease, UpdateService } from "./update-service";
+import {
+  isNewerVersion,
+  parseGitHubRelease,
+  parseRelease,
+  UpdateService,
+  usesGitHubReleases,
+} from "./update-service";
 
 const metadata = [
   {
@@ -15,6 +21,31 @@ const metadata = [
     published_at: "2026-11-03T00:00:00Z",
   },
 ];
+function githubRelease(
+  version: string,
+  overrides: Record<string, unknown> = {},
+  assetOverrides: Record<string, unknown> = {},
+) {
+  const name = `MingshenHarness-${version}-x64.zip`;
+  return {
+    tag_name: `v${version}`,
+    draft: false,
+    prerelease: false,
+    body: "GitHub test release",
+    published_at: "2026-12-07T00:00:00Z",
+    assets: [
+      {
+        name,
+        size: 1024,
+        state: "uploaded",
+        digest: `sha256:${"a".repeat(64)}`,
+        browser_download_url: `https://github.com/SkyH1aa/MingshenHarness/releases/download/v${version}/${name}`,
+        ...assetOverrides,
+      },
+    ],
+    ...overrides,
+  };
+}
 const roots: string[] = [];
 const services: UpdateService[] = [];
 
@@ -130,10 +161,43 @@ describe("Release checks", () => {
       parseRelease([{ ...metadata[0], download_page_url: "javascript:alert(1)" }]),
     ).toThrow();
     expect(() => parseRelease([...metadata, ...metadata])).toThrow("latest");
+    expect(usesGitHubReleases("1.3.92")).toBe(false);
+    expect(usesGitHubReleases("1.3.99")).toBe(false);
+    expect(usesGitHubReleases("1.4.00")).toBe(true);
+    expect(usesGitHubReleases("1.4.01")).toBe(true);
+  });
+  it("accepts only a stable, version-matched GitHub release with one digest-pinned ZIP", () => {
+    expect(parseGitHubRelease(githubRelease("1.4.01"))).toMatchObject({
+      version: "1.4.01",
+      packageFormat: "zip",
+      packageSize: 1024,
+      packageSha256: "a".repeat(64),
+      downloadUrl:
+        "https://github.com/SkyH1aa/MingshenHarness/releases/download/v1.4.01/MingshenHarness-1.4.01-x64.zip",
+    });
+    expect(() => parseGitHubRelease(githubRelease("1.4.01", { draft: true }))).toThrow("stable");
+    expect(() => parseGitHubRelease(githubRelease("1.4.01", { prerelease: true }))).toThrow(
+      "stable",
+    );
+    expect(() => parseGitHubRelease(githubRelease("1.4.01", { tag_name: "v1.4.02" }))).toThrow(
+      "do not match",
+    );
+    expect(() => parseGitHubRelease(githubRelease("1.4.01", {}, { digest: null }))).toThrow(
+      "SHA-256",
+    );
+    expect(() =>
+      parseGitHubRelease(
+        githubRelease("1.4.01", {}, { browser_download_url: "https://evil.example/asset.zip" }),
+      ),
+    ).toThrow("Invalid GitHub update ZIP URL");
+
+    const duplicated = githubRelease("1.4.01") as { assets: unknown[] };
+    duplicated.assets.push(structuredClone(duplicated.assets[0]));
+    expect(() => parseGitHubRelease(duplicated)).toThrow("exactly one");
   });
   it("checks at startup and every 24 hours, deduplicates notices and keeps errors visible", async () => {
     vi.useFakeTimers();
-    const fetcher = vi.fn().mockImplementation(async () => new Response(JSON.stringify(metadata)));
+    const fetcher = vi.fn().mockImplementation(async () => Response.json(githubRelease("8.8.8")));
     const events: Array<{ state: string; notify: boolean }> = [];
     const service = new UpdateService(
       (status, notify) => events.push({ state: status.state, notify }),
@@ -144,8 +208,15 @@ describe("Release checks", () => {
     expect(service.status()).toMatchObject({
       state: "available",
       currentVersion: APP_VERSION,
-      release: { version: "8.8.8", downloadUrl: "https://example.com/" },
+      release: {
+        version: "8.8.8",
+        downloadUrl:
+          "https://github.com/SkyH1aa/MingshenHarness/releases/download/v8.8.8/MingshenHarness-8.8.8-x64.zip",
+      },
     });
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest",
+    );
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(events.filter((e) => e.notify)).toHaveLength(1);
@@ -157,7 +228,7 @@ describe("Release checks", () => {
     const emit = vi.fn();
     const service = new UpdateService(
       emit,
-      vi.fn(async () => new Response(JSON.stringify([{ ...metadata[0], version: APP_VERSION }]))),
+      vi.fn(async () => Response.json(githubRelease(APP_VERSION))),
     );
     expect((await service.check()).state).toBe("current");
     expect(emit.mock.calls.every(([, notify]) => !notify)).toBe(true);
@@ -172,7 +243,13 @@ describe("Managed update policy boundaries", () => {
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json([]));
     const policy = policyHarness();
-    const service = new UpdateService(() => undefined, fetcher, undefined, policy.service);
+    const service = new UpdateService(
+      () => undefined,
+      fetcher,
+      undefined,
+      policy.service,
+      "1.3.92",
+    );
     services.push(service);
 
     expect((await service.check()).state).toBe("current");
@@ -189,7 +266,7 @@ describe("Managed update policy boundaries", () => {
   });
 
   it("does not silently approve an automatic check that policy marks as ask", async () => {
-    const fetcher = vi.fn(async () => Response.json(metadata));
+    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.01")));
     const policy = policyHarness();
     policy.assertCapability.mockImplementation(
       (capability: string, options?: { approved?: boolean }) => {
@@ -214,15 +291,9 @@ describe("Managed update policy boundaries", () => {
 
   it("rechecks download network policy immediately before the package fetch", async () => {
     const root = await temporaryDirectory();
-    const release = [
-      {
-        ...metadata[0],
-        package_format: "zip",
-        package_sha256: "a".repeat(64),
-        package_size: 1,
-      },
-    ];
-    const releaseFetcher = vi.fn(async () => Response.json(release));
+    const releaseFetcher = vi.fn(async () =>
+      Response.json(githubRelease("1.4.01", {}, { size: 1 })),
+    );
     const packageFetcher = vi.fn();
     const policy = policyHarness();
     let approvedNetworkChecks = 0;
@@ -256,6 +327,62 @@ describe("Managed update policy boundaries", () => {
     );
     expect(packageFetcher).not.toHaveBeenCalled();
   });
+
+  it("bridges a 1.3.92 client to the SQL-published 1.4.00 package", async () => {
+    const legacy = [
+      {
+        version: "1.4.00",
+        download_page_url:
+          "https://github.com/SkyH1aa/MingshenHarness/releases/download/v1.4.00/MingshenHarness-1.4.00-x64.zip",
+        published_at: "2026-12-07T00:00:00Z",
+        package_format: "zip",
+        package_sha256: "b".repeat(64),
+        package_size: 1234,
+      },
+    ];
+    const fetcher = vi.fn(async () => Response.json(legacy));
+    const service = new UpdateService(() => undefined, fetcher, undefined, undefined, "1.3.92");
+    services.push(service);
+
+    expect(await service.check()).toMatchObject({
+      state: "available",
+      currentVersion: "1.3.92",
+      release: { version: "1.4.00", packageSize: 1234, packageSha256: "b".repeat(64) },
+    });
+    expect(fetcher).toHaveBeenCalledWith(
+      expect.stringContaining("mingshen_get_latest_release_v2"),
+      expect.anything(),
+    );
+  });
+
+  it.each(["1.4.00", "1.4.01"])("uses only GitHub Releases for client %s", async (installed) => {
+    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.02")));
+    const service = new UpdateService(() => undefined, fetcher, undefined, undefined, installed);
+    services.push(service);
+
+    expect((await service.check()).release?.version).toBe("1.4.02");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest",
+      expect.anything(),
+    );
+  });
+
+  it.each([404, 429, 503])(
+    "does not fall back to SQL when GitHub returns HTTP %s",
+    async (status) => {
+      const fetcher = vi.fn(async () => new Response("unavailable", { status }));
+      const service = new UpdateService(() => undefined, fetcher, undefined, undefined, "1.4.00");
+      services.push(service);
+
+      expect((await service.check()).error).toContain(String(status));
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith(
+        "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest",
+        expect.anything(),
+      );
+    },
+  );
 
   it("carries explicit install approval through the waiting-for-idle flow", async () => {
     let active = 1;

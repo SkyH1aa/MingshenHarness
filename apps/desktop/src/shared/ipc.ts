@@ -1,3 +1,9 @@
+import type {
+  AgentTeamSaveInput,
+  AgentTeamView,
+  SessionAgentTeamSelection,
+  SessionAgentTeamSelectionInput,
+} from "./agent-team";
 import type { AutoDriveResult } from "./autodrive";
 import type { ComposerDraft, SaveComposerDraftInput } from "./composer-draft";
 import type { CoordinationStateView } from "./coordination";
@@ -75,9 +81,19 @@ import type {
   DraftAssistSettings,
   DraftPolishInput,
   DraftPolishResult,
+  GoalContractDraftInput,
+  GoalContractDraftResult,
   ProjectToneInput,
   ProjectToneView,
 } from "./draft-assist";
+import type {
+  GoalAggregate,
+  GoalCreateInput,
+  GoalProposalConfirmationInput,
+  GoalStatusIpcInput,
+  GoalTargetUpdateIpcInput,
+  GoalUpdateIpcInput,
+} from "./goal";
 import type {
   HistoryImportInput,
   HistoryImportProgress,
@@ -121,7 +137,17 @@ import type {
   LocalReviewRequest,
   LocalReviewSnapshot,
 } from "./local-review";
-import type { EffectiveManagedPolicy, ManagedPolicyLayer } from "./managed-policy";
+import type {
+  EffectiveManagedPolicy,
+  ManagedPolicyLayer,
+  ManagedPolicyUserWriteRequest,
+  ManagedPolicyUserWriteResult,
+} from "./managed-policy";
+import type {
+  GoalManualEvidenceResult,
+  GoalManualEvidenceSubmission,
+  ManualEvidenceContext,
+} from "./manual-evidence";
 import type {
   ModelCatalogPreferences,
   MoveCatalogProviderInput,
@@ -157,6 +183,12 @@ import type {
   QuickChatAction,
   QuickChatState,
 } from "./quick-chat";
+import type {
+  RunSettlementRecoveryListInput,
+  RunSettlementRecoveryResolveInput,
+  RunSettlementRecoveryResult,
+  RunSettlementRecoveryView,
+} from "./run-settlement-recovery";
 import type { RunSteeringInput, RunSteeringReceipt, RunSteeringState } from "./run-steering";
 import type { RendererErrorReport, RuntimeLogStatus } from "./runtime-log";
 import type { ScenePowerState } from "./scene-power";
@@ -307,6 +339,7 @@ export const IPC_CHANNELS = {
   sessionMessages: "session:messages",
   sessionMessagePage: "session:message-page",
   sessionMessageText: "session:message-text",
+  sessionMessageAttachment: "session:message-attachment",
   projectDisplayNameSet: "project:display-name-set",
   sessionOpened: "session:opened",
   sessionRunState: "session:run-state",
@@ -314,11 +347,31 @@ export const IPC_CHANNELS = {
   sessionRetentionGet: "session:retention-get",
   sessionRetentionSet: "session:retention-set",
   chatSend: "chat:send",
+  goalsList: "goals:list",
+  goalGet: "goals:get",
+  goalCompletionDecisionGet: "goals:completion-decision-get",
+  goalManualEvidenceContext: "goals:manual-evidence-context",
+  goalManualEvidenceSubmit: "goals:manual-evidence-submit",
+  goalCreate: "goals:create",
+  goalPropose: "goals:propose",
+  goalConfirmProposal: "goals:confirm-proposal",
+  goalUpdate: "goals:update",
+  goalUpdateTarget: "goals:update-target",
+  goalSetStatus: "goals:set-status",
+  runSettlementRecoveryList: "run-settlement-recovery:list",
+  runSettlementRecoveryResolve: "run-settlement-recovery:resolve",
   runSteeringGet: "chat:steering-get",
   runSteeringSend: "chat:steering-send",
   autoDriveSuggest: "chat:autodrive-suggest",
   autoDriveCancel: "chat:autodrive-cancel",
   agentCoordinationGet: "chat:coordination-get",
+  agentTeamsList: "agent-teams:list",
+  agentTeamSave: "agent-teams:save",
+  agentTeamRemove: "agent-teams:remove",
+  sessionAgentTeamGet: "agent-teams:session-get",
+  sessionAgentTeamSet: "agent-teams:session-set",
+  schedulerTasksList: "scheduler:tasks-list",
+  schedulerTaskDetail: "scheduler:task-detail",
   composerDraftGet: "composer:draft-get",
   composerDraftSave: "composer:draft-save",
   composerDraftClear: "composer:draft-clear",
@@ -328,6 +381,7 @@ export const IPC_CHANNELS = {
   draftAssistSettingsGet: "draft-assist:settings-get",
   draftAssistSettingsSet: "draft-assist:settings-set",
   draftAssistPolish: "draft-assist:polish",
+  draftAssistGoalContract: "draft-assist:goal-contract",
   draftAssistCancel: "draft-assist:cancel",
   projectToneGet: "draft-assist:project-tone-get",
   projectToneSet: "draft-assist:project-tone-set",
@@ -413,11 +467,16 @@ export const IPC_CHANNELS = {
   agentProfilesList: "agents:profiles-list",
   agentProfileSave: "agents:profile-save",
   agentProfileRemove: "agents:profile-remove",
+  subagentModelOverrideGet: "agents:subagent-model-override-get",
+  subagentModelOverrideSet: "agents:subagent-model-override-set",
   projectInstructions: "agents:project-instructions",
   projectTrustGet: "workspace:trust-get",
   projectTrustSet: "workspace:trust-set",
   diagnosticsRun: "workspace:diagnostics-run",
   snapshotsList: "workspace:snapshots-list",
+  snapshotCreate: "workspace:snapshot-create",
+  snapshotPreferencesGet: "workspace:snapshot-preferences-get",
+  snapshotPreferencesSet: "workspace:snapshot-preferences-set",
   snapshotWorkspacesList: "workspace:snapshot-workspaces-list",
   workspaceSnapshotsList: "workspace:workspace-snapshots-list",
   snapshotDelete: "workspace:snapshot-delete",
@@ -431,6 +490,10 @@ export const IPC_CHANNELS = {
   workbenchGet: "workbench:get",
   subagentOutput: "workbench:subagent-output",
   workbenchPlanUpdate: "workbench:plan-update",
+  planApprovalGet: "workbench:plan-approval-get",
+  planModeSet: "workbench:plan-mode-set",
+  planApprovalApprove: "workbench:plan-approval-approve",
+  planApprovalRevoke: "workbench:plan-approval-revoke",
   workbenchResume: "workbench:resume",
   projectPlansList: "workbench:plans-list",
   projectPlanSave: "workbench:plan-save",
@@ -515,7 +578,9 @@ export interface MingshenDesktopApi {
     office: OfficeDeliverySettings;
   }>;
   setModelWatchdogSettings(settings: ModelWatchdogSettings): Promise<ModelWatchdogSettings>;
-  saveManagedUserPolicy(layer: ManagedPolicyLayer | null): Promise<void>;
+  saveManagedUserPolicy(
+    request: ManagedPolicyUserWriteRequest,
+  ): Promise<ManagedPolicyUserWriteResult>;
   setOfficeDeliverySettings(settings: OfficeDeliverySettings): Promise<OfficeDeliverySettings>;
   listOfficeDeliveries(sessionId: string): Promise<OfficeDeliveryReceipt[]>;
   continueOfficeDelivery(input: {
@@ -723,16 +788,48 @@ export interface MingshenDesktopApi {
   getSessionMessageText(
     input: import("./session-catalog").SessionMessageTextInput,
   ): Promise<import("./session-catalog").SessionMessageTextPage>;
+  getSessionMessageAttachment(
+    input: import("./session-catalog").SessionMessageAttachmentInput,
+  ): Promise<import("./session-catalog").SessionMessageAttachmentResult>;
   markSessionOpened(sessionId: string | null): Promise<void>;
   getSessionRunState(sessionId: string): Promise<SessionRunState | null>;
   getSessionRetention(): Promise<SessionRetentionSettings>;
   setSessionRetention(settings: SessionRetentionSettings): Promise<SessionRetentionSettings>;
   sendChat(input: ChatSendInput): Promise<{ runId: string }>;
+  listGoals(sessionId: string): Promise<GoalAggregate[]>;
+  getGoal(sessionId: string, goalId: string): Promise<GoalAggregate>;
+  getGoalCompletionDecision(
+    sessionId: string,
+    runId: string,
+  ): Promise<import("./completion-decision").CompletionDecision | null>;
+  getGoalManualEvidenceContext(sessionId: string, runId: string): Promise<ManualEvidenceContext>;
+  submitGoalManualEvidence(input: GoalManualEvidenceSubmission): Promise<GoalManualEvidenceResult>;
+  createGoal(input: GoalCreateInput): Promise<GoalAggregate>;
+  proposeGoal(input: GoalCreateInput): Promise<GoalAggregate>;
+  confirmGoalProposal(input: GoalProposalConfirmationInput): Promise<GoalAggregate>;
+  updateGoal(input: GoalUpdateIpcInput): Promise<GoalAggregate>;
+  updateRunningGoal(input: GoalTargetUpdateIpcInput): Promise<GoalAggregate>;
+  setGoalStatus(input: GoalStatusIpcInput): Promise<GoalAggregate>;
+  listRunSettlementRecoveries(
+    input?: RunSettlementRecoveryListInput,
+  ): Promise<RunSettlementRecoveryView[]>;
+  resolveRunSettlementRecovery(
+    input: RunSettlementRecoveryResolveInput,
+  ): Promise<RunSettlementRecoveryResult>;
   getRunSteering(sessionId: string): Promise<RunSteeringState | null>;
   steerRun(input: RunSteeringInput): Promise<RunSteeringReceipt>;
   getAutoDriveSuggestions(sessionId: string): Promise<AutoDriveResult>;
   cancelAutoDrive(sessionId: string): Promise<void>;
   getAgentCoordination(sessionId: string): Promise<CoordinationStateView | null>;
+  listAgentTeams(): Promise<AgentTeamView[]>;
+  saveAgentTeam(input: AgentTeamSaveInput, sessionId?: string): Promise<AgentTeamView>;
+  removeAgentTeam(teamId: string, sessionId?: string): Promise<void>;
+  getSessionAgentTeam(sessionId: string): Promise<SessionAgentTeamSelection>;
+  setSessionAgentTeam(input: SessionAgentTeamSelectionInput): Promise<SessionAgentTeamSelection>;
+  listSchedulerTasks(
+    input?: import("./scheduler").SchedulerQuery,
+  ): Promise<import("./scheduler").SchedulerPage>;
+  getSchedulerTaskDetail(runId: string): Promise<import("./scheduler").SchedulerTaskDetail>;
   getComposerDraft(sessionId: string): Promise<ComposerDraft | null>;
   saveComposerDraft(input: SaveComposerDraftInput): Promise<void>;
   clearComposerDraft(sessionId: string, revision: string): Promise<boolean>;
@@ -743,6 +840,7 @@ export interface MingshenDesktopApi {
   getDraftAssistSettings(): Promise<DraftAssistSettings>;
   setDraftAssistSettings(settings: DraftAssistSettings): Promise<DraftAssistSettings>;
   polishDraft(input: DraftPolishInput): Promise<DraftPolishResult>;
+  generateGoalContractDraft(input: GoalContractDraftInput): Promise<GoalContractDraftResult>;
   cancelDraftPolish(requestId: string): Promise<void>;
   getProjectTone(sessionId: string): Promise<ProjectToneView>;
   setProjectTone(input: ProjectToneInput): Promise<ProjectToneView>;
@@ -849,11 +947,20 @@ export interface MingshenDesktopApi {
   listAgentProfiles(): Promise<AgentProfileView[]>;
   saveAgentProfile(input: AgentProfileSaveInput): Promise<AgentProfileView>;
   removeAgentProfile(id: string): Promise<void>;
+  getSubagentModelOverride(): Promise<import("./agent-profile-model").SubagentModelOverride>;
+  setSubagentModelOverride(
+    input: import("./agent-profile-model").SubagentModelOverride,
+  ): Promise<import("./agent-profile-model").SubagentModelOverride>;
   discoverProjectInstructions(workspacePath: string): Promise<ProjectInstructionView[]>;
   getProjectTrust(workspacePath: string): Promise<boolean>;
   setProjectTrust(workspacePath: string, trusted: boolean): Promise<void>;
   runDiagnostics(workspacePath: string, changedPaths: string[]): Promise<DiagnosticsReport>;
   listSnapshots(sessionId: string): Promise<SnapshotView[]>;
+  createSnapshot(sessionId: string): Promise<SnapshotView>;
+  getSnapshotPreferences(): Promise<import("./domain").SnapshotPreferences>;
+  setSnapshotPreferences(
+    input: import("./domain").SnapshotPreferences,
+  ): Promise<import("./domain").SnapshotPreferences>;
   listSnapshotWorkspaces(): Promise<import("./domain").SnapshotWorkspace[]>;
   listWorkspaceSnapshots(workspacePath: string): Promise<SnapshotView[]>;
   deleteSnapshot(snapshotId: string, workspacePath: string): Promise<void>;
@@ -878,6 +985,16 @@ export interface MingshenDesktopApi {
   updatePlan(
     input: import("./workbench").PlanUpdateInput,
   ): Promise<import("./workbench").SessionPlan>;
+  getPlanApproval(sessionId: string): Promise<import("./plan-approval").PlanApprovalView>;
+  setPlanMode(
+    input: import("./plan-approval").SetPlanModeInput,
+  ): Promise<import("./plan-approval").PlanApprovalView>;
+  approvePlan(
+    input: import("./plan-approval").ApprovePlanInput,
+  ): Promise<import("./plan-approval").PlanApprovalView>;
+  revokePlanApproval(
+    input: import("./plan-approval").RevokePlanApprovalInput,
+  ): Promise<import("./plan-approval").PlanApprovalView>;
   resumeTask(sessionId: string): Promise<{ runId: string }>;
   listProjectPlans(workspacePath: string | null): Promise<import("./workbench").SavedProjectPlan[]>;
   saveProjectPlan(

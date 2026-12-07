@@ -126,9 +126,10 @@ describe("manual compaction lifecycle", () => {
       expect(f.repository.getSession(f.session.id)).toBeNull();
       expect(f.tools).not.toHaveBeenCalled();
       expect(f.emit).toHaveBeenCalledWith({
-        type: "run_interrupted",
+        type: "runtime_run_updated",
         sessionId: f.session.id,
         runId: started.runId,
+        run: expect.objectContaining({ status: "interrupted" }),
       });
     } finally {
       release();
@@ -169,6 +170,27 @@ describe("manual compaction lifecycle", () => {
       expect(f.emit).toHaveBeenCalledWith({ type: "session_updated", session: fork });
     } finally {
       release();
+      await f.chat.shutdown();
+      f.database.close();
+    }
+  });
+  it("publishes idle only after compaction cleanup has settled", async () => {
+    const f = fixture();
+    const order: string[] = [];
+    vi.spyOn(f.chat.contextCompaction, "prepare").mockResolvedValue([]);
+    vi.spyOn(f.chat.contextCompaction, "finishRun").mockImplementation(() => {
+      order.push("cleanup");
+    });
+    const updateSession = f.repository.updateSession.bind(f.repository);
+    vi.spyOn(f.repository, "updateSession").mockImplementation((sessionId, patch) => {
+      if (patch.status === "idle") order.push("idle");
+      return updateSession(sessionId, patch);
+    });
+    try {
+      f.chat.compactSession(f.session.id);
+      await vi.waitFor(() => expect(f.chat.activeConversationCount()).toBe(0));
+      expect(order).toEqual(["cleanup", "idle"]);
+    } finally {
       await f.chat.shutdown();
       f.database.close();
     }

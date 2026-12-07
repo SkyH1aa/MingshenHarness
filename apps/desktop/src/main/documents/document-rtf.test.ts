@@ -64,7 +64,7 @@ describe("isolated RTF preview", () => {
 
   it("bounds long text and paragraph output without corrupting split multibyte sequences", async () => {
     const chinese = String.raw`\'d6\'d0`.repeat(65_000);
-    const result = await preview(String.raw`{\rtf1\ansi\ansicpg936 ` + chinese + "}");
+    const result = await preview(`${String.raw`{\rtf1\ansi\ansicpg936 `}${chinese}}`);
     expect(result.text).toBe("\u4e2d".repeat(65_000));
     const limited = await preview(
       String.raw`{\rtf1 ` +
@@ -75,7 +75,7 @@ describe("isolated RTF preview", () => {
     );
     expect(limited.text).toHaveLength(120_000);
     expect(limited.warnings.join(" ")).toContain("truncated");
-    const paragraphs = await preview(String.raw`{\rtf1 ` + String.raw`a\par `.repeat(600) + "}");
+    const paragraphs = await preview(`${String.raw`{\rtf1 `}${String.raw`a\par `.repeat(600)}}`);
     expect(paragraphs.document?.kind === "word" && paragraphs.document.blocks).toHaveLength(500);
     expect(paragraphs.warnings.join(" ")).toContain("truncated");
   });
@@ -89,7 +89,7 @@ describe("isolated RTF preview", () => {
     String.raw`{\rtf1\u999999?}`,
     String.raw`{\rtf1\ansicpg99999 text}`,
     String.raw`{\rtf1 }trailing`,
-    String.raw`{\rtf1 ` + "{".repeat(256) + "x" + "}".repeat(257),
+    `${String.raw`{\rtf1 `}${"{".repeat(256)}x${"}".repeat(257)}`,
   ])(
     "rejects malformed or unsupported RTF instead of returning an invented preview",
     async (source) => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentProfileView, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { AgentProfileService } from "../agents/agent-profile-service";
 import type { StreamTurnInput } from "../providers/model-stream";
+import { RuntimeService } from "../runtime/runtime-service";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ChatService } from "./chat-service";
@@ -37,7 +38,13 @@ interface Controls {
   delegatedTasks: Map<string, DelegatedTaskRegistry<ChildResult>>;
   managedCollaborators: Map<
     string,
-    { parentSessionId: string; parentRunId: string; childRunId?: string; signal: AbortSignal }
+    {
+      parentSessionId: string;
+      parentRunId: string;
+      childRunId?: string;
+      expectedChildRunId?: string;
+      signal: AbortSignal;
+    }
   >;
   collaborationInbox: Map<string, Array<{ id: string; text: string }>>;
   activeToolCalls: Map<string, number>;
@@ -107,136 +114,154 @@ function add(registry: DelegatedTaskRegistry<ChildResult>, id: string) {
 }
 
 describe("subagent task controls", () => {
-  it("shows the real delegated child queued until a concurrency slot admits its run", async () => {
-    const database = openDatabase(":memory:");
-    const repository = new Repository(database);
-    new AgentProfileService(repository);
-    repository.setSetting("subagents.maxConcurrent", 1);
-    const provider = repository.insertProvider({
-      name: "fixture",
-      baseUrl: "https://fixture.invalid/v1",
-      protocol: "openai_responses",
-      authMode: "bearer",
-      customHeaderName: null,
-    });
-    repository.insertModel({
-      providerId: provider.id,
-      modelId: "fixture",
-      displayName: "fixture",
-      contextWindow: 128000,
-      maxOutputTokens: 1024,
-      inputModalities: ["text"],
-      outputModalities: ["text"],
-      toolCalls: true,
-      parallelToolCalls: false,
-      reasoningLevels: [],
-      anthropicNoneBehavior: "disabled",
-    });
-    const model = repository.getProvider(provider.id)?.models[0];
-    if (!model) throw new Error("fixture model missing");
-    const parent = repository.insertSession({
-      title: "fixture",
-      providerId: provider.id,
-      modelId: model.id,
-      agentProfileId: "primary",
-      workspacePath: null,
-      systemPrompt: "",
-      reasoningLevel: null,
-      permissionMode: "full_access",
-      executionMode: "host",
-      patchOnly: false,
-    });
-    const chat = new ChatService({
-      repository,
-      agentProfileService: { syncWorkspace: async () => undefined },
-      emit: vi.fn(),
-    } as unknown as ConstructorParameters<typeof ChatService>[0]);
-    const internal = chat as unknown as Controls & {
-      acquireSubagentSlot(): Promise<void>;
-      releaseSubagentSlot(): void;
-      executeOwnedToolCall(input: object, lease: () => void): Promise<ToolResult>;
-      executeRun: ReturnType<typeof vi.fn>;
-      activeRuns: Map<string, AbortController>;
-      runPluginHooks: ReturnType<typeof vi.fn>;
-    };
-    let finish!: () => void;
-    const execution = new Promise<"completed">((resolve) => {
-      finish = () => resolve("completed");
-    });
-    internal.executeRun = vi.fn(() => execution);
-    internal.runPluginHooks = vi.fn(async () => undefined);
-    const controller = new AbortController();
-    let held = false;
-    try {
-      await internal.acquireSubagentSlot();
-      held = true;
-      const scheduled = await internal.executeOwnedToolCall(
-        {
-          session: parent,
-          runId: "parent-run",
-          signal: controller.signal,
-          toolCall: {
-            name: "spawn_subagent",
-            callId: "spawn",
-            arguments: JSON.stringify({ task: "Inspect the project", agent: "general" }),
-          },
-        },
-        () => undefined,
-      );
-      expect(scheduled.isError).toBe(false);
-      const tasks = internal.delegatedTasks.get("parent-run");
-      expect(tasks?.size).toBe(1);
-      const task = [...(tasks?.values() ?? [])][0];
-      if (!task) throw new Error("delegated task missing");
-      await vi.waitFor(() => expect(task.childSessionId).toBeTruthy());
-      const childId = task.childSessionId as string;
-      expect(repository.getSession(childId)?.parentSessionId).toBe(parent.id);
-      expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
-        expect.objectContaining({
-          id: task.id,
-          status: "queued",
-          child_session_id: childId,
-          child_run_id: null,
-        }),
-      ]);
-      expect(internal.executeRun).not.toHaveBeenCalled();
-      internal.releaseSubagentSlot();
-      held = false;
-      await vi.waitFor(() => expect(internal.executeRun).toHaveBeenCalledOnce());
-      const started = internal.executeRun.mock.calls[0]?.[0] as {
-        runId: string;
-        session: SessionView;
+  it.each([false, true])(
+    "queues guidance for the admitted child run while waiting for a slot (runtime=%s)",
+    async (withRuntime) => {
+      const database = openDatabase(":memory:");
+      const repository = new Repository(database);
+      new AgentProfileService(repository);
+      repository.setSetting("subagents.maxConcurrent", 1);
+      const provider = repository.insertProvider({
+        name: "fixture",
+        baseUrl: "https://fixture.invalid/v1",
+        protocol: "openai_responses",
+        authMode: "bearer",
+        customHeaderName: null,
+      });
+      repository.insertModel({
+        providerId: provider.id,
+        modelId: "fixture",
+        displayName: "fixture",
+        contextWindow: 128000,
+        maxOutputTokens: 1024,
+        inputModalities: ["text"],
+        outputModalities: ["text"],
+        toolCalls: true,
+        parallelToolCalls: false,
+        reasoningLevels: [],
+        anthropicNoneBehavior: "disabled",
+      });
+      const model = repository.getProvider(provider.id)?.models[0];
+      if (!model) throw new Error("fixture model missing");
+      const parent = repository.insertSession({
+        title: "fixture",
+        providerId: provider.id,
+        modelId: model.id,
+        agentProfileId: "primary",
+        workspacePath: null,
+        systemPrompt: "",
+        reasoningLevel: null,
+        permissionMode: "full_access",
+        executionMode: "host",
+        patchOnly: false,
+      });
+      const chat = new ChatService({
+        repository,
+        ...(withRuntime ? { runtimeService: new RuntimeService(database, repository) } : {}),
+        agentProfileService: { syncWorkspace: async () => undefined },
+        emit: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ChatService>[0]);
+      const internal = chat as unknown as Controls & {
+        acquireSubagentSlot(): Promise<void>;
+        releaseSubagentSlot(): void;
+        executeOwnedToolCall(input: object, lease: () => void): Promise<ToolResult>;
+        executeRun: ReturnType<typeof vi.fn>;
+        activeRuns: Map<string, AbortController>;
+        runPluginHooks: ReturnType<typeof vi.fn>;
       };
-      expect(started.session.id).toBe(childId);
-      expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
-        expect.objectContaining({
-          id: task.id,
-          status: "running",
-          child_session_id: childId,
-          child_run_id: started.runId,
-        }),
-      ]);
-      repository.updateSession(childId, { status: "idle" });
-      internal.activeRuns.delete(childId);
-      finish();
-      await task.promise;
-      expect(internal.managedCollaborators.has(childId)).toBe(false);
-      expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
-        expect.objectContaining({
-          id: task.id,
-          status: "completed",
-          child_session_id: childId,
-          child_run_id: started.runId,
-        }),
-      ]);
-    } finally {
-      if (held) internal.releaseSubagentSlot();
-      controller.abort();
-      finish();
-      await chat.shutdown();
-      database.close();
-    }
-  });
+      let finish!: () => void;
+      const execution = new Promise<"completed">((resolve) => {
+        finish = () => resolve("completed");
+      });
+      internal.executeRun = vi.fn(() => execution);
+      internal.runPluginHooks = vi.fn(async () => undefined);
+      const controller = new AbortController();
+      let held = false;
+      try {
+        await internal.acquireSubagentSlot();
+        held = true;
+        const scheduled = await internal.executeOwnedToolCall(
+          {
+            session: parent,
+            runId: "parent-run",
+            signal: controller.signal,
+            toolCall: {
+              name: "spawn_subagent",
+              callId: "spawn",
+              arguments: JSON.stringify({ task: "Inspect the project", agent: "general" }),
+            },
+          },
+          () => undefined,
+        );
+        expect(scheduled.isError).toBe(false);
+        const tasks = internal.delegatedTasks.get("parent-run");
+        expect(tasks?.size).toBe(1);
+        const task = [...(tasks?.values() ?? [])][0];
+        if (!task) throw new Error("delegated task missing");
+        await vi.waitFor(() => expect(task.childSessionId).toBeTruthy());
+        const childId = task.childSessionId as string;
+        expect(repository.getSession(childId)?.parentSessionId).toBe(parent.id);
+        expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
+          expect.objectContaining({
+            id: task.id,
+            status: "queued",
+            child_session_id: childId,
+            child_run_id: null,
+          }),
+        ]);
+        expect(internal.executeRun).not.toHaveBeenCalled();
+        const expectedRunId = internal.managedCollaborators.get(childId)?.expectedChildRunId;
+        expect(expectedRunId).toBeTruthy();
+        expect(
+          internal.sendSubagentMessage("parent-run", {
+            task_id: task.id,
+            message: "Queued guidance",
+          }).isError,
+        ).toBe(false);
+        internal.releaseSubagentSlot();
+        held = false;
+        await vi.waitFor(() => expect(internal.executeRun).toHaveBeenCalledOnce());
+        const started = internal.executeRun.mock.calls[0]?.[0] as {
+          runId: string;
+          session: SessionView;
+        };
+        expect(started.session.id).toBe(childId);
+        expect(started.runId).toBe(expectedRunId);
+        const guidance = internal.pendingCollaboration(childId, started.runId);
+        expect(guidance).toHaveLength(1);
+        expect(guidance[0]?.targetRunId).toBe(started.runId);
+        expect(guidance[0]?.text).toContain("Queued guidance");
+        expect(guidance[0]?.text).not.toContain("UNDELIVERED_FROM_PREVIOUS_RUN");
+        expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
+          expect.objectContaining({
+            id: task.id,
+            status: "running",
+            child_session_id: childId,
+            child_run_id: started.runId,
+          }),
+        ]);
+        repository.updateSession(childId, { status: "idle" });
+        internal.activeRuns.delete(childId);
+        finish();
+        await task.promise;
+        expect(internal.managedCollaborators.has(childId)).toBe(false);
+        expect(JSON.parse(internal.subagentStatus("parent-run", {}).output).tasks).toEqual([
+          expect.objectContaining({
+            id: task.id,
+            status: "completed",
+            child_session_id: childId,
+            child_run_id: started.runId,
+          }),
+        ]);
+      } finally {
+        if (held) internal.releaseSubagentSlot();
+        controller.abort();
+        finish();
+        await chat.shutdown();
+        database.close();
+      }
+    },
+  );
 
   it("limits status queries to selected tasks in the current parent run", () => {
     const { internal } = controls();

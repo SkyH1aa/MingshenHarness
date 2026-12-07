@@ -149,31 +149,50 @@ describe("empty studio background runtime", () => {
     expect(flow.cleanup).toHaveBeenCalledOnce();
   });
 
-  it("does not construct WebGL in economy and pauses an existing renderer without reshuffling", async () => {
+  it("moves the same helical gallery in economy and switches back only after a WebGL frame", async () => {
     flow.initial = "economy";
+    const animation = {
+      play: vi.fn(),
+      pause: vi.fn(),
+      cancel: vi.fn(),
+      currentTime: 0,
+      playbackRate: 1,
+    };
     const layer = {
       dataset: {} as Record<string, string>,
       clientWidth: 800,
       clientHeight: 600,
-      querySelectorAll: () => [],
+      querySelectorAll: () => [{ style: {}, animate: () => animation }],
     };
     cleanup = mountStudioSpiral3d(layer as unknown as HTMLElement, true);
     await vi.dynamicImportSettled();
     expect(three.create).not.toHaveBeenCalled();
-    expect(layer.dataset.backgroundRenderer).toBe("static-fallback");
-    expect(layer.dataset.backgroundState).toBe("paused");
+    expect(layer.dataset.backgroundRenderer).toBe("compositor-fallback");
+    expect(animation.play).toHaveBeenCalledOnce();
+    expect(animation.playbackRate).toBe(0.4);
     flow.next?.("running");
     await vi.dynamicImportSettled();
     expect(three.create).toHaveBeenCalledOnce();
+    const present = three.create.mock.calls[0]?.[2] as (visible: boolean) => void;
+    present(true);
+    expect(layer.dataset.backgroundRenderer).toBe("webgl");
     flow.next?.("economy");
     expect(three.update).toHaveBeenLastCalledWith("paused");
-    expect(layer.dataset.backgroundRenderer).toBe("static-fallback");
+    expect(layer.dataset.backgroundRenderer).toBe("compositor-fallback");
     flow.next?.("running");
     expect(three.create).toHaveBeenCalledOnce();
     expect(three.update).toHaveBeenLastCalledWith("running");
+    present(true);
+    present(false);
+    expect(layer.dataset.backgroundRenderer).toBe("compositor-fallback");
+    flow.next?.("paused");
+    expect(layer.dataset.backgroundRenderer).toBe("static-fallback");
     cleanup();
     cleanup = undefined;
     expect(three.dispose).toHaveBeenCalledOnce();
+    expect(animation.cancel).toHaveBeenCalledOnce();
+    present(true);
+    expect(layer.dataset.backgroundRenderer).toBe("static-fallback");
   });
 
   it("never loads a WebGL renderer while the 3D setting is disabled", async () => {

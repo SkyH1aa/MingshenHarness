@@ -1,14 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createDirectoryAliasOrSkip,
+  removeDirectoryAliasBounded,
+  removeTemporaryRootBounded,
+} from "./directory-alias-fixture";
 import { SnapshotService } from "./snapshot-service";
 
 const roots: string[] = [];
+const aliasPaths: string[] = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  for (const aliasPath of aliasPaths.splice(0)) {
+    await removeDirectoryAliasBounded(aliasPath);
+  }
+  for (const root of roots.splice(0)) await removeTemporaryRootBounded(root);
 });
 
 async function fixture() {
@@ -67,6 +76,75 @@ async function fixture() {
 }
 
 describe("workspace snapshot management", () => {
+  it("defaults automatic full snapshots on and persists an explicit opt-out independently of retention", async () => {
+    const f = await fixture();
+    expect(f.service.getPreferences()).toEqual({ autoCreate: true });
+    expect(f.service.setPreferences({ autoCreate: false })).toEqual({ autoCreate: false });
+    expect(f.service.getPreferences()).toEqual({ autoCreate: false });
+    expect(
+      new SnapshotService(f.snapshotRoot, {
+        settings: {
+          getSetting: (key) => f.settings.get(key),
+          setSetting: (key, value) => void f.settings.set(key, value),
+        },
+      }).getPreferences(),
+    ).toEqual({ autoCreate: false });
+    expect(f.service.getRetention()).toEqual({ retentionDays: null });
+    for (const input of [null, false, {}, { autoCreate: 0 }, { autoCreate: "false" }])
+      expect(() => f.service.setPreferences(input)).toThrow();
+    expect(f.service.getPreferences()).toEqual({ autoCreate: false });
+    f.settings.set("workspace.snapshotPreferences", { autoCreate: "false" });
+    expect(f.service.getPreferences()).toEqual({ autoCreate: true });
+  });
+
+  it("locks overlapping manual captures before awaiting and releases on failure", async () => {
+    const f = await fixture();
+    let reject!: (reason: Error) => void;
+    const capture = vi.spyOn(f.service, "create").mockImplementation(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    const pending = f.service.createManual({ sessionId: "s", workspacePath: f.workspace });
+    expect(f.service.isWorkspaceSnapshotting(f.workspace)).toBe(true);
+    expect(f.service.isWorkspaceSnapshotting(join(f.workspace, "child"))).toBe(true);
+    expect(f.service.isWorkspaceSnapshotting(join(f.root, "other"))).toBe(false);
+    await expect(
+      f.service.createManual({ sessionId: "second", workspacePath: f.workspace }),
+    ).rejects.toThrow("SNAPSHOT_IN_USE");
+    expect(capture).toHaveBeenCalledOnce();
+    reject(new Error("fixture capture failed"));
+    await expect(pending).rejects.toThrow("fixture capture failed");
+    expect(f.service.isWorkspaceSnapshotting(f.workspace)).toBe(false);
+    f.setBusy(true);
+    await expect(
+      f.service.createManual({ sessionId: "s", workspacePath: f.workspace }),
+    ).rejects.toThrow("SNAPSHOT_IN_USE");
+    expect(capture).toHaveBeenCalledOnce();
+  });
+
+  it("creates a real manual snapshot and restoration safety backup with automatic snapshots off", async () => {
+    const f = await fixture();
+    f.service.setPreferences({ autoCreate: false });
+    const manual = await f.service.createManual({
+      sessionId: "manual-session",
+      workspacePath: f.workspace,
+    });
+    expect(manual).toMatchObject({ sessionId: "manual-session", kind: "full", fileCount: 1 });
+    expect(manual.runId).toMatch(/^manual:/);
+    await writeFile(join(f.workspace, "keep.txt"), "changed");
+    const restored = await f.service.restore(manual.id, f.workspace);
+    expect(restored.restored).toBe(1);
+    expect((await f.service.listWorkspace(f.workspace)).map((item) => item.id)).toContain(
+      restored.safetySnapshotId,
+    );
+    expect(await readFile(join(f.workspace, "keep.txt"), "utf8")).toBe("untouched");
+    await f.service.restore(restored.safetySnapshotId, f.workspace);
+    expect(await readFile(join(f.workspace, "keep.txt"), "utf8")).toBe("changed");
+    expect(f.service.getPreferences()).toEqual({ autoCreate: false });
+  }, 20_000);
+
   it("groups complete legacy and partial snapshots by working folder across sessions", async () => {
     const f = await fixture();
     const other = join(f.root, "other");
@@ -186,11 +264,12 @@ describe("workspace snapshot management", () => {
     expect(f.service.isWorkspaceRestoring(f.workspace)).toBe(false);
   });
 
-  it("protects overlapping folders and aliases while a snapshot is being restored", async () => {
+  it("protects overlapping folders and aliases while a snapshot is being restored", async (context) => {
     const f = await fixture();
     const id = await f.snapshot({ sessionId: "s", incomplete: true });
     const alias = join(f.root, "workspace-alias");
-    await symlink(f.workspace, alias, process.platform === "win32" ? "junction" : "dir");
+    if (!(await createDirectoryAliasOrSkip(context, f.workspace, alias))) return;
+    aliasPaths.push(alias);
     const restoring = f.service.restore(id, f.workspace);
     expect(f.service.isWorkspaceRestoring(join(f.workspace, "missing", "child"))).toBe(true);
     expect(f.service.isWorkspaceRestoring(f.root)).toBe(true);

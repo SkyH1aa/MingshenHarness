@@ -3,12 +3,12 @@ import type { SessionTodo } from "../../shared/domain";
 import { SessionWorkbenchService } from "../chat/session-workbench-service";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
-import { PLAN_CLAIMS_MIGRATION_SQL } from "./plan-claim-schema";
+import { createPlanSnapshot } from "./execution-evidence";
 import { PlanClaimError, PlanClaimService } from "./plan-claim-service";
+import { SqliteExecutionEvidenceStore } from "./sqlite-execution-evidence-store";
 
 function fixture() {
   const db = openDatabase(":memory:");
-  db.exec(PLAN_CLAIMS_MIGRATION_SQL);
   const repository = new Repository(db);
   const session = repository.insertSession({
     title: "Claimed plan",
@@ -24,9 +24,10 @@ function fixture() {
   });
   const emit = vi.fn();
   const changed = vi.fn<(sessionId: string) => void>();
-  const claims = new PlanClaimService(db, repository, changed);
+  const executionEvidence = new SqliteExecutionEvidenceStore(db);
+  const claims = new PlanClaimService(db, repository, changed, executionEvidence);
   const service = new SessionWorkbenchService(repository, emit, claims);
-  return { db, repository, session, emit, changed, claims, service };
+  return { db, repository, session, emit, changed, claims, service, executionEvidence };
 }
 
 const step = (
@@ -59,6 +60,244 @@ function childSession(repository: Repository, parentSessionId: string) {
 }
 
 describe("persistent plan claims", () => {
+  it("binds every new claim to the exact immutable snapshot current at creation", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "snapshot-run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      });
+      expect(claimed.claim).toMatchObject({
+        generation: plan.generation,
+        planGeneration: plan.generation,
+        planRevision: plan.revision,
+      });
+      expect(claimed.claim.planSnapshotId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(claimed.claim.planSnapshotSha256).toMatch(/^[a-f0-9]{64}$/);
+      const snapshot = f.claims.getClaimSnapshot(claimed.claim.id);
+      expect(snapshot).toMatchObject({
+        id: claimed.claim.planSnapshotId,
+        sessionId: f.session.id,
+        generation: plan.generation,
+        revision: plan.revision,
+        fingerprint: claimed.claim.planSnapshotSha256,
+      });
+      expect(snapshot?.steps).toEqual(
+        plan.steps.map((item) => ({
+          ...item,
+          dependsOn: item.dependsOn ?? [],
+        })),
+      );
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("reuses one frozen snapshot across multiple claims and an existing run binding", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const prebound = createPlanSnapshot({
+        id: "existing-admission-snapshot",
+        sessionId: f.session.id,
+        generation: plan.generation,
+        revision: plan.revision,
+        steps: plan.steps.map((item) => ({
+          ...item,
+          dependsOn: item.dependsOn ?? [],
+        })),
+        createdAt: new Date().toISOString(),
+      });
+      f.executionEvidence.insertPlanSnapshot(prebound);
+      const first = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run-a",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const second = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run-b",
+        ownerSessionId: f.session.id,
+        stepId: "b",
+        revision: plan.revision,
+      }).claim;
+      expect(first.planSnapshotId).toBe(prebound.id);
+      expect(second.planSnapshotId).toBe(prebound.id);
+      expect(first.planSnapshotSha256).toBe(prebound.fingerprint);
+      expect(second.planSnapshotSha256).toBe(prebound.fingerprint);
+      expect(f.executionEvidence.listPlanSnapshots(f.session.id)).toHaveLength(1);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("keeps the original snapshot and revision frozen when coordination appends work", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const originalSnapshot = f.claims.getClaimSnapshot(claimed.id);
+      const appended = f.service.materializeCoordinationSteps(f.session.id, plan.revision, [
+        {
+          taskId: "later",
+          label: "Later",
+          scope: "Appended after the claim",
+          agentProfileId: "general",
+        },
+      ]);
+      const current = f.claims.getClaim(claimed.id);
+      expect(appended).toEqual([{ taskId: "later", planStepId: "coordination-later" }]);
+      expect(current).toMatchObject({
+        revision: plan.revision + 1,
+        planRevision: plan.revision,
+        planSnapshotId: claimed.planSnapshotId,
+        planSnapshotSha256: claimed.planSnapshotSha256,
+      });
+      expect(f.claims.getClaimSnapshot(claimed.id)).toEqual(originalSnapshot);
+      expect(originalSnapshot?.steps.map((item) => item.id)).toEqual(["a"]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("fails closed when a new claim loses or corrupts its immutable snapshot binding", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      f.db.prepare("delete from plan_claim_snapshots where claim_id = ?").run(claimed.id);
+      expect(() => f.claims.heartbeat({ claimId: claimed.id, ownerRunId: "run" })).toThrowError(
+        expect.objectContaining({ code: "claim_snapshot_invalid" }),
+      );
+      expect(() =>
+        f.claims.settle({
+          claimId: claimed.id,
+          ownerRunId: "run",
+          status: "released",
+          summary: "Must not settle without a frozen snapshot.",
+        }),
+      ).toThrowError(expect.objectContaining({ code: "claim_snapshot_invalid" }));
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(claimed.id);
+      expect(() =>
+        f.claims.recover({
+          sessionId: f.session.id,
+          claimId: claimed.id,
+          expectedVersion: claimed.claimVersion,
+          summary: "Missing binding must not be recovered as a verified claim.",
+        }),
+      ).toThrowError(expect.objectContaining({ code: "claim_snapshot_invalid" }));
+      expect(
+        f.db.prepare("select status from plan_step_claims where id = ?").get(claimed.id),
+      ).toMatchObject({
+        status: "stale",
+      });
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("detects a tampered claim snapshot fingerprint", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      f.db.exec("drop trigger plan_claim_snapshots_no_update");
+      f.db
+        .prepare("update plan_claim_snapshots set snapshot_sha256 = ? where claim_id = ?")
+        .run("0".repeat(64), claimed.id);
+      expect(() => f.claims.heartbeat({ claimId: claimed.id, ownerRunId: "run" })).toThrowError(
+        expect.objectContaining({ code: "claim_snapshot_invalid" }),
+      );
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("keeps pre-binding legacy claims recoverable without fabricating a snapshot", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "legacy-run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      f.db.prepare("delete from plan_claim_snapshots where claim_id = ?").run(claimed.id);
+      f.db
+        .prepare(
+          `insert into plan_claim_snapshot_exemptions(claim_id, reason, created_at)
+           values (?, 'legacy fixture', ?)`,
+        )
+        .run(claimed.id, new Date().toISOString());
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(claimed.id);
+      const recovered = f.claims.recover({
+        sessionId: f.session.id,
+        claimId: claimed.id,
+        expectedVersion: claimed.claimVersion,
+        summary: "Inspected the stopped legacy run without replaying its effects.",
+      });
+      expect(recovered.claim).toMatchObject({
+        status: "released",
+        planSnapshotId: null,
+        planSnapshotSha256: null,
+      });
+      expect(recovered.plan.steps[0]?.status).toBe("pending");
+      expect(f.executionEvidence.listPlanSnapshots(f.session.id)).toHaveLength(1);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("preserves live parent and child claims when coordinated steps are appended", () => {
     const f = fixture();
     try {

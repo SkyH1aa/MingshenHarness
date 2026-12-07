@@ -959,7 +959,7 @@ async function runHomeChecks() {
 }
 
 try {
-  assert.equal(version, "1.3.91");
+  assert.equal(version, "1.4.00");
   assert.equal(process.platform, "win32", "Source identity and listener checks currently target Windows");
   await Promise.all([mkdir(evidence, { recursive: true }), mkdir(workspace, { recursive: true })]);
   await exec("git", ["check-ignore", "--no-index", join(evidence, "result.json")], { windowsHide: true });

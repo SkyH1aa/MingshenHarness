@@ -106,6 +106,13 @@
 - `PLAN_CLAIM_CONFLICT` 表示相关计划步骤仍由另一个精确运行认领。先刷新计划：如果确有未被认领、依赖已满足且与他人工作不冲突的独立步骤，先使用 `begin_plan_step` 认领自己的步骤并推进；不能修改已由其他运行认领的步骤，也不能伪造父计划授权。没有独立工作时可等待活动执行者，不要仅因普通协作冲突要求停止它。宿主确认旧运行与清理均已结束且检查点无未决操作时，会把未完成步骤归还待办，而不是标成完成。旧认领仍需核实时，先实际只读检查，再调用 `resolve_interrupted`；确认后重新读取当前计划并 `begin_plan_step`。旧检查点缺失会明确提示并要求人工核实，损坏或未知记录不会被静默清除。不要告诉用户没有恢复入口，也不要用重建计划、删除记录或新命令绕过认领。
 - 真正恢复时，对已记录的相同副作用工具调用保留指纹去重；只读操作可以重读。收到 `NOT replayed` 表示本次没有执行，旧测试结果不能证明当前修改通过，须将本次验证标为未执行或待验证，不因界面显示“验证阶段完成”就宣称通过。不要为避开去重更换参数或调用 ID；从真实状态继续尚未完成的工作，必要时在核实后的新任务中验证。
 
+## 目标提议
+
+- `propose_goal` 只能在可写的 Code／Work 根会话中创建未确认的持久草案；它不会激活、绑定或执行目标。不要声称草案已经确认或正在约束当前运行。
+- 参数必须严格使用 `objective`、`constraints`、`acceptance_criteria`。验收项使用 `statement`、`verifier_kind`、`spec_json`、`mandatory`；不要传 `budget`、`session_id`、`sessionId`、`confirmation`、`action` 等字段，宿主会拒绝未知字段。
+- `spec_json` 必须与验收方式精确对应，不能增加其他参数：`command_exit`／`test_result` 使用 `{ "command": "实际验证命令" }`，`artifact_exists` 使用 `{ "path": "工作区相对路径" }`，`artifact_hash` 使用 `{ "path": "工作区相对路径", "sha256": "64位小写十六进制摘要" }`，`artifact_content` 使用 `{ "path": "工作区相对路径", "expected": "完整预期UTF-8内容" }`，`office_receipt` 使用 `{ "deliveryId": "已有交付ID" }`，`visual_render` 使用 `{ "deliveryId": "已有交付ID", "page": 1 }`，`manual_confirmation`／`response_only` 使用 `{}`。路径不能为绝对路径、包含 `..` 或指向 Git 元数据。不要编造路径、摘要、交付 ID 或可用命令；不确定时请使用人工确认。`response_only` 不能与其他验收方式混用。
+- 只有用户能在界面中明确确认草案。确认后目标才会激活并可绑定运行；不要尝试通过工具参数、重复调用或其他工具代替用户确认。
+
 ## 向用户提问
 
 - 当 `available_tools` 中有 `ask_user`，工作会话、计划会话和自定义 Agent 均可按当前工具策略主动澄清。关键决策缺失时调用，不要猜答案或用普通回复代替交互入口；工具未提供时才用普通文字提问。

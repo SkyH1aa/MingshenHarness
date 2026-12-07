@@ -89,6 +89,160 @@ describe("run steering persistence", () => {
     });
   });
 
+  it("publishes deferred guidance exactly once after its outer transaction commits", () => {
+    steering.register(sessionId, "run-1", new AbortController().signal);
+    repository.saveComposerDraft({
+      sessionId,
+      revision: "draft-1",
+      text: "Continue with the updated goal",
+      formatted: false,
+      attachmentIds: [],
+      notificationDraftIds: [],
+    });
+    events.length = 0;
+
+    const deferred = repository.runInSavepoint(() => {
+      const result = steering.enqueueDeferred({
+        sessionId,
+        runId: "run-1",
+        requestId: "request-1",
+        draftRevision: "draft-1",
+        text: "Continue with the updated goal",
+      });
+      expect(events).toEqual([]);
+      return result;
+    });
+
+    expect(events).toEqual([]);
+    expect(repository.getComposerDraft(sessionId)).toBeNull();
+    expect(steering.pending(sessionId, "run-1")).toMatchObject([
+      { id: deferred.receipt.messageId, status: "pending" },
+    ]);
+    deferred.publish();
+    deferred.publish();
+    expect(events).toEqual([
+      { type: "composer_draft_consumed", sessionId, revision: "draft-1" },
+      expect.objectContaining({
+        type: "run_steering_updated",
+        sessionId,
+        state: expect.objectContaining({
+          messages: [expect.objectContaining({ id: deferred.receipt.messageId })],
+        }),
+      }),
+    ]);
+
+    events.length = 0;
+    const duplicate = steering.enqueueDeferred({
+      sessionId,
+      runId: "run-1",
+      requestId: "request-1",
+      draftRevision: "draft-1",
+      text: "Continue with the updated goal",
+    });
+    expect(duplicate.receipt).toEqual(deferred.receipt);
+    duplicate.publish();
+    expect(events).toEqual([]);
+  });
+
+  it("rolls back deferred guidance and its draft without publishing after an outer failure", () => {
+    steering.register(sessionId, "run-1", new AbortController().signal);
+    repository.saveComposerDraft({
+      sessionId,
+      revision: "draft-1",
+      text: "Keep this draft",
+      formatted: false,
+      attachmentIds: [],
+      notificationDraftIds: [],
+    });
+    events.length = 0;
+    const deferred: ReturnType<RunSteeringService["enqueueDeferred"]>[] = [];
+    expect(() =>
+      repository.runInSavepoint(() => {
+        deferred.push(
+          steering.enqueueDeferred({
+            sessionId,
+            runId: "run-1",
+            requestId: "request-1",
+            draftRevision: "draft-1",
+            text: "Keep this draft",
+          }),
+        );
+        throw new Error("injected outer failure");
+      }),
+    ).toThrow("injected outer failure");
+
+    expect(steering.pending(sessionId, "run-1")).toEqual([]);
+    expect(repository.getComposerDraft(sessionId)).toMatchObject({
+      revision: "draft-1",
+      text: "Keep this draft",
+    });
+    deferred[0]?.publish();
+    expect(events).toEqual([]);
+  });
+
+  it("does not publish deferred guidance when the outer savepoint release fails", () => {
+    steering.register(sessionId, "run-1", new AbortController().signal);
+    events.length = 0;
+    const deferred: ReturnType<RunSteeringService["enqueueDeferred"]>[] = [];
+    const exec = database.exec.bind(database);
+    let releases = 0;
+    vi.spyOn(database, "exec").mockImplementation((sql) => {
+      if (sql === "release mh_atomic_operation" && ++releases === 2)
+        throw new Error("injected outer release failure");
+      return exec(sql);
+    });
+
+    expect(() =>
+      repository.runInSavepoint(() => {
+        deferred.push(
+          steering.enqueueDeferred({
+            sessionId,
+            runId: "run-1",
+            requestId: "request-1",
+            text: "Never announce rolled-back guidance",
+          }),
+        );
+      }),
+    ).toThrow("injected outer release failure");
+    expect(steering.pending(sessionId, "run-1")).toEqual([]);
+    deferred[0]?.publish();
+    expect(events).toEqual([]);
+  });
+
+  it("publishes the latest persisted state and tolerates a failing event listener", () => {
+    const listener = vi.fn(() => {
+      throw new Error("injected listener failure");
+    });
+    const other = new RunSteeringService(repository, listener);
+    other.register(sessionId, "run-1", new AbortController().signal);
+    listener.mockClear();
+    const deferred = repository.runInSavepoint(() =>
+      other.enqueueDeferred({
+        sessionId,
+        runId: "run-1",
+        requestId: "request-1",
+        text: "First",
+      }),
+    );
+    other.enqueue({ sessionId, runId: "run-1", requestId: "request-2", text: "Second" });
+    listener.mockClear();
+
+    expect(() => deferred.publish()).not.toThrow();
+    expect(listener).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "run_steering_updated",
+        state: expect.objectContaining({
+          messages: [
+            expect.objectContaining({ text: "First" }),
+            expect.objectContaining({ text: "Second" }),
+          ],
+        }),
+      }),
+    );
+    deferred.publish();
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
   it("closes the acceptance gate even when final persistence fails", () => {
     steering.register(sessionId, "run-1", new AbortController().signal);
     steering.enqueue({ sessionId, runId: "run-1", requestId: "request-1", text: "Pending" });

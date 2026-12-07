@@ -29,6 +29,32 @@ describe("schema 11 repository integration", () => {
 
   afterEach(() => database.close());
 
+  it("deletes session-owned team snapshots and scheduler keys without touching other runs or shared teams", () => {
+    const runtime = new RuntimeService(database, repository);
+    const remove = createSession(repository);
+    const keep = createSession(repository);
+    const keys = (sessionId: string) => {
+      const { runId } = runtime.admitTurn({
+        sessionId,
+        idempotencyKey: "turn",
+        requestHash: "a".repeat(64),
+        source: "chat",
+      });
+      return [
+        `agentTeams.session.${sessionId}`,
+        `agentTeams.run.${runId}`,
+        `scheduler.children.${runId}`,
+        `scheduler.parentRun.${runId}`,
+      ];
+    };
+    const removed = keys(remove.id);
+    const retained = [...keys(keep.id), "agentTeams.definitions"];
+    for (const key of [...removed, ...retained]) repository.setSetting(key, { value: key });
+    repository.removeSession(remove.id);
+    for (const key of removed) expect(repository.hasSetting(key)).toBe(false);
+    for (const key of retained) expect(repository.getSetting(key)).toEqual({ value: key });
+  });
+
   it("preserves MCP outputSchema through status persistence and reload", () => {
     const outputSchema = {
       type: "object",

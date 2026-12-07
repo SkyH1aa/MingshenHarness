@@ -117,6 +117,7 @@ describe("persistent command sessions", () => {
     });
     expect(stopped).toMatchObject({ running: false, isError: true, exitCode: 0 });
     expect(stopped.commandExecutionSettled).toBeUndefined();
+    expect(stopped.commandTermination).toMatchObject({ kind: "cancelled" });
   });
 
   it("does not mark ambiguous Docker CLI exit 125 as a settled command", async () => {
@@ -178,6 +179,7 @@ describe("persistent command sessions", () => {
     expect([next.output, completed.output].join("\n")).toContain("answer:hello");
     expect(next.output).not.toContain("ready");
     expect(completed.exitCode).toBe(0);
+    expect(completed.commandTermination).toEqual({ kind: "exit", exitCode: 0 });
     expect(service.inspect(snapshot.id, owner)).toMatchObject({ running: false, exitCode: 0 });
     const last = await service.interact(snapshot.id, owner, { yieldMs: 0, maxOutputChars: 2000 });
     expect(last.output).not.toContain("answer:hello");
@@ -204,6 +206,7 @@ describe("persistent command sessions", () => {
     expect(first.isError).toBe(true);
     expect(first.exitCode).toBe(7);
     expect(first.commandExecutionSettled).toBe(true);
+    expect(first.commandTermination).toEqual({ kind: "exit", exitCode: 7 });
     const next = await service.interact(first.id, owner, { yieldMs: 0, maxOutputChars: 1000 });
     expect(next.output).not.toContain("older output characters omitted");
     expect(next.output).toContain("x".repeat(1000));
@@ -341,6 +344,7 @@ describe("persistent command sessions", () => {
     const last = await untilComplete(service, first);
     expect(last.isError).toBe(true);
     expect(last.output).toContain("canceled");
+    expect(last.commandTermination).toMatchObject({ kind: "cancelled" });
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
@@ -356,6 +360,7 @@ describe("persistent command sessions", () => {
     expect(last.isError).toBe(true);
     expect(last.output).toContain("timed out");
     expect(last.commandExecutionSettled).toBeUndefined();
+    expect(last.commandTermination).toEqual({ kind: "timeout", timeoutMs: 100 });
   });
 
   it("retains a cleanup failure and rejects releasing its run", async () => {
@@ -381,6 +386,7 @@ describe("persistent command sessions", () => {
     expect(last.output).toContain("COMMAND_CLEANUP_UNCONFIRMED");
     expect(last.cleanupUnconfirmed).toBe(true);
     expect(last.commandExecutionSettled).toBeUndefined();
+    expect(last.commandTermination).toMatchObject({ kind: "unknown" });
     await expect(service.cancelRun(owner.runId)).rejects.toThrow("COMMAND_CLEANUP_UNCONFIRMED");
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
     try {
@@ -647,6 +653,37 @@ describe("persistent command sessions", () => {
         .map((command) => command.id)
         .sort(),
     ).toEqual([unconfirmed.id, active.id].sort());
+  });
+
+  it("records a signal when the process closes without an exit code", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321,
+      exitCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      unref: vi.fn(),
+    }) as unknown as ChildProcess;
+    const service = new PersistentCommandService({
+      spawn: vi.fn(() => child) as unknown as typeof import("node:child_process").spawn,
+    });
+    services.push(service);
+    const first = await service.start(
+      owner,
+      { command: "singled", cwd: tmpdir(), securityScope: "host" },
+      nodeLaunch(""),
+      { signal: new AbortController().signal, timeoutMs: 10_000, yieldMs: 0, maxOutputChars: 1000 },
+    );
+
+    child.emit("close", null, "SIGTERM");
+    const completed = await untilComplete(service, first);
+
+    expect(completed).toMatchObject({
+      exitCode: null,
+      isError: true,
+      commandTermination: { kind: "signal", signal: "SIGTERM" },
+    });
+    expect(completed.commandExecutionSettled).toBeUndefined();
   });
 
   it("clears only the explicitly confirmed run and returns the discarded count", async () => {

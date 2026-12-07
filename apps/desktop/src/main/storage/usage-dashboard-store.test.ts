@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type RequestUsage, usageRecorder } from "../token-saver/usage";
 import { DATABASE_MIGRATIONS, openDatabase, PRE_V12_BACKUP_MARKER } from "./database";
 import { Repository } from "./repository";
+import { DATABASE_SCHEMA_VERSION } from "./schema-version";
 import { UsageDashboardStore } from "./usage-dashboard-store";
 
 const databases: DatabaseSync[] = [];
@@ -422,7 +423,7 @@ describe("off-main-thread usage reads", () => {
       expect((await repository.usageDashboard.snapshotAsync(range)).allTimeTotals.totalTokens).toBe(
         120,
       );
-      expect(db.prepare("pragma user_version").get()?.user_version).toBe(12);
+      expect(db.prepare("pragma user_version").get()?.user_version).toBe(DATABASE_SCHEMA_VERSION);
       expect(db.prepare("select count(*) n from usage_requests").get()?.n).toBe(1);
     } finally {
       db.close();

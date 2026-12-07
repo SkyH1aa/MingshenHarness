@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile, type SpawnOptions, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import type { VerificationTermination } from "../../shared/verification";
 import { BoundedOutput } from "./bounded-output";
 
 const DEFAULT_TERMINATION_TIMEOUT_MS = 10_000;
@@ -15,6 +16,7 @@ export interface HostCommandResult {
   isError: boolean;
   cleanupUnconfirmed?: boolean;
   commandExecutionSettled?: boolean;
+  commandTermination?: VerificationTermination;
 }
 
 export interface HostCommandLaunch {
@@ -45,6 +47,7 @@ interface ManagedHostCommand extends HostCommandLaunch {
   settled: boolean;
   confirmed: boolean;
   stopReason: string;
+  stopTermination: VerificationTermination | null;
   childError: string;
   killError: string;
   closeError: string;
@@ -192,6 +195,7 @@ export class HostCommandService {
       settled: false,
       confirmed: false,
       stopReason: "",
+      stopTermination: null,
       childError: "",
       killError: "",
       closeError: "",
@@ -231,7 +235,7 @@ export class HostCommandService {
         isError: true,
       });
     });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       command.processClosed = true;
       command.exitCode = code;
       command.resolveClosed();
@@ -242,6 +246,15 @@ export class HostCommandService {
         capturedOutput: command.capture.text(),
         isError: (code ?? 1) !== 0,
         ...(typeof code === "number" ? { commandExecutionSettled: true } : {}),
+        commandTermination:
+          typeof code === "number"
+            ? { kind: "exit", exitCode: code }
+            : signal
+              ? { kind: "signal", signal }
+              : {
+                  kind: "unknown",
+                  reason: "The host process closed without an exit code or signal.",
+                },
       });
     });
 
@@ -249,6 +262,7 @@ export class HostCommandService {
       void this.stop(
         command,
         `Command timed out after ${launch.timeoutMs} ms. Partial effects may exist.`,
+        { kind: "timeout", timeoutMs: launch.timeoutMs },
       );
     }, launch.timeoutMs);
     launch.signal.addEventListener("abort", command.abort, { once: true });
@@ -261,7 +275,12 @@ export class HostCommandService {
       (command) => command.runId === runId && !command.confirmed,
     );
     await Promise.all(
-      commands.map((command) => this.stop(command, "Command stopped at the end of its run.")),
+      commands.map((command) =>
+        this.stop(command, "Command stopped at the end of its run.", {
+          kind: "cancelled",
+          reason: "The owning run ended before the command completed naturally.",
+        }),
+      ),
     );
     const failures = commands
       .filter((command) => !command.confirmed && command.cleanupError)
@@ -299,7 +318,14 @@ export class HostCommandService {
     return commands.length;
   }
 
-  private stop(command: ManagedHostCommand, reason: string): Promise<void> {
+  private stop(
+    command: ManagedHostCommand,
+    reason: string,
+    termination: VerificationTermination = {
+      kind: "cancelled",
+      reason: "The command was cancelled before it completed naturally.",
+    },
+  ): Promise<void> {
     if (command.confirmed || command.stopping) return command.stopping ?? Promise.resolve();
     if (command.settled && !command.cleanupError) return Promise.resolve();
     if (command.timer) {
@@ -308,6 +334,7 @@ export class HostCommandService {
     }
     command.signal.removeEventListener("abort", command.abort);
     command.stopReason ||= reason;
+    command.stopTermination ??= termination;
     const attempt = (async () => {
       if (!command.processClosed) {
         try {
@@ -367,6 +394,12 @@ export class HostCommandService {
         capturedOutput: command.capture.text(),
         isError: true,
         ...(command.cleanupError ? { cleanupUnconfirmed: true } : {}),
+        commandTermination: command.cleanupError
+          ? { kind: "unknown", reason: "Process-tree cleanup could not be confirmed." }
+          : (command.stopTermination ?? {
+              kind: "unknown",
+              reason: "Command termination was not observed.",
+            }),
       });
     })();
     command.stopping = attempt;

@@ -1,9 +1,14 @@
+import { link, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderService } from "../providers/provider-service";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import {
   DraftAssistService,
+  discoverGoalContractProjectFacts,
+  parseGoalContractDraftResponse,
   projectToneSettingKey,
   resolveDraftTurnContext,
 } from "./draft-assist-service";
@@ -15,7 +20,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function fixture() {
+async function removeGoalFixture(root: string): Promise<void> {
+  const resolvedRoot = await realpath(root);
+  const resolvedTemp = await realpath(tmpdir());
+  if (
+    dirname(resolvedRoot).toLowerCase() !== resolvedTemp.toLowerCase() ||
+    !basename(resolvedRoot).startsWith("mingshen-goal-")
+  )
+    throw new Error("Refusing to remove an unexpected Goal test directory.");
+  await rm(resolvedRoot, { recursive: true, force: true });
+}
+
+function fixture(workspacePath = "C:\\fixture\\project") {
   const database = openDatabase(":memory:");
   const repository = new Repository(database);
   const provider = repository.insertProvider({
@@ -63,7 +79,7 @@ function fixture() {
     providerId: provider.id,
     modelId: model?.id as string,
     agentProfileId: "primary",
-    workspacePath: "C:\\fixture\\project",
+    workspacePath,
     systemPrompt: "",
     reasoningLevel: null,
     permissionMode: "request_approval",
@@ -85,6 +101,449 @@ function fixture() {
 }
 
 describe("draft assist", () => {
+  it("parses a strict reviewable Goal contract and preserves exact artifact content", () => {
+    expect(
+      parseGoalContractDraftResponse(
+        JSON.stringify({
+          objective: "  Ship the verified report.  ",
+          constraints: ["Keep the workspace clean"],
+          acceptanceCriteria: [
+            {
+              statement: "The report matches the approved bytes",
+              verifierKind: "artifact_content",
+              specJson: { path: "dist/report.txt", expected: "  exact\nbytes\n" },
+              mandatory: true,
+            },
+            {
+              statement: "A person confirms the report is readable",
+              verifierKind: "manual_confirmation",
+              specJson: {},
+              mandatory: false,
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      objective: "Ship the verified report.",
+      constraints: ["Keep the workspace clean"],
+      acceptanceCriteria: [
+        {
+          statement: "The report matches the approved bytes",
+          verifierKind: "artifact_content",
+          specJson: { path: "dist/report.txt", expected: "  exact\nbytes\n" },
+          mandatory: true,
+        },
+        {
+          statement: "A person confirms the report is readable",
+          verifierKind: "manual_confirmation",
+          specJson: {},
+          mandatory: false,
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ["invalid JSON", "not-json", "有效的 JSON"],
+    [
+      "unknown root field",
+      JSON.stringify({
+        objective: "Goal",
+        constraints: [],
+        acceptanceCriteria: [
+          {
+            statement: "Pass",
+            verifierKind: "manual_confirmation",
+            specJson: {},
+            mandatory: true,
+          },
+        ],
+        budget: {},
+      }),
+      "字段必须严格",
+    ],
+    [
+      "unsupported command fields",
+      JSON.stringify({
+        objective: "Goal",
+        constraints: [],
+        acceptanceCriteria: [
+          {
+            statement: "Pass",
+            verifierKind: "command_exit",
+            specJson: { command: "pnpm test", cwd: "packages/app" },
+            mandatory: true,
+          },
+        ],
+      }),
+      "字段必须严格",
+    ],
+    [
+      "response-only mixed with deterministic verification",
+      JSON.stringify({
+        objective: "Goal",
+        constraints: [],
+        acceptanceCriteria: [
+          {
+            statement: "Answer",
+            verifierKind: "response_only",
+            specJson: {},
+            mandatory: true,
+          },
+          {
+            statement: "File",
+            verifierKind: "artifact_exists",
+            specJson: { path: "dist/report.txt" },
+            mandatory: true,
+          },
+        ],
+      }),
+      "不能与其他验收方式混用",
+    ],
+  ])("rejects %s in Goal contract drafts", (_label, text, message) => {
+    expect(() => parseGoalContractDraftResponse(text)).toThrow(message);
+  });
+
+  it("returns a tool-free Goal contract draft without messages or Goal writes", async () => {
+    const f = fixture();
+    try {
+      stream.mockImplementation(async function* () {
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            objective: "Deliver the tested report",
+            constraints: ["Do not change unrelated files"],
+            acceptanceCriteria: [
+              {
+                statement: "A reviewer confirms the report",
+                verifierKind: "manual_confirmation",
+                specJson: {},
+                mandatory: true,
+              },
+            ],
+          }),
+        };
+      });
+      const beforeMessages = f.repository.getMessages(f.session.id);
+      await expect(
+        f.service.draftGoalContract({
+          requestId: "goal-draft-request",
+          sessionId: f.session.id,
+          objective: "Deliver the report",
+        }),
+      ).resolves.toMatchObject({
+        objective: "Deliver the tested report",
+        constraints: ["Do not change unrelated files"],
+        acceptanceCriteria: [
+          {
+            statement: "A reviewer confirms the report",
+            verifierKind: "manual_confirmation",
+            specJson: {},
+            mandatory: true,
+          },
+        ],
+        model: { providerId: f.providerId, modelId: f.modelId },
+      });
+      expect(f.repository.getMessages(f.session.id)).toEqual(beforeMessages);
+      expect(stream.mock.calls.at(-1)?.[0]).toMatchObject({
+        tools: [],
+        toolChoice: "none",
+        temperature: 0.2,
+      });
+      const prompt = stream.mock.calls.at(-1)?.[0].systemPrompt;
+      expect(prompt).toContain("a zero exit code is necessary but not sufficient");
+      expect(prompt).toContain("The command must actually execute");
+      expect(prompt).toContain("current-run evidence must cover it");
+      expect(prompt).toContain("artifact revision and stability must also be verified");
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("rejects invented test commands when the bound workspace does not exist", async () => {
+    const f = fixture();
+    try {
+      stream.mockImplementation(async function* () {
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            objective: "Goal",
+            constraints: [],
+            acceptanceCriteria: [
+              {
+                statement: "Tests pass",
+                verifierKind: "test_result",
+                specJson: { command: "pnpm test" },
+                mandatory: true,
+              },
+            ],
+          }),
+        };
+      });
+      await expect(
+        f.service.draftGoalContract({ sessionId: f.session.id, objective: "Goal" }),
+      ).rejects.toThrow("候选命令");
+      const message = stream.mock.calls.at(-1)?.[0].messages[0].parts[0].text;
+      expect(JSON.parse(message).projectFacts).toEqual({
+        projectType: "workspace-bound",
+        workspaceBound: true,
+        candidateCommands: [],
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "discovers bounded manifest facts and admits only declared candidate scripts",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-goal-draft-"));
+      const f = fixture(root);
+      try {
+        await writeFile(
+          join(root, "package.json"),
+          JSON.stringify({
+            scripts: {
+              test: "vitest run --real-script-body",
+              build: "tsc",
+              "test:unit": "vitest",
+              lint: "",
+              check: { invalid: true },
+              publish: "never suggest this",
+              "test;inject": "never suggest this",
+            },
+          }),
+        );
+        const facts = await discoverGoalContractProjectFacts(root);
+        expect(facts).toMatchObject({ projectType: "node", workspaceBound: true });
+        expect(facts.candidateCommands).toEqual(
+          expect.arrayContaining(["pnpm test", "npm test", "pnpm build", "pnpm run test:unit"]),
+        );
+        expect(facts.candidateCommands).not.toContain("npm run lint");
+        expect(facts.candidateCommands).not.toContain("npm run check");
+        expect(facts.candidateCommands).not.toContain("npm run publish");
+        expect(facts.candidateCommands).not.toContain("npm run test;inject");
+        stream.mockImplementation(async function* () {
+          yield {
+            type: "text_delta",
+            text: JSON.stringify({
+              objective: "Goal",
+              constraints: [],
+              acceptanceCriteria: [
+                {
+                  statement: "Tests pass",
+                  verifierKind: "test_result",
+                  specJson: { command: "pnpm test" },
+                  mandatory: true,
+                },
+              ],
+            }),
+          };
+        });
+        await expect(
+          f.service.draftGoalContract({ sessionId: f.session.id, objective: "Goal" }),
+        ).resolves.toMatchObject({
+          acceptanceCriteria: [{ verifierKind: "test_result", specJson: { command: "pnpm test" } }],
+        });
+        const request = stream.mock.calls.at(-1)?.[0];
+        expect(JSON.parse(request.messages[0].parts[0].text).projectFacts).toEqual(facts);
+        expect(request.messages[0].parts[0].text).not.toContain("real-script-body");
+      } finally {
+        f.database.close();
+        await removeGoalFixture(root);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "uses configured Python or Go project markers without claiming they were executed",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-goal-facts-"));
+      try {
+        const python = join(root, "python");
+        const go = join(root, "go");
+        await mkdir(join(python, "tests"), { recursive: true });
+        await mkdir(go);
+        await writeFile(join(python, "pytest.ini"), "[pytest]\n");
+        await writeFile(join(go, "go.mod"), "module example.test/project\n");
+        expect((await discoverGoalContractProjectFacts(python)).candidateCommands).toEqual([
+          "pytest tests/",
+        ]);
+        expect((await discoverGoalContractProjectFacts(go)).candidateCommands).toEqual([
+          "go test ./...",
+        ]);
+        expect((await discoverGoalContractProjectFacts(root)).candidateCommands).toEqual([]);
+      } finally {
+        await removeGoalFixture(root);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "ignores malformed, invalid UTF-8, and oversized package manifests",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-goal-invalid-manifest-"));
+      try {
+        for (const [name, content] of [
+          ["malformed", "{invalid"],
+          ["invalid-utf8", Buffer.from([0xff, 0xfe])],
+          ["oversized", JSON.stringify({ scripts: { test: "x".repeat(512 * 1024) } })],
+        ] as const) {
+          const project = join(root, name);
+          await mkdir(project);
+          await writeFile(join(project, "package.json"), content);
+          expect(await discoverGoalContractProjectFacts(project)).toEqual({
+            projectType: "workspace-bound",
+            workspaceBound: true,
+            candidateCommands: [],
+          });
+        }
+      } finally {
+        await removeGoalFixture(root);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "does not derive candidate commands from a hard-linked external manifest",
+    async (context) => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-goal-linked-manifest-"));
+      try {
+        const workspace = join(root, "workspace");
+        const outsideManifest = join(root, "outside-package.json");
+        await mkdir(workspace);
+        await writeFile(outsideManifest, JSON.stringify({ scripts: { test: "outside" } }));
+        try {
+          await link(outsideManifest, join(workspace, "package.json"));
+        } catch (cause) {
+          if (
+            ["EPERM", "EACCES", "ENOTSUP", "ENOSYS"].includes(
+              (cause as NodeJS.ErrnoException).code ?? "",
+            )
+          ) {
+            context.skip("This filesystem does not permit hard-link fixtures.");
+            return;
+          }
+          throw cause;
+        }
+        expect(await discoverGoalContractProjectFacts(workspace)).toEqual({
+          projectType: "workspace-bound",
+          workspaceBound: true,
+          candidateCommands: [],
+        });
+      } finally {
+        await removeGoalFixture(root);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "does not borrow command facts from the source workspace for a worktree session",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-goal-worktree-"));
+      const f = fixture(root);
+      try {
+        await writeFile(
+          join(root, "package.json"),
+          JSON.stringify({ scripts: { test: "vitest" } }),
+        );
+        expect((await discoverGoalContractProjectFacts(root)).candidateCommands).toContain(
+          "pnpm test",
+        );
+        f.repository.updateSession(f.session.id, { executionMode: "worktree" });
+        stream.mockImplementation(async function* () {
+          yield {
+            type: "text_delta",
+            text: JSON.stringify({
+              objective: "Goal",
+              constraints: [],
+              acceptanceCriteria: [
+                {
+                  statement: "Tests pass",
+                  verifierKind: "test_result",
+                  specJson: { command: "pnpm test" },
+                  mandatory: true,
+                },
+              ],
+            }),
+          };
+        });
+        await expect(
+          f.service.draftGoalContract({ sessionId: f.session.id, objective: "Goal" }),
+        ).rejects.toThrow("候选命令");
+        const message = stream.mock.calls.at(-1)?.[0].messages[0].parts[0].text;
+        expect(JSON.parse(message).projectFacts).toEqual({
+          projectType: "unknown",
+          workspaceBound: false,
+          candidateCommands: [],
+        });
+      } finally {
+        f.database.close();
+        await removeGoalFixture(root);
+      }
+    },
+    90_000,
+  );
+
+  it("rejects Goal draft tool calls and isolates concurrent Goal draft requests", async () => {
+    const f = fixture();
+    let release: (() => void) | undefined;
+    try {
+      stream.mockImplementation(async function* () {
+        yield { type: "tool_call_started", index: 0, callId: "call", name: "write_file" };
+      });
+      await expect(
+        f.service.draftGoalContract({
+          sessionId: f.session.id,
+          objective: "Draft a Goal",
+        }),
+      ).rejects.toThrow("尝试调用工具");
+      stream.mockImplementation(async function* () {
+        await new Promise<void>((done) => {
+          release = done;
+        });
+        yield {
+          type: "text_delta",
+          text: JSON.stringify({
+            objective: "Goal",
+            constraints: [],
+            acceptanceCriteria: [
+              {
+                statement: "Manual review",
+                verifierKind: "manual_confirmation",
+                specJson: {},
+                mandatory: true,
+              },
+            ],
+          }),
+        };
+      });
+      const pending = f.service.draftGoalContract({
+        requestId: "goal-draft-pending",
+        sessionId: f.session.id,
+        objective: "Goal",
+      });
+      await expect(
+        f.service.draftGoalContract({
+          requestId: "goal-draft-second",
+          sessionId: f.session.id,
+          objective: "Second Goal",
+        }),
+      ).rejects.toThrow("当前会话正在自动拟定合同");
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      release?.();
+      await expect(pending).resolves.toMatchObject({ objective: "Goal" });
+    } finally {
+      release?.();
+      await f.service.dispose();
+      f.database.close();
+    }
+  });
+
   it("persists a text-only polish model and rejects image-only models", () => {
     const f = fixture();
     try {

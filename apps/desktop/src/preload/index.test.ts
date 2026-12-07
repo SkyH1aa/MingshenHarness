@@ -39,6 +39,145 @@ describe("chat stop preload", () => {
   });
 });
 
+describe("Goal bridge preload", () => {
+  it("forwards only the selected conversation and revision-fenced Goal operations", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValue([]);
+    await api.listGoals("session-1");
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.goalsList, "session-1");
+    await api.getGoal("session-1", "goal-1");
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.goalGet, "session-1", "goal-1");
+    await api.getGoalCompletionDecision("session-1", "run-1");
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.goalCompletionDecisionGet,
+      "session-1",
+      "run-1",
+    );
+    await api.getGoalManualEvidenceContext("session-1", "run-1");
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.goalManualEvidenceContext,
+      "session-1",
+      "run-1",
+    );
+    const manualEvidence = {
+      sessionId: "session-1",
+      goalId: "goal-1",
+      runId: "run-1",
+      expectedGoalRevision: 2,
+      expectedAcceptanceContractSha256: "a".repeat(64),
+      criterionId: "criterion-1",
+      expectedCriterionRevision: 1,
+      verdict: "passed" as const,
+      summary: "Opened the workbook and verified totals.",
+    };
+    await api.submitGoalManualEvidence(manualEvidence);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.goalManualEvidenceSubmit,
+      manualEvidence,
+    );
+    const proposal = {
+      sessionId: "session-1",
+      objective: "Agent-proposed Goal",
+      constraints: [],
+      acceptanceCriteria: [],
+      budget: {},
+    };
+    await api.proposeGoal(proposal);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.goalPropose, proposal);
+    const confirmation = {
+      sessionId: "session-1",
+      goalId: "goal-1",
+      expectedRevision: 1,
+    };
+    await api.confirmGoalProposal(confirmation);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.goalConfirmProposal,
+      confirmation,
+    );
+    const update = {
+      sessionId: "session-1",
+      goalId: "goal-1",
+      expectedRevision: 2,
+      input: {
+        objective: "Ship",
+        constraints: [],
+        acceptanceCriteria: [],
+        budget: {},
+      },
+    };
+    await api.updateGoal(update);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.goalUpdate, update);
+    const status = {
+      sessionId: "session-1",
+      goalId: "goal-1",
+      expectedRevision: 3,
+      action: "pause" as const,
+    };
+    await api.setGoalStatus(status);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.goalSetStatus, status);
+  });
+});
+
+describe("plan approval preload", () => {
+  it("forwards approval operations with their revision, digest and approval key", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    const view = { mode: { mode: "plan" }, gate: { status: "missing" }, approval: null };
+    electron.invoke.mockReset().mockResolvedValue(view);
+
+    await expect(api.getPlanApproval("session-1")).resolves.toEqual(view);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.planApprovalGet, "session-1");
+    const mode = { sessionId: "session-1", mode: "plan" as const };
+    await api.setPlanMode(mode);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.planModeSet, mode);
+    const approval = {
+      sessionId: "session-1",
+      expectedGeneration: 3,
+      expectedRevision: 7,
+      expectedDefinitionSha256: "a".repeat(64),
+    };
+    await api.approvePlan(approval);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.planApprovalApprove, approval);
+    const revoke = { sessionId: "session-1", expectedApprovalKey: "approval-key" };
+    await api.revokePlanApproval(revoke);
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.planApprovalRevoke, revoke);
+    expect(electron.invoke).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("Run settlement recovery preload", () => {
+  it("forwards bounded list and explicit recovery inputs through dedicated channels", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce({
+      outcome: "settled",
+    });
+    await api.listRunSettlementRecoveries({ sessionId: "session-1", limit: 20 });
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.runSettlementRecoveryList, {
+      sessionId: "session-1",
+      limit: 20,
+    });
+    await api.listRunSettlementRecoveries();
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.runSettlementRecoveryList, {});
+
+    const input = {
+      runId: "run-1",
+      expectedRevision: 4,
+      observedPhase: "tools_settled" as const,
+      reason: "Verified the persisted tool result is incomplete.",
+      confirmed: true as const,
+      queueDispatchNotSent: {
+        itemId: "queue-1",
+        requestId: "request-1",
+        confirmed: true as const,
+      },
+    };
+    await api.resolveRunSettlementRecovery(input);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.runSettlementRecoveryResolve,
+      input,
+    );
+  });
+});
+
 describe("snapshot management preload", () => {
   it("forwards workspace selection, deletion and retention through dedicated channels", async () => {
     const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
@@ -72,6 +211,12 @@ describe("bounded session history and project labels preload", () => {
     const text = { sessionId: "fixture", messageId: "message", offset: 65536 };
     await api.getSessionMessageText(text);
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.sessionMessageText, text);
+    const attachment = { sessionId: "fixture", messageId: "message", partIndex: 1 };
+    await api.getSessionMessageAttachment(attachment);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.sessionMessageAttachment,
+      attachment,
+    );
     const name = { workspacePath: "C:\\Synthetic\\Project", displayName: "Release review" };
     await api.setProjectDisplayName(name);
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.projectDisplayNameSet, name);

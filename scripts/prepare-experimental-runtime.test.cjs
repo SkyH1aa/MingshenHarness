@@ -4,7 +4,11 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { prepareExperimentalRuntime } = require('./prepare-experimental-runtime.cjs');
+const {
+  prepareExperimentalRuntime,
+  runtimeFingerprint,
+  verifyPreparedExperimentalRuntime,
+} = require('./prepare-experimental-runtime.cjs');
 const { validateWindowsIcon } = require('./windows-icon.cjs');
 const { resolveElectronRuntime } = require('./provision-electron-runtime.cjs');
 
@@ -33,6 +37,40 @@ function createFixture(t) {
   fs.copyFileSync(approvedPng, png);
   return { directory, icon, png, target };
 }
+
+test('runtime verification binds the executable to its source, version and icon marker', windowsOnly, t => {
+  const { icon, target } = createFixture(t);
+  assert.equal(prepareExperimentalRuntime({ icon, target }).changed, true);
+
+  const verified = verifyPreparedExperimentalRuntime({ icon, target });
+  assert.equal(verified.target, target);
+  assert.equal(verified.marker, `${target}.json`);
+  assert.equal(verified.version, JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version);
+  assert.equal(verified.sourceHash, hashFile(source));
+  assert.equal(verified.iconHash, hashFile(icon));
+  assert.equal(verified.executableHash, hashFile(target));
+  assert.equal(verified.bytes, fs.statSync(target).size);
+  assert.equal(verified.fingerprint, runtimeFingerprint(verified));
+
+  fs.copyFileSync(source, target);
+  assert.throws(() => verifyPreparedExperimentalRuntime({ icon, target }), /executable does not match/);
+  assert.equal(prepareExperimentalRuntime({ icon, target }).changed, true);
+  assert.doesNotThrow(() => verifyPreparedExperimentalRuntime({ icon, target }));
+
+  const markerPath = `${target}.json`;
+  const approvedMarker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  for (const patch of [
+    { fingerprint: '0'.repeat(64) },
+    { sourceHash: '0'.repeat(64) },
+    { iconHash: '0'.repeat(64) },
+    { version: '0.0.0' },
+    { revision: 2 },
+    { executableHash: '0'.repeat(64) },
+  ]) {
+    fs.writeFileSync(markerPath, JSON.stringify({ ...approvedMarker, ...patch }));
+    assert.throws(() => verifyPreparedExperimentalRuntime({ icon, target }), /marker does not match|executable does not match/);
+  }
+});
 
 test('repairs an overwritten executable even when its cached preparation marker is unchanged', windowsOnly, t => {
   const { icon, png, target } = createFixture(t);

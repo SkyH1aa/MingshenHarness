@@ -1,17 +1,14 @@
-import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
+const runtime = require("./prepare-experimental-runtime.cjs");
 
 export function experimentalExecutable() {
-  const desktop = resolve("apps/desktop");
-  const metadata = require.resolve("electron/package.json", { paths: [desktop] });
-  const executable = join(dirname(metadata), "dist", "MingshenHarnessExperimental.exe");
-  if (!existsSync(executable)) {
-    throw new Error(
-      `Experimental runtime not found at ${executable}. Run node scripts/prepare-experimental-runtime.cjs first.`,
-    );
-  }
-  return executable;
+  return verifyExperimentalExecutable().executable;
+}
+
+export function verifyExperimentalExecutable() {
+  const receipt = runtime.verifyPreparedExperimentalRuntime({ desktop: resolve("apps/desktop") });
+  return { ...receipt, executable: receipt.target };
 }

@@ -16,6 +16,8 @@ interface PendingApproval {
   reject: (error: Error) => void;
   signal: AbortSignal;
   abortHandler: () => void;
+  settling: boolean;
+  settled: boolean;
 }
 
 export class ApprovalBroker {
@@ -54,27 +56,64 @@ export class ApprovalBroker {
     this.onChange?.(this.state());
   }
 
+  private detach(id: string, pending: PendingApproval): void {
+    if (this.pending.get(id) === pending) this.pending.delete(id);
+    pending.signal.removeEventListener("abort", pending.abortHandler);
+  }
+
+  private rejectAndDetach(id: string, pending: PendingApproval, error: Error): void {
+    if (pending.settled) return;
+    pending.settled = true;
+    this.detach(id, pending);
+    pending.reject(error);
+  }
+
+  private callbackFailure(cause: unknown, fallback: string): Error {
+    return cause instanceof Error ? cause : new Error(fallback, { cause });
+  }
+
   request(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
     if (signal.aborted) {
       return Promise.reject(new Error("操作已取消。"));
     }
+    if (this.pending.has(request.id)) {
+      return Promise.reject(new Error("审批请求已存在。"));
+    }
 
     return new Promise((resolve, reject) => {
+      let pending: PendingApproval;
       const abortHandler = () => {
-        this.pending.delete(request.id);
-        this.changed();
-        reject(new Error("操作已取消。"));
+        if (pending.settled) return;
+        pending.settled = true;
+        this.detach(request.id, pending);
+        try {
+          this.changed();
+          reject(new Error("操作已取消。"));
+        } catch (cause) {
+          reject(this.callbackFailure(cause, "审批取消状态通知失败。"));
+        }
       };
 
-      this.pending.set(request.id, {
+      pending = {
         request,
         resolve,
         reject,
         signal,
         abortHandler,
-      });
-      signal.addEventListener("abort", abortHandler, { once: true });
-      this.changed();
+        settling: false,
+        settled: false,
+      };
+      try {
+        this.pending.set(request.id, pending);
+        signal.addEventListener("abort", abortHandler, { once: true });
+        this.changed();
+      } catch (cause) {
+        this.rejectAndDetach(
+          request.id,
+          pending,
+          this.callbackFailure(cause, "审批请求状态通知失败。"),
+        );
+      }
     });
   }
 
@@ -92,20 +131,31 @@ export class ApprovalBroker {
       }
       throw new Error("审批请求不存在或已经处理。");
     }
+    if (pending.settling) throw new Error("审批请求正在处理。");
 
     // A failed durable write must not release the operation awaiting approval.
-    this.recordDecision?.(pending.request, {
-      approvalId: input.approvalId,
-      toolCallId: pending.request.toolCallId,
-      toolName: pending.request.toolName,
-      decision: input.decision,
-      requestedDecision: context.requestedDecision ?? input.decision,
-      source: context.source,
-      recordedAt: new Date().toISOString(),
-      stage: "decision_recorded",
-    });
-    this.pending.delete(input.approvalId);
-    pending.signal.removeEventListener("abort", pending.abortHandler);
+    pending.settling = true;
+    try {
+      this.recordDecision?.(pending.request, {
+        approvalId: input.approvalId,
+        toolCallId: pending.request.toolCallId,
+        toolName: pending.request.toolName,
+        decision: input.decision,
+        requestedDecision: context.requestedDecision ?? input.decision,
+        source: context.source,
+        recordedAt: new Date().toISOString(),
+        stage: "decision_recorded",
+      });
+    } catch (error) {
+      pending.settling = false;
+      throw error;
+    }
+    if (pending.settled || this.pending.get(input.approvalId) !== pending)
+      throw new Error("审批请求在持久化期间已取消。");
+
+    pending.settling = false;
+    pending.settled = true;
+    this.detach(input.approvalId, pending);
     for (const [id, handled] of this.handled) {
       if (handled.expiresAt <= Date.now()) {
         this.handled.delete(id);
@@ -115,8 +165,12 @@ export class ApprovalBroker {
       decision: input,
       expiresAt: Date.now() + 60_000,
     });
-    pending.resolve(input);
-    this.changed();
+    try {
+      this.changed();
+      pending.resolve(input);
+    } catch (cause) {
+      pending.reject(this.callbackFailure(cause, "审批决定状态通知失败。"));
+    }
   }
 
   cancelSession(sessionId: string): void {
@@ -124,10 +178,17 @@ export class ApprovalBroker {
       if (pending.request.sessionId !== sessionId) {
         continue;
       }
-      this.pending.delete(id);
-      pending.signal.removeEventListener("abort", pending.abortHandler);
-      pending.reject(new Error("审批已取消。"));
-      this.changed();
+      if (pending.settled) continue;
+      pending.settled = true;
+      this.detach(id, pending);
+      const cancellation = new Error("审批已取消。");
+      try {
+        this.changed();
+        pending.reject(cancellation);
+      } catch (cause) {
+        const error = this.callbackFailure(cause, "批量取消审批状态通知失败。");
+        pending.reject(error);
+      }
     }
   }
 }

@@ -1,6 +1,6 @@
 # Third-party software and runtime distributions
 
-Mingshen Harness 1.3.91 retains third-party rights. A source license selected for this
+Mingshen Harness 1.3.92 retains third-party rights. A source license selected for this
 project does not relicense third-party components, names or logos. This document is
 a distribution inventory, not a replacement for the licenses shipped by dependencies.
 
@@ -17,6 +17,7 @@ a distribution inventory, not a replacement for the licenses shipped by dependen
 | React Bits Cubes source adaptation | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2025; [historical Cubes.tsx](https://github.com/DavidHDev/react-bits/blob/c83b5e7e026f003af33ff9ebc3d93afb5c86ad22/src/ts-default/Animations/Cubes/Cubes.tsx), pinned to `c83b5e7e026f003af33ff9ebc3d93afb5c86ad22`. The radius-based dual-axis tilt, wandering attractor and radial response are adapted into the Simple workbench background. Three.js math projections, a finite grayscale Canvas2D atlas and the host-budget scheduler are local adaptations; the historical DOM/GSAP renderer is not imported, and the current upstream WebGL2 implementation is not the source. The retained 2025 license below applies. |
 | React Bits PillNav historical adaptation | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2026; [PillNav.tsx](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/PillNav/PillNav.tsx) and [PillNav.css](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/PillNav/PillNav.css), pinned to `f6ca0448b525380bf8ee724df0dbe368cf3aaaac`. The preceding stage adapted circular fill and two-face label roll. Current mode navigation replaces it with GooeyNav below; the distinct complete 2026 license remains for historical attribution. |
 | React Bits TechText / BlurText / StrokeText / ParticleText source adaptations | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2026; [TechText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/TechText), [BlurText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/BlurText), [StrokeText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/StrokeText), [ParticleText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/ParticleText), pinned to `f6ca0448b525380bf8ee724df0dbe368cf3aaaac`. Bounded glyph clipping, blur/offset reveal, SVG dash drawing and Canvas text sampling are adapted into the fixed home heading. The finite local renderer, wrapping, palette, random-bag scheduler and lifecycle gates are application work. Full upstream draggable, continuous-pointer, GSAP and Motion implementations are not bundled. The complete 2026 text below applies. |
+| React Bits solid-theme FoldText / SplitText / BlurText / TextType / Shuffle / DecryptedText source adaptations | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2026, pinned to the same `f6ca0448b525380bf8ee724df0dbe368cf3aaaac` revision: [FoldText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/FoldText), [SplitText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/SplitText), [BlurText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/BlurText), [TextType](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/TextType), [Shuffle](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/Shuffle), [DecryptedText](https://github.com/DavidHDev/react-bits/tree/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/TextAnimations/DecryptedText). `home-solid-title-visuals.ts` and its CSS adapt the hinge/crease, staggered rise, blur/offset, grapheme typing/deleting, rolling glyph reel and progressively resolved scramble techniques into Liangyi/Meizi's decorative home heading only. Each play is bounded to 96 graphemes and 2.1 seconds; the local shuffle-bag scheduler, wrapping, fixed-size ghost glyphs, accessibility and visibility/input lifecycle are application work. There is no background, Canvas, GSAP, Motion, SplitText plugin, continuous hover physics or imported upstream component bundle. The complete 2026 license below applies. |
 | React Bits Folder source adaptation | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2026; [Folder.tsx](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/Folder/Folder.tsx) and [Folder.css](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/Folder/Folder.css), at the same pinned 2026 revision. Only the hinged cover/paper-fan visual is adapted to an 18×17px decorative glyph on real project/review directories and session workspace groups. Existing buttons own expansion; upstream drag/drop, page preview, zoom and document UI are not included. |
 | React Bits DriftWall source adaptation | David Haz, MIT + Commons Clause License Condition v1.0, Copyright (c) 2026; [DriftWall.tsx](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/DriftWall/DriftWall.tsx) and [DriftWall.css](https://github.com/DavidHDev/react-bits/blob/f6ca0448b525380bf8ee724df0dbe368cf3aaaac/src/ts-default/Components/DriftWall/DriftWall.css), at the same pinned 2026 revision. Round-robin columns, varied speed, alternating drift and perspective are adapted into the no-canvas Image Studio in both styles. Local CSS transforms, repeated bundled CC0 previews and lifecycle gates replace the upstream per-frame RAF, focus tile and external links. |
 | Inspira UI Typewriter Text source adaptation | MIT, Copyright (c) 2024-2026 rahulv.dev; [TypewriterText.vue](https://github.com/unovue/inspira-ui/blob/cc384ec9d240bbbadb6b8e7375d20d3657f071a7/app/components/inspira/ui/typewriter-text/TypewriterText.vue), pinned revision `cc384ec9d240bbbadb6b8e7375d20d3657f071a7`. The local title retains the single-text incremental timer and reset/cancellation pattern. The upstream documentation credits Fancy Components Typewriter; that credit and its MIT notice are retained below. |
@@ -781,7 +782,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-### Cult UI Code Block
+### Cult UI Code Block and Organic Button
 
 Source:
 [`nolly-studio/cult-ui@d71b1428b811c2779d46ea41b7ef8c9f9c9991c2`](https://github.com/nolly-studio/cult-ui/tree/d71b1428b811c2779d46ea41b7ef8c9f9c9991c2),
@@ -792,6 +793,19 @@ surface, compact language header, horizontal overflow and accessible clipboard
 feedback. Optional line numbers are generated on request. It preserves Mingshen's
 sanitized Markdown/cache pipeline and existing copy control; upstream Motion,
 fake tabs, editor and heavyweight syntax packages are not included.
+
+The 1.3.92 solid-theme action button additionally adapts the ascending/descending
+SVG wall paths and split-surface structure from
+[`apps/www/registry/default/ui/organic-button.tsx`](https://github.com/nolly-studio/cult-ui/blob/d71b1428b811c2779d46ea41b7ef8c9f9c9991c2/apps/www/registry/default/ui/organic-button.tsx)
+at that same fixed revision. The public
+[`organic-button.json`](https://cult-ui.com/r/organic-button.json) registry read on
+2026-12-04 has UTF-8 response SHA-256
+`9185ed14dba544db5308ee6f06cc16063115e12d4fbf0751d880d9d679392e74`;
+its component content matches that fixed source after line-ending/trailing-space
+normalization. `SolidActionButton.tsx` and its CSS supply the existing application's
+native button semantics, sizing, palette and finite hover feedback. Upstream
+Radix Slot, CVA, link wrapper, demo labels and runtime dependencies are not copied
+or added. The following complete Cult UI MIT notice applies to both adaptations.
 
 MIT License
 
@@ -1632,3 +1646,162 @@ External-link tooltips reference the hover-card interaction of Inspira UI [Link 
 以上展示只重组已经返回的可见摘要、工具事件和结果，不生成内部思维。来源列表不是独立事实核验；测试统计只识别输出明确报告的计数，不把命令成功冒充测试通过；错误栈及增强摘要有界处理，完整原始输出仍保留。此声明不声称与参考组件逐像素相同，也不代表整包许可或发布验收已通过。
 
 These views reorganize only already-returned visible summaries, tool events and results; they do not generate hidden reasoning. Source lists are not independent fact verification. Test results use explicitly reported counts rather than treating command success as a passing test run. Error-frame and enhanced-summary analysis is bounded and preserves complete raw output. This notice does not claim pixel-identical parity with the reference components or full-package licensing/release acceptance.
+
+## Agent teams, scheduler and solid themes (1.3.92)
+
+The source investigation and the distinction between verified implementation and
+documentary product claims are recorded in
+[`docs/AGENT_TEAMS_ARCHITECTURE_1.3.92.md`](docs/AGENT_TEAMS_ARCHITECTURE_1.3.92.md).
+T3 Code is inspected at
+[`pingdotgg/t3code@8b88237213be616d336712f800f3c2bfef7524e3`](https://github.com/pingdotgg/t3code/tree/8b88237213be616d336712f800f3c2bfef7524e3).
+Its command/event/projection/outbox and delegated-thread behavior are architecture
+references; no T3 source file, provider runtime, service or brand asset is vendored.
+The inspected [MIT license](https://github.com/pingdotgg/t3code/blob/8b88237213be616d336712f800f3c2bfef7524e3/LICENSE)
+names Copyright (c) 2026 T3 Tools Inc. This is not a T3 protocol-compatibility claim.
+
+WorkBuddy/CodeBuddy's official
+[CLI Agent Teams](https://www.workbuddy.cn/docs/cli/agent-teams),
+[IDE Team](https://www.workbuddy.cn/docs/ide/Features/Team) and
+[Team Declaration](https://www.workbuddy.cn/docs/ide/Features/Team-Declaration)
+documentation informs reusable lead/member rules, per-conversation activation and
+the distinction from ordinary subagents. These are behavior references. No
+proprietary runtime, plugin manifest implementation, prompt, screenshot or brand
+asset is redistributed, and no open-source license for that runtime is asserted.
+
+### Beautiful UI Flowchart source adaptation
+
+The publicly downloadable
+[`flowchart.json`](https://www.beautifului.dev/r/flowchart.json) registry contains
+`components/primitives/Flowchart.tsx`. The UTF-8 response read on 2026-12-04 has
+SHA-256 `e63ecaca58d5254899772523ef6681ff6220b986cc186ade82563cf5885aa1e9`.
+The site publishes its complete MIT license at
+[`beautifului.dev/license`](https://www.beautifului.dev/license), reproduced below.
+No public Git commit is supplied by the registry; the dated response hash pins the
+inspected source without inventing a revision.
+
+`TaskSchedulerVisuals.tsx` / `Flowchart` and the `.scheduler-flow` rules adapt
+the dotted canvas, trigger/condition node arrangement and connector-path structure
+around actual local task/plan dependencies. Mingshen supplies the data projection,
+React interactions, styles, keyboard behavior and bounded rendering. Upstream demo
+tasks, draggable editor state, example icons and the registry's global foundation
+stylesheet are not bundled. This is a partial source adaptation, not the complete
+editor or a pixel-identical copy of its demo.
+
+```text
+MIT License
+
+Copyright (c) 2026 Shane Levine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### AffectUI and Cult scheduler visual references
+
+The following public AffectUI Pro showcase pages are visual and information-layout
+references for the independent local task scheduler:
+[Agent Branches](https://www.affectui.com/components/agent-branches),
+[Agent Crew](https://www.affectui.com/components/agent-crew),
+[Agent Flame Graph](https://www.affectui.com/components/agent-flame-graph),
+[Agent Fleet](https://www.affectui.com/components/agent-fleet),
+[Agent Graph](https://www.affectui.com/components/agent-graph),
+[Agent Handoff](https://www.affectui.com/components/agent-handoff),
+[Agent Inbox](https://www.affectui.com/components/agent-inbox),
+[Agent Lanes](https://www.affectui.com/components/agent-lanes) and
+[Agent Metro Map](https://www.affectui.com/components/agent-metro-map).
+Their paid source is neither obtained nor copied. Local React/CSS renders actual
+persisted/live tasks, members, parent-child relationships, waiting states and
+timestamps. No AffectUI image, logo, avatar, demo dataset or premium component
+bundle is redistributed. A public preview is not treated as an open-source grant;
+this section records references and does not assert an AffectUI license.
+
+Cult UI's public
+[Fluid AI Workloads](https://www.cult-ui.com/docs/components/fluid-ai-workloads),
+[Illustration Fluid Rendering](https://www.cult-ui.com/docs/components/illustration-fluid-rendering)
+and [Illustration Card Grid](https://www.cult-ui.com/docs/components/illustration-card-grid)
+pages inform the scheduler's workload/node/grid presentation. Those scheduler
+views are independently implemented data projections, not copies of Cult's SVGs,
+animation source, screenshots or demonstration values. The Organic Button and
+existing Code Block adaptations are separate source uses covered by the complete
+Cult MIT license above; that license is not inferred for unrelated reference-only
+material.
+
+### Solid-theme source adaptations and pointer reference
+
+The solid themes use Inspira UI's
+[`InteractiveHoverButton.vue`](https://github.com/unovue/inspira-ui/blob/cc384ec9d240bbbadb6b8e7375d20d3657f071a7/app/components/inspira/ui/interactive-hover-button/InteractiveHoverButton.vue)
+at the already-retained revision `cc384ec9d240bbbadb6b8e7375d20d3657f071a7`.
+`SolidActionButton` adapts its expanding dot, dual-label translation and replacement
+arrow. The public
+[`interactive-hover-button.json`](https://inspira-ui.com/r/interactive-hover-button.json)
+read on 2026-12-04 has UTF-8 response SHA-256
+`f56763a61515ff8f0ecf15608861eeee3b251f5501da6f6bc3707ba6ba751f0f`;
+its Vue content matches that fixed source after line-ending/trailing-space
+normalization. Native button semantics, labels, callbacks and focus handling remain
+local. The Inspira MIT license and its upstream credits retained earlier in this
+document also apply to this new scope.
+
+The effort chooser adapts arrow entrance/opacity and label translation from Animata
+[Menu Animation](https://animata.design/docs/list/menu-animation). The public
+[`menu-animation.json`](https://animata.design/r/list/menu-animation.json) response
+read on 2026-12-04 has UTF-8 SHA-256
+`c3d9cd61b8e212605ee0aded2544b1f5a90f5767a1a26adca3c5b0a7cf7f5f02`.
+Its component content matches
+[`codse/animata@593eeab172a7c592b7d4ba995178f30fac46e262/animata/list/menu-animation.tsx`](https://github.com/codse/animata/blob/593eeab172a7c592b7d4ba995178f30fac46e262/animata/list/menu-animation.tsx)
+after line-ending/trailing-space normalization. The source's documentation credits
+Sumin Gurung. `SolidReasoningMenu` replaces the source's heading-based demo with a
+local native `menuitemradio` chooser, Portal, focus/keyboard handling and actual
+model-effort values. No additional Animata, motion or UI runtime dependency is
+added. The complete
+[MIT notice](https://github.com/codse/animata/blob/593eeab172a7c592b7d4ba995178f30fac46e262/LICENSE.md)
+from that fixed revision follows.
+
+```text
+MIT License
+
+Copyright (c) Animata
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+React Bits
+[SpotlightCard](https://github.com/DavidHDev/react-bits/tree/5427a690fb5f489113f83cbfbde0f29e7f345e0c/src/ts-default/Components/SpotlightCard)
+at `5427a690fb5f489113f83cbfbde0f29e7f345e0c` is a pointer-local radial-light
+technique reference for the solid themes. The local delegated pointer listener and
+single-frame update use application-specific TypeScript/CSS; they do not import or
+copy that upstream component, its ambient effects or animation algorithm. This
+extends the independently implemented SpotlightCard scope already recorded above;
+it does not add a dynamic theme background. React Bits' complete MIT + Commons
+Clause text is retained above and is not described as plain MIT.

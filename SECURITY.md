@@ -20,9 +20,50 @@ Explicit confirmation authorizes downloading and launching a newer version. Meta
 
 Local database migrations are permanent and transaction-based, with every historical step included. Schema 11 adds persisted runs, admission records, replayable events, plan claims and Office-delivery receipts. Upgrading from schema 10 first creates a complete `.pre-v11-backup-*.sqlite` copy with `VACUUM INTO`; a failed migration leaves the primary database on schema 10. Future schemas fail closed, without downgrade or history wipe. Back up complete data before important upgrades, and restore the pre-upgrade database before returning to a schema-10 build. Migration tests are not formal NSIS installation/rollback certification.
 
-Mingshen Harness 1.3.8 is a local desktop agent, not a certified
+Schema 13 adds goals, immutable acceptance-criteria revisions, evidence links,
+completion decisions, verification jobs, plan/team bindings and the ordered
+`run_settlements` ledger. Schema 12 receives a `.pre-v13-backup-*` copy before
+crossing schema 13. Schemas 1–11 retain their earlier `.pre-v12-backup-*`
+recovery point and create an additional schema-12 `.pre-v13-backup-*` copy. A fresh database is
+created directly at schema 13 without an empty-upgrade backup. A 1.3.x build
+must not open or downgrade a schema 13 database.
+
+Mingshen Harness 1.4.00 is a local desktop agent, not a certified
 enterprise security product. An approval prompt is authorization, not proof that a
 command or extension is harmless.
+
+## Trusted completion and settlement (1.4.00)
+
+Goal satisfaction, verification evidence and delivery completion are separate
+states. Completed evidence cannot by itself upgrade a failed, blocked or
+interrupted Runtime to `delivered`. If a tool or process may have produced a
+side effect but its outcome cannot be observed, settlement enters
+`needs_reconciliation`. The experimental source wires these rows through
+**Settings → Snapshots and traces → Interrupted settlement and safe recovery**;
+the Settings page, preload, main IPC and reconciliation service are connected.
+Recovery requires an 8–1024 character observation record and explicit
+confirmation. The minimum rejects an empty or one-character assertion; the
+maximum bounds the locally persisted, IPC and interface record. These limits do
+not prove that an upstream did not receive a request. Submission performs a
+revision CAS check and rechecks the persisted phase, terminal Runtime state and
+queue head. An unknown queue dispatch must also be confirmed as not sent against
+the exact current `itemId` and `requestId`. That action clears only the dispatch
+marker, retains the message body, attachments and configuration snapshot, keeps
+automatic sending paused, and does not replay the message. The application
+records the user's assertion and current ledger state; it does not independently
+prove that an upstream provider failed to receive the request. Any
+terminal-intent downgrade remains explicit, and recovery stays blocked when the
+required state cannot be observed safely.
+
+The 12 settlement phases use revision compare-and-swap and fencing. The actual
+Runtime terminal intent is frozen after Runtime settlement. An unfinished
+settlement ledger blocks session deletion and retention cleanup, so recovery
+cannot hide an uncertain effect by clearing its owning history.
+
+This source wiring has focused service, IPC, preload, queue and persistence test
+coverage. It has not yet passed final Electron fault injection for every crash
+and recovery write boundary, and that pending desktop evidence is not implied by
+the source checks.
 
 ## Local model discovery and import (1.3.8)
 

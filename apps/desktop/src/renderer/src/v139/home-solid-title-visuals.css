@@ -1,0 +1,67 @@
+/* Finite foreground adaptations of React Bits' 2026 Fold / Split / Blur /
+   TextType / Shuffle / Decrypted title effects; no background or idle frame loop. */
+:root:is([data-interface-style="liangyi"], [data-interface-style="meizi"]) .solid-home-title-visual {
+  color: var(--text);
+  background: none;
+  text-shadow: none;
+  pointer-events: none;
+}
+
+.solid-title__word { display: inline-block; white-space: nowrap; }
+.solid-title__space { white-space: pre-wrap; }
+.solid-title__cell { position: relative; display: inline-block; vertical-align: bottom; }
+.solid-title__ghost { visibility: hidden; }
+.solid-title__face { position: absolute; inset: 0; text-align: center; }
+.solid-title__face--encrypted { opacity: 0.55; }
+
+.solid-home-title-visual[data-title-visual="fold"] .solid-title__cell { perspective: 700px; }
+.solid-home-title-visual[data-title-visual="fold"] .solid-title__face {
+  transform-origin: 50% 0;
+  backface-visibility: hidden;
+  animation: solid-title-fold 1000ms cubic-bezier(0.16, 1, 0.3, 1) var(--title-delay) both;
+}
+.solid-home-title-visual[data-title-visual="fold"] .solid-title__face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  animation: solid-title-crease 1000ms ease-out var(--title-delay) both;
+}
+.solid-home-title-visual[data-title-visual="split"] .solid-title__face {
+  animation: solid-title-split 950ms cubic-bezier(0.16, 1, 0.3, 1) var(--title-delay) both;
+}
+.solid-home-title-visual[data-title-visual="blur"] .solid-title__face {
+  animation: solid-title-blur 1000ms cubic-bezier(0.16, 1, 0.3, 1) var(--title-delay) both;
+}
+.solid-home-title-visual[data-title-visual="shuffle"] .solid-title__cell { overflow: hidden; }
+.solid-title__reel {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  animation: solid-title-shuffle 1000ms cubic-bezier(0.16, 1, 0.3, 1) var(--title-delay) both;
+}
+.solid-title__reel-face { display: block; text-align: center; }
+.solid-title__face--caret::before {
+  content: "";
+  position: absolute;
+  inset-block: 0.17em;
+  inset-inline-start: 0;
+  border-inline-start: 2px solid currentColor;
+}
+.solid-home-title-visual[data-title-visual="text-type"] .solid-title__face--caret { color: transparent; }
+.solid-title__face--caret::before { color: var(--text); }
+
+@keyframes solid-title-fold { from { opacity: 0; transform: rotateX(-92deg); } to { opacity: 1; transform: rotateX(0); } }
+@keyframes solid-title-crease { from { opacity: 0.45; } to { opacity: 0; } }
+@keyframes solid-title-split { from { opacity: 0; transform: translateY(0.85em); } to { opacity: 1; transform: translateY(0); } }
+@keyframes solid-title-blur { 0% { opacity: 0; filter: blur(10px); transform: translateY(-0.5em); } 55% { opacity: 0.65; filter: blur(4px); transform: translateY(0.04em); } 100% { opacity: 1; filter: blur(0); transform: translateY(0); } }
+@keyframes solid-title-shuffle { from { transform: translateY(-66.6667%); } to { transform: translateY(0); } }
+
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .solid-home-title-visual .solid-title__face, .solid-home-title-visual .solid-title__face::after, .solid-home-title-visual .solid-title__reel { animation: none; filter: none; transform: none; }
+  .solid-home-title-visual .solid-title__ghost { visibility: visible; }
+  .solid-home-title-visual .solid-title__face, .solid-home-title-visual .solid-title__reel { visibility: hidden; }
+}
+
+:root:is([data-motion="off"], [data-page-visible="false"]) .solid-home-title-visual :is(.solid-title__face, .solid-title__face::after, .solid-title__reel) { animation: none; }

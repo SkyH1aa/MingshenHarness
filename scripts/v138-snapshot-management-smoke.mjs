@@ -413,7 +413,7 @@ async function launch() {
   assert.ok(chromium.sessions > 0 && chromium.blocked === 2 && chromium.rejected.every(Boolean), "Chromium positive controls failed");
   renderer = await connectRenderer();
   owned = true;
-  assert.equal(await renderer.evaluate("window.mingshen.getAppInfo().then(info=>info.version)"), "1.3.91");
+  assert.equal(await renderer.evaluate("window.mingshen.getAppInfo().then(info=>info.version)"), "1.4.00");
   await renderer.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await completeFirstRun();
   networkAudits.push({ pid: child.pid, chromiumPositiveControls: chromium });

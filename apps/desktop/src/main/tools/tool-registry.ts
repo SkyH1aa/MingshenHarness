@@ -12,6 +12,7 @@ import type {
 } from "../../shared/domain";
 import { APP_VERSION } from "../../shared/release";
 import type { ToolOutcome } from "../../shared/tool-outcome";
+import type { VerificationTermination } from "../../shared/verification";
 import { CodeIndexService, type IndexSnapshot } from "../agents/code-index-service";
 import { isMemoryPath, MEMORY_DIRECTORY } from "../agents/project-memory-service";
 import { chatToolRejection } from "../chat/agent-mode-policy";
@@ -107,6 +108,8 @@ export interface ToolExecutionResult {
   cleanupUnconfirmed?: boolean;
   /** Trusted host evidence of a natural command exit, not an assertion from tool output. */
   commandExecutionSettled?: boolean;
+  /** Host-provided process termination data. Never parsed from command output. */
+  commandTermination?: VerificationTermination;
   /** Host-only evidence for a rejected precondition or completed partial patch. */
   fileMutationSettled?: "precondition_rejected" | "partial_patch";
   officeVerification?: OfficeDocumentResult["verification"];
@@ -3749,6 +3752,7 @@ export class ToolRegistry {
       isError: snapshot.isError,
       ...(snapshot.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
       ...(snapshot.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
+      ...(snapshot.commandTermination ? { commandTermination: snapshot.commandTermination } : {}),
       commandSession: {
         id: snapshot.id,
         running: snapshot.running,
@@ -3833,6 +3837,7 @@ export class ToolRegistry {
       isError: snapshot.isError,
       ...(snapshot.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
       ...(snapshot.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
+      ...(snapshot.commandTermination ? { commandTermination: snapshot.commandTermination } : {}),
       commandSession: {
         id: snapshot.id,
         running: snapshot.running,
@@ -4113,6 +4118,10 @@ export class ToolRegistry {
           : {}),
         isError: result.exitCode !== 0,
         ...(typeof result.exitCode === "number" ? { commandExecutionSettled: true } : {}),
+        commandTermination:
+          typeof result.exitCode === "number"
+            ? { kind: "exit", exitCode: result.exitCode }
+            : { kind: "unknown", reason: "The sandbox did not report a process exit code." },
       };
     }
 
@@ -4150,6 +4159,7 @@ export class ToolRegistry {
         isError: result.isError,
         ...(result.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
         ...(result.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
+        ...(result.commandTermination ? { commandTermination: result.commandTermination } : {}),
       };
     }
 
@@ -4264,6 +4274,7 @@ export class ToolRegistry {
           isError: result.isError,
           ...(result.cleanupUnconfirmed ? { cleanupUnconfirmed: true } : {}),
           ...(result.commandExecutionSettled ? { commandExecutionSettled: true } : {}),
+          ...(result.commandTermination ? { commandTermination: result.commandTermination } : {}),
         });
       };
 
@@ -4277,6 +4288,10 @@ export class ToolRegistry {
         terminate({
           output: `命令超时（${args.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT} ms）。\n${stdout}\n${stderr}`,
           isError: true,
+          commandTermination: {
+            kind: "timeout",
+            timeoutMs: args.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT,
+          },
         });
       }, args.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT);
 
@@ -4284,6 +4299,10 @@ export class ToolRegistry {
         terminate({
           output: "命令已取消。执行中断前可能已产生部分修改，请核实真实状态。",
           isError: true,
+          commandTermination: {
+            kind: "cancelled",
+            reason: "The owning run was cancelled before the command completed naturally.",
+          },
         });
       };
       context.signal.addEventListener("abort", onAbort, { once: true });
@@ -4307,7 +4326,7 @@ export class ToolRegistry {
           ...(cleanupFailure ? { cleanupUnconfirmed: true } : {}),
         });
       });
-      child.on("close", async (code) => {
+      child.on("close", async (code, signal) => {
         if (terminating && terminatedResult) {
           const result = terminatedResult;
           await terminating;
@@ -4339,6 +4358,13 @@ export class ToolRegistry {
           ...(!cleanupFailure && typeof code === "number" && code !== 125
             ? { commandExecutionSettled: true }
             : {}),
+          commandTermination: cleanupFailure
+            ? { kind: "unknown", reason: "Container cleanup could not be confirmed." }
+            : typeof code === "number" && code !== 125
+              ? { kind: "exit", exitCode: code }
+              : signal
+                ? { kind: "signal", signal }
+                : { kind: "unknown", reason: "The command runner did not report a reliable exit." },
         });
       });
     });

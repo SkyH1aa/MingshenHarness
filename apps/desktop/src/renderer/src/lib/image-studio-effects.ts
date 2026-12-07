@@ -102,7 +102,7 @@ export function imageStudioEffectsAllowed(gate: ImageEffectGate): boolean {
   );
 }
 
-function imageEffectGate(host: HTMLElement, onChange: () => void) {
+function imageEffectGate(host: HTMLElement, onChange: () => void, resident = false) {
   const root = document.documentElement;
   const fine = window.matchMedia("(hover: hover) and (pointer: fine)");
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -112,10 +112,15 @@ function imageEffectGate(host: HTMLElement, onChange: () => void) {
   const media = [fine, reduced, flat];
   let powerAllowed = false;
   host.dataset.flowState = "paused";
-  const unmountPower = mountOrbitFlow(host, (state) => {
-    powerAllowed = state !== "paused";
-    onChange();
-  });
+  const unmountPower = mountOrbitFlow(
+    host,
+    (state) => {
+      powerAllowed = state !== "paused";
+      onChange();
+    },
+    undefined,
+    { pauseOnInteraction: !resident },
+  );
   const observer = new MutationObserver(onChange);
   observer.observe(root, {
     attributes: true,
@@ -268,7 +273,7 @@ export function mountImageStudioTrail(host: HTMLElement, layer: HTMLElement): ()
     }
     layer.dataset.trailState = "idle";
   };
-  const gate = imageEffectGate(host, reset);
+  const gate = imageEffectGate(host, reset, true);
   const flush = () => {
     frame = 0;
     const point = pending;

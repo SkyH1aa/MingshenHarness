@@ -369,7 +369,7 @@ try {
   assert.ok(marked, 'The owned main window must be available');
   assert.equal(await renderer.evaluate('globalThis.__agentSelectionOwner'), marker, 'The renderer must belong to the owned main window');
   rendererNonce = marker;
-  identity = await verifyIdentity(main, renderer, child, executable, temporary, '1.3.91');
+  identity = await verifyIdentity(main, renderer, child, executable, temporary, '1.4.00');
   await acceptPolicies(renderer);
   await renderer.evaluate(`(async()=>{const p=await window.mingshen.createProvider({name:'Local Agent fixture',baseUrl:'http://127.0.0.1:${server.address().port}/v1',protocol:'openai_responses',authMode:'bearer',apiKey:'local-dummy',keyLabel:'Fixture',neverReveal:true});const result=await window.mingshen.createModel({providerId:p.id,modelId:'agent-fixture',displayName:'Agent fixture',contextWindow:128000,maxOutputTokens:4096,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:[],anthropicNoneBehavior:'disabled'});await window.mingshen.createSession({providerId:p.id,modelId:result.models[0].id,title:'Agent selection',workspacePath:null,reasoningLevel:null,permissionMode:'request_approval'});for(const mcp of await window.mingshen.listMcpServers())if(mcp.enabled)await window.mingshen.setMcpServerEnabled(mcp.id,false);return true})()`);
   await reloadPage();

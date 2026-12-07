@@ -901,6 +901,25 @@ describe("Quick chat ten minute sliding session", () => {
     expect(quick.permitsIpc(IPC_CHANNELS.sessionCreateInChatGroup, ["group-id"])).toBe(false);
   });
 
+  it("keeps team management and workspace-wide scheduling out of quick chat", async () => {
+    const quick = controller();
+    const session = (await quick.activate()).session;
+    if (!session) throw new Error("Missing quick chat session.");
+    const calls: Array<[string, unknown[]]> = [
+      [IPC_CHANNELS.agentTeamsList, []],
+      [IPC_CHANNELS.agentTeamSave, [{ name: "Team" }, session.id]],
+      [IPC_CHANNELS.agentTeamRemove, ["team", session.id]],
+      [IPC_CHANNELS.sessionAgentTeamGet, [session.id]],
+      [
+        IPC_CHANNELS.sessionAgentTeamSet,
+        [{ sessionId: session.id, enabled: true, teamId: "team" }],
+      ],
+      [IPC_CHANNELS.schedulerTasksList, [{ mode: "all" }]],
+      [IPC_CHANNELS.schedulerTaskDetail, ["run"]],
+    ];
+    for (const [channel, args] of calls) expect(quick.permitsIpc(channel, args)).toBe(false);
+  });
+
   it("retains only the current archived chat's draft permissions until a new activation", async () => {
     const quick = controller();
     const active = (await quick.activate()).session;

@@ -70,6 +70,17 @@ describe("ToolOutcomeService", () => {
       effect: "confirmed",
       outcome: { validation: { status: "validated", source: "builtin" } },
     });
+    expect(outcome.evidence).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "process-session",
+          processSession: {
+            id: "12345678-1234-4234-8234-123456789abc",
+            running: true,
+          },
+        }),
+      ]),
+    );
   });
 
   it("covers every field in the built-in execution envelope", async () => {
@@ -631,6 +642,40 @@ describe("ToolOutcomeService", () => {
       commandExecutionSettled: "yes",
     });
     expect(invalidFlag.valid).toBe(false);
+    const invalidTermination = await validateBuiltinToolEnvelope({
+      ...command,
+      commandTermination: { kind: "exit", exitCode: -1 },
+    });
+    expect(invalidTermination.valid).toBe(false);
+  });
+
+  it.each([
+    { kind: "exit" as const, exitCode: 0 },
+    { kind: "signal" as const, signal: "SIGTERM" },
+    { kind: "timeout" as const, timeoutMs: 2_500 },
+    { kind: "cancelled" as const, reason: "The run was cancelled." },
+    { kind: "unknown" as const, reason: "The host did not observe termination." },
+  ])("preserves validated host termination %#", async (commandTermination) => {
+    const outcome = await new ToolOutcomeService().normalize(
+      {
+        output: "termination fixture",
+        isError: false,
+        commandExecutionSettled: true,
+        commandTermination,
+      },
+      {
+        source: "builtin",
+        toolName: "run_command",
+        mayHaveSideEffect: true,
+      },
+    );
+
+    expect(outcome.commandTermination).toEqual(commandTermination);
+    expect(outcome.evidence).toContainEqual({
+      kind: "process-termination",
+      summary: "The host observed the command's structured termination.",
+      commandTermination,
+    });
   });
 
   it("treats cleanup marker text in a successful read as ordinary content", async () => {
