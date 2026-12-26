@@ -1,6 +1,7 @@
 import { Bot, Plus, Save, Trash2, UsersRound, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { AgentProfileView } from "../../../shared/domain";
+import { botImportFile } from "../../../shared/team-bots/bot-import-files";
 import {
   addBotMemoryFact,
   type BotMemoryFact,
@@ -200,22 +201,60 @@ export default function TeamBotPanel({
       opened(result);
       setMessage(t("已保存，后续运行将采用此配置。", "Saved for future runs."));
     });
-  const importFiles = (files: File[]) =>
+  const importFiles = (files: File[], folder = false) =>
     perform(async () => {
       if (!files.length) return;
-      const archive = files.find((file) => /[.](?:tgz|tar[.]gz)$/i.test(file.name));
-      if (archive) {
-        if (files.length !== 1 || archive.size > 1024 * 1024)
+      const archive = folder
+        ? undefined
+        : files.find((file) => /[.](?:tgz|tar[.]gz)$/i.test(file.name));
+      if (archive || folder) {
+        if (archive && (files.length !== 1 || archive.size > 1024 * 1024))
           throw new Error(
             t(
               "请单独选择一个不超过 1 MB 的 Bot 文本包。",
               "Choose one bot text package up to 1 MB.",
             ),
           );
-        const result = await request({
-          kind: "importPackage",
-          archive: new Uint8Array(await archive.arrayBuffer()),
-        });
+        const picked = folder
+          ? files
+              .map((file) => ({
+                file,
+                name: file.webkitRelativePath.split("/").slice(1).join("/"),
+              }))
+              .filter((row) => botImportFile(row.name))
+          : [];
+        if (
+          folder &&
+          (!picked.length ||
+            picked.length > 20 ||
+            picked.reduce((n, row) => n + row.file.size, 0) > 512000)
+        )
+          throw new Error(
+            t(
+              "请选择含 1 至 20 个可导入文件、合计不超过 500 KB 的单个 Bot 文件夹。",
+              "Select one bot folder with 1 to 20 supported files totaling up to 500 KB.",
+            ),
+          );
+        if (
+          folder &&
+          !(await confirm({
+            title: t("只读取以下文件？", "Read these files only?"),
+            description: picked.map((row) => row.name).join("\n"),
+            confirmLabel: t("预览", "Preview"),
+          }))
+        )
+          return;
+        const result = archive
+          ? await request({
+              kind: "importPackage",
+              archive: new Uint8Array(await archive.arrayBuffer()),
+            })
+          : await request({
+              kind: "importFolder",
+              files: await Promise.all(
+                picked.map(async ({ file, name }) => ({ name, content: await file.text() })),
+              ),
+            });
         if (!result.imported) return;
         const rules = result.importedRules ?? [];
         if (
@@ -232,9 +271,11 @@ export default function TeamBotPanel({
                 " · " +
                 (result.imported.skills ?? []).map((s) => s.name).join(", "),
               t("停用的自动化", "Disabled automations") + " · " + rules.length,
-              t("不导入的工具与连接", "Excluded tools and connections") +
-                " · " +
-                (result.excludedConnections ?? 0),
+              folder
+                ? t("跳过的任务", "Skipped jobs") + " · " + (result.skippedJobs ?? 0)
+                : t("不导入的工具与连接", "Excluded tools and connections") +
+                  " · " +
+                  (result.excludedConnections ?? 0),
             ].join("\n"),
             confirmLabel: t("载入草稿", "Load draft"),
           }))
@@ -760,6 +801,23 @@ export default function TeamBotPanel({
                         e.target.value = "";
                       }}
                     />
+                    <label>
+                      {t(
+                        "选择一个 OpenClaw 工作区、Hermes 配置文件夹或 OpenBot 导出文件夹。先确认文件列表，只读取支持的 Markdown 与 cron/jobs.json 中的对话计划。",
+                        "Choose one OpenClaw workspace, Hermes profile or OpenBot export folder. Review the file list first. Only supported Markdown and chat schedules from cron/jobs.json are read.",
+                      )}
+                      <input
+                        type="file"
+                        multiple
+                        ref={(node) => {
+                          node?.setAttribute("webkitdirectory", "");
+                        }}
+                        onChange={(event) => {
+                          void importFiles(Array.from(event.target.files ?? []), true);
+                          event.target.value = "";
+                        }}
+                      />
+                    </label>
                     <small>
                       {t(
                         "也可单独选择 Orca v1 纯文本包 (.tar.gz / .tgz)。拒绝脚本、二进制与未声明文件。导入前核对文件来源。",

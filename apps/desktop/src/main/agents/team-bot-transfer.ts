@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { botImportFile } from "../../shared/team-bots/bot-import-files";
+import type { ImportedRule } from "../../shared/team-bots/bot-work";
 import {
   BOT_MEMORY_MAX_LENGTH,
   BOT_NAME_MAX_LENGTH,
@@ -83,4 +85,76 @@ export function importBotText(input: unknown) {
   }
   if (!Object.keys(patch).length) throw new Error("BOT_IMPORT_EMPTY");
   return patch;
+}
+
+// Read only one exported workspace at a time. Jobs that run scripts or target
+// another account are never translated into executable actions.
+export function importBotFolder(input: unknown) {
+  const files = filesSchema.parse(input);
+  const names = new Set<string>();
+  const imported: Partial<Pick<TeamBotDraft, "name" | "soul" | "memory" | "skills">> = {};
+  const memory: string[] = [],
+    skills: TeamBotDraft["skills"] = [],
+    rules: ImportedRule[] = [];
+  let skipped = 0;
+  for (const file of files) {
+    const key = file.name.toLowerCase();
+    if (!botImportFile(file.name) || names.has(key)) throw new Error("BOT_IMPORT_UNSAFE_FILE");
+    names.add(key);
+    if (key === "cron/jobs.json") {
+      const { jobs } = z
+        .object({ jobs: z.array(z.unknown()).max(128) })
+        .parse(JSON.parse(file.content));
+      for (const job of jobs) {
+        const result = z
+          .object({
+            name: text(120),
+            schedule: z.object({
+              kind: z.literal("cron"),
+              expr: text(512),
+              tz: text(64).optional(),
+            }),
+            payload: z.object({ kind: z.literal("agentTurn"), message: text(4000) }),
+          })
+          .safeParse(job);
+        if (!result.success || rules.length >= 32) {
+          skipped++;
+          continue;
+        }
+        const row = result.data;
+        if (!row.name.trim() || !row.schedule.expr.trim() || !row.payload.message.trim()) {
+          skipped++;
+          continue;
+        }
+        rules.push({
+          name: row.name,
+          source: "schedule",
+          prompt: row.payload.message,
+          schedule: row.schedule.expr,
+          timezone: row.schedule.tz ?? "",
+          filters: "",
+          event: "",
+        });
+      }
+    } else if (
+      key.startsWith("memory/") ||
+      key.startsWith("memories/") ||
+      key === "user.md" ||
+      key === "memory.md"
+    ) {
+      const note = text(BOT_MEMORY_MAX_LENGTH).parse(file.content);
+      if (note.trim()) memory.push(key === "memory.md" ? note : "## " + file.name + "\n" + note);
+    } else if (key.startsWith("skills/") || key === "skill.md") {
+      const skill = importBotText([{ name: "SKILL.md", content: file.content }]).skills?.[0];
+      if (!skill || skills.some((item) => item.name.toLowerCase() === skill.name.toLowerCase()))
+        throw new Error("BOT_IMPORT_DUPLICATE");
+      skills.push(skill);
+    } else Object.assign(imported, importBotText([file]));
+  }
+  if (memory.length) imported.memory = text(BOT_MEMORY_MAX_LENGTH).parse(memory.join("\n\n"));
+  if (skills.length > 16 || skills.reduce((n, s) => n + s.instructions.length, 0) > 48000)
+    throw new Error("BOT_IMPORT_LIMIT");
+  if (skills.length) imported.skills = skills;
+  if (!Object.keys(imported).length && !rules.length) throw new Error("BOT_IMPORT_EMPTY");
+  return { imported, importedRules: rules, skippedJobs: skipped };
 }

@@ -21,7 +21,7 @@ import { importBotPackage, importedRules } from "./team-bot-package";
 import { TeamBotPairing } from "./team-bot-pairing";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
-import { exportBotText, importBotText } from "./team-bot-transfer";
+import { exportBotText, importBotFolder, importBotText } from "./team-bot-transfer";
 
 export class TeamBotService {
   readonly runs: TeamBotRuns;
@@ -172,6 +172,8 @@ export class TeamBotService {
         return { groupResult: this.groups.command(session, action.action) };
       case "import":
         return { imported: importBotText(action.files) };
+      case "importFolder":
+        return importBotFolder(action.files);
       case "importPackage":
         return importBotPackage(action.archive);
       case "export":

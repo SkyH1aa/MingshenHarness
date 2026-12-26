@@ -154,6 +154,7 @@ export type BotCommand =
   | { kind: "group"; action: GroupAction }
   | { kind: "list" }
   | { kind: "import"; files: Array<{ name: string; content: string }> }
+  | { kind: "importFolder"; files: Array<{ name: string; content: string }> }
   | { kind: "export"; id: string; includeMemory: boolean }
   | { kind: "get"; id: string }
   | { kind: "save"; input: BotSaveInput; importedRules?: ImportedRule[] }
@@ -181,6 +182,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  skippedJobs?: number;
   importedRules?: ImportedRule[];
   excludedConnections?: number;
   pairing?: PairingView;

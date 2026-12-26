@@ -1180,6 +1180,56 @@ describe("Orca bot v1 text packages", () => {
     expect(f.teams.bots.list(f.session)).toEqual([]);
   });
 });
+describe("Owner-selected bot migration folders", () => {
+  it("limits migration to allowed documents, multiple skills and inactive chat jobs", async () => {
+    const f = botFixture();
+    const view = await f.command({
+      kind: "importFolder",
+      files: [
+        { name: "SOUL.md", content: "One profile" },
+        { name: "memories/USER.md", content: "Private notes\nBearer fixture-login" },
+        { name: "memory/updates.md", content: "- Next" },
+        { name: "skills/two/SKILL.md", content: "---\nname: two\n---\nTwo" },
+        { name: "skills/one/SKILL.md", content: "---\nname: one\n---\nOne" },
+        {
+          name: "cron/jobs.json",
+          content: JSON.stringify({
+            jobs: [
+              {
+                enabled: true,
+                delivery: { to: "do-not-import" },
+                name: "Catch up",
+                payload: { kind: "agentTurn", message: "Read current status" },
+                schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+              },
+              { payload: { kind: "script", command: "skip" } },
+            ],
+          }),
+        },
+      ],
+    });
+    expect(view.imported?.skills).toHaveLength(2);
+    expect(view.imported?.memory).toContain("[REDACTED]");
+    expect(view.imported?.memory).toContain("- Next");
+    expect(view.importedRules).toHaveLength(1);
+    expect(view.skippedJobs).toBe(1);
+    expect(JSON.stringify(view)).not.toMatch(/fixture-login|do-not-import|command/);
+    expect(f.teams.bots.list(f.session)).toEqual([]);
+    for (const name of [
+      "auth.json",
+      "../SOUL.md",
+      "skills/../SKILL.md",
+      "skills/vendor/script.js",
+      "memory/tokens.md",
+      "memories/credentials.md",
+      "session.json",
+    ]) {
+      await expect(
+        f.command({ kind: "importFolder", files: [{ name, content: "skip" }] }),
+      ).rejects.toThrow("UNSAFE_FILE");
+    }
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();
