@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as testServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import type { ConnectionAction } from "../../shared/team-bots/bot-connections";
@@ -1035,6 +1036,148 @@ describe("Paired members in bot groups", () => {
     expect(
       command({ ...post, text: "No mention", messageId: testUUID() }).posts?.at(-1)?.replies,
     ).toEqual([]);
+  });
+});
+function textBotPackage(
+  change: "badHash" | "link" | "extra" | "badDigest" | "wrongSkill" | "none" = "none",
+) {
+  const sha = (input: string) => createHash("sha256").update(input).digest("hex");
+  const packed = (path: string, content: string, type = "0") => {
+    const bytes = Buffer.from(content),
+      header = Buffer.alloc(512);
+    header.write(path, 0);
+    header.write("0000644", 100);
+    header.write(bytes.length.toString(8).padStart(11, "0"), 124);
+    header.fill(32, 148, 156);
+    header.write(type, 156);
+    header.write("ustar", 257);
+    header.write("00", 263);
+    header.write(
+      header
+        .reduce((a, b) => a + b, 0)
+        .toString(8)
+        .padStart(6, "0") + "\0 ",
+      148,
+    );
+    return Buffer.concat([header, bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512)]);
+  };
+  const bot = {
+    schemaVersion: 1,
+    name: "Companion",
+    purpose: "Review",
+    agentHint: "claude",
+    memory: [{ topic: "project" }],
+    skills: [{ name: "review" }],
+    tools: [{ name: "untrusted" }],
+    connectors: [{ kind: "slack" }],
+    schedules: [{ name: "Weekdays", rrule: "0 9 * * 1-5", prompt: "检查", timezone: "UTC" }],
+    eventSuggestions: [{ source: "slack", event: "mention", prompt: "Triage", name: "Inbox" }],
+  };
+  const entries = [
+    { path: "SOUL.md", role: "soul", content: "Review\r\ncarefully" },
+    { path: "dev.orca.bot-sharing/bot.json", role: "manifest", content: JSON.stringify(bot) },
+    {
+      path: "memory/project.md",
+      role: "memory",
+      content: "- Project notes\nBearer fixture-key-placeholder",
+    },
+    {
+      path: "skills/review/SKILL.md",
+      role: "skill:review",
+      content:
+        "---\nname: " + (change === "wrongSkill" ? "other" : "review") + "\n---\nCheck evidence",
+    },
+  ];
+  const files = entries.map(({ path, content, role }) => ({
+    path,
+    role,
+    size: Buffer.byteLength(content),
+    executable: false,
+    classification: "text",
+    sha256: sha(content),
+    identitySha256: sha(content.replace(/\r\n/g, "\n")),
+  }));
+  const digest = sha(
+    JSON.stringify(
+      files.map(({ path, role, executable, classification, identitySha256 }) => ({
+        path,
+        role,
+        executable,
+        classification,
+        identitySha256,
+      })),
+    ),
+  );
+  const index = {
+    schemaVersion: 1,
+    kind: "bot",
+    displayName: bot.name,
+    files,
+    botDigest: change === "badDigest" ? sha("changed") : digest,
+  };
+  return gzipSync(
+    Buffer.concat([
+      packed("dev.orca.bot-sharing/manifest.json", JSON.stringify(index)),
+      ...entries.map((e) =>
+        packed(
+          e.path,
+          e.content + (change === "badHash" ? "!" : ""),
+          change === "link" ? "2" : "0",
+        ),
+      ),
+      ...(change === "extra" ? [packed("../extra.md", "Extra")] : []),
+      Buffer.alloc(1024),
+    ]),
+  );
+}
+describe("Orca bot v1 text packages", () => {
+  it("verifies the transport and previews redacted drafts without writes, then adds disabled rules atomically only once", async () => {
+    const f = botFixture();
+    const result = await f.command({ kind: "importPackage", archive: textBotPackage() });
+    expect(result.imported).toMatchObject({
+      name: "Companion",
+      soul: "Review\r\ncarefully",
+      memory: "## project\n- Project notes\nBearer [REDACTED]",
+      skills: [{ name: "review" }],
+    });
+    expect(result.excludedConnections).toBe(2);
+    expect(result.importedRules).toHaveLength(2);
+    expect(f.teams.bots.list(f.session)).toHaveLength(0);
+    const draft = { ...newTeamBot("fixture-reviewer"), ...result.imported };
+    const importedRules = result.importedRules ?? [];
+    const saved = (await f.command({ kind: "save", input: { draft }, importedRules })).bot;
+    if (!saved) throw new Error("No imported bot");
+    await f.command({
+      kind: "save",
+      input: { draft, id: saved.id, expectedRevision: saved.revision },
+      importedRules,
+    });
+    const triggers = f.service.automations.list(f.session, saved.id);
+    expect(triggers).toHaveLength(2);
+    expect(triggers.every((r) => !r.enabled && !r.workspace && !r.owner && !r.nextAt)).toBe(true);
+    await expect(
+      f.command({
+        kind: "save",
+        input: { draft: { ...draft, name: "Invalid" } },
+        importedRules: importedRules.map((row) => ({
+          ...row,
+          schedule: "invalid",
+          source: "schedule",
+        })),
+      }),
+    ).rejects.toThrow();
+    expect(f.teams.bots.list(f.session)).toHaveLength(1);
+  });
+  it("rejects tampering, links, trailing files, name mismatches and oversized decompression without writing anything", async () => {
+    const f = botFixture();
+    for (const problem of ["badHash", "badDigest", "extra", "link", "wrongSkill"] as const)
+      await expect(
+        f.command({ kind: "importPackage", archive: textBotPackage(problem) }),
+      ).rejects.toThrow("BOT_PACKAGE_INVALID");
+    await expect(
+      f.command({ kind: "importPackage", archive: gzipSync(Buffer.alloc(3 * 1024 * 1024)) }),
+    ).rejects.toThrow("BOT_PACKAGE_INVALID");
+    expect(f.teams.bots.list(f.session)).toEqual([]);
   });
 });
 describe("Team bots", () => {

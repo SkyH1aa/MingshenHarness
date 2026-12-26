@@ -17,6 +17,7 @@ import { TeamBotConnections } from "./team-bot-connections";
 import { TeamBotGroups } from "./team-bot-groups";
 import { botEvent } from "./team-bot-items";
 import type { BotNetwork } from "./team-bot-network";
+import { importBotPackage, importedRules } from "./team-bot-package";
 import { TeamBotPairing } from "./team-bot-pairing";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
@@ -171,6 +172,8 @@ export class TeamBotService {
         return { groupResult: this.groups.command(session, action.action) };
       case "import":
         return { imported: importBotText(action.files) };
+      case "importPackage":
+        return importBotPackage(action.archive);
       case "export":
         return {
           exported: exportBotText(this.bots.get(session, action.id), action.includeMemory === true),
@@ -215,6 +218,31 @@ export class TeamBotService {
           else {
             this.connections?.invalidate(saved.id);
             this.pairing?.invalidate(saved.id);
+          }
+          if (action.importedRules?.length) {
+            const existing = this.automations.list(session, saved.id);
+            for (const rule of importedRules(action.importedRules)) {
+              if (
+                existing.some(
+                  (r) =>
+                    r.name === rule.name &&
+                    r.source === rule.source &&
+                    r.schedule === rule.schedule &&
+                    r.event === rule.event,
+                )
+              )
+                continue;
+              existing.push(
+                this.automations.save(session, {
+                  ...rule,
+                  botId: saved.id,
+                  workspace: "",
+                  owner: "",
+                  members: [],
+                  enabled: false,
+                }),
+              );
+            }
           }
           return saved;
         });

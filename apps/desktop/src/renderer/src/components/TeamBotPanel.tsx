@@ -11,7 +11,7 @@ import {
 } from "../../../shared/team-bots/bot-memory-lines";
 import { botMemoryFactHasWords } from "../../../shared/team-bots/bot-memory-quick-add";
 import { BOT_TEMPLATES, botTemplate } from "../../../shared/team-bots/bot-templates";
-import type { BotCommand, BotResponse } from "../../../shared/team-bots/bot-work";
+import type { BotCommand, BotResponse, ImportedRule } from "../../../shared/team-bots/bot-work";
 import {
   BOT_MEMORY_MAX_LENGTH,
   BOT_SOUL_MAX_LENGTH,
@@ -56,6 +56,7 @@ export default function TeamBotPanel({
   const [servers, setServers] = useState<BotResponse["servers"]>([]);
   const [exported, setExported] = useState("");
   const [includeMemory, setIncludeMemory] = useState(false);
+  const [imports, setImports] = useState<Array<ImportedRule & { draftId: string }>>([]);
   const [selected, setSelected] = useState<TeamBot | null>(null);
   const blank = () => newTeamBot(available[0]?.id ?? "");
   const [draft, setDraft] = useState<TeamBotDraft>(blank);
@@ -100,6 +101,7 @@ export default function TeamBotPanel({
     if (!busy && (await discard())) onClose();
   };
   const opened = (response: BotResponse) => {
+    setImports([]);
     setIncludeMemory(false);
     setExported("");
     if (response.bots) setBots(response.bots);
@@ -187,6 +189,9 @@ export default function TeamBotPanel({
     perform(async () => {
       const result = await request({
         kind: "save",
+        ...(imports.length
+          ? { importedRules: imports.map(({ draftId: _, ...rule }) => rule) }
+          : {}),
         input: {
           ...(selected ? { id: selected.id, expectedRevision: selected.revision } : {}),
           draft,
@@ -198,6 +203,53 @@ export default function TeamBotPanel({
   const importFiles = (files: File[]) =>
     perform(async () => {
       if (!files.length) return;
+      const archive = files.find((file) => /[.](?:tgz|tar[.]gz)$/i.test(file.name));
+      if (archive) {
+        if (files.length !== 1 || archive.size > 1024 * 1024)
+          throw new Error(
+            t(
+              "请单独选择一个不超过 1 MB 的 Bot 文本包。",
+              "Choose one bot text package up to 1 MB.",
+            ),
+          );
+        const result = await request({
+          kind: "importPackage",
+          archive: new Uint8Array(await archive.arrayBuffer()),
+        });
+        if (!result.imported) return;
+        const rules = result.importedRules ?? [];
+        if (
+          !(await confirm({
+            title: t("导入到当前草稿？", "Import into the current draft?"),
+            description: [
+              result.imported.name,
+              t(
+                "同名字段将替换草稿，保存后生效。",
+                "Matching draft fields will be replaced when you save.",
+              ),
+              t("记忆字符数", "Memory characters") + " · " + (result.imported.memory?.length ?? 0),
+              t("技能", "Skills") +
+                " · " +
+                (result.imported.skills ?? []).map((s) => s.name).join(", "),
+              t("停用的自动化", "Disabled automations") + " · " + rules.length,
+              t("不导入的工具与连接", "Excluded tools and connections") +
+                " · " +
+                (result.excludedConnections ?? 0),
+            ].join("\n"),
+            confirmLabel: t("载入草稿", "Load draft"),
+          }))
+        )
+          return;
+        edit(result.imported);
+        setImports(rules.map((rule) => ({ ...rule, draftId: crypto.randomUUID() })));
+        setMessage(
+          t(
+            "请复核导入的身份、记忆和技能。自动化会在保存后创建，默认停用。",
+            "Review the identity, memory and skills. Automations will be created disabled on save.",
+          ),
+        );
+        return;
+      }
       if (files.length > 20 || files.reduce((n, f) => n + f.size, 0) > 512000)
         throw new Error(t("请选择总计不超过 500 KB 的文本文件。", "Choose up to 500 KB of text."));
       const result = await request({
@@ -207,6 +259,7 @@ export default function TeamBotPanel({
         ),
       });
       if (result.imported) {
+        setImports([]);
         edit(result.imported);
         setMessage(
           t(
@@ -700,13 +753,39 @@ export default function TeamBotPanel({
                     <input
                       type="file"
                       aria-label={t("载入草稿文件", "Import draft files")}
-                      accept=".json,.md"
+                      accept=".json,.md,.tgz,.tar.gz"
                       multiple
                       onChange={(e) => {
                         void importFiles(Array.from(e.target.files ?? []));
                         e.target.value = "";
                       }}
                     />
+                    <small>
+                      {t(
+                        "也可单独选择 Orca v1 纯文本包 (.tar.gz / .tgz)。拒绝脚本、二进制与未声明文件。导入前核对文件来源。",
+                        "You may also select an Orca v1 text-only .tar.gz or .tgz. Scripts, binaries and undeclared files are rejected. Check the origin before importing.",
+                      )}
+                    </small>
+                    {imports.map((rule) => (
+                      <article className="team-bots__card" key={rule.draftId}>
+                        <strong>
+                          {rule.name} · {rule.source}
+                        </strong>
+                        <small>
+                          {rule.schedule || rule.event} {rule.timezone}
+                        </small>
+                        <p>{rule.prompt}</p>
+                        <button
+                          className="btn btn--secondary"
+                          type="button"
+                          onClick={() =>
+                            setImports(imports.filter((row) => row.draftId !== rule.draftId))
+                          }
+                        >
+                          {t("排除此项", "Exclude")}
+                        </button>
+                      </article>
+                    ))}
                     {selected ? (
                       <>
                         <label className="team-bots__check">

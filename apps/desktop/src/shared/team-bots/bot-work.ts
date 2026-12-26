@@ -138,7 +138,17 @@ export type BotItemChange =
   | { action: "review"; id: string; accept: boolean }
   | { action: "dequeue"; index: number }
   | { action: "send"; text: string; queue?: boolean };
+export interface ImportedRule {
+  name: string;
+  prompt: string;
+  source: "schedule" | (typeof BOT_SOURCES)[number];
+  schedule: string;
+  event: string;
+  timezone: string;
+  filters: string;
+}
 export type BotCommand =
+  | { kind: "importPackage"; archive: Uint8Array }
   | { kind: "pair"; action: PairingAction }
   | { kind: "connection"; action: ConnectionAction }
   | { kind: "group"; action: GroupAction }
@@ -146,7 +156,7 @@ export type BotCommand =
   | { kind: "import"; files: Array<{ name: string; content: string }> }
   | { kind: "export"; id: string; includeMemory: boolean }
   | { kind: "get"; id: string }
-  | { kind: "save"; input: BotSaveInput }
+  | { kind: "save"; input: BotSaveInput; importedRules?: ImportedRule[] }
   | { kind: "move"; id: string; revision: number; targetId: string; after: boolean }
   | { kind: "delete"; id: string; revision: number }
   | { kind: "items"; botId?: string; query?: string; offset?: number; filter?: string }
@@ -171,6 +181,8 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  importedRules?: ImportedRule[];
+  excludedConnections?: number;
   pairing?: PairingView;
   connection?: ConnectionResult;
   groupResult?: GroupResult;
