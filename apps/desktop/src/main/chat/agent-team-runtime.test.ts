@@ -1465,6 +1465,16 @@ describe("Owner-approved group handoffs", () => {
         reason === "stop" ? "canceled" : "revoked",
       );
       expect(read().group?.busy).toBe(false);
+      expect(read().posts?.[0]?.replies[1]?.retry).toBeUndefined();
+      expect(() =>
+        command({
+          op: "retry",
+          ...address,
+          revision: read().group?.revision ?? 1,
+          sequence: 1,
+          botId: lin.id,
+        }),
+      ).toThrow("BOT_GROUP_RETRY_UNAVAILABLE");
       expect(bodies).toHaveLength(1);
     },
   );
