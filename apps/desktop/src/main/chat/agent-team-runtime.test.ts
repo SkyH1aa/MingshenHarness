@@ -1479,6 +1479,153 @@ describe("Owner-approved group handoffs", () => {
     },
   );
 });
+describe("Orca v1 portable profile export", () => {
+  it("uses the upstream Release notes example, exports reviewed text only and imports inactive rules once", async () => {
+    const f = botFixture();
+    const draft = {
+      ...newTeamBot("fixture-reviewer"),
+      name: "Release notes",
+      soul: "# Release notes\n\nDrafts release notes from merged pull requests.\n",
+      memory: "- Private example",
+      folder: "LOCAL_FOLDER_ONLY",
+      skills: [
+        {
+          name: "changelog-style",
+          instructions:
+            "---\nname: changelog-style\ndescription: How release notes read\nallowed-tools: shell\n---\nShort lines.\n",
+        },
+      ],
+    };
+    const bot = (await f.command({ kind: "save", input: { draft } })).bot;
+    if (!bot) throw Error("Missing bot");
+    const schedule = f.service.automations.save(f.session, {
+      botId: bot.id,
+      source: "schedule",
+      name: "Weekday release check",
+      prompt: "List PRs merged since yesterday.",
+      schedule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9",
+      timezone: "America/New_York",
+      enabled: true,
+      owner: "LOCAL_OWNER",
+      workspace: "LOCAL_WORKSPACE",
+      members: [],
+      event: "",
+    });
+    const event = f.service.automations.save(f.session, {
+      ...schedule,
+      name: "Summarize release PRs",
+      source: "github",
+      event: "pr_merged",
+      prompt: "Summarize the PR.",
+      filters: "release",
+      schedule: "",
+      timezone: "",
+    });
+    const command = {
+      kind: "exportPackage",
+      id: bot.id,
+      revision: bot.revision,
+      selection: {
+        includeSoul: true,
+        includeMemory: false,
+        agentHint: "claude",
+        skills: [],
+        rules: [],
+      },
+    } satisfies BotCommand;
+    const minimal = (await f.command(command)).packagePreview;
+    expect(minimal?.files.map((file) => file.path)).toEqual([
+      "SOUL.md",
+      "dev.orca.bot-sharing/bot.json",
+    ]);
+    expect(JSON.stringify(minimal?.files)).not.toMatch(
+      /Private example|LOCAL_|changelog-style|Weekday release check|fixture-reviewer/,
+    );
+    const selection = {
+      ...command.selection,
+      includeMemory: true,
+      skills: ["changelog-style"],
+      rules: [schedule, event].map(({ id, revision }) => ({ id, revision })),
+    };
+    const preview = (await f.command({ ...command, selection })).packagePreview;
+    if (!preview) throw Error("No archive");
+    expect(preview.dropped).toEqual(["changelog-style"]);
+    expect(JSON.stringify(preview.files)).not.toMatch(
+      /LOCAL_|allowed-tools|fixture-reviewer|mcpServerIds/,
+    );
+    expect(JSON.parse(preview.files[1]?.text ?? "{}")).toMatchObject({
+      schemaVersion: 1,
+      agentHint: "claude",
+      name: draft.name,
+      tools: [],
+      connectors: [],
+      schedules: [{ id: "s1", results: "chat", rrule: schedule.schedule }],
+      eventSuggestions: [
+        { id: "e1", source: "github", event: "pr_merged", textContains: "release" },
+      ],
+    });
+    const imported = await f.command({ kind: "importPackage", archive: preview.archive });
+    expect(imported.imported).toMatchObject({
+      memory: draft.memory,
+      soul: draft.soul,
+      skills: [{ name: "changelog-style" }],
+    });
+    if (!imported.importedRules) throw Error("No rules");
+    const copy = (
+      await f.command({
+        kind: "save",
+        input: { draft: { ...newTeamBot("fixture-reviewer"), ...imported.imported, name: "Copy" } },
+        importedRules: imported.importedRules,
+      })
+    ).bot;
+    if (!copy) throw Error("No copy");
+    const rules = f.service.automations.list(f.session, copy.id);
+    expect(rules).toHaveLength(2);
+    expect(rules.every((r) => !r.enabled && !r.workspace && !r.owner && !r.nextAt)).toBe(true);
+    await expect(f.command({ ...command, revision: 99 })).rejects.toThrow("BOT_CONFLICT");
+    await expect(
+      f.command({
+        ...command,
+        selection: { ...selection, rules: [{ id: event.id, revision: 99 }] },
+      }),
+    ).rejects.toThrow("BOT_TRIGGER_CONFLICT");
+  });
+  it("refuses sensitive selections, does not inspect excluded memory or accidentally include unselected grants", async () => {
+    const f = botFixture();
+    const bot = (
+      await f.command({
+        kind: "save",
+        input: {
+          draft: {
+            ...newTeamBot("fixture-reviewer"),
+            name: "Protected",
+            memory: "Bearer private-fixture",
+            soul: "Public https://example.test/about?token=example",
+          },
+        },
+      })
+    ).bot;
+    if (!bot) throw Error("Missing bot");
+    const command = {
+      kind: "exportPackage",
+      id: bot.id,
+      revision: bot.revision,
+      selection: {
+        includeSoul: true,
+        includeMemory: false,
+        agentHint: "codex",
+        skills: [],
+        rules: [],
+      },
+    } satisfies BotCommand;
+    const preview = (await f.command(command)).packagePreview;
+    expect(preview?.files[0]?.text).toBe("Public https://example.test/about?…");
+    await expect(
+      f.command({ ...command, selection: { ...command.selection, includeMemory: true } }),
+    ).rejects.toThrow("BOT_PACKAGE_PRIVATE");
+    expect(f.restart().runs.items.list(f.session)).toHaveLength(0);
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();

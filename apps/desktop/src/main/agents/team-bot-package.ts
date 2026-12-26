@@ -13,6 +13,7 @@ import {
 import { redactSecrets } from "../security/redact";
 
 const decompress = promisify(gunzip);
+export const PROFILE_MEMORY_TOPIC = "profile-notes";
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const partName = z.string().regex(/^[a-z0-9-]{1,64}$/);
@@ -49,7 +50,7 @@ const manifest = z.object({
   eventSuggestions: z
     .array(
       task.extend({
-        source: z.enum(BOT_SOURCES),
+        source: z.enum([...BOT_SOURCES, "gmail"]),
         event: clean(160),
         textContains: clean(200).optional(),
       }),
@@ -168,7 +169,11 @@ function unpack(bytes: Buffer) {
   if (bot.name !== index.displayName) invalid();
   const soul = redactSecrets(take("SOUL.md"));
   const memory = bot.memory
-    .map(({ topic }) => "## " + topic + "\n" + redactSecrets(take("memory/" + topic + ".md")))
+    .map(
+      ({ topic }) =>
+        (topic === PROFILE_MEMORY_TOPIC && bot.memory.length === 1 ? "" : "## " + topic + "\n") +
+        redactSecrets(take("memory/" + topic + ".md")),
+    )
     .join("\n\n");
   const skills = bot.skills.map(({ name }) => {
     const content = take("skills/" + name + "/SKILL.md");
@@ -207,8 +212,13 @@ function unpack(bytes: Buffer) {
     ...bot.eventSuggestions.map((row) => ({
       name: row.name,
       prompt: row.prompt,
-      source: row.source,
-      event: row.event,
+      source: row.source === "gmail" ? "google" : row.source,
+      event:
+        row.source === "gmail" && row.event === "new_email"
+          ? "new_mail"
+          : row.source === "github" && row.event === "comment"
+            ? "issue_comment"
+            : row.event,
       filters: row.textContains ?? "",
       schedule: "",
       timezone: "",

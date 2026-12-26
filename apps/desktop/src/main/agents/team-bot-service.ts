@@ -18,6 +18,7 @@ import { TeamBotGroups } from "./team-bot-groups";
 import { botEvent } from "./team-bot-items";
 import type { BotNetwork } from "./team-bot-network";
 import { importBotPackage, importedRules } from "./team-bot-package";
+import { exportBotPackage } from "./team-bot-package-export";
 import { TeamBotPairing } from "./team-bot-pairing";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
@@ -177,6 +178,17 @@ export class TeamBotService {
         return importBotFolder(action.files);
       case "importPackage":
         return importBotPackage(action.archive);
+      case "exportPackage": {
+        const bot = this.bots.get(session, action.id);
+        if (bot.revision !== action.revision) throw new Error("BOT_CONFLICT");
+        return {
+          packagePreview: await exportBotPackage(
+            bot,
+            this.automations.list(session, bot.id),
+            action.selection,
+          ),
+        };
+      }
       case "export":
         return {
           exported: exportBotText(this.bots.get(session, action.id), action.includeMemory === true),

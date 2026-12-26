@@ -1,5 +1,6 @@
 import type { ConnectionAction, ConnectionResult } from "./bot-connections";
 import type { GroupAction, GroupResult } from "./bot-groups";
+import type { BotPackagePreview, PackageSelection } from "./bot-package";
 import type { PairingAction, PairingView } from "./bot-pairing";
 import type { BotSuggestion } from "./bot-proposals";
 import type { BotSaveInput, TeamBot, TeamBotDraft, TeamBotSummary } from "./team-bot";
@@ -148,6 +149,7 @@ export interface ImportedRule {
   filters: string;
 }
 export type BotCommand =
+  | { kind: "exportPackage"; id: string; revision: number; selection: PackageSelection }
   | { kind: "importPackage"; archive: Uint8Array }
   | { kind: "pair"; action: PairingAction }
   | { kind: "connection"; action: ConnectionAction }
@@ -182,6 +184,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  packagePreview?: BotPackagePreview;
   skippedJobs?: number;
   importedRules?: ImportedRule[];
   excludedConnections?: number;

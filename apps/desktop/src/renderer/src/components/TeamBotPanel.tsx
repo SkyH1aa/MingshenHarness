@@ -26,6 +26,7 @@ import { agentLabel } from "../lib/agent-labels";
 import { availableTeamProfiles, type TeamWorkspaceMode } from "../lib/agent-team-controls";
 import { useDialog } from "./DialogProvider";
 import { TeamBotGroups } from "./TeamBotGroups";
+import { TeamBotPackageExport } from "./TeamBotPackageExport";
 import { TeamBotTriggers } from "./TeamBotTriggers";
 import { TeamBotWork } from "./TeamBotWork";
 import "./TeamBotPanel.css";
@@ -784,7 +785,17 @@ export default function TeamBotPanel({
                     </button>
                   </details>
                   <details>
-                    <summary>{t("导入与本地导出", "Import and local export")}</summary>
+                    <summary data-testid="bot-import-export">
+                      {t("导入与本地导出", "Import and local export")}
+                    </summary>
+                    {selected && !dirty ? (
+                      <TeamBotPackageExport
+                        key={selected.id + ":" + selected.revision}
+                        bot={selected}
+                        request={request}
+                        t={t}
+                      />
+                    ) : null}
                     <p>
                       {t(
                         "选择 SOUL.md、MEMORY.md、IDENTITY.md、SKILL.md、Orca bot.json（名称和用途）或本产品导出的 JSON。只载入文本，导入同名字段会覆盖草稿。",
