@@ -1110,8 +1110,14 @@ describe("Paired members in bot groups", () => {
     expect(() => command({ ...save, botIds: [], peerIds: [ref.id] })).toThrow();
     const same = await second.create("Ada");
     expect(() => command({ ...save, botIds: [same.id], peerIds: [ref.id] })).toThrow("DUPLICATE");
-    const created = command({ ...save, botIds: [ref.botId], peerIds: [ref.id] });
+    const created = command({
+      ...save,
+      botIds: [ref.botId],
+      peerIds: [ref.id],
+      allowHandoffs: true,
+    });
     if (!created.group || !created.threadId) throw new Error("No room");
+    expect(created.group.allowHandoffs).toBe(false);
     const address = { id: created.group.id, threadId: created.threadId };
     const privateAsk = {
       op: "ask",
@@ -1356,6 +1362,112 @@ describe("Owner-selected bot migration folders", () => {
       ).rejects.toThrow("UNSAFE_FILE");
     }
   });
+});
+describe("Owner-approved group handoffs", () => {
+  async function roomFixture(allowHandoffs: boolean) {
+    const f = botFixture();
+    const ada = await f.create("Ada");
+    const lin = await f.create("Lin");
+    const tao = await f.create("Tao");
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        bodies.push(wire(init));
+        return reply(
+          ["Ask @Lin to review. @Lin @everyone", "Review passed. @Tao check", "@Ada @Lin done"][
+            bodies.length - 1
+          ] ?? "Unexpected wake",
+        );
+      }),
+    );
+    const command = (action: import("../../shared/team-bots/bot-groups").GroupAction) =>
+      f.restart().groups.command(f.session, action);
+    const save = {
+      op: "save" as const,
+      name: "Local",
+      botIds: [ada.id, lin.id, tao.id],
+      replyTo: ada.id,
+      allowHandoffs,
+    };
+    const made = command(save);
+    if (!made.group || !made.threadId) throw new Error("Missing group");
+    const address = { id: made.group.id, threadId: made.threadId };
+    const post = {
+      op: "post",
+      ...address,
+      revision: made.group.revision,
+      messageId: testUUID(),
+      text: "Owner question",
+    } as const;
+    const result = command(post);
+    const itemId = result.posts?.[0]?.replies[0]?.itemId;
+    if (!itemId) throw new Error("Missing chat");
+    const read = () => command({ op: "read", ...address });
+    await vi.waitFor(() => {
+      const item = f.service.runs.items.read(f.session, itemId);
+      if (item.sessionId) f.service.runs.reconcile(item.sessionId);
+      expect(f.service.runs.items.read(f.session, itemId).status).toBe("done");
+    });
+    return { f, command, ada, lin, tao, bodies, read, address, post, save };
+  }
+  it("persists each local mention on its original post, uses isolated read-only runs and stops a three-bot loop across restarts", async () => {
+    const { f, command, ada, lin, tao, bodies, read, post } = await roomFixture(true);
+    expect(read().posts?.[0]?.replies[1]).toMatchObject({
+      botId: lin.id,
+      status: "queued",
+      handoffFrom: ada.id,
+    });
+    f.restart().groups.tick();
+    const delivery = read().posts?.[0]?.replies[1];
+    if (!delivery?.sessionId) throw new Error("Missing handoff session");
+    const session = f.teams.bots.session(delivery.sessionId);
+    expect(session.workspacePath).toBeNull();
+    expect(f.teams.bots.seat(session)?.restricted).toBe(true);
+    await vi.waitFor(
+      () => {
+        f.restart().groups.tick();
+        expect(read().group?.busy).toBe(false);
+      },
+      { timeout: 5000 },
+    );
+    expect(command(post).posts?.[0]?.replies).toMatchObject([
+      { botId: ada.id, status: "done" },
+      { botId: lin.id, handoffFrom: ada.id, status: "done" },
+      { botId: tao.id, handoffFrom: lin.id, status: "done" },
+    ]);
+    expect(wireText(bodies[1] ?? {})).toContain("Ask @Lin to review");
+    expect(wireText(bodies[2] ?? {})).toContain("Review passed");
+    expect(bodies).toHaveLength(3);
+    expect(() => f.teams.bots.seat(session)).toThrow("BOT_SEAT_UNAVAILABLE");
+  });
+  it("keeps existing rooms opt-in and ignores a reply mention by default", async () => {
+    const { read, bodies } = await roomFixture(false);
+    expect(read().posts?.[0]?.replies).toHaveLength(1);
+    expect(read().group?.busy).toBe(false);
+    expect(bodies).toHaveLength(1);
+  });
+  it.each(["stop", "membership", "profile"])(
+    "rechecks %s before a queued handoff may run",
+    async (reason) => {
+      const { f, read, bodies, command, save, address, lin } = await roomFixture(true);
+      expect(read().posts?.[0]?.replies[1]?.status).toBe("queued");
+      if (reason === "stop") command({ op: "stop", ...address });
+      else if (reason === "membership")
+        command({ ...save, id: address.id, revision: 1, allowHandoffs: false });
+      else {
+        const profile = f.repository.getAgentProfile(lin.agentProfileId);
+        if (!profile) throw new Error("Missing profile");
+        f.repository.saveAgentProfile({ ...profile, readOnly: false });
+      }
+      f.restart().groups.tick();
+      expect(read().posts?.[0]?.replies[1]?.status).toBe(
+        reason === "stop" ? "canceled" : "revoked",
+      );
+      expect(read().group?.busy).toBe(false);
+      expect(bodies).toHaveLength(1);
+    },
+  );
 });
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {

@@ -11,7 +11,7 @@ interface Props {
   t: BotTranslate;
   onSelectSession: (id: string) => void;
 }
-type Draft = Pick<BotGroupInfo, "name" | "botIds" | "replyTo" | "peerIds"> &
+type Draft = Pick<BotGroupInfo, "name" | "botIds" | "replyTo" | "peerIds" | "allowHandoffs"> &
   Partial<Pick<BotGroupInfo, "id" | "revision">>;
 export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
   const { confirm } = useDialog();
@@ -220,6 +220,19 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                 ))}
             </select>
           </label>
+          <label>
+            <input
+              type="checkbox"
+              data-testid="bot-group-handoffs"
+              checked={!draft.peerIds?.length && Boolean(draft.allowHandoffs)}
+              disabled={Boolean(draft.peerIds?.length)}
+              onChange={(event) => setDraft({ ...draft, allowHandoffs: event.target.checked })}
+            />
+            {t(
+              "允许回复中点名接力（仅本机群，每帖每位只读成员最多一次，会额外调用模型）",
+              "Allow reply mentions in local groups. Each read-only recipient may run once per post, using extra model calls.",
+            )}
+          </label>
           <div className="team-bots__line">
             <button
               type="button"
@@ -274,6 +287,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                       id: group.id,
                       revision: group.revision,
                       name: group.name,
+                      allowHandoffs: Boolean(group.allowHandoffs),
                       botIds: group.botIds.filter((id) => bots.some((b) => b.id === id)),
                       peerIds: paired.map((p) => p.id),
                       replyTo:
@@ -406,6 +420,10 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                         <strong>
                           {r.name}
                           {r.remote ? t(" · 远端", " · Remote") : ""}
+                          {r.handoffFrom
+                            ? t(" · 接力自 ", " · Mentioned by ") +
+                              (post.replies.find((p) => p.botId === r.handoffFrom)?.name ?? "—")
+                            : ""}
                         </strong>{" "}
                         · {status[r.status]}
                         <p>{r.answer}</p>
@@ -420,7 +438,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                               {t("回复", "Reply")}
                             </button>
                           ) : null}
-                          {r.sessionId ? (
+                          {r.sessionId && !r.handoffFrom ? (
                             <button
                               type="button"
                               className="btn btn--secondary"
@@ -439,7 +457,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                               )}
                             </small>
                           ) : null}
-                          {r.retry === "group" ? (
+                          {!r.handoffFrom && r.retry === "group" ? (
                             <button
                               type="button"
                               className="btn btn--secondary"

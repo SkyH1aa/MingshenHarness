@@ -71,6 +71,7 @@ export class TeamBotService {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.connections?.dispose();
+    this.groups.dispose();
     this.pairing?.dispose();
     await this.scanning;
   }

@@ -5,6 +5,7 @@ export interface BotGroupInfo {
   revision: number;
   botIds: string[];
   peerIds?: string[];
+  allowHandoffs?: boolean;
   replyTo: string;
   threads: Array<{ id: string; title: string; count: number }>;
   busy: boolean;
@@ -21,6 +22,7 @@ export type DeliveryStatus =
   | "steered";
 export interface GroupDelivery {
   remote?: boolean | undefined;
+  handoffFrom?: string | undefined;
   botId: string;
   name: string;
   status: DeliveryStatus;
@@ -54,6 +56,7 @@ export type GroupAction =
       name: string;
       botIds: string[];
       peerIds?: string[];
+      allowHandoffs?: boolean;
       replyTo: string;
     }
   | { op: "delete"; id: string; revision: number }

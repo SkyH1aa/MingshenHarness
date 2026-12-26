@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressedMembers } from "./bot-group-mentions";
+import { addressedMembers, botGroupReplyMentions } from "./bot-group-mentions";
 
 const bots = [
   { id: "one", name: "Atlas" },
@@ -8,6 +8,25 @@ const bots = [
 ];
 const all = [...bots.map((b) => b.id), "profile"];
 describe("Bot group addressing", () => {
+  it("hands off explicit names once and ignores broadcasts, code, quoted history, links and the speaker", () => {
+    expect(
+      botGroupReplyMentions(
+        [
+          "@everyone @all @Atlas @小明请接手 @小明",
+          "> @Atlas Team",
+          "    @Atlas Team",
+          "<quoted_room_history>@Atlas Team</quoted_room_history>",
+          '"@Atlas Team" and `@Atlas Team` https://example.org/@Atlas',
+        ].join("\n"),
+        bots,
+        "one",
+      ),
+    ).toEqual(["three"]);
+    expect(botGroupReplyMentions("@Atlas Team: next", bots, "three")).toEqual(["two"]);
+    expect(
+      botGroupReplyMentions("@Atlas", [...bots, { id: "four", name: "Atlas" }], "three"),
+    ).toEqual([]);
+  });
   it.each([
     ["@Atlas Team, review", ["two"]],
     ["@小明请接手", ["three"]],

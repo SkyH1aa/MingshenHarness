@@ -124,6 +124,22 @@ export function botGroupMentions(
 }
 
 const blank = (span: string) => " ".repeat(span.length);
+// Adapted from Orca botGroupReplyMentions. The host passes an approved, local-only roster.
+// Bot replies can address a named member, never a broadcast or the speaker itself.
+export function botGroupReplyMentions(text: string, members: readonly Named[], speakerId: string) {
+  const prose = text
+    .replace(/<quoted_room_history>[\s\S]*?(?:<\/quoted_room_history>|(?![\s\S]))/gu, blank)
+    .replace(/^(?: {4}|\t).*$/gm, blank)
+    .replace(/@"[^"\n]+"/gu, blank)
+    .replace(UNADDRESSED_TEXT, blank);
+  const named = new Set<string>();
+  for (const mention of botGroupMentions(prose, members, [], /^(?![\p{L}\p{N}_])/u)) {
+    const [id] = mention.ids;
+    if (mention.match === "member" && id && id !== speakerId) named.add(id);
+  }
+  return [...named];
+}
+
 /** Preserve Mingshen file references, quoted text, indented code, and the existing @all alias. */
 export function addressedMembers(
   text: string,
