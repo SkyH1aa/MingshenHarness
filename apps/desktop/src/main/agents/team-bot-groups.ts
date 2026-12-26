@@ -537,7 +537,22 @@ export class TeamBotGroups {
         job.expires < Date.now()
       )
         throw new Error("BOT_GROUP_EXPIRED");
-      const result = await this.pairing.roomTurn(source, job.peerId, job.threadId, job.id, text);
+      const result = await this.pairing.roomTurn(
+        source,
+        job.peerId,
+        job.threadId,
+        job.id,
+        text,
+        () => {
+          const live = this.load(group.id, group.scope);
+          return (
+            job.expires > Date.now() &&
+            live.peerIds.includes(job.peerId) &&
+            live.remote.some((pending) => pending.id === job.id) &&
+            botScope(this.bots.session(job.sourceId)) === group.scope
+          );
+        },
+      );
       if (result?.status === "done") {
         answer = redactSecrets(result.answer ?? "");
         status = answer ? "done" : "quiet";

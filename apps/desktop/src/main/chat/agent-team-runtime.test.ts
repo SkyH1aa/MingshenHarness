@@ -770,7 +770,7 @@ describe("Bot provider permissions and transport", () => {
     }
   });
 });
-async function pairedBots() {
+async function pairedBots(intercept?: (message: Record<string, unknown>) => Response | undefined) {
   const fetchLocal = globalThis.fetch;
   const { f, settings, net, botId: hostId, api } = await localBotApi();
   const second = botFixture();
@@ -792,7 +792,8 @@ async function pairedBots() {
             init?.redirect !== "error"
           )
             throw new Error("Test only accepts loopback");
-          return fetchLocal(input, init);
+          const response = intercept?.(JSON.parse(String(init.body)));
+          return response ? Promise.resolve(response) : fetchLocal(input, init);
         },
       },
     );
@@ -968,6 +969,73 @@ describe("Paired bot hosts", () => {
   });
 });
 describe("Paired members in bot groups", () => {
+  it("sends only a permission check if a saved pairing cannot confirm access", async () => {
+    const requests: Record<string, unknown>[] = [];
+    const { client, ref, call } = await pairedBots((message) => {
+      if (message.op === "pair") return undefined;
+      requests.push(message);
+      if (requests.length === 1) throw new Error("Connection interrupted");
+      return Response.json({ authorized: "true" });
+    });
+    for (const text of ["No response", "Invalid approval"]) {
+      await expect(
+        call(client, { ...ref, op: "ask", text, requestId: testUUID() }),
+      ).rejects.toThrow("BOT_PAIR_DENIED");
+    }
+    expect(requests).toEqual([{ op: "check" }, { op: "check" }]);
+  });
+  it("withholds message bodies after host revocation and membership changes during authorization", async () => {
+    let removeMember: (() => void) | undefined;
+    let sent = 0;
+    const { client, second, ref, hostAction, host, hostId, call } = await pairedBots(({ op }) => {
+      if (op === "ask") sent++;
+      if (op === "check") removeMember?.();
+      return undefined;
+    });
+    const groups = client.groups;
+    const source = second.session;
+    const create = {
+      op: "save" as const,
+      botIds: [ref.botId],
+      peerIds: [ref.id],
+      name: "Scoped team",
+      replyTo: "mentions",
+    };
+    const { group, threadId } = groups.command(source, create);
+    if (!group || !threadId) throw new Error("Missing room");
+    const post = {
+      op: "post" as const,
+      id: group.id,
+      threadId,
+      revision: group.revision,
+      approvedPeers: [ref.id],
+      messageId: testUUID(),
+      text: "@Ada approved before membership changed",
+    };
+    removeMember = () => {
+      groups.command(source, { ...create, id: group.id, revision: group.revision, peerIds: [] });
+      removeMember = undefined;
+    };
+    groups.command(source, post);
+    const read = () => groups.command(source, { op: "read", id: group.id, threadId });
+    await vi.waitFor(() => expect(read().posts?.[0]?.replies[0]?.status).toBe("revoked"));
+    await vi.waitFor(async () => {
+      expect((await call(client, { ...ref, op: "history" })).turns).toEqual([]);
+    });
+    expect(sent).toBe(0);
+    const restored = groups.command(source, { ...create, id: group.id, revision: 2 });
+    const link = (await hostAction("list")).pairs[0];
+    if (!link || !restored.group) throw new Error("Missing active grant");
+    await call(host, { op: "revoke", botId: hostId, id: link.id });
+    groups.command(source, { ...post, revision: restored.group.revision, messageId: testUUID() });
+    await vi.waitFor(() => expect(read().posts?.[1]?.replies[0]?.status).toBe("failed"), {
+      timeout: 6000,
+    });
+    await expect(
+      call(client, { ...ref, op: "ask", text: "Revoked direct question", requestId: testUUID() }),
+    ).rejects.toThrow("403");
+    expect(sent).toBe(0);
+  });
   it("requires local membership, unique names and recipient confirmation and keeps group and private replies separate", async () => {
     const { second, client, call, ref, f } = await pairedBots();
     const group = client.groups;

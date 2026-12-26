@@ -1,4 +1,4 @@
-// Text subset adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.), bot-package-transport,
+// Text subset adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.), bot-package-transport,
 // skill-package-tar and skill-package-identity. See THIRD_PARTY_NOTICES.md.
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";

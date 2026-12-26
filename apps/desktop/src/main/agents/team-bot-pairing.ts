@@ -8,7 +8,7 @@ import { redactSecrets } from "../security/redact";
 import type { Repository } from "../storage/repository";
 import { connectorReply } from "./team-bot-connectors";
 import { botText } from "./team-bot-items";
-import { type BotNetwork, botRequest, jsonPost } from "./team-bot-network";
+import { type BotNetwork, botRequest, jsonPost, ProviderError } from "./team-bot-network";
 import type { TeamBotRuns } from "./team-bot-runs";
 import { botScope, type TeamBotStore } from "./team-bot-store";
 
@@ -69,6 +69,7 @@ const turns = z
   .max(20);
 const message = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("pair"), code: token, name: botText(64) }),
+  z.strictObject({ op: z.literal("check") }),
   z.strictObject({ op: z.literal("history"), room: z.uuid().optional() }),
   z.strictObject({ op: z.literal("revoke") }),
   z.strictObject({
@@ -359,6 +360,7 @@ export class TeamBotPairing {
     )
       throw denied();
     this.check(grant);
+    if (body.op === "check") return { authorized: true };
     if (body.op === "revoke") {
       this.drop(grant);
       return { revoked: true };
@@ -453,7 +455,14 @@ export class TeamBotPairing {
       )
       .map(({ id, name }) => ({ id, name }));
   }
-  async roomTurn(source: SessionView, id: string, room: string, requestId: string, text?: string) {
+  async roomTurn(
+    source: SessionView,
+    id: string,
+    room: string,
+    requestId: string,
+    text: string | undefined,
+    stillMember: () => boolean,
+  ) {
     const row = this.all().find((entry) => entry.id === id && entry.scope === botScope(source));
     if (row?.direction !== "client" || row.expiresAt <= Date.now()) throw denied();
     this.check(row, false);
@@ -461,7 +470,7 @@ export class TeamBotPairing {
       text ? { op: "ask", room, requestId, text } : { op: "history", room },
     );
     return this.request(row.id, async (signal) => {
-      const reply = await this.send(row, payload, signal);
+      const reply = await this.send(row, payload, signal, stillMember);
       signal.throwIfAborted();
       this.check(row, false);
       if (!this.all().some((e) => e.id === id)) throw denied();
@@ -478,14 +487,35 @@ export class TeamBotPairing {
       this.calls.delete(id);
     }
   }
-  private async send(client: Remote, body: unknown, signal: AbortSignal) {
+  private async send(
+    client: Remote,
+    body: z.infer<typeof message>,
+    signal: AbortSignal,
+    stillMember?: () => boolean,
+  ) {
     const value = token.parse(this.net.store.read(client.secretRef));
-    return botRequest(
-      this.net,
-      endpoint(client.port),
-      jsonPost(body, { Authorization: "Bearer " + client.remoteId + "." + value }),
-      signal,
-    );
+    const headers = { Authorization: "Bearer " + client.remoteId + "." + value };
+    const url = endpoint(client.port);
+    if (body.op === "ask") {
+      // A saved pairing can outlive the host's grant. Check without disclosing the
+      // question or its room, then recheck local access after the network wait.
+      const approval = await botRequest(
+        this.net,
+        url,
+        jsonPost({ op: "check" }, headers),
+        signal,
+      ).catch((error: unknown) => {
+        // Failed preflight cannot mean uncertain delivery. Never poll for an unsent ask.
+        if (error instanceof ProviderError && error.status === 0) throw denied();
+        throw error;
+      });
+      signal.throwIfAborted();
+      if (approval.authorized !== true || client.expiresAt <= Date.now()) throw denied();
+      this.check(client, false);
+      if (!this.all().some((row) => row.id === client.id) || (body.room && !stillMember?.()))
+        throw denied();
+    }
+    return botRequest(this.net, url, jsonPost(body, headers), signal);
   }
   async command(session: SessionView, action: PairingAction): Promise<PairingView> {
     const bot = this.bots.get(session, action.botId),
