@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { SessionView } from "../../shared/domain";
 import { isTextModel } from "../../shared/model-capabilities";
@@ -323,7 +324,7 @@ export class TeamBotStore {
     return bot;
   }
 
-  save(session: SessionView, input: BotSaveInput): TeamBot {
+  save(session: SessionView, input: BotSaveInput, preserveUnchanged = false): TeamBot {
     const result = saveInput.safeParse(input);
     if (!result.success) throw new Error("BOT_INVALID: Check name, model, memory and settings.");
     const { id, expectedRevision, draft } = result.data;
@@ -342,6 +343,9 @@ export class TeamBotStore {
     )
       throw new Error("BOT_CONFLICT: Reload the latest revision.");
     if (!current && bots.length >= BOT_LIMIT) throw new Error("BOT_LIMIT");
+    // Adding only inactive imported rules must not revoke existing grants or change a bot's identity.
+    if (preserveUnchanged && current && isDeepStrictEqual(current, { ...current, ...draft }))
+      return current;
     const profile = this.repository.getAgentProfile(draft.agentProfileId);
     if (
       !profile?.enabled ||

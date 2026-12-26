@@ -12,6 +12,7 @@ import {
 } from "../../../shared/team-bots/bot-memory-lines";
 import { botMemoryFactHasWords } from "../../../shared/team-bots/bot-memory-quick-add";
 import { BOT_TEMPLATES, botTemplate } from "../../../shared/team-bots/bot-templates";
+import { planBotUpdate } from "../../../shared/team-bots/bot-update";
 import type { BotCommand, BotResponse, ImportedRule } from "../../../shared/team-bots/bot-work";
 import {
   BOT_MEMORY_MAX_LENGTH,
@@ -26,6 +27,7 @@ import { agentLabel } from "../lib/agent-labels";
 import { availableTeamProfiles, type TeamWorkspaceMode } from "../lib/agent-team-controls";
 import { useDialog } from "./DialogProvider";
 import { TeamBotGroups } from "./TeamBotGroups";
+import { type BotImportPlan, TeamBotImportReview } from "./TeamBotImportReview";
 import { TeamBotPackageExport } from "./TeamBotPackageExport";
 import { TeamBotTriggers } from "./TeamBotTriggers";
 import { TeamBotWork } from "./TeamBotWork";
@@ -202,6 +204,18 @@ export default function TeamBotPanel({
       opened(result);
       setMessage(t("已保存，后续运行将采用此配置。", "Saved for future runs."));
     });
+  const [review, setReview] = useState<BotImportPlan | null>(null);
+  const previewImport = async (result: BotResponse) => {
+    if (!result.imported) return;
+    const existing = selected
+      ? ((await request({ kind: "triggers", botId: selected.id })).triggers ?? [])
+      : [];
+    setReview({
+      rows: planBotUpdate(draft, selected, result, [...existing, ...imports]),
+      excluded: result.excludedConnections ?? 0,
+      skipped: result.skippedJobs ?? 0,
+    });
+  };
   const importFiles = (files: File[], folder = false) =>
     perform(async () => {
       if (!files.length) return;
@@ -256,40 +270,7 @@ export default function TeamBotPanel({
                 picked.map(async ({ file, name }) => ({ name, content: await file.text() })),
               ),
             });
-        if (!result.imported) return;
-        const rules = result.importedRules ?? [];
-        if (
-          !(await confirm({
-            title: t("导入到当前草稿？", "Import into the current draft?"),
-            description: [
-              result.imported.name,
-              t(
-                "同名字段将替换草稿，保存后生效。",
-                "Matching draft fields will be replaced when you save.",
-              ),
-              t("记忆字符数", "Memory characters") + " · " + (result.imported.memory?.length ?? 0),
-              t("技能", "Skills") +
-                " · " +
-                (result.imported.skills ?? []).map((s) => s.name).join(", "),
-              t("停用的自动化", "Disabled automations") + " · " + rules.length,
-              folder
-                ? t("跳过的任务", "Skipped jobs") + " · " + (result.skippedJobs ?? 0)
-                : t("不导入的工具与连接", "Excluded tools and connections") +
-                  " · " +
-                  (result.excludedConnections ?? 0),
-            ].join("\n"),
-            confirmLabel: t("载入草稿", "Load draft"),
-          }))
-        )
-          return;
-        edit(result.imported);
-        setImports(rules.map((rule) => ({ ...rule, draftId: crypto.randomUUID() })));
-        setMessage(
-          t(
-            "请复核导入的身份、记忆和技能。自动化会在保存后创建，默认停用。",
-            "Review the identity, memory and skills. Automations will be created disabled on save.",
-          ),
-        );
+        await previewImport(result);
         return;
       }
       if (files.length > 20 || files.reduce((n, f) => n + f.size, 0) > 512000)
@@ -300,16 +281,7 @@ export default function TeamBotPanel({
           files.map(async (file) => ({ name: file.name, content: await file.text() })),
         ),
       });
-      if (result.imported) {
-        setImports([]);
-        edit(result.imported);
-        setMessage(
-          t(
-            "已载入草稿，请检查身份、记忆与技能后再保存。",
-            "Review the imported draft, memory and skills before saving.",
-          ),
-        );
-      }
+      await previewImport(result);
     });
   const remove = async () => {
     if (
@@ -335,7 +307,8 @@ export default function TeamBotPanel({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      void close();
+      if (review) setReview(null);
+      else void close();
     }
     if (e.key !== "Tab") return;
     const targets = Array.from(
@@ -351,6 +324,42 @@ export default function TeamBotPanel({
       targets[0]?.focus();
     }
   };
+  if (review)
+    return (
+      <div className="agent-team-editor-backdrop">
+        <div
+          className="agent-team-editor team-bots"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("更新资料前核对变更", "Review profile updates")}
+          data-testid="team-bot-panel"
+          ref={dialog}
+          tabIndex={-1}
+          onKeyDown={keys}
+        >
+          <TeamBotImportReview
+            plan={review}
+            draft={draft}
+            t={t}
+            cancel={() => setReview(null)}
+            apply={(next, rules) => {
+              edit(next);
+              setImports((previous) => [
+                ...previous,
+                ...rules.map((rule) => ({ ...rule, draftId: crypto.randomUUID() })),
+              ]);
+              setReview(null);
+              setMessage(
+                t(
+                  "已载入所选更改，保存后生效。新增自动化保持停用。",
+                  "Selected changes are in the draft. Save to apply them with new rules disabled.",
+                ),
+              );
+            }}
+          />
+        </div>
+      </div>
+    );
   const visible = bots.filter((b) =>
     (b.name + " " + b.folder + " " + b.description).toLowerCase().includes(query.toLowerCase()),
   );
@@ -798,12 +807,13 @@ export default function TeamBotPanel({
                     ) : null}
                     <p>
                       {t(
-                        "选择 SOUL.md、MEMORY.md、IDENTITY.md、SKILL.md、Orca bot.json（名称和用途）或本产品导出的 JSON。只载入文本，导入同名字段会覆盖草稿。",
-                        "Choose SOUL.md, MEMORY.md, IDENTITY.md, SKILL.md, Orca bot.json (name and purpose) or an exported JSON. Imported text replaces the same fields in the draft.",
+                        "选择 SOUL.md、MEMORY.md、IDENTITY.md、SKILL.md、Orca bot.json（名称和用途）或本产品导出的 JSON。预览差异后，选择要载入的资料。",
+                        "Choose SOUL.md, MEMORY.md, IDENTITY.md, SKILL.md, Orca bot.json (name and purpose) or an exported JSON. Review the changes and choose what to include.",
                       )}
                     </p>
                     <input
                       type="file"
+                      data-testid="bot-import-files"
                       aria-label={t("载入草稿文件", "Import draft files")}
                       accept=".json,.md,.tgz,.tar.gz"
                       multiple

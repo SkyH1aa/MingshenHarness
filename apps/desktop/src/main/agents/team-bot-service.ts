@@ -5,6 +5,7 @@ import {
   botMemoryDate,
   tagBotMemoryChanges,
 } from "../../shared/team-bots/bot-memory-lines";
+import { sameRule } from "../../shared/team-bots/bot-update";
 import type { BotItem } from "../../shared/team-bots/bot-work";
 import { type BotCommand, type BotResponse, botItemGroup } from "../../shared/team-bots/bot-work";
 import { newTeamBot } from "../../shared/team-bots/team-bot";
@@ -228,25 +229,18 @@ export class TeamBotService {
       }
       case "save": {
         const bot = this.repository.runInSavepoint(() => {
-          const saved = this.bots.save(session, action.input);
-          if (saved.revision === 1) this.automations.seed(session, saved);
-          else {
-            this.connections?.invalidate(saved.id);
-            this.pairing?.invalidate(saved.id);
-          }
+          const saved = this.bots.save(
+            session,
+            action.input,
+            Boolean(action.importedRules?.length),
+          );
+          if (!action.input.id) this.automations.seed(session, saved);
           if (action.importedRules?.length) {
             const existing = this.automations.list(session, saved.id);
             for (const rule of importedRules(action.importedRules)) {
-              if (
-                existing.some(
-                  (r) =>
-                    r.name === rule.name &&
-                    r.source === rule.source &&
-                    r.schedule === rule.schedule &&
-                    r.event === rule.event,
-                )
-              )
-                continue;
+              if (existing.some((r) => sameRule(r, rule))) continue;
+              if (existing.some((r) => r.name.toLowerCase() === rule.name.toLowerCase()))
+                throw new Error("BOT_TRIGGER_CONFLICT: Reload the import preview.");
               existing.push(
                 this.automations.save(session, {
                   ...rule,
@@ -258,6 +252,10 @@ export class TeamBotService {
                 }),
               );
             }
+          }
+          if (action.input.id && saved.revision !== action.input.expectedRevision) {
+            this.connections?.invalidate(saved.id);
+            this.pairing?.invalidate(saved.id);
           }
           return saved;
         });

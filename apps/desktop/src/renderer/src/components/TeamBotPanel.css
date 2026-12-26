@@ -4,6 +4,12 @@
 .team-bots__roster {border-right:1px solid var(--line);display:flex;flex-direction:column;gap:12px;}
 .team-bots__roster > * {flex-shrink:0;}
 .team-bots__main {display:flex;flex-direction:column;min-height:0;min-width:0;}
+.team-bots__review {flex:1;}
+.team-bots__scroll.team-bots__form {padding:18px 22px;}
+.team-bots__review .team-bots__card {flex:0 0 auto;}
+.team-bots__review .team-bots__check {flex-wrap:wrap;}
+.team-bots__review .team-bots__check span {font-weight:600;color:var(--danger);}
+.team-bots__review textarea {width:100%;resize:vertical;}
 .team-bots__main > nav {display:flex;gap:4px;padding:8px 16px 0;overflow-x:auto;flex-shrink:0;border-bottom:1px solid var(--line);}
 .team-bots__main > nav button {border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font:inherit;padding:10px 12px;white-space:nowrap;cursor:pointer;}
 .team-bots__main > nav [aria-pressed=true] {color:var(--text);border-color:var(--primary,var(--text));font-weight:600;}

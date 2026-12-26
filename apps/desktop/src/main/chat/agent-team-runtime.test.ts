@@ -1626,6 +1626,54 @@ describe("Orca v1 portable profile export", () => {
     expect(f.restart().runs.items.list(f.session)).toHaveLength(0);
   });
 });
+describe("Applying a reviewed bot profile", () => {
+  it("preserves existing rule bindings and the bot revision on additive imports and rolls back a conflict", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const rule = {
+      name: "Daily",
+      source: "schedule" as const,
+      schedule: "0 12 * * *",
+      timezone: "UTC",
+      prompt: "Report",
+      event: "",
+      filters: "",
+    };
+    f.service.automations.save(f.session, {
+      ...rule,
+      name: "Before",
+      enabled: true,
+      botId: bot.id,
+      workspace: "",
+      owner: "",
+      members: [],
+    });
+    const [prior] = f.service.automations.list(f.session, bot.id);
+    const input = { draft: bot, id: bot.id, expectedRevision: bot.revision };
+    const result = await f.command({ kind: "save", input, importedRules: [rule] });
+    expect(result.bot).toEqual(bot);
+    expect(f.service.automations.list(f.session, bot.id)).toEqual([
+      prior,
+      expect.objectContaining({ name: "Daily", enabled: false }),
+    ]);
+    await expect(
+      f.command({
+        kind: "save",
+        input: { ...input, draft: { ...bot, soul: "not committed" } },
+        importedRules: [
+          { ...rule, name: "Extra" },
+          { ...rule, prompt: "Conflicting" },
+        ],
+      }),
+    ).rejects.toThrow("BOT_TRIGGER_CONFLICT");
+    expect(f.service.automations.list(f.session, bot.id)).toHaveLength(2);
+    expect((await f.command({ kind: "get", id: bot.id })).bot).toEqual(bot);
+    await f.command({ kind: "save", input: { ...input, draft: { ...bot, soul: "User change" } } });
+    await expect(f.command({ kind: "save", input, importedRules: [rule] })).rejects.toThrow(
+      "BOT_CONFLICT",
+    );
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();
