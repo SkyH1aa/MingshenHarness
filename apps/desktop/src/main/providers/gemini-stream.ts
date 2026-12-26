@@ -16,7 +16,7 @@ export async function* decodeGemini(
   const wireIds = new Set<string>();
   let completed = false;
   let bytes = 0;
-  for await (const event of parseServerSentEvents(response.body)) {
+  for await (const event of parseServerSentEvents(response.body, { signal: scope.signal })) {
     scope.signal.throwIfAborted();
     let payload: Record<string, unknown> | null;
     try {

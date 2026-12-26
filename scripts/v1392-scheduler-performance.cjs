@@ -130,7 +130,7 @@ async function main() {
   }));
   let historyHash;
   try {
-    assert.equal(report.version, "1.4.00");
+    assert.equal(report.version, "1.4.01");
     assert.equal(SCHEDULER_PAGE_LIMIT, 80);
     assert.equal(SCHEDULER_EVENT_LIMIT, 128);
     assert.equal(SCHEDULER_CHILD_LIMIT, 80);

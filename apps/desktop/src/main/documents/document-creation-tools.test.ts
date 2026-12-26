@@ -442,13 +442,14 @@ describe("create_document tool", () => {
       f.context,
     );
     expect(result.isError, result.output).toBe(false);
+    const output = await readFile(path);
     expect(result.fileChange).toEqual({
       path,
       changeType: "created",
       additions: 0,
       deletions: 0,
+      sizeBytes: output.length,
     });
-    const output = await readFile(path);
     const parsed = await extractDocumentBuffer(output, path);
     expect(parsed.text).toContain("\u751f\u6210\u62a5\u544a");
     expect(parsed.text).toContain(chineseText);

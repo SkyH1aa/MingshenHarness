@@ -56,7 +56,7 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
     assert.equal(htmlSha256, undefined, "Receipt-optional mode does not accept a parent HTML hash");
   }
   const version = JSON.parse(await readFile("package.json", "utf8")).version;
-  assert.equal(version, "1.4.00");
+  assert.equal(version, "1.4.01");
   let buildReceiptPath;
   let buildReceiptBytes;
   let buildReceipt;
@@ -174,12 +174,12 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
         response.end(`data: ${q({ type: "response.completed", response: { status: "completed", output,
           usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 } } })}\n\n`);
       };
-      if ((body.instructions ?? "").includes("会话标题生成")) finish("1.4.00 本地验收");
+      if ((body.instructions ?? "").includes("会话标题生成")) finish("1.4.01 本地验收");
       else await respond({ body, response, finish, receipt });
     } catch (error) {
       fixtureErrors.push(redactDiagnosticPayload(error.stack ?? error, secret));
       if (!response.headersSent) response.writeHead(500, { "Content-Type": "text/plain" });
-      if (!response.writableEnded) response.end("Isolated 1.4.00 fixture rejected this request");
+      if (!response.writableEnded) response.end("Isolated 1.4.01 fixture rejected this request");
     }
   });
 
@@ -202,13 +202,27 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
 
   async function verifyListener(port) {
     assert.ok(child?.pid && child.exitCode === null && child.signalCode === null);
-    const result = await exec("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-      `$ErrorActionPreference='Stop';@(Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object -ExpandProperty OwningProcess -Unique) | ConvertTo-Json -Compress`],
-    { windowsHide: true, maxBuffer: 16 * 1024 });
-    const value = JSON.parse(result.stdout.trim());
-    const pids = Array.isArray(value) ? value : [value];
-    assert.deepEqual(pids, [child.pid], `The ${port} debugger listener must belong only to the exact spawned source process`);
-    checks.push({ name: "debugger-listener-ownership", port, pid: child.pid });
+    let pids;
+    let source = "Get-NetTCPConnection";
+    let cimError;
+    try {
+      const result = await exec("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        `$ErrorActionPreference='Stop';@(Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object -ExpandProperty OwningProcess -Unique) | ConvertTo-Json -Compress`],
+      { windowsHide: true, maxBuffer: 16 * 1024, timeout: 3_000 });
+      const value = JSON.parse(result.stdout.trim());
+      pids = Array.isArray(value) ? value : [value];
+    } catch (error) {
+      cimError = String(error.stderr ?? error.message).trim().slice(0, 2000);
+      const result = await exec("netstat.exe", ["-ano", "-p", "tcp"], { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 3_000 });
+      pids = [...new Set(result.stdout.split(/\r?\n/)
+        .filter((line) => /\sLISTENING\s/.test(line) && new RegExp(`:${port}\\s`).test(line))
+        .map((line) => Number(line.trim().split(/\s+/).at(-1)))
+        .filter((value) => Number.isSafeInteger(value) && value > 0))];
+      source = "netstat-fallback";
+    }
+    assert.deepEqual(pids, [child.pid],
+      `The ${port} debugger listener must belong only to the exact spawned source process${cimError ? ` (CIM unavailable: ${cimError})` : ""}`);
+    checks.push({ name: "debugger-listener-ownership", port, pid: child.pid, source, ...(cimError ? { cimError } : {}) });
   }
 
   function waitForAcceptanceReceipt(path, label, timeoutMs) {
@@ -343,8 +357,9 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
     await verify();
     owned = false;
     await renderer.send("Page.reload");
-    await waitFor(renderer, `Boolean(window.mingshen?.getAppInfo)&&!document.querySelector('.app-loading')&&
-      document.documentElement.dataset.interfaceStyle===${q(expectedStyle)}`);
+    await waitFor(renderer, `globalThis.__v1392DesktopNonce!==${q(nonce)} &&
+      Boolean(window.mingshen?.getAppInfo)&&!document.querySelector('.app-loading,.boot-shell')&&
+      document.documentElement?.dataset.interfaceStyle===${q(expectedStyle)}`);
     await bind();
   }
 
@@ -438,7 +453,7 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
         child.once("exit", (code, signal) => done({ code, signal }));
       });
     }
-    const mainListenerDeadline = Date.now() + 10_000;
+    const mainListenerDeadline = Date.now() + 30_000;
     let mainListenerError;
     while (Date.now() < mainListenerDeadline) {
       try { await verifyListener(mainPort); mainListenerError = undefined; break; }

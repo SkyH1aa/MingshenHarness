@@ -37,7 +37,7 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mingshen-acceptance-launch-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'apps/desktop'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.4.00' }));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.4.01' }));
   for (const [file, contents] of Object.entries(outputs())) {
     const target = path.join(root, 'apps/desktop/out', file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -74,7 +74,7 @@ function fixture(t) {
   const request = {
     schemaVersion: 1,
     source: 'run-experimental-acceptance-request',
-    version: '1.4.00',
+    version: '1.4.01',
     root,
     appPath,
     profile: path.join(root, 'profile'),
@@ -120,7 +120,7 @@ function runtimeVerifier(root) {
   return () => ({
     target: path.join(root, 'apps/desktop/resources/MingshenHarnessExperimental.exe'),
     marker: path.join(root, 'apps/desktop/resources/MingshenHarnessExperimental.exe.json'),
-    version: '1.4.00',
+    version: '1.4.01',
     fingerprint: 'a'.repeat(64),
     executableHash: 'b'.repeat(64),
     bytes: 1024,

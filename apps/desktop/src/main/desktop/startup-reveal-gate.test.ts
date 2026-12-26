@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   readPolicyAfterReveal,
+  StartupRendererThrottleGuard,
   StartupRevealGate,
   StartupVisibilityConfirmation,
+  StartupWindowRevealCoordinator,
   waitForStartupVisibility,
 } from "./startup-reveal-gate";
 
@@ -242,5 +244,192 @@ describe("startup visibility confirmation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("startup renderer throttle guard", () => {
+  it("keeps throttling disabled until a renderer paint acknowledgement releases it", () => {
+    const setThrottlingAllowed = vi.fn();
+    const guard = new StartupRendererThrottleGuard(setThrottlingAllowed);
+
+    expect(setThrottlingAllowed).toHaveBeenLastCalledWith(false);
+    guard.release();
+    expect(setThrottlingAllowed).toHaveBeenLastCalledWith(true);
+    guard.release();
+    expect(setThrottlingAllowed.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it("reacquires throttling protection when a pre-reveal document reloads", () => {
+    const setThrottlingAllowed = vi.fn();
+    const guard = new StartupRendererThrottleGuard(setThrottlingAllowed);
+
+    guard.release();
+    guard.resetForReload();
+    expect(setThrottlingAllowed.mock.calls).toEqual([[false], [true], [false]]);
+    guard.release();
+    expect(setThrottlingAllowed.mock.calls).toEqual([[false], [true], [false], [true]]);
+  });
+
+  it("restores default throttling when the window closes before acknowledgement", () => {
+    const setThrottlingAllowed = vi.fn();
+    const guard = new StartupRendererThrottleGuard(setThrottlingAllowed);
+
+    guard.close();
+    guard.close();
+    guard.release();
+    guard.resetForReload();
+    expect(setThrottlingAllowed.mock.calls).toEqual([[false], [true]]);
+  });
+});
+
+describe("startup window reveal coordination", () => {
+  function fallbackTimer() {
+    let callback: (() => void) | undefined;
+    const clearTimer = vi.fn();
+    const setTimer = vi.fn((next: () => void) => {
+      callback = next;
+      return 1 as unknown as ReturnType<typeof setTimeout>;
+    });
+    return {
+      clearTimer,
+      setTimer,
+      fire() {
+        const current = callback;
+        callback = undefined;
+        current?.();
+      },
+    };
+  }
+
+  it("keeps the splash above a visible window until the renderer reports paint", async () => {
+    let visible = false;
+    const reveal = vi.fn();
+    const timer = fallbackTimer();
+    const coordinator = new StartupWindowRevealCoordinator({
+      isCurrent: () => true,
+      isVisible: () => visible,
+      show: () => {
+        visible = true;
+      },
+      reveal,
+      onFailure: vi.fn(),
+      visibilityDelay: async () => undefined,
+      setTimer: timer.setTimer,
+      clearTimer: timer.clearTimer,
+    });
+
+    coordinator.requestShow();
+    await vi.waitFor(() => expect(visible).toBe(true));
+    expect(reveal).not.toHaveBeenCalled();
+
+    coordinator.reportRendererPainted();
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    expect(timer.clearTimer).toHaveBeenCalled();
+    coordinator.close();
+  });
+
+  it("waits for native visibility after renderer paint and reveals only once", async () => {
+    let visible = false;
+    const show = vi.fn(() => {
+      visible = true;
+    });
+    const reveal = vi.fn();
+    const timer = fallbackTimer();
+    const coordinator = new StartupWindowRevealCoordinator({
+      isCurrent: () => true,
+      isVisible: () => visible,
+      show,
+      reveal,
+      onFailure: vi.fn(),
+      visibilityDelay: async () => undefined,
+      setTimer: timer.setTimer,
+      clearTimer: timer.clearTimer,
+    });
+
+    coordinator.reportRendererPainted();
+    expect(reveal).not.toHaveBeenCalled();
+    coordinator.requestShow();
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    coordinator.reportRendererPainted();
+    coordinator.requestShow();
+    await Promise.resolve();
+    expect(show).toHaveBeenCalledOnce();
+    expect(reveal).toHaveBeenCalledOnce();
+    coordinator.close();
+  });
+
+  it("uses the fallback to show behind the splash without bypassing paint gating", async () => {
+    let visible = false;
+    const show = vi.fn(() => {
+      visible = true;
+    });
+    const reveal = vi.fn();
+    const timer = fallbackTimer();
+    const coordinator = new StartupWindowRevealCoordinator({
+      isCurrent: () => true,
+      isVisible: () => visible,
+      show,
+      reveal,
+      onFailure: vi.fn(),
+      visibilityDelay: async () => undefined,
+      setTimer: timer.setTimer,
+      clearTimer: timer.clearTimer,
+    });
+
+    timer.fire();
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    expect(reveal).not.toHaveBeenCalled();
+
+    coordinator.reportRendererPainted();
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    coordinator.close();
+  });
+
+  it("drops a paint acknowledgement when the renderer document reloads", async () => {
+    let visible = false;
+    const reveal = vi.fn();
+    const timer = fallbackTimer();
+    const coordinator = new StartupWindowRevealCoordinator({
+      isCurrent: () => true,
+      isVisible: () => visible,
+      show: () => {
+        visible = true;
+      },
+      reveal,
+      onFailure: vi.fn(),
+      visibilityDelay: async () => undefined,
+      setTimer: timer.setTimer,
+      clearTimer: timer.clearTimer,
+    });
+
+    coordinator.reportRendererPainted();
+    coordinator.resetRendererPaint();
+    coordinator.requestShow();
+    await vi.waitFor(() => expect(visible).toBe(true));
+    expect(reveal).not.toHaveBeenCalled();
+
+    coordinator.reportRendererPainted();
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    coordinator.close();
+  });
+
+  it("cancels fallback and visibility work when the window closes", () => {
+    const reveal = vi.fn();
+    const timer = fallbackTimer();
+    const coordinator = new StartupWindowRevealCoordinator({
+      isCurrent: () => true,
+      isVisible: () => false,
+      show: vi.fn(),
+      reveal,
+      onFailure: vi.fn(),
+      setTimer: timer.setTimer,
+      clearTimer: timer.clearTimer,
+    });
+
+    coordinator.reportRendererPainted();
+    coordinator.close();
+    timer.fire();
+    expect(reveal).not.toHaveBeenCalled();
+    expect(timer.clearTimer).toHaveBeenCalledOnce();
   });
 });

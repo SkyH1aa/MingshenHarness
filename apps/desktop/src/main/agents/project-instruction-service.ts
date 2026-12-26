@@ -110,7 +110,7 @@ export class ProjectInstructionService {
     }
 
     const config = await this.configService.load(workspacePath);
-    const workspaceFiles = await this.workspaceFileNames(workspacePath);
+    let workspaceFiles: string[] | undefined;
     for (const instruction of config.instructions) {
       if (/^https?:\/\//i.test(instruction)) {
         candidates.push({
@@ -123,6 +123,7 @@ export class ProjectInstructionService {
       }
       const normalized = instruction.replaceAll("\\", "/");
       if (/[*?]/.test(normalized)) {
+        workspaceFiles ??= await this.workspaceFileNames(workspacePath);
         const matcher = globPattern(normalized);
         for (const file of workspaceFiles) {
           if (matcher.test(file)) {

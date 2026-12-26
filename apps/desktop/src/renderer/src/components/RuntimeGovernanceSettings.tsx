@@ -416,8 +416,8 @@ export function RuntimeGovernanceSettings({
             <h3 id="runtime-policy-heading">{localized("运行治理", "Runtime governance")}</h3>
             <p>
               {localized(
-                "机器策略与应用策略只能收紧宿主能力。项目文件、Agent 指令和完全访问不会放宽这里的限制。",
-                "Machine and application policy can only tighten host capabilities. Project files, agent instructions and Full Access cannot relax these limits.",
+                "完全访问下，主 Agent 和子 Agent 自动满足你在应用策略中设置的审批要求。机器策略、禁用规则和隔离限制仍然生效。",
+                "Full Access covers your application policy prompts for primary agents and subagents. Machine policy, denials and isolation limits still apply.",
               )}
             </p>
           </div>
@@ -668,10 +668,10 @@ export function RuntimeGovernanceSettings({
           />
           <PolicyListField
             id="policy-approval-tools"
-            label={localized("强制审批的工具", "Approval-required tools")}
+            label={localized("需审批的工具", "Tools requiring approval")}
             hint={localized(
-              "命中的工具每次都需要审批，不能被完全访问跳过。",
-              "Matching tools always require approval and cannot be bypassed by Full Access.",
+              "请求批准模式下，命中的工具每次都需手动确认。完全访问仍遵守机器策略要求的审批。",
+              "In Request Approval mode, matching tools require manual confirmation each time. Full Access still honors machine policy prompts.",
             )}
             value={policyDraft.approvalRequiredTools}
             disabled={disabled}

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent, SessionMessage } from "../../shared/domain";
+import * as attachmentContent from "../documents/attachment-content";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ChatService } from "./chat-service";
@@ -101,6 +102,8 @@ function service(repository: Repository, events: ChatStreamEvent[]) {
     emit: (event: ChatStreamEvent) => events.push(event),
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
   const internal = chat as unknown as {
+    options: { emit: (event: ChatStreamEvent) => void };
+    beginRunSettlement: (sessionId: string, runId: string) => void;
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
     contextCompaction: { prepare: (...args: never[]) => Promise<SessionMessage[]> };
@@ -202,6 +205,175 @@ afterEach(() => {
 });
 
 describe("run steering runtime", () => {
+  it.each(["start-event", "settlement"] as const)(
+    "releases the steering gate after an early %s failure",
+    async (stage) => {
+      const f = fixture();
+      const held = heldResponse();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => held.respond(init.signal as AbortSignal)),
+      );
+      try {
+        if (stage === "start-event") {
+          const emit = f.internal.options.emit;
+          const failure = vi.spyOn(f.internal.options, "emit").mockImplementation((event) => {
+            if (event.type === "run_started") throw new Error("injected start event failure");
+            emit(event);
+          });
+          await expect(f.start()).rejects.toThrow("injected start event failure");
+          failure.mockRestore();
+        } else {
+          vi.spyOn(console, "error").mockImplementation(() => {});
+          vi.spyOn(f.internal, "beginRunSettlement").mockImplementationOnce(() => {
+            throw new Error("injected settlement failure");
+          });
+          const first = await f.start();
+          await expect(first.completion).rejects.toThrow("injected settlement failure");
+        }
+        expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+        await vi.waitFor(() => expect(f.chat.isSessionBusy(f.session.id)).toBe(false));
+        const next = await f.start("Second request");
+        await held.started;
+        expect(f.chat.getRunSteering(f.session.id)).toMatchObject({
+          runId: next.runId,
+          accepting: true,
+        });
+        held.complete();
+        await expect(next.completion).resolves.toBe("completed");
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each(["context", "attachments", "withdraw-last"] as const)(
+    "honors pending edits up to the wire boundary during %s preparation",
+    async (stage) => {
+      const f = fixture();
+      const initial = heldResponse();
+      const ready = deferred<void>();
+      const release = deferred<void>();
+      const bodies: string[] = [];
+      const pauseOnOriginal = async (messages: SessionMessage[]) => {
+        if (messages.some((message) => textOf(message) === "ORIGINAL_STEERING")) {
+          ready.resolve();
+          await release.promise;
+        }
+        return messages;
+      };
+      if (stage === "context") {
+        const prepare = f.internal.contextCompaction.prepare.bind(f.internal.contextCompaction);
+        f.internal.contextCompaction.prepare = async (...args: never[]) => {
+          const messages = await prepare(...args);
+          if (bodies.length === 1) {
+            ready.resolve();
+            await release.promise;
+          }
+          return messages;
+        };
+      } else {
+        const prepare = attachmentContent.prepareMessageAttachments;
+        vi.spyOn(attachmentContent, "prepareMessageAttachments").mockImplementation(
+          async (...args) => pauseOnOriginal(await prepare(...args)),
+        );
+      }
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          bodies.push(String(init.body));
+          return bodies.length === 1 ? initial.respond(init.signal as AbortSignal) : answer("Done");
+        }),
+      );
+      try {
+        const { runId, completion } = await f.start();
+        await initial.started;
+        const target = {
+          sessionId: f.session.id,
+          expectedRevision: 0,
+          ...(await f.steer(runId, "pending-one", "ORIGINAL_STEERING")),
+        };
+        const second =
+          stage === "withdraw-last" ? null : await f.steer(runId, "pending-two", "REMOVE_STEERING");
+        initial.complete();
+        await ready.promise;
+        expect(bodies).toHaveLength(1);
+        if (second) {
+          f.chat.updateRunSteering({ ...target, text: "EDITED_STEERING" });
+          f.chat.withdrawRunSteering({ ...second, sessionId: f.session.id, expectedRevision: 0 });
+        } else {
+          f.chat.withdrawRunSteering(target);
+        }
+        release.resolve();
+        await expect(completion).resolves.toBe("completed");
+        expect(bodies).toHaveLength(second ? 2 : 1);
+        expect(bodies.join("\n")).not.toMatch(/ORIGINAL_STEERING|REMOVE_STEERING/);
+        if (second) expect(bodies[1]?.match(/EDITED_STEERING/g)).toHaveLength(1);
+        expect(f.repository.getMessages(f.session.id).map(textOf)).toEqual([
+          "Initial request",
+          "First response",
+          ...(second ? ["EDITED_STEERING", "Done"] : []),
+        ]);
+        expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+        expect(f.events.some((event) => event.type === "model_attempt_reset")).toBe(false);
+      } finally {
+        release.resolve();
+        await f.close();
+      }
+    },
+  );
+
+  it("keeps an already delivered batch stable when another item changes during a retry", async () => {
+    const f = fixture();
+    const initial = heldResponse();
+    const bodies: string[] = [];
+    const sent = deferred<void>();
+    const disconnect = deferred<void>();
+    f.chat.setModelRetrySettings({ maxRetries: 1 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(String(init.body));
+        if (bodies.length === 1) return initial.respond(init.signal as AbortSignal);
+        if (bodies.length === 2) {
+          sent.resolve();
+          await disconnect.promise;
+          return new Response("Unavailable", { status: 503 });
+        }
+        return answer("Recovered");
+      }),
+    );
+    try {
+      const { runId, completion } = await f.start();
+      await initial.started;
+      const first = await f.steer(runId, "first", "DELIVERED_ONCE");
+      initial.complete();
+      await sent.promise;
+      const target = { sessionId: f.session.id, expectedRevision: 0 };
+      expect(() => f.chat.withdrawRunSteering({ ...first, ...target })).toThrow();
+      expect(() => f.chat.updateRunSteering({ ...first, ...target, text: "Too late" })).toThrow();
+      const second = await f.steer(runId, "second", "WITHDRAWN_DURING_RETRY");
+      f.chat.withdrawRunSteering({ ...second, ...target });
+      disconnect.resolve();
+      await expect(completion).resolves.toBe("completed");
+      expect(bodies).toHaveLength(3);
+      for (const body of bodies.slice(1)) {
+        expect(body.match(/DELIVERED_ONCE/g)).toHaveLength(1);
+        expect(body).not.toContain("WITHDRAWN_DURING_RETRY");
+      }
+      expect(f.repository.getMessages(f.session.id).map(textOf)).toEqual([
+        "Initial request",
+        "First response",
+        "DELIVERED_ONCE",
+        "Recovered",
+      ]);
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+    } finally {
+      disconnect.resolve();
+      await f.close();
+    }
+  });
+
   it("keeps an active model stream alive and delivers FIFO once on the same run", async () => {
     const f = fixture();
     const held = heldResponse();
@@ -250,7 +422,14 @@ describe("run steering runtime", () => {
         ["user", "@worker review this"],
         ["assistant", "Final response"],
       ]);
-      expect(f.chat.getRunSteering(f.session.id)).toMatchObject({
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+      expect(
+        f.events.filter((event) => event.type === "run_steering_updated").at(-1),
+      ).toMatchObject({
+        sessionId: f.session.id,
+        state: null,
+      });
+      expect(f.chat.getSteeringForRun(f.session.id, runId)).toMatchObject({
         runId,
         accepting: false,
         messages: [
@@ -313,7 +492,8 @@ describe("run steering runtime", () => {
       expect(bodies[1]?.indexOf("TOOL_RESULT_MARKER")).toBeLessThan(
         bodies[1]?.indexOf("Follow the tool result") ?? -1,
       );
-      expect(f.chat.getRunSteering(f.session.id)?.messages[0]).toMatchObject({
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+      expect(f.chat.getSteeringForRun(f.session.id, runId)?.messages[0]).toMatchObject({
         id: receipt.messageId,
         status: "delivered",
       });
@@ -376,7 +556,8 @@ describe("run steering runtime", () => {
           { text: "Use the native tool result" },
         ],
       });
-      expect(f.chat.getRunSteering(f.session.id)?.messages[0]).toMatchObject({
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+      expect(f.chat.getSteeringForRun(f.session.id, runId)?.messages[0]).toMatchObject({
         id: receipt.messageId,
         status: "delivered",
       });
@@ -743,7 +924,8 @@ describe("run steering runtime", () => {
       expect(requestWithGuidance?.indexOf("FIRST_GUIDANCE")).toBeLessThan(
         requestWithGuidance?.indexOf("SECOND_GUIDANCE") ?? -1,
       );
-      expect(f.chat.getRunSteering(f.session.id)?.messages).toMatchObject([
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+      expect(f.chat.getSteeringForRun(f.session.id, runId)?.messages).toMatchObject([
         { id: first.messageId, status: "delivered" },
         { id: second.messageId, status: "delivered" },
       ]);
@@ -807,7 +989,8 @@ describe("run steering runtime", () => {
       expect(request?.indexOf("COMPACT_GUIDANCE_1")).toBeLessThan(
         request?.indexOf("COMPACT_GUIDANCE_2") ?? -1,
       );
-      expect(f.chat.getRunSteering(f.session.id)?.messages).toMatchObject([
+      expect(f.chat.getRunSteering(f.session.id)).toBeNull();
+      expect(f.chat.getSteeringForRun(f.session.id, runId)?.messages).toMatchObject([
         { id: first.messageId, status: "delivered" },
         { id: second.messageId, status: "delivered" },
       ]);
@@ -845,7 +1028,7 @@ describe("run steering runtime", () => {
       await completion;
       if (receipt) {
         const message = f.chat
-          .getRunSteering(f.session.id)
+          .getSteeringForRun(f.session.id, runId)
           ?.messages.find((entry) => entry.id === receipt.messageId);
         expect(["delivered", "unapplied"]).toContain(message?.status);
         if (message?.status === "delivered")
@@ -874,6 +1057,7 @@ describe("run steering runtime", () => {
     try {
       const { runId, completion } = await f.start();
       await held.started;
+      await f.steer(runId, "pending-close", "Still waiting");
       const setSetting = f.repository.setSetting.bind(f.repository);
       let closureFailures = 0;
       const failure = vi.spyOn(f.repository, "setSetting").mockImplementation((key, value) => {
@@ -883,11 +1067,14 @@ describe("run steering runtime", () => {
         }
         setSetting(key, value);
       });
-      held.complete();
+      f.chat.stop(f.session.id);
       await completion.catch(() => undefined);
       failure.mockRestore();
       expect(closureFailures).toBeGreaterThan(0);
-      expect(f.chat.getRunSteering(f.session.id)?.accepting).toBe(false);
+      expect(f.chat.getRunSteering(f.session.id)).toMatchObject({
+        accepting: false,
+        messages: [{ text: "Still waiting", status: "unapplied" }],
+      });
       await expect(
         Promise.resolve().then(() => f.steer(runId, "after-close-failure", "Too late")),
       ).rejects.toThrow();

@@ -1,4 +1,8 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { acceptsFullAccess } from "../../shared/approval-policy";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { ChatService } from "../chat/chat-service";
 import { RuntimeService } from "../runtime/runtime-service";
@@ -268,6 +272,75 @@ describe("live approval flow", () => {
       f.database.close();
     }
   });
+  it("resumes real parent and child command prompts together and restores profile asks on downgrade", async () => {
+    const f = fixture();
+    const workspacePath = await mkdtemp(join(tmpdir(), "mingshen-command-approval-"));
+    try {
+      await writeFile(join(workspacePath, "evidence.txt"), "command output verified");
+      const parent = f.repository.updateSession(f.session.id, { workspacePath });
+      const child = f.repository.insertSession({
+        ...parent,
+        title: "Command worker",
+        agentProfileId: "general",
+        parentSessionId: parent.id,
+      });
+      for (const session of [parent, child]) {
+        const profile = f.repository.getAgentProfile(session.agentProfileId);
+        if (!profile) throw new Error("Missing fixture profile");
+        f.repository.saveAgentProfile({
+          ...profile,
+          permissions: session === parent ? { "run_command:Get-Content*": "ask" } : { bash: "ask" },
+        });
+      }
+      const signal = new AbortController().signal;
+      const execute = (session: SessionView, id: string) =>
+        f.internal.executeToolCall({
+          session,
+          runId: `run-${session.id}`,
+          signal,
+          toolCall: {
+            name: "run_command",
+            callId: id,
+            index: 0,
+            arguments: JSON.stringify({ command: "Get-Content -LiteralPath evidence.txt" }),
+          },
+        });
+      const pending = [execute(parent, "parent"), execute(child, "child")];
+      await vi.waitFor(() => expect(f.broker.state().requests).toHaveLength(2));
+      const requests = f.broker.state().requests;
+      for (const request of requests) {
+        expect(request).toMatchObject({ manualOnly: true, approvalSource: "agent_profile" });
+        expect(acceptsFullAccess(request)).toBe(true);
+      }
+      const required = { ...f.request("manual"), manualOnly: true };
+      const other = f.internal.requestApproval(required, signal);
+      expect(acceptsFullAccess(required)).toBe(false);
+      f.chat.decideApproval({ approvalId: requests[0]?.id ?? "", decision: "full_access" });
+      for (const result of await Promise.all(pending)) {
+        expect(result.isError, result.output).toBe(false);
+        expect(result.output).toContain("command output verified");
+      }
+      expect(f.broker.state().requests.map((request) => request.id)).toEqual(["manual"]);
+      f.chat.decideApproval({ approvalId: "manual", decision: "deny" });
+      await other;
+      const resumed = f.events.filter(
+        (event) => event.type === "approval_decided" && event.record.source === "permission_change",
+      );
+      expect(resumed).toHaveLength(2);
+      await expect(execute(child, "next")).resolves.toMatchObject({ isError: false });
+      expect(f.events.filter((event) => event.type === "approval_required")).toHaveLength(3);
+      f.chat.setSessionPermission(parent.id, "request_approval");
+      const after = execute(child, "protected-again");
+      await vi.waitFor(() => expect(f.broker.state().requests).toHaveLength(1));
+      const restored = f.broker.state().requests[0];
+      expect(restored).toMatchObject({ sessionId: child.id, manualOnly: true });
+      f.chat.decideApproval({ approvalId: restored?.id ?? "", decision: "deny" });
+      await expect(after).resolves.toMatchObject({ isError: true });
+    } finally {
+      f.database.close();
+      await rm(workspacePath, { recursive: true, force: true });
+    }
+  }, 30_000);
   it("blocks unconfigured automatic mode, reviews pending and future operations, and recovers manually on errors", async () => {
     const f = fixture();
     try {

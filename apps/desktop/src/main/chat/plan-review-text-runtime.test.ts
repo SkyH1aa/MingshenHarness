@@ -75,10 +75,12 @@ describe("previous plan with a text-only model", () => {
       const internal = chat as unknown as {
         availableTools: ReturnType<typeof vi.fn>;
         buildSystemPrompt: ReturnType<typeof vi.fn>;
+        buildRuntimePromptContext: ReturnType<typeof vi.fn>;
         runPromises: Map<string, Promise<unknown>>;
       };
       internal.availableTools = vi.fn(async () => []);
       internal.buildSystemPrompt = vi.fn(async () => "Local fixture");
+      internal.buildRuntimePromptContext = vi.fn(async () => "");
       chat.setModelRetrySettings({ maxRetries: 0 });
       const oldPlan = chat.workbench.update({
         sessionId: session.id,

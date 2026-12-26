@@ -24,7 +24,11 @@ import {
   type BeforeModelRequestHook,
   estimateModelInputTokens,
   estimateTextTokens,
+  GatewayTurnState,
+  type ModelInputBudgetCalibration,
   type ModelRequestContext,
+  type ModelWireContextLedger,
+  modelCredentialCacheId,
   type PreparedModelRequest,
   type RequestUserContext,
   type StreamToolDefinition,
@@ -67,6 +71,14 @@ interface Observation {
   usedTokens: number;
   baselineEstimate: number;
   checkpointId?: string | null;
+  configuration?: string;
+  history?: SessionHistoryRevision;
+  deferredAssistantEstimate?: number;
+  request?: {
+    systemPrompt: string;
+    tools: string;
+    credential: string | null;
+  };
 }
 interface EstimateBasis {
   providerId: string;
@@ -75,7 +87,7 @@ interface EstimateBasis {
   ratio: number;
 }
 interface DurableUsageSnapshot {
-  version: 2;
+  version: 3;
   configuration: string;
   history: SessionHistoryRevision;
   anchor: { id: string; seq: number } | null;
@@ -83,6 +95,9 @@ interface DurableUsageSnapshot {
   source: ContextUsageView["source"];
   estimateScope: ContextUsageView["estimateScope"];
   updatedAt: string;
+}
+interface LegacyDurableUsageSnapshot extends Omit<DurableUsageSnapshot, "version"> {
+  version: 2;
 }
 interface ContextInput {
   session: SessionView;
@@ -98,12 +113,37 @@ interface ContextInput {
   estimateOverhead?: number;
   estimateRatio?: number;
   requestContext?: RequestUserContext;
+  wireContextLedger?: ModelWireContextLedger;
+  gatewayTurnState?: GatewayTurnState;
   transformMessages?: (messages: SessionMessage[]) => SessionMessage[];
   beforeEachRequest?: BeforeModelRequestHook;
 }
 
+interface PreparedHistoryIdentity {
+  runId: string;
+  providerId: string;
+  modelId: string;
+  checkpointId: string | null;
+  lastSeq: number;
+  lastAnchor: { id: string; seq: number } | null;
+  historyRevision: SessionHistoryRevision | null;
+  configuration: string | null;
+  rewriteRevision: number;
+  dataVersion: number;
+}
+
+interface PreparedHistoryEntry extends PreparedHistoryIdentity {
+  bytes: number;
+  messages: SessionMessage[];
+}
+
+interface PreparedHistoryAnchor extends PreparedHistoryIdentity {
+  baseEstimate: number;
+}
+
 const LARGE_RESTORE_MESSAGE_COUNT = 1000;
 const LARGE_RESTORE_STORAGE_BYTES = 2 * 1024 * 1024;
+const CONTEXT_ACCOUNTING_VERSION = 4;
 const RESTORE_STATS_CACHE_LIMIT = 128;
 const COMPACTION_PAGE_MESSAGES = 256;
 const COMPACTION_PAGE_BYTES = 8 * 1024 * 1024;
@@ -111,6 +151,7 @@ const COMPACTION_BATCH_MESSAGES = 1024;
 const COMPACTION_WINDOW_TOOL_CALLS = 32_768;
 const PREPARED_HISTORY_CACHE_BYTES = 24 * 1024 * 1024;
 const PREPARED_HISTORY_CACHE_ENTRIES = 8;
+const PREPARED_HISTORY_ANCHOR_ENTRIES = 128;
 const SNAPSHOT_UI_TAIL_MESSAGES = 128;
 const SNAPSHOT_UI_TAIL_BYTES = 128 * 1024;
 const LARGE_RESTORE_NOTICE =
@@ -359,23 +400,8 @@ export class ContextCompactionService {
   private readonly historySignatures = new Map<string, { stamp: string; signature: string }>();
   private readonly suppressSnapshots = new Set<string>();
   private readonly publishedTimes = new Map<string, number>();
-  private readonly preparedHistories = new Map<
-    string,
-    {
-      runId: string;
-      providerId: string;
-      modelId: string;
-      checkpointId: string | null;
-      lastSeq: number;
-      lastAnchor: { id: string; seq: number } | null;
-      historyRevision: SessionHistoryRevision | null;
-      configuration: string | null;
-      rewriteRevision: number;
-      dataVersion: number;
-      bytes: number;
-      messages: SessionMessage[];
-    }
-  >();
+  private readonly preparedHistories = new Map<string, PreparedHistoryEntry>();
+  private readonly preparedAnchors = new Map<string, PreparedHistoryAnchor>();
   private localPrompt: Promise<string> | null = null;
 
   constructor(
@@ -389,6 +415,7 @@ export class ContextCompactionService {
     session: SessionView,
     provider: ProviderView,
     model: ModelConfig,
+    credentialCacheId = provider.activeKeyId ?? "active",
   ): string {
     const profile = this.repository.getAgentProfile(session.agentProfileId);
     return createHash("sha256")
@@ -401,7 +428,7 @@ export class ContextCompactionService {
             provider.baseUrl,
             provider.authMode,
             provider.customHeaderName,
-            provider.activeKeyId,
+            credentialCacheId,
             provider.promptCaching,
           ],
           model,
@@ -452,13 +479,19 @@ export class ContextCompactionService {
       session.id,
       request,
       source,
-      this.requestConfiguration(session, request.provider, request.model),
+      this.requestConfiguration(
+        session,
+        request.provider,
+        request.model,
+        request.provider.activeKeyId ?? "active",
+      ),
     );
   }
 
   forgetRequest(sessionId: string): void {
     this.requests.delete(sessionId);
     this.preparedHistories.delete(sessionId);
+    this.preparedAnchors.delete(sessionId);
   }
 
   private async cachedSummaryRequest(
@@ -470,6 +503,7 @@ export class ContextCompactionService {
     prompt: string,
     outputTokens: number,
     secrets: string[],
+    credentialCacheId: string,
   ): Promise<(PreparedModelRequest & { toolChoice: "none" }) | null> {
     if (provider.id !== input.provider.id || model.id !== input.model.id) return null;
     const targetIndex = messages.findIndex((message) => message.id === prefix.at(-1)?.id);
@@ -478,7 +512,7 @@ export class ContextCompactionService {
     const cached = this.requests.matching(
       input.session.id,
       source,
-      this.requestConfiguration(input.session, provider, model),
+      this.requestConfiguration(input.session, provider, model, credentialCacheId),
     );
     if (
       !cached ||
@@ -663,8 +697,19 @@ export class ContextCompactionService {
       estimateVersion: this.repository.getSetting(`context.checkpoint.${session.id}`)
         ? 2
         : undefined,
+      contextAccountingVersion: CONTEXT_ACCOUNTING_VERSION,
       tokenSaver: this.repository.getSetting(TOKEN_SAVER_SETTING),
     };
+  }
+
+  private legacyUsageConfiguration(
+    session: SessionView,
+    provider: ProviderView,
+    model: ModelConfig,
+  ) {
+    const { contextAccountingVersion: _contextAccountingVersion, ...legacy } =
+      this.usageConfiguration(session, provider, model);
+    return legacy;
   }
 
   private configurationSignature(
@@ -674,6 +719,33 @@ export class ContextCompactionService {
   ): string {
     return createHash("sha256")
       .update(JSON.stringify(this.usageConfiguration(session, provider, model)))
+      .digest("hex");
+  }
+
+  private legacyConfigurationSignature(
+    session: SessionView,
+    provider: ProviderView,
+    model: ModelConfig,
+  ): string {
+    return createHash("sha256")
+      .update(JSON.stringify(this.legacyUsageConfiguration(session, provider, model)))
+      .digest("hex");
+  }
+
+  private legacyUsageSignature(
+    session: SessionView,
+    provider: ProviderView,
+    model: ModelConfig,
+  ): string | null {
+    const history = this.smallHistorySignature(session.id);
+    if (history === null) return null;
+    return createHash("sha256")
+      .update(
+        JSON.stringify({
+          ...this.legacyUsageConfiguration(session, provider, model),
+          history,
+        }),
+      )
       .digest("hex");
   }
 
@@ -699,6 +771,35 @@ export class ContextCompactionService {
     const model = this.repository.getModel(session.modelId);
     if (!provider || !model?.enabled || model.providerId !== provider.id) return null;
     return this.staticConfigurationSignature(session, provider, model);
+  }
+
+  private requestCalibrationIdentity(input: ContextInput): NonNullable<Observation["request"]> {
+    return {
+      systemPrompt: createHash("sha256").update(input.systemPrompt).digest("hex"),
+      tools: createHash("sha256").update(JSON.stringify(input.tools)).digest("hex"),
+      credential: input.provider.activeKeyId ?? null,
+    };
+  }
+
+  private providerContextTokens(usage: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    totalTokens?: number | null;
+  }): number | null {
+    if (
+      typeof usage.totalTokens === "number" &&
+      Number.isFinite(usage.totalTokens) &&
+      usage.totalTokens > 0
+    )
+      return Math.max(0, usage.totalTokens);
+    if (typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens))
+      return (
+        Math.max(0, usage.inputTokens) +
+        (typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens)
+          ? Math.max(0, usage.outputTokens)
+          : 0)
+      );
+    return null;
   }
 
   private historyRevision(sessionId: string): SessionHistoryRevision | null {
@@ -886,7 +987,7 @@ export class ContextCompactionService {
     const snapshot = candidate as Partial<DurableUsageSnapshot>;
     const revision = this.historyRevision(session.id);
     if (
-      snapshot.version !== 2 ||
+      snapshot.version !== 3 ||
       snapshot.configuration !== this.configurationSignature(session, provider, model) ||
       snapshot.usedTokens !== saved.usedTokens ||
       snapshot.source !== saved.source ||
@@ -936,6 +1037,95 @@ export class ContextCompactionService {
     } catch {
       return false;
     }
+  }
+
+  private matchesLegacyUsageSnapshot(
+    session: SessionView,
+    provider: ProviderView,
+    model: ModelConfig,
+    saved: ContextUsageView | null,
+  ): boolean {
+    if (
+      !saved ||
+      saved.providerId !== provider.id ||
+      saved.modelId !== model.id ||
+      typeof saved.usedTokens !== "number" ||
+      !Number.isFinite(saved.usedTokens) ||
+      saved.usedTokens < 0 ||
+      saved.contextWindow !== model.contextWindow
+    )
+      return false;
+    const candidate = this.repository.getSetting(`context.snapshot.${session.id}`);
+    if (typeof candidate === "string")
+      return candidate === this.legacyUsageSignature(session, provider, model);
+    if (!candidate || typeof candidate !== "object") return false;
+    const snapshot = candidate as Partial<LegacyDurableUsageSnapshot>;
+    const revision = this.historyRevision(session.id);
+    if (
+      snapshot.version !== 2 ||
+      snapshot.configuration !== this.legacyConfigurationSignature(session, provider, model) ||
+      snapshot.usedTokens !== saved.usedTokens ||
+      snapshot.source !== saved.source ||
+      snapshot.estimateScope !== saved.estimateScope ||
+      snapshot.updatedAt !== saved.updatedAt ||
+      !revision ||
+      !snapshot.history ||
+      revision.epoch !== snapshot.history.epoch ||
+      !Number.isSafeInteger(snapshot.history.revision) ||
+      snapshot.history.revision < 0 ||
+      !Number.isSafeInteger(snapshot.history.rewriteRevision) ||
+      revision.rewriteRevision !== snapshot.history.rewriteRevision ||
+      (this.repository.getSetting(`context.checkpoint.${session.id}`) &&
+        !this.checkpoint(session.id))
+    )
+      return false;
+    if (snapshot.anchor !== null && snapshot.anchor !== undefined) {
+      if (
+        typeof snapshot.anchor.id !== "string" ||
+        !Number.isSafeInteger(snapshot.anchor.seq) ||
+        snapshot.anchor.seq < 1 ||
+        !this.repository.hasMessageAtSeq(session.id, snapshot.anchor.seq, snapshot.anchor.id)
+      )
+        return false;
+    } else if (snapshot.anchor !== null) return false;
+    const changes = revision.revision - snapshot.history.revision;
+    if (changes === 0) return true;
+    if (changes < 1 || changes > SNAPSHOT_UI_TAIL_MESSAGES) return false;
+    try {
+      const tail = this.repository.compactionHistoryPage(
+        session.id,
+        snapshot.anchor?.seq ?? 0,
+        SNAPSHOT_UI_TAIL_MESSAGES,
+        SNAPSHOT_UI_TAIL_BYTES,
+      );
+      return (
+        !tail.hasMore &&
+        tail.messages.length === changes &&
+        tail.messages.every(
+          (message) =>
+            message.parts.length > 0 && message.parts.every((part) => part.type === "run_summary"),
+        ) &&
+        this.sameHistoryRevision(revision, this.historyRevision(session.id))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private matchesObservationHistory(
+    observation: Observation,
+    sessionId: string,
+    appendedMessages: SessionMessage[],
+  ): boolean {
+    if (!observation.history) return false;
+    const revision = this.historyRevision(sessionId);
+    return Boolean(
+      revision &&
+        revision.epoch === observation.history.epoch &&
+        revision.rewriteRevision === observation.history.rewriteRevision &&
+        revision.revision - observation.history.revision ===
+          appendedMessages.filter((message) => message.seq > observation.atSeq).length,
+    );
   }
 
   async restore(
@@ -990,6 +1180,9 @@ export class ContextCompactionService {
     const currentSignature = this.isLargeHistory(stats)
       ? null
       : this.usageSignature(session, provider, model);
+    const legacyCurrentSignature = this.isLargeHistory(stats)
+      ? null
+      : this.legacyUsageSignature(session, provider, model);
     if (latest && this.matchesUsageSnapshot(session, provider, model, latest, currentSignature))
       return restoredView(latest);
     const profile = this.repository.getAgentProfile(session.agentProfileId);
@@ -1045,15 +1238,56 @@ export class ContextCompactionService {
             summaryMessage(sessionId, segment, checkpoint.omittedEarlierHistory),
           )
         : [];
+      const observation = this.repository.getSetting(
+        `context.observation.${sessionId}`,
+      ) as Observation | null;
+      const legacySnapshot = latest
+        ? this.matchesLegacyUsageSnapshot(session, provider, model, latest)
+        : false;
+      const currentConfiguration = this.configurationSignature(session, provider, model);
+      const observationAnchor =
+        observation &&
+        observation.providerId === provider.id &&
+        observation.modelId === model.id &&
+        validNumber(observation.usedTokens) &&
+        this.repository.hasMessageAtSeq(sessionId, observation.atSeq, observation.atId) &&
+        this.matchesCheckpoint(sessionId, observation)
+          ? observation
+          : null;
+      let anchoredTokens: number | null = null;
+      if (observationAnchor) {
+        const tail = this.repository.compactionHistoryPage(
+          sessionId,
+          observationAnchor.atSeq,
+          SNAPSHOT_UI_TAIL_MESSAGES,
+          SNAPSHOT_UI_TAIL_BYTES,
+        );
+        if (!tail.hasMore) {
+          const currentObservation =
+            observationAnchor.configuration === currentConfiguration &&
+            this.matchesObservationHistory(observationAnchor, sessionId, tail.messages);
+          if (currentObservation || (legacySnapshot && !observationAnchor.history)) {
+            const emptyEstimate = this.estimate({ ...input, extraMessages: [] }, []);
+            const tailEstimate = this.estimate({ ...input, extraMessages: tail.messages }, []);
+            anchoredTokens =
+              observationAnchor.usedTokens +
+              Math.max(
+                0,
+                tailEstimate - emptyEstimate - (observationAnchor.deferredAssistantEstimate ?? 0),
+              );
+          }
+        }
+      }
       // Sampled JSON bytes include metadata and sometimes attachments. This only affects the UI;
       // the request and compaction paths still examine the actual effective messages.
       const usedTokens =
+        anchoredTokens ??
         this.estimate(input, summaries) +
-        Math.ceil((tail.bytes + previousUserBytes) / 3) +
-        tail.count * 4 +
-        estimateTextTokens(
-          JSON.stringify(this.repository.getSetting(hostContextKey(sessionId))) ?? "",
-        );
+          Math.ceil((tail.bytes + previousUserBytes) / 3) +
+          tail.count * 4 +
+          estimateTextTokens(
+            JSON.stringify(this.repository.getSetting(hostContextKey(sessionId))) ?? "",
+          );
       const sameModel = latest?.providerId === provider.id && latest.modelId === model.id;
       const state = sameModel && latest.state === "failed" ? "failed" : "ready";
       const error = sameModel ? latest.error : null;
@@ -1073,6 +1307,7 @@ export class ContextCompactionService {
             : LARGE_RESTORE_NOTICE)
       )
         return restoredView(latest);
+      const anchored = anchoredTokens !== null;
       const restored: ContextUsageView = {
         sessionId,
         runId: sameModel ? latest.runId : "local-context-estimate",
@@ -1081,9 +1316,9 @@ export class ContextCompactionService {
         contextWindow: model.contextWindow,
         providerId: provider.id,
         modelId: model.id,
-        source: "estimate",
+        source: anchored ? "provider" : "estimate",
         estimateScope: "local",
-        restored: false,
+        restored: anchored,
         lastCompactedAt,
         ...(checkpoint ? { summaryTokens: estimateTextTokens(checkpoint.summary) } : {}),
         error,
@@ -1092,7 +1327,7 @@ export class ContextCompactionService {
           : LARGE_RESTORE_NOTICE,
         updatedAt: new Date().toISOString(),
       };
-      return this.publish(restored, false);
+      return this.publish(restored, anchored, anchored ? this.historyRevision(sessionId) : null);
     }
     const checkpoint = this.checkpoint(sessionId);
     const history = checkpoint ? null : this.repository.getMessages(sessionId);
@@ -1108,19 +1343,35 @@ export class ContextCompactionService {
       observation &&
       this.repository.hasMessageAtSeq(sessionId, observation.atSeq, observation.atId);
     const snapshot = this.repository.getSetting(`context.snapshot.${sessionId}`);
+    const snapshotMatches =
+      !snapshot || snapshot === currentSignature || snapshot === legacyCurrentSignature;
     const calibrated =
-      (!snapshot || snapshot === currentSignature) &&
-      observation?.providerId === provider.id &&
+      observation &&
+      observation.providerId === provider.id &&
       observation.modelId === model.id &&
       anchor &&
       this.matchesCheckpoint(sessionId, observation, history ?? undefined) &&
-      validNumber(observation.usedTokens);
+      validNumber(observation.usedTokens) &&
+      ((observation.configuration === this.configurationSignature(session, provider, model) &&
+        this.matchesObservationHistory(observation, sessionId, messages)) ||
+        (!observation.history &&
+          snapshotMatches &&
+          Boolean(latest) &&
+          this.matchesLegacyUsageSnapshot(session, provider, model, latest)));
     if (calibrated) {
       const previous = messages.filter((message) => message.seq <= observation.atSeq);
-      usedTokens = Math.max(
-        usedTokens,
-        observation.usedTokens + Math.max(0, usedTokens - this.estimate(input, previous)),
-      );
+      // Codex anchors auto-compaction to the provider's last request usage and
+      // estimates only the history appended after that boundary. A full local
+      // recomputation is not a lower bound: tokenizer differences can otherwise
+      // make 128K of provider usage look like 170K+ and compact prematurely.
+      usedTokens =
+        observation.usedTokens +
+        Math.max(
+          0,
+          usedTokens -
+            this.estimate(input, previous) -
+            (observation.deferredAssistantEstimate ?? 0),
+        );
     }
     const sameModel = latest?.providerId === provider.id && latest.modelId === model.id;
     const restored: ContextUsageView = {
@@ -1131,7 +1382,7 @@ export class ContextCompactionService {
       contextWindow: model.contextWindow,
       providerId: provider.id,
       modelId: model.id,
-      source: calibrated && observation.usedTokens >= usedTokens ? "provider" : "estimate",
+      source: calibrated ? "provider" : "estimate",
       estimateScope: "local",
       restored: Boolean(calibrated),
       lastCompactedAt: checkpoint?.createdAt ?? null,
@@ -1166,6 +1417,42 @@ export class ContextCompactionService {
     const history = this.repository.getMessages(sessionId);
     const checkpoint = this.checkpoint(sessionId, history);
     return this.checkpointMessages(sessionId, history, checkpoint);
+  }
+
+  checkpointIdentity(sessionId: string): string | null {
+    const checkpoint = this.repository.getSetting(
+      `context.checkpoint.${sessionId}`,
+    ) as Partial<Checkpoint> | null;
+    if (
+      !checkpoint ||
+      typeof checkpoint.id !== "string" ||
+      !checkpoint.id ||
+      !Number.isSafeInteger(checkpoint.throughSeq) ||
+      (checkpoint.throughSeq ?? 0) <= 0 ||
+      typeof checkpoint.throughId !== "string" ||
+      !checkpoint.throughId ||
+      typeof checkpoint.summary !== "string" ||
+      typeof checkpoint.createdAt !== "string"
+    )
+      return null;
+    const identity = createHash("sha256")
+      .update(
+        JSON.stringify({
+          id: checkpoint.id,
+          throughSeq: checkpoint.throughSeq,
+          throughId: checkpoint.throughId,
+          summary: checkpoint.summary,
+          createdAt: checkpoint.createdAt,
+          omittedEarlierHistory: checkpoint.omittedEarlierHistory === true,
+          segments: summarySegments(checkpoint as Checkpoint).map((segment) => ({
+            id: segment.id,
+            summary: segment.summary,
+            createdAt: segment.createdAt,
+          })),
+        }),
+      )
+      .digest("hex");
+    return `checkpoint:${identity}`;
   }
 
   private checkpointMessages(
@@ -1213,10 +1500,15 @@ export class ContextCompactionService {
 
   recordResponse(
     input: ContextInput,
-    usage: { inputTokens: number | null; outputTokens: number | null },
+    usage: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+      totalTokens?: number | null;
+    },
+    pendingAssistantParts: SessionMessage["parts"] = [],
   ): void {
     try {
-      this.recordPreparedResponse(input, usage);
+      this.recordPreparedResponse(input, usage, pendingAssistantParts);
     } catch (cause) {
       // Usage is advisory; a finished model turn must not fail because its history
       // cannot be re-read within the local estimate budget.
@@ -1227,12 +1519,71 @@ export class ContextCompactionService {
     }
   }
 
+  requestBudgetCalibration(input: ContextInput): ModelInputBudgetCalibration | null {
+    try {
+      const observation = this.repository.getSetting(
+        `context.observation.${input.session.id}`,
+      ) as Observation | null;
+      const identity = this.requestCalibrationIdentity(input);
+      if (
+        !observation ||
+        observation.providerId !== input.provider.id ||
+        observation.modelId !== input.model.id ||
+        !Number.isFinite(observation.usedTokens) ||
+        observation.usedTokens < 0 ||
+        !Number.isFinite(observation.baselineEstimate) ||
+        observation.baselineEstimate < 0 ||
+        observation.configuration !==
+          this.configurationSignature(input.session, input.provider, input.model) ||
+        !observation.request ||
+        observation.request.systemPrompt !== identity.systemPrompt ||
+        observation.request.tools !== identity.tools ||
+        observation.request.credential !== identity.credential ||
+        !this.repository.hasMessageAtSeq(input.session.id, observation.atSeq, observation.atId) ||
+        !this.matchesCheckpoint(input.session.id, observation)
+      )
+        return null;
+      const appended = this.repository.compactionHistoryPage(
+        input.session.id,
+        observation.atSeq,
+        SNAPSHOT_UI_TAIL_MESSAGES,
+        COMPACTION_PAGE_BYTES,
+      );
+      if (
+        appended.hasMore ||
+        !this.matchesObservationHistory(observation, input.session.id, appended.messages)
+      )
+        return null;
+      return {
+        providerTokens: observation.usedTokens,
+        baselineEstimate: observation.baselineEstimate,
+        providerId: input.provider.id,
+        protocol: input.provider.protocol,
+        baseUrl: input.provider.baseUrl,
+        modelId: input.model.modelId,
+        modelConfigId: input.model.id,
+        credential: identity.credential,
+        systemPrompt: identity.systemPrompt,
+        tools: identity.tools,
+        anchor: { id: observation.atId, seq: observation.atSeq },
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private recordPreparedResponse(
     input: ContextInput,
-    usage: { inputTokens: number | null; outputTokens: number | null },
+    usage: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+      totalTokens?: number | null;
+    },
+    pendingAssistantParts: SessionMessage["parts"],
   ): void {
     const checkpoint = this.checkpoint(input.session.id);
     const prepared = this.preparedHistories.get(input.session.id);
+    const preparedAnchor = this.preparedAnchors.get(input.session.id);
     const last = this.repository.getLastMessageAnchor(input.session.id);
     const revision = this.repository.trackSessionMessageRevision(input.session.id);
     let messages: SessionMessage[];
@@ -1269,6 +1620,20 @@ export class ContextCompactionService {
       messages = [...prepared.messages, ...appended.messages];
     } else {
       this.preparedHistories.delete(input.session.id);
+      if (
+        preparedAnchor &&
+        this.recordPreparedAnchorResponse(
+          input,
+          usage,
+          pendingAssistantParts,
+          preparedAnchor,
+          checkpoint,
+          last,
+          revision,
+        )
+      )
+        return;
+      this.preparedAnchors.delete(input.session.id);
       if (checkpoint && this.isLargeHistory(this.storageStats(input.session.id))) return;
       const before = this.historyRevision(input.session.id);
       const tail = this.repository.compactionHistoryPage(
@@ -1290,37 +1655,197 @@ export class ContextCompactionService {
       )
         durableRevision = after;
     }
-    if (usage.inputTokens !== null && Number.isFinite(usage.inputTokens) && last)
-      this.repository.setSetting(`context.observation.${input.session.id}`, {
-        providerId: input.provider.id,
-        modelId: input.model.id,
-        atSeq: last.seq,
-        atId: last.id,
-        usedTokens: Math.max(0, usage.inputTokens) + Math.max(0, usage.outputTokens ?? 0),
-        baselineEstimate: this.estimate(input, messages),
-        checkpointId: checkpoint?.id ?? null,
-      } satisfies Observation);
-    if (usage.inputTokens !== null && Number.isFinite(usage.inputTokens) && usage.inputTokens > 0) {
-      const estimate = this.estimate(input, messages);
-      this.repository.setSetting(`context.basis.${input.session.id}`, {
-        providerId: input.provider.id,
-        modelId: input.model.id,
-        fixedTokens: this.estimate({ ...input, extraMessages: [] }, []),
-        ratio:
-          estimate > 0
-            ? (Math.max(0, usage.inputTokens) + Math.max(0, usage.outputTokens ?? 0)) / estimate
-            : 1,
-      } satisfies EstimateBasis);
-    }
-    this.publishUsage(input, messages, durableRevision);
+    const providerTokens = this.providerContextTokens(usage);
+    const responseMessages =
+      pendingAssistantParts.length > 0
+        ? [
+            ...messages,
+            {
+              id: `pending-assistant:${input.runId}`,
+              sessionId: input.session.id,
+              seq: Number.MAX_SAFE_INTEGER,
+              role: "assistant" as const,
+              parts: pendingAssistantParts,
+              createdAt: new Date().toISOString(),
+            },
+          ]
+        : messages;
+    const baselineEstimate = this.estimate(input, responseMessages);
+    const anchorEstimate = this.estimate(input, messages);
+    this.persistUsageCalibration(
+      input,
+      providerTokens,
+      anchorEstimate,
+      baselineEstimate,
+      last,
+      checkpoint,
+      durableRevision,
+    );
+    this.publishUsage(input, messages, durableRevision, responseMessages);
   }
 
-  private publishUsage(
+  private recordPreparedAnchorResponse(
+    input: ContextInput,
+    usage: {
+      inputTokens: number | null;
+      outputTokens: number | null;
+      totalTokens?: number | null;
+    },
+    pendingAssistantParts: SessionMessage["parts"],
+    anchor: PreparedHistoryAnchor,
+    checkpoint: Checkpoint | null,
+    last: { id: string; seq: number } | null,
+    revision: { rewriteRevision: number; dataVersion: number },
+  ): boolean {
+    if (
+      !last ||
+      anchor.runId !== input.runId ||
+      anchor.providerId !== input.provider.id ||
+      anchor.modelId !== input.model.id ||
+      anchor.checkpointId !== (checkpoint?.id ?? null) ||
+      anchor.rewriteRevision !== revision.rewriteRevision ||
+      anchor.dataVersion !== revision.dataVersion ||
+      anchor.configuration === null ||
+      anchor.configuration !== this.currentStaticConfiguration(input) ||
+      !anchor.historyRevision
+    )
+      return false;
+
+    const appended = this.repository.compactionHistoryPage(
+      input.session.id,
+      anchor.lastSeq,
+      COMPACTION_PAGE_MESSAGES,
+      COMPACTION_PAGE_BYTES,
+    );
+    if (appended.hasMore) return false;
+    const after = this.historyRevision(input.session.id);
+    if (!after) return false;
+    if (
+      !this.historyHasOnlyAppendedMessages(
+        input.session.id,
+        anchor.historyRevision,
+        anchor.lastAnchor,
+        after,
+        appended.messages,
+      )
+    )
+      return false;
+
+    const providerTokens = this.providerContextTokens(usage);
+    if (providerTokens === null) return false;
+    const emptyEstimate = this.estimate({ ...input, extraMessages: [] }, []);
+    const appendedIncrement = Math.max(
+      0,
+      this.estimate({ ...input, extraMessages: [] }, appended.messages) - emptyEstimate,
+    );
+    const pendingAssistant: SessionMessage[] =
+      pendingAssistantParts.length > 0
+        ? [
+            {
+              id: `pending-assistant:${input.runId}`,
+              sessionId: input.session.id,
+              seq: Number.MAX_SAFE_INTEGER,
+              role: "assistant",
+              parts: pendingAssistantParts,
+              createdAt: new Date().toISOString(),
+            },
+          ]
+        : [];
+    const pendingIncrement = pendingAssistant.length
+      ? Math.max(
+          0,
+          this.estimate({ ...input, extraMessages: [] }, pendingAssistant) - emptyEstimate,
+        )
+      : 0;
+    const anchorEstimate = anchor.baseEstimate + appendedIncrement;
+    const baselineEstimate = anchorEstimate + pendingIncrement;
+    if (
+      !this.persistUsageCalibration(
+        input,
+        providerTokens,
+        anchorEstimate,
+        baselineEstimate,
+        last,
+        checkpoint,
+        after,
+      )
+    )
+      return false;
+    this.publishProviderUsage(input, providerTokens, after);
+    return true;
+  }
+
+  private persistUsageCalibration(
+    input: ContextInput,
+    providerTokens: number | null,
+    anchorEstimate: number,
+    baselineEstimate: number,
+    last: { id: string; seq: number } | null,
+    checkpoint: Checkpoint | null,
+    durableRevision: SessionHistoryRevision | null,
+  ): boolean {
+    if (providerTokens === null) return false;
+    this.repository.setSetting(`context.basis.${input.session.id}`, {
+      providerId: input.provider.id,
+      modelId: input.model.id,
+      fixedTokens: this.estimate({ ...input, extraMessages: [] }, []),
+      ratio: baselineEstimate > 0 ? providerTokens / baselineEstimate : 1,
+    } satisfies EstimateBasis);
+    if (!last || !durableRevision) return false;
+    this.repository.setSetting(`context.observation.${input.session.id}`, {
+      providerId: input.provider.id,
+      modelId: input.model.id,
+      atSeq: last.seq,
+      atId: last.id,
+      usedTokens: providerTokens,
+      baselineEstimate,
+      ...(baselineEstimate > anchorEstimate
+        ? { deferredAssistantEstimate: baselineEstimate - anchorEstimate }
+        : {}),
+      checkpointId: checkpoint?.id ?? null,
+      configuration: this.configurationSignature(input.session, input.provider, input.model),
+      history: durableRevision,
+      request: this.requestCalibrationIdentity(input),
+    } satisfies Observation);
+    return true;
+  }
+
+  private publishProviderUsage(
+    input: ContextInput,
+    providerTokens: number,
+    durableRevision: SessionHistoryRevision,
+  ): void {
+    const old = this.state(input.session.id);
+    const failed = this.failedRuns.get(input.session.id) === input.runId && old?.state === "failed";
+    const checkpoint = this.checkpoint(input.session.id);
+    this.publish(
+      {
+        sessionId: input.session.id,
+        runId: input.runId,
+        state: failed ? "failed" : "ready",
+        usedTokens: providerTokens,
+        contextWindow: input.model.contextWindow,
+        providerId: input.provider.id,
+        modelId: input.model.id,
+        source: "provider",
+        estimateScope: "request",
+        lastCompactedAt: checkpoint?.createdAt ?? null,
+        ...(checkpoint ? { summaryTokens: estimateTextTokens(checkpoint.summary) } : {}),
+        error: failed ? old.error : null,
+        notice: checkpoint?.omittedEarlierHistory ? OMITTED_HISTORY_NOTICE : null,
+        updatedAt: new Date().toISOString(),
+      },
+      true,
+      durableRevision,
+    );
+  }
+
+  private contextTokens(
     input: ContextInput,
     messages: SessionMessage[],
-    durableRevision: SessionHistoryRevision | null = null,
-  ): ContextUsageView {
-    const estimate = this.estimate(input, messages);
+    estimateMessages: SessionMessage[] = messages,
+  ): { usedTokens: number; source: ContextUsageView["source"] } {
+    const estimate = this.estimate(input, estimateMessages);
     const observation = this.repository.getSetting(
       `context.observation.${input.session.id}`,
     ) as Observation | null;
@@ -1333,14 +1858,30 @@ export class ContextCompactionService {
       observation.usedTokens >= 0 &&
       Number.isFinite(observation.baselineEstimate) &&
       observation.baselineEstimate >= 0 &&
+      observation.configuration ===
+        this.configurationSignature(input.session, input.provider, input.model) &&
+      this.matchesObservationHistory(observation, input.session.id, messages) &&
       this.matchesCheckpoint(input.session.id, observation) &&
       this.repository.hasMessageAtSeq(input.session.id, observation.atSeq, observation.atId);
-    const usedTokens = valid
-      ? Math.max(
-          estimate,
-          observation.usedTokens + Math.max(0, estimate - observation.baselineEstimate),
-        )
-      : estimate;
+    // Keep the provider's absolute context count as the base and add only the
+    // local estimate since its recorded boundary. This mirrors Codex's
+    // last_token_usage + unreported-tail accounting without treating two
+    // independent tokenizers as a conservative maximum.
+    return {
+      usedTokens: valid
+        ? observation.usedTokens + Math.max(0, estimate - observation.baselineEstimate)
+        : estimate,
+      source: valid ? "provider" : "estimate",
+    };
+  }
+
+  private publishUsage(
+    input: ContextInput,
+    messages: SessionMessage[],
+    durableRevision: SessionHistoryRevision | null = null,
+    estimateMessages: SessionMessage[] = messages,
+  ): ContextUsageView {
+    const usage = this.contextTokens(input, messages, estimateMessages);
     const old = this.state(input.session.id);
     const failed = this.failedRuns.get(input.session.id) === input.runId && old?.state === "failed";
     const checkpoint = this.checkpoint(input.session.id);
@@ -1348,11 +1889,11 @@ export class ContextCompactionService {
       sessionId: input.session.id,
       runId: input.runId,
       state: failed ? "failed" : "ready",
-      usedTokens,
+      usedTokens: usage.usedTokens,
       contextWindow: input.model.contextWindow,
       providerId: input.provider.id,
       modelId: input.model.id,
-      source: valid && observation.usedTokens >= estimate ? "provider" : "estimate",
+      source: usage.source,
       estimateScope: "request",
       lastCompactedAt: checkpoint?.createdAt ?? null,
       ...(checkpoint ? { summaryTokens: estimateTextTokens(checkpoint.summary) } : {}),
@@ -1424,7 +1965,7 @@ export class ContextCompactionService {
           const configuration = this.configurationSignature(session, provider, model);
           if (this.sameHistoryRevision(current, this.historyRevision(state.sessionId))) {
             this.repository.setSetting(`context.snapshot.${state.sessionId}`, {
-              version: 2,
+              version: 3,
               configuration,
               history: current,
               anchor,
@@ -1459,7 +2000,12 @@ export class ContextCompactionService {
   prepare(input: ContextInput): Promise<SessionMessage[]> {
     const existing = this.active.get(input.session.id);
     if (existing) return existing;
+    input = {
+      ...input,
+      gatewayTurnState: input.gatewayTurnState ?? new GatewayTurnState(),
+    };
     this.preparedHistories.delete(input.session.id);
+    this.preparedAnchors.delete(input.session.id);
     // Reuse only the fixed request cost. Treating all provider/estimator differences as
     // fixed overhead kept the old count almost unchanged after summarizing history.
     const previous = this.state(input.session.id);
@@ -1508,23 +2054,38 @@ export class ContextCompactionService {
     const pending = this.prepareContext(input).then(
       (messages) => {
         const bytes = Buffer.byteLength(JSON.stringify(messages));
-        let completedRevision: SessionHistoryRevision | null = null;
+        const revision = this.repository.trackSessionMessageRevision(input.session.id);
+        const historyRevision = this.historyRevision(input.session.id);
+        const currentConfiguration = this.currentStaticConfiguration(input);
+        const checkpoint = this.checkpoint(input.session.id);
+        const identity: PreparedHistoryIdentity = {
+          runId: input.runId,
+          providerId: input.provider.id,
+          modelId: input.model.id,
+          checkpointId: checkpoint?.id ?? null,
+          lastSeq: this.repository.getLastMessageSeq(input.session.id),
+          lastAnchor: this.repository.getLastMessageAnchor(input.session.id),
+          historyRevision,
+          configuration: currentConfiguration === configuration ? configuration : null,
+          rewriteRevision: revision.rewriteRevision,
+          dataVersion: revision.dataVersion,
+        };
+        this.preparedAnchors.delete(input.session.id);
+        this.preparedAnchors.set(input.session.id, {
+          ...identity,
+          // Request-tail steering and collaboration are persisted before response
+          // accounting, so the bounded anchor excludes them from its base estimate.
+          baseEstimate: this.estimate({ ...input, extraMessages: [] }, messages),
+        });
+        while (this.preparedAnchors.size > PREPARED_HISTORY_ANCHOR_ENTRIES) {
+          const oldest = this.preparedAnchors.keys().next().value;
+          if (oldest === undefined) break;
+          this.preparedAnchors.delete(oldest);
+        }
+        const completedRevision = currentConfiguration === configuration ? historyRevision : null;
         if (bytes <= PREPARED_HISTORY_CACHE_BYTES) {
-          const revision = this.repository.trackSessionMessageRevision(input.session.id);
-          const historyRevision = this.historyRevision(input.session.id);
-          const currentConfiguration = this.currentStaticConfiguration(input);
-          if (currentConfiguration === configuration) completedRevision = historyRevision;
           this.preparedHistories.set(input.session.id, {
-            runId: input.runId,
-            providerId: input.provider.id,
-            modelId: input.model.id,
-            checkpointId: this.checkpoint(input.session.id)?.id ?? null,
-            lastSeq: this.repository.getLastMessageSeq(input.session.id),
-            lastAnchor: this.repository.getLastMessageAnchor(input.session.id),
-            historyRevision,
-            configuration: currentConfiguration === configuration ? configuration : null,
-            rewriteRevision: revision.rewriteRevision,
-            dataVersion: revision.dataVersion,
+            ...identity,
             bytes,
             messages,
           });
@@ -1555,6 +2116,7 @@ export class ContextCompactionService {
       },
       (cause: unknown) => {
         this.preparedHistories.delete(input.session.id);
+        this.preparedAnchors.delete(input.session.id);
         throw cause;
       },
     );
@@ -1817,17 +2379,17 @@ export class ContextCompactionService {
     // Reserving another 15% here unnecessarily rejected otherwise valid imports.
     const mainLimit = Math.floor(input.model.contextWindow * 0.85);
     const existing = this.checkpointMessages(sessionId, history, checkpoint, latestUser);
-    const existingEstimate = this.estimate(input, existing);
+    const existingTokens = this.contextTokens(input, existing).usedTokens;
     const consolidateFullSegments =
       checkpoint &&
       summarySegments(checkpoint).length >= MAX_SUMMARY_SEGMENTS &&
       history.length <= COMPACTION_PAGE_MESSAGES &&
-      existingEstimate >= mainLimit;
+      existingTokens >= mainLimit;
     if (
       !hasOlder &&
       !excerptedHistory &&
       !skippedIncompletePrefix &&
-      (existingEstimate <= mainLimit || consolidateFullSegments)
+      (existingTokens <= mainLimit || consolidateFullSegments)
     ) {
       const window: CompactionWindow = {
         watch,
@@ -1959,10 +2521,18 @@ export class ContextCompactionService {
         ? await waitForRequestHook(requestHook, provider, model, input.signal)
         : "";
       assertCurrent();
+      let resolvedApiKeyId: string | null = null;
       const apiKey = this.providers.getActiveApiKey(provider.id, {
         approved: true,
         modelConfigId: model.id,
+        onKeyResolved: (keyId) => {
+          resolvedApiKeyId = keyId;
+        },
       });
+      const requestProvider = {
+        ...provider,
+        activeKeyId: modelCredentialCacheId(resolvedApiKeyId ?? provider.activeKeyId, apiKey),
+      };
       const secrets = [apiKey];
       const previousSegments = checkpoint ? summarySegments(checkpoint) : [];
       if (previousSegments.some((entry) => redactSecrets(entry.summary, secrets) !== entry.summary))
@@ -2067,6 +2637,7 @@ export class ContextCompactionService {
         | "messages"
         | "temperature"
         | "topP"
+        | "cacheScope"
       >;
       const makeRequest = (start: number): SummaryRequest | null => {
         const fragment = history.slice(start, selectedCut);
@@ -2177,8 +2748,10 @@ export class ContextCompactionService {
       const requestForEstimate = withModelRequestContext(summaryRequest, requestContext);
       for await (const event of streamModelTurn({
         ...summaryRequest,
-        provider,
+        provider: requestProvider,
         model,
+        cacheScope: "compaction",
+        gatewayTurnState: input.gatewayTurnState ?? new GatewayTurnState(),
         apiKey,
         maxOutputTokens: outputTokens,
         signal,
@@ -2517,13 +3090,22 @@ export class ContextCompactionService {
           let initialRequestContext: ModelRequestContext | undefined =
             await loadRequestHookContext();
           let apiKey: string;
+          let resolvedApiKeyId: string | null = null;
+          let credentialCacheId: string;
           try {
             // The hook above performs the actual policy/approval gate. Reading a credential
             // afterwards is scoped to this already-authorized request.
             apiKey = this.providers.getActiveApiKey(provider.id, {
               approved: true,
               modelConfigId: model.id,
+              onKeyResolved: (keyId) => {
+                resolvedApiKeyId = keyId;
+              },
             });
+            credentialCacheId = modelCredentialCacheId(
+              resolvedApiKeyId ?? provider.activeKeyId,
+              apiKey,
+            );
             secrets.push(apiKey);
           } catch (cause) {
             input.signal.throwIfAborted();
@@ -2532,6 +3114,7 @@ export class ContextCompactionService {
               { cause },
             );
           }
+          const requestProvider = { ...provider, activeKeyId: credentialCacheId };
           const basePrompt = await readPromptFile(this.promptDirectory, "compaction");
           const inputOverhead = estimateTextTokens(basePrompt) + 512;
           const summaryBudget = summarySegmentBudget(input.model.contextWindow);
@@ -2591,6 +3174,7 @@ export class ContextCompactionService {
               | "messages"
               | "temperature"
               | "topP"
+              | "cacheScope"
             > & { toolChoice?: "none" },
           ): Promise<string> => {
             reserveSummaryRequest();
@@ -2607,7 +3191,11 @@ export class ContextCompactionService {
                 Math.min(
                   outputTokens,
                   model.contextWindow -
-                    estimateModelInputTokens({ ...requestForEstimate, provider, model }) -
+                    estimateModelInputTokens({
+                      ...requestForEstimate,
+                      provider: requestProvider,
+                      model,
+                    }) -
                     256,
                 ),
               );
@@ -2625,13 +3213,22 @@ export class ContextCompactionService {
             }
             if (requestOutputTokens < 64)
               throw new ModelInputBudgetError(
-                estimateModelInputTokens({ ...requestForEstimate, provider, model }),
+                estimateModelInputTokens({
+                  ...requestForEstimate,
+                  provider: requestProvider,
+                  model,
+                }),
                 model.contextWindow,
               );
             for await (const event of streamModelTurn({
               ...request,
-              provider,
+              provider: requestProvider,
               model,
+              // A prepared replay keeps the original agent scope so it enters
+              // the same prompt-cache and sticky gateway domain as the main
+              // conversation prefix. Independent fragments remain isolated.
+              cacheScope: request.cacheScope ?? "compaction",
+              gatewayTurnState: input.gatewayTurnState ?? new GatewayTurnState(),
               apiKey,
               maxOutputTokens: requestOutputTokens,
               signal,
@@ -2714,13 +3311,14 @@ export class ContextCompactionService {
           let summary = appendSummary ? "" : redactSecrets(checkpoint?.summary ?? "", secrets);
           const cachedRequest = await this.cachedSummaryRequest(
             input,
-            provider,
+            requestProvider,
             model,
             messages,
             prefix,
             `${basePrompt}${summaryRequirements()}`,
             outputTokens,
             secrets,
+            credentialCacheId,
           );
           let replaySucceeded = false;
           let splitAfterReplayLimit = false;
@@ -2979,5 +3577,6 @@ export class ContextCompactionService {
   finishRun(sessionId: string): void {
     this.failedRuns.delete(sessionId);
     this.preparedHistories.delete(sessionId);
+    this.preparedAnchors.delete(sessionId);
   }
 }

@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { FileChange } from "../../../shared/domain";
+import { fileChangeCountSummary, formatByteSize } from "../../../shared/file-change-counts";
 import { combineFileChangeCounts, fileChangeActivityDetail } from "../lib/file-change-counts";
 
 vi.mock("../i18n/index", async (importOriginal) => {
@@ -79,5 +80,60 @@ describe("file change counts", () => {
       fileChangeActivityDetail("+1 -2 · file.txt", { ...change, countsIncomplete: false }),
     ).toBe("+1 -2 · file.txt");
     expect(fileChangeActivityDetail("A normal detail", change)).toBe("A normal detail");
+  });
+
+  it("does not present document changes without line statistics as +0 -0", () => {
+    const document: FileChange = {
+      path: "雅思写作_竞争与合作_专项练习与答案.docx",
+      changeType: "created",
+      additions: 0,
+      deletions: 0,
+    };
+    for (const classPrefix of ["activity-row", "activity-diff", "run-summary"] as const) {
+      setLocale("zh-CN");
+      const markup = renderToStaticMarkup(
+        createElement(FileChangeCounts, { ...document, classPrefix }),
+      );
+      expect(markup).toContain("无行数统计");
+      expect(markup).not.toMatch(/\+0|-0/);
+    }
+    setLocale("en");
+    expect(
+      renderToStaticMarkup(
+        createElement(FileChangeCounts, { ...document, classPrefix: "activity-row" }),
+      ),
+    ).toContain("Line counts unavailable");
+    setLocale("zh-CN");
+    expect(fileChangeCountSummary(document)).toBe("");
+    expect(fileChangeActivityDetail("+0 -0", document)).toBe("");
+    expect(fileChangeActivityDetail("+0 -0 · report.docx", document)).toBe("report.docx");
+    expect(fileChangeCountSummary({ additions: 12, deletions: 3 })).toBe("+12 -3");
+
+    const emptyDiff = {
+      ...document,
+      diff: { lines: [], truncated: false },
+    };
+    expect(fileChangeCountSummary(emptyDiff)).toBe("");
+    expect(fileChangeActivityDetail("+0 -0 · report.docx", emptyDiff)).toBe("report.docx");
+    expect(
+      renderToStaticMarkup(
+        createElement(FileChangeCounts, {
+          ...emptyDiff,
+          classPrefix: "activity-row",
+        }),
+      ),
+    ).toContain("无行数统计");
+
+    const sizedDocument = { ...document, sizeBytes: 1536 };
+    expect(
+      renderToStaticMarkup(
+        createElement(FileChangeCounts, {
+          ...sizedDocument,
+          classPrefix: "activity-row",
+        }),
+      ),
+    ).toContain("1.5 KiB");
+    expect(fileChangeCountSummary(sizedDocument)).toBe("1.5 KiB");
+    expect(formatByteSize(5 * 1024 * 1024)).toBe("5.0 MiB");
   });
 });

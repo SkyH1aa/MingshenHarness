@@ -10,10 +10,27 @@ export interface StreamedText {
   tail?: string;
 }
 
+const joinedPrefixes = new WeakMap<readonly string[], { text: string; value: string }>();
+
 function boundary(source: string, end: number): number {
   const previous = source.charCodeAt(end - 1);
   // Keep a trailing high surrogate with the next delta rather than sealing it.
   return previous >= 0xd800 && previous <= 0xdbff ? end - 1 : end;
+}
+
+/**
+ * Materializes the complete response without repeatedly joining immutable
+ * overflow chunks. Chunks keep their identity until another block is sealed,
+ * while only the bounded tail changes between streaming frames.
+ */
+export function streamedTextContent(text: string, chunks?: readonly string[], tail = ""): string {
+  if (!chunks) return tail ? text + tail : text;
+  let cached = joinedPrefixes.get(chunks);
+  if (!cached || cached.text !== text) {
+    cached = { text, value: `${text}${chunks.join("")}` };
+    joinedPrefixes.set(chunks, cached);
+  }
+  return tail ? cached.value + tail : cached.value;
 }
 
 /** Retains the whole active response without joining its completed blocks. */

@@ -266,7 +266,7 @@ describe("Managed update policy boundaries", () => {
   });
 
   it("does not silently approve an automatic check that policy marks as ask", async () => {
-    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.01")));
+    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.02")));
     const policy = policyHarness();
     policy.assertCapability.mockImplementation(
       (capability: string, options?: { approved?: boolean }) => {
@@ -292,7 +292,7 @@ describe("Managed update policy boundaries", () => {
   it("rechecks download network policy immediately before the package fetch", async () => {
     const root = await temporaryDirectory();
     const releaseFetcher = vi.fn(async () =>
-      Response.json(githubRelease("1.4.01", {}, { size: 1 })),
+      Response.json(githubRelease("1.4.02", {}, { size: 1 })),
     );
     const packageFetcher = vi.fn();
     const policy = policyHarness();

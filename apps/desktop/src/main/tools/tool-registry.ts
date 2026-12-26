@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
+import { agentProfileApproval } from "../../shared/approval-policy";
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -584,7 +585,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "begin_plan_step",
     description:
-      "Begin a persisted plan step by ID before executing its tools. The engine validates dependencies and stops at a configured breakpoint before side effects. Use for every step transition; update_todos may also transition steps.",
+      "Claim a pending plan step by ID before executing its tools, including after a stop or review_plan keep. The engine checks dependencies, approval and breakpoints. Review alone never claims a step.",
     parameters: {
       type: "object",
       properties: { step_id: { type: "string" } },
@@ -799,7 +800,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   {
     name: "update_todos",
     description:
-      "Replace the current session todo list with structured tasks. Use for multi-step work, mark one task in_progress at a time, and complete tasks as work finishes.",
+      "Replace the session todo list. Save new steps as pending, then call begin_plan_step to start work. Preserve IDs and dependencies. Only complete steps claimed by this run after the work finishes.",
     parameters: {
       type: "object",
       properties: {
@@ -2783,6 +2784,7 @@ export class ToolRegistry {
       fileChanges.push({
         path: outputPath,
         changeType: existing ? "modified" : "created",
+        sizeBytes: bytes.length,
         additions: 0,
         deletions: 0,
       });
@@ -2945,6 +2947,7 @@ export class ToolRegistry {
       fileChange: {
         path: target,
         changeType: existing ? "modified" : "created",
+        sizeBytes: content.length,
         additions: 0,
         deletions: 0,
       },
@@ -3364,7 +3367,7 @@ export class ToolRegistry {
         detail: `来源：${source.origin}\n保存到：${target}\n查询参数未显示。`,
         pathScope: `web:${source.origin}`,
         commandPrefix: null,
-        ...(manual ? { manualOnly: true } : {}),
+        ...(manual ? agentProfileApproval : {}),
         risk: "normal",
         createdAt: new Date().toISOString(),
       };
@@ -3535,7 +3538,13 @@ export class ToolRegistry {
       output: `已下载到 ${target}\nBytes: ${bytes.length}\nSHA-256: ${sha256}\nContent-Type: ${contentType}\n文件来自网络，使用前请核实其类型、完整性及使用权限。`,
       isError: false,
       artifactHash: sha256,
-      fileChange: { path: target, changeType: "created", additions: 0, deletions: 0 },
+      fileChange: {
+        path: target,
+        changeType: "created",
+        sizeBytes: bytes.length,
+        additions: 0,
+        deletions: 0,
+      },
     };
   }
 
@@ -3799,7 +3808,7 @@ export class ToolRegistry {
           detail: `Command: ${existing.command}\nWorking directory: ${existing.cwd}\nInput:\n${chars || ""}${args.close_stdin ? "\n[close stdin]" : ""}`,
           pathScope: null,
           commandPrefix: null,
-          ...(context.forceApproval ? { manualOnly: true } : {}),
+          ...(context.forceApproval ? agentProfileApproval : {}),
           risk: "elevated",
           createdAt: new Date().toISOString(),
         },
@@ -4400,7 +4409,7 @@ export class ToolRegistry {
       detail: path,
       pathScope: path,
       commandPrefix: null,
-      ...(context.forceApproval ? { manualOnly: true } : {}),
+      ...(context.forceApproval ? agentProfileApproval : {}),
       risk: access === "write" ? "elevated" : "normal",
       createdAt: new Date().toISOString(),
     };
@@ -4438,7 +4447,7 @@ export class ToolRegistry {
       pathScope: null,
       commandPrefix: command,
       commandCwd: cwd,
-      ...(context.forceApproval ? { manualOnly: true } : {}),
+      ...(context.forceApproval ? agentProfileApproval : {}),
       risk: "elevated",
       createdAt: new Date().toISOString(),
     };

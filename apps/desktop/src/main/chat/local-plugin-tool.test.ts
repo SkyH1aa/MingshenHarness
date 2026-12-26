@@ -629,7 +629,47 @@ describe("local_plugin runtime boundary", () => {
     }
   });
 
-  it("applies a canonical subject-scoped ask once in full-access mode", async (context) => {
+  it("applies a canonical subject-scoped ask once in request approval mode", async (context) => {
+    if (process.platform !== "win32") {
+      context.skip("Canonical Windows alias requires Windows.");
+      return;
+    }
+    const workspace = await createRoot();
+    const pluginRoot = join(workspace, "plugin");
+    await mkdir(pluginRoot);
+    const canonicalPluginRoot = await realpath(pluginRoot);
+    const rootAlias = `${workspace}\\ignored\\..\\plugin`;
+    const service: LocalPluginReadService = {
+      listSources: vi.fn(() => []),
+      validatePlugin: vi.fn(async (rootPath) => validation(rootPath)),
+    };
+    const profile = profileWith({ read: "allow", [`read_file:${canonicalPluginRoot}`]: "ask" }, [
+      "read_file",
+    ]);
+    const runtimeUnderTest = runtime(
+      service,
+      profile,
+      sessionWith(workspace, { permissionMode: "request_approval" }),
+    );
+    runtimeUnderTest.internal.requestApproval = vi.fn(async () => ({ decision: "deny" }));
+    const result = await runtimeUnderTest.execute({
+      action: "validate",
+      rootPath: rootAlias,
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining("拒绝"),
+    });
+    expect(runtimeUnderTest.internal.requestApproval).toHaveBeenCalledOnce();
+    expect(runtimeUnderTest.internal.requestApproval.mock.calls[0]?.[0]).toMatchObject({
+      toolName: "local_plugin",
+      pathScope: canonicalPluginRoot,
+      manualOnly: true,
+    });
+    expect(service.validatePlugin).not.toHaveBeenCalled();
+  });
+
+  it("skips canonical subject-scoped ask in full-access mode", async (context) => {
     if (process.platform !== "win32") {
       context.skip("Canonical Windows alias requires Windows.");
       return;
@@ -652,17 +692,9 @@ describe("local_plugin runtime boundary", () => {
       action: "validate",
       rootPath: rootAlias,
     });
-    expect(result).toMatchObject({
-      isError: true,
-      output: expect.stringContaining("拒绝"),
-    });
-    expect(runtimeUnderTest.internal.requestApproval).toHaveBeenCalledOnce();
-    expect(runtimeUnderTest.internal.requestApproval.mock.calls[0]?.[0]).toMatchObject({
-      toolName: "local_plugin",
-      pathScope: canonicalPluginRoot,
-      manualOnly: true,
-    });
-    expect(service.validatePlugin).not.toHaveBeenCalled();
+    expect(result.isError).toBe(false);
+    expect(runtimeUnderTest.internal.requestApproval).not.toHaveBeenCalled();
+    expect(service.validatePlugin).toHaveBeenCalledOnce();
   });
 
   it("returns registered market metadata without scanning market directories", async () => {

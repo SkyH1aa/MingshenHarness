@@ -49,6 +49,7 @@ export function ProjectMemorySettings({
   const [analysisModel, setAnalysisModel] = useState<ModelReference | null>(null);
   const [fallbackModel, setFallbackModel] = useState<ModelReference | null>(null);
   const [loading, setLoading] = useState(false);
+  const [instructionsLoading, setInstructionsLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [trustBusy, setTrustBusy] = useState(false);
@@ -136,11 +137,15 @@ export function ProjectMemorySettings({
     setLoaded(false);
     setErrors({ configuration: "", instructions: "", trust: "" });
     setNotice("");
+    setInstructionsLoading(false);
     if (!workspacePath) return;
     setLoading(true);
-    const [nextConfiguration, nextInstructions, nextTrusted] = await Promise.allSettled([
-      window.mingshen.getProjectMemoryConfiguration(workspacePath),
+    setInstructionsLoading(true);
+    const instructionsRequest = Promise.allSettled([
       window.mingshen.discoverProjectInstructions(workspacePath),
+    ]).then(([result]) => result);
+    const [nextConfiguration, nextTrusted] = await Promise.allSettled([
+      window.mingshen.getProjectMemoryConfiguration(workspacePath),
       window.mingshen.getProjectTrust(workspacePath),
     ]);
     if (request !== requestRef.current || selectionRef.current !== workspacePath) return;
@@ -150,17 +155,24 @@ export function ProjectMemorySettings({
       setAnalysisModel(nextConfiguration.value.analysisModel);
       setFallbackModel(nextConfiguration.value.fallbackModel);
     }
-    if (nextInstructions.status === "fulfilled") setInstructions(nextInstructions.value);
     if (nextTrusted.status === "fulfilled") setTrusted(nextTrusted.value);
     setErrors({
       configuration:
         nextConfiguration.status === "rejected" ? settingsError(nextConfiguration.reason) : "",
-      instructions:
-        nextInstructions.status === "rejected" ? settingsError(nextInstructions.reason) : "",
+      instructions: "",
       trust: nextTrusted.status === "rejected" ? settingsError(nextTrusted.reason) : "",
     });
     setLoaded(true);
     setLoading(false);
+    const nextInstructions = await instructionsRequest;
+    if (request !== requestRef.current || selectionRef.current !== workspacePath) return;
+    if (nextInstructions.status === "fulfilled") setInstructions(nextInstructions.value);
+    if (nextInstructions.status === "rejected")
+      setErrors((current) => ({
+        ...current,
+        instructions: settingsError(nextInstructions.reason),
+      }));
+    setInstructionsLoading(false);
   }, [workspacePath]);
 
   useEffect(() => {
@@ -274,7 +286,7 @@ export function ProjectMemorySettings({
             type="button"
             aria-label={tr("刷新工作区设置")}
             title={tr("刷新工作区设置")}
-            disabled={!workspacePath || disabled || browsing}
+            disabled={!workspacePath || disabled || browsing || instructionsLoading}
             onClick={() =>
               void (async () => {
                 if (!(await canDiscard())) return;
@@ -284,7 +296,11 @@ export function ProjectMemorySettings({
               })()
             }
           >
-            <RefreshCw className={loading ? "spin" : undefined} aria-hidden="true" size={15} />
+            <RefreshCw
+              className={loading || instructionsLoading ? "spin" : undefined}
+              aria-hidden="true"
+              size={15}
+            />
           </button>
         </div>
         <div className="field">
@@ -547,7 +563,9 @@ export function ProjectMemorySettings({
             ) : null}
             {instructions.length === 0 ? (
               <p className="quiet-copy">
-                {loading ? tr("正在读取项目指令…") : tr("没有发现 AGENTS.md 或项目级指令文件。")}
+                {instructionsLoading
+                  ? tr("正在读取项目指令…")
+                  : tr("没有发现 AGENTS.md 或项目级指令文件。")}
               </p>
             ) : (
               <div className="instruction-list">

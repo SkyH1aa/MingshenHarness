@@ -675,6 +675,7 @@ export class DraftAssistService {
       for await (const event of streamModelTurn({
         provider,
         model,
+        cacheScope: "draft_goal_contract",
         apiKey,
         systemPrompt: GOAL_CONTRACT_PROMPT,
         messages: [
@@ -786,6 +787,7 @@ export class DraftAssistService {
       for await (const event of streamModelTurn({
         provider,
         model,
+        cacheScope: "draft_polish",
         apiKey,
         systemPrompt: [
           POLISH_PROMPT,

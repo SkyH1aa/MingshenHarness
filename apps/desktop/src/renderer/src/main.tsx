@@ -1,68 +1,89 @@
-import { StrictMode } from "react";
+import { Component, lazy, type ReactNode, StrictMode, Suspense, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
-import { DesktopShell } from "./components/DesktopShell";
-import { DialogProvider } from "./components/DialogProvider";
-import { ModelCatalogProvider } from "./components/ModelCatalogPreferences";
-import { UiPreferencesProvider } from "./components/UiPreferences";
-import { registerPrismPointer } from "./lib/prism-pointer";
-import { registerComposerDraftLifecycle } from "./lib/use-composer-draft";
-import { registerPointerSpotlight } from "./lib/v139-effects";
-import { QuickChatApp } from "./QuickChatApp";
-import "katex/dist/katex.min.css";
-import "./styles.css";
-import "./workbench.css";
-import "./orbit.css";
-import "./orbit-workbench.css";
-import "./model-catalog.css";
-import "./agent-modes.css";
-import "./quick-chat.css";
-import "./image-studio.css";
-import "./studio-navigation.css";
-import "./desktop-experience-settings.css";
-import "./simple-workbench.css";
-import "./inspector-views.css";
-import "./v139/tokens.css";
-import "./v139/shell.css";
-import "./v139/chat.css";
-import "./v139/sidebar.css";
-import "./v139/overlays.css";
-import "./v139/studio.css";
-import "./v139/workspace-home.css";
-import "./v139/folio.css";
-import "./v139/prismatic-glass.css";
-import "./v139/home-spectrum.css";
-import "./v139/simple-material.css";
-import "./v139/orbit-material.css";
-import "./v139/orbit-backdrop-surfaces.css";
-import "./v139/solid-themes.css";
+
+const DesktopSurface = lazy(async () => {
+  const module = await import("./DesktopSurface");
+  return { default: module.DesktopSurface };
+});
+const QuickChatSurface = lazy(async () => {
+  const module = await import("./QuickChatSurface");
+  return { default: module.QuickChatSurface };
+});
 
 const root = document.getElementById("root");
 const quickChatSurface =
   new URLSearchParams(window.location.search).get("surface") === "quick-chat";
-registerComposerDraftLifecycle();
-if (!quickChatSurface) {
-  registerPointerSpotlight();
-  registerPrismPointer();
+
+function DesktopEffects() {
+  useEffect(() => {
+    let cancelled = false;
+    const run = () => {
+      if (cancelled) return;
+      void import("./lib/v139-effects").then(
+        ({ registerPointerSpotlight }) => {
+          if (!cancelled) registerPointerSpotlight();
+        },
+        () => undefined,
+      );
+      void import("./lib/prism-pointer").then(
+        ({ registerPrismPointer }) => {
+          if (!cancelled) registerPrismPointer();
+        },
+        () => undefined,
+      );
+    };
+    const idleHandle =
+      typeof window.requestIdleCallback === "function"
+        ? window.requestIdleCallback(run, { timeout: 1_000 })
+        : window.setTimeout(run, 0);
+    return () => {
+      cancelled = true;
+      if (typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleHandle);
+      } else {
+        window.clearTimeout(idleHandle);
+      }
+    };
+  }, []);
+  return null;
 }
 
-function report(source: "window" | "promise", cause: unknown): void {
-  const message =
-    cause instanceof Error
-      ? cause.message
-      : typeof cause === "string"
-        ? cause
-        : "Unhandled renderer error";
-  void window.mingshen
-    .reportRuntimeError({
-      source,
-      message: message.slice(0, 16000),
-      ...(cause instanceof Error && cause.stack ? { stack: cause.stack.slice(0, 16000) } : {}),
-    })
-    .catch(() => undefined);
+function SurfaceLoading() {
+  return (
+    <main className="boot-shell" role="status" aria-live="polite">
+      <div className="boot-mark" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="boot-title">Mingshen Harness</div>
+      <div className="boot-status">正在加载工作区</div>
+    </main>
+  );
 }
-window.addEventListener("error", (event) => report("window", event.error ?? event.message));
-window.addEventListener("unhandledrejection", (event) => report("promise", event.reason));
+
+class SurfaceErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  override state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: unknown): { error: Error } {
+    return { error: error instanceof Error ? error : new Error(String(error)) };
+  }
+
+  override render(): ReactNode {
+    if (this.state.error) {
+      return (
+        <main className="boot-shell boot-shell--error" role="alert">
+          <h1>工作区加载失败</h1>
+          <p>{this.state.error.message}</p>
+          <button type="button" onClick={() => window.location.reload()}>
+            重新加载
+          </button>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 if (!root) {
   throw new Error("Missing renderer root");
@@ -70,29 +91,21 @@ if (!root) {
 
 if (quickChatSurface) {
   document.body.dataset.surface = "quick-chat";
-  createRoot(root).render(
-    <StrictMode>
-      <DialogProvider>
-        <UiPreferencesProvider>
-          <ModelCatalogProvider>
-            <QuickChatApp />
-          </ModelCatalogProvider>
-        </UiPreferencesProvider>
-      </DialogProvider>
-    </StrictMode>,
-  );
-} else {
-  createRoot(root).render(
-    <StrictMode>
-      <DialogProvider>
-        <DesktopShell>
-          <UiPreferencesProvider>
-            <ModelCatalogProvider>
-              <App />
-            </ModelCatalogProvider>
-          </UiPreferencesProvider>
-        </DesktopShell>
-      </DialogProvider>
-    </StrictMode>,
-  );
 }
+
+createRoot(root).render(
+  <StrictMode>
+    <SurfaceErrorBoundary>
+      <Suspense fallback={<SurfaceLoading />}>
+        {quickChatSurface ? (
+          <QuickChatSurface />
+        ) : (
+          <>
+            <DesktopEffects />
+            <DesktopSurface />
+          </>
+        )}
+      </Suspense>
+    </SurfaceErrorBoundary>
+  </StrictMode>,
+);

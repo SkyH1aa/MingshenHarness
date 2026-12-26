@@ -1,6 +1,5 @@
 import {
   Code2,
-  Command,
   FileDiff,
   Folder,
   MailCheck,
@@ -67,9 +66,9 @@ import { AgentGuide } from "./components/AgentGuide";
 import { BrandMark } from "./components/BrandMark";
 import { ChatSidebar } from "./components/ChatSidebar";
 import { ChatView } from "./components/ChatView";
-import { CommandPalette } from "./components/CommandPalette";
+import { CommandPaletteTrigger } from "./components/CommandPalette";
 import { CreativeWorkstation } from "./components/CreativeWorkstation";
-import { useDialog } from "./components/DialogProvider";
+import { useDialog, useDialogOpen } from "./components/DialogProvider";
 import { ImageStudio } from "./components/ImageStudio";
 import { LayoutPicker } from "./components/LayoutPicker";
 import { NewSessionDialog } from "./components/NewSessionDialog";
@@ -95,6 +94,7 @@ import {
   removeActivitySession,
   resetActivitySession,
 } from "./lib/activity-batch";
+import { ActivityEventBatcher } from "./lib/activity-event-batcher";
 import { findAgentModeSession } from "./lib/agent-mode-session-selection";
 import { profileSupportsAgentMode, updateSessionLockSet } from "./lib/agent-mode-ui";
 import {
@@ -103,6 +103,7 @@ import {
   questionsFromSnapshot,
 } from "./lib/approval-state";
 import type { SessionUsage } from "./lib/chat-types";
+import { createCoalescedRefresh } from "./lib/coalesced-refresh";
 import {
   respondToCompanionNavigation,
   SessionSelectionSequence,
@@ -193,12 +194,19 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     hasPendingSubmission,
   } = useStopRequests();
   const locale = useLocale();
-  const { confirm, isOpen: confirmOpen } = useDialog();
+  const { confirm } = useDialog();
+  const confirmOpen = useDialogOpen();
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [viewportWidth, setViewportWidth] = useState(window.innerWidth);
   useEffect(() => {
+    let frame: number | null = null;
     const resize = () => {
-      setViewportWidth(window.innerWidth);
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const width = window.innerWidth;
+        setViewportWidth((current) => (current === width ? current : width));
+      });
     };
     window.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("resize", resize);
@@ -206,6 +214,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     observer.observe(document.documentElement);
     resize();
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener("resize", resize);
       window.visualViewport?.removeEventListener("resize", resize);
       observer.disconnect();
@@ -216,6 +225,10 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     () => sessionStorage.getItem("mingshen.browse-workspace") === "true",
   );
   const [sessions, setSessions] = useState<SessionView[]>([]);
+  const workspaceSessions = useMemo(
+    () => sessions.filter((session) => session.agentMode !== "chat"),
+    [sessions],
+  );
   const [chatCatalogReady, setChatCatalogReady] = useState(false);
   const [chatCatalogError, setChatCatalogError] = useState("");
   const chatCatalogRequest = useRef(0);
@@ -235,6 +248,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     [],
   );
   const [agentProfiles, setAgentProfiles] = useState<AgentProfileView[]>([]);
+  const startupProfileSyncs = useRef(new Map<string, Promise<AgentProfileView[]>>());
   const [extensions, setExtensions] = useState<ExtensionView[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerView[]>([]);
   const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskView[]>([]);
@@ -257,18 +271,6 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   const [imageStudioVisited, setImageStudioVisited] = useState(false);
   const [surfaceError, setSurfaceError] = useState("");
   const draftHandoff = useRef(new ComposerDraftHandoff(composerDrafts));
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  useEffect(() => {
-    const togglePalette = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyP") {
-        if (event.isComposing || event.repeat) return;
-        event.preventDefault();
-        setPaletteOpen((open) => !open);
-      }
-    };
-    window.addEventListener("keydown", togglePalette);
-    return () => window.removeEventListener("keydown", togglePalette);
-  }, []);
   const [workbenchSessionId, setWorkbenchSessionId] = useState<string | null>(null);
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
   const modeSessionIds = useRef<Partial<Record<AgentMode, string>>>({});
@@ -329,60 +331,55 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     {},
   );
   const activitiesBySessionRef = useRef<Record<string, ActivityEvent[]>>({});
-  const pendingActivityEventsRef = useRef<ActivityEvent[]>([]);
-  const activityFlushFrameRef = useRef<number | null>(null);
   const commitActivities = useCallback((next: Record<string, ActivityEvent[]>) => {
     activitiesBySessionRef.current = next;
     setActivitiesBySession(next);
   }, []);
-  const flushPendingActivities = useCallback(() => {
-    if (activityFlushFrameRef.current !== null) {
-      cancelAnimationFrame(activityFlushFrameRef.current);
-      activityFlushFrameRef.current = null;
-    }
-    const pending = pendingActivityEventsRef.current;
-    pendingActivityEventsRef.current = [];
-    if (pending.length)
-      commitActivities(mergeActivityEvents(activitiesBySessionRef.current, pending));
-  }, [commitActivities]);
+  const activityBatcher = useMemo(
+    () =>
+      new ActivityEventBatcher({
+        host: {
+          isDocumentHidden: () => document.visibilityState === "hidden",
+          requestFrame: (callback) => window.requestAnimationFrame(callback),
+          cancelFrame: (handle) => window.cancelAnimationFrame(handle),
+          setTimer: (callback, delayMs) => window.setTimeout(callback, delayMs),
+          clearTimer: (handle) => window.clearTimeout(handle),
+        },
+        flush: (pending) => {
+          commitActivities(mergeActivityEvents(activitiesBySessionRef.current, pending));
+        },
+      }),
+    [commitActivities],
+  );
   const receiveActivity = useCallback(
     (activity: ActivityEvent) => {
-      pendingActivityEventsRef.current.push(activity);
-      if (activity.status !== "running") {
-        flushPendingActivities();
-        return;
-      }
-      if (activityFlushFrameRef.current === null) {
-        activityFlushFrameRef.current = requestAnimationFrame(flushPendingActivities);
-      }
+      activityBatcher.enqueue(activity);
     },
-    [flushPendingActivities],
+    [activityBatcher],
   );
   const clearSessionActivities = useCallback(
     (sessionId: string) => {
-      pendingActivityEventsRef.current = pendingActivityEventsRef.current.filter(
-        (activity) => activity.sessionId !== sessionId,
-      );
+      activityBatcher.discardSession(sessionId);
       commitActivities(resetActivitySession(activitiesBySessionRef.current, sessionId));
     },
-    [commitActivities],
+    [activityBatcher, commitActivities],
   );
   const forgetSessionActivities = useCallback(
     (sessionId: string) => {
-      pendingActivityEventsRef.current = pendingActivityEventsRef.current.filter(
-        (activity) => activity.sessionId !== sessionId,
-      );
+      activityBatcher.discardSession(sessionId);
       commitActivities(removeActivitySession(activitiesBySessionRef.current, sessionId));
     },
-    [commitActivities],
+    [activityBatcher, commitActivities],
   );
-  useEffect(
-    () => () => {
-      if (activityFlushFrameRef.current !== null)
-        cancelAnimationFrame(activityFlushFrameRef.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    const visibilityChanged = () => activityBatcher.visibilityChanged();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    activityBatcher.start();
+    return () => {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      activityBatcher.stop();
+    };
+  }, [activityBatcher]);
   const [verificationActivitiesByRun, setVerificationActivitiesByRun] =
     useState<VerificationActivitiesByRun>({});
   const [usageBySession, setUsageBySession] = useState<Record<string, SessionUsage>>({});
@@ -986,7 +983,18 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     [mergeSessions],
   );
 
-  const refreshAll = useCallback(async (): Promise<BootstrapData> => {
+  const refreshTaskRef = useRef<(() => Promise<BootstrapData>) | null>(null);
+  const refreshAll = useMemo(
+    () =>
+      createCoalescedRefresh(async () => {
+        const refreshTask = refreshTaskRef.current;
+        if (!refreshTask) throw new Error("Refresh task is not initialized");
+        return refreshTask();
+      }),
+    [],
+  );
+
+  const refreshCatalog = useCallback(async (): Promise<BootstrapData> => {
     const priorRevision = sessionRevision.current;
     const loadedIds = sessionsRef.current.map((item) => item.id);
     const requestedRuns = runsBySessionRef.current;
@@ -1038,9 +1046,18 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     });
     return data;
   }, [receiveApprovals, receiveQuestions, loadAllChatSessions, mergeSessions, updateRunsBySession]);
+  refreshTaskRef.current = refreshCatalog;
+
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const refreshSettings = useCallback(async () => {
+    await refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
+    let inFlight = false;
     const sync = async () => {
+      if (inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
       try {
         const delta = await window.mingshen.getSessionDelta(
           sessionRevision.current,
@@ -1058,13 +1075,21 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         }
       } catch {
         /* Focus refresh remains available when synchronization fails. */
+      } finally {
+        inFlight = false;
       }
     };
     const timer = setInterval(() => void sync(), 3000);
-    window.addEventListener("focus", sync);
+    const syncOnFocus = () => void sync();
+    const syncWhenVisible = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
+    window.addEventListener("focus", syncOnFocus);
+    document.addEventListener("visibilitychange", syncWhenVisible);
     return () => {
       clearInterval(timer);
-      window.removeEventListener("focus", sync);
+      window.removeEventListener("focus", syncOnFocus);
+      document.removeEventListener("visibilitychange", syncWhenVisible);
     };
   }, [refreshAll, mergeSessions]);
   useEffect(() => {
@@ -1096,35 +1121,26 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
     };
   }, [mergeSessions, selectedSessionExists, selectedSessionId, setSelectedSessionId]);
   useEffect(() => {
-    if (!settingsOpen) return;
-    let alive = true;
-    void (async () => {
-      let cursor: string | null = null;
-      do {
-        const page = await window.mingshen.listSessionPage({
-          archived: true,
-          limit: 100,
-          ...(cursor ? { cursor } : {}),
+    let inFlight = false;
+    const sync = () => {
+      if (inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      void syncPendingRequests()
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
         });
-        if (!alive) return;
-        mergeSessions(page.sessions);
-        cursor = page.nextCursor;
-      } while (cursor);
-    })().catch((error) => {
-      if (alive) setBootError(errorMessage(error));
-    });
-    return () => {
-      alive = false;
     };
-  }, [settingsOpen, mergeSessions]);
-
-  useEffect(() => {
-    const sync = () => void syncPendingRequests().catch(() => undefined);
     window.addEventListener("focus", sync);
     const timer = window.setInterval(sync, 3000);
+    const syncWhenVisible = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    document.addEventListener("visibilitychange", syncWhenVisible);
     return () => {
       window.removeEventListener("focus", sync);
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncWhenVisible);
     };
   }, [syncPendingRequests]);
 
@@ -1155,6 +1171,36 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
       cancelled = true;
     };
   }, [loadAllChatSessions, loadChatGroups, refreshAll]);
+
+  useEffect(() => {
+    if (loading || !selectedSessionId) return;
+    let cancelled = false;
+    let session = sessionsRef.current.find((item) => item.id === selectedSessionId) ?? null;
+    void (async () => {
+      try {
+        session ??= await window.mingshen.getSession(selectedSessionId);
+        if (!session || session.agentMode === "chat" || !session.workspacePath) return;
+        const syncKey = session.id;
+        let pending = startupProfileSyncs.current.get(syncKey);
+        if (!pending) {
+          pending = window.mingshen.syncAgentProfiles(session.id);
+          startupProfileSyncs.current.set(syncKey, pending);
+        }
+        try {
+          const profiles = await pending;
+          if (!cancelled && selectedSessionId === session.id) setAgentProfiles(profiles);
+        } finally {
+          if (startupProfileSyncs.current.get(syncKey) === pending)
+            startupProfileSyncs.current.delete(syncKey);
+        }
+      } catch {
+        // Workspace profile discovery is optional and must not block the interface.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, selectedSessionId]);
 
   useEffect(() => {
     const workspaceSessions = sessions.filter(
@@ -1620,7 +1666,6 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   const backdropIdle = useMemo(
     () =>
       !settingsOpen &&
-      !paletteOpen &&
       !newSessionOpen &&
       !confirmOpen &&
       !modePreparationSessionIds.size &&
@@ -1631,7 +1676,6 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
       !hasBusyWorkbenchSession(sessions, runsBySession),
     [
       settingsOpen,
-      paletteOpen,
       newSessionOpen,
       confirmOpen,
       modePreparationSessionIds,
@@ -1846,7 +1890,6 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
   };
 
   const paletteCommand = (commandId: string) => {
-    setPaletteOpen(false);
     if (commandId === "workstation") return openSurface("workstation");
     if (commandId === "image-studio") return openSurface("image-studio");
     if (commandId === "dashboard") return openSurface("dashboard");
@@ -2509,17 +2552,16 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
                   </span>
                 ) : null}
               </button>
-              <button
-                className="icon-button"
-                type="button"
-                title={
-                  locale === "en" ? "Command palette (Ctrl+Shift+P)" : "命令面板（Ctrl+Shift+P）"
-                }
-                aria-label={locale === "en" ? "Command palette" : "命令面板"}
-                onClick={() => setPaletteOpen(true)}
-              >
-                <Command size={16} aria-hidden="true" />
-              </button>
+              <CommandPaletteTrigger
+                sessionId={selectedSessionId}
+                selectedSession={selectedSession}
+                onOpenFile={(path) => {
+                  setSurface("conversation");
+                  openFileFromConversation(path);
+                }}
+                onSelectSession={(id) => void selectSession(id)}
+                onCommand={paletteCommand}
+              />
               {optical && agentMode !== "chat" ? (
                 <span className="orbit-topbar-state" title={visualRunLabel}>
                   <i aria-hidden="true" />
@@ -2854,7 +2896,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           ) : (
             <div className="sidebar-host" hidden={!sidebarOpen}>
               <SessionSidebar
-                sessions={sessions.filter((session) => session.agentMode !== "chat")}
+                sessions={workspaceSessions}
                 catalogGroups={sessionGroups}
                 onLoadSessions={mergeSessions}
                 unreadCompletions={completionNotifications?.unread || []}
@@ -3059,7 +3101,7 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
                       }}
                       session={selectedSession}
                       onDraft={(text) => appendComposerDraft(text)}
-                      sessions={sessions.filter((session) => session.agentMode !== "chat")}
+                      sessions={workspaceSessions}
                       activities={activitiesBySession}
                       liveStore={liveStore}
                       onSelect={(sessionId) => void selectSession(sessionId)}
@@ -3103,18 +3145,6 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
         </div>
       </div>
 
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        sessionId={selectedSessionId}
-        onOpenFile={(path) => {
-          setSurface("conversation");
-          openFileFromConversation(path);
-        }}
-        onSelectSession={(id) => void selectSession(id)}
-        onCommand={paletteCommand}
-      />
-
       {settingsOpen ? (
         <SettingsDrawer
           initialSection={settingsSection}
@@ -3128,10 +3158,8 @@ function WorkspaceApp({ onRetryStartup }: { onRetryStartup: () => void }) {
           activeSessionId={selectedSessionId}
           theme={theme}
           onThemeChange={setTheme}
-          onChanged={async () => {
-            await refreshAll();
-          }}
-          onClose={() => setSettingsOpen(false)}
+          onChanged={refreshSettings}
+          onClose={closeSettings}
           onSessionManagementBusyChange={onSessionManagementBusyChange}
         />
       ) : null}

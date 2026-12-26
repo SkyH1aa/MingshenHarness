@@ -19,6 +19,7 @@ const EMPTY_DRAFT: RecoveryDraft = {
   confirmed: false,
   notSentConfirmed: false,
 };
+const PAGE_SIZE = 100;
 
 const QUEUE_STATE_LABELS: Record<RunSettlementQueueRecoveryState, string> = {
   none: "没有待恢复的队列派发",
@@ -58,6 +59,8 @@ function requiresNotSentConfirmation(item: RunSettlementRecoveryView): boolean {
 
 export function RunSettlementRecoveryPanel() {
   const [items, setItems] = useState<RunSettlementRecoveryView[]>([]);
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [submittingRunId, setSubmittingRunId] = useState<string | null>(null);
@@ -72,18 +75,29 @@ export function RunSettlementRecoveryPanel() {
     const request = ++requestId.current;
     setRefreshing(true);
     try {
-      const next = await window.mingshen.listRunSettlementRecoveries({ limit: 100 });
+      const page = await window.mingshen.listRunSettlementRecoveries({
+        limit: PAGE_SIZE,
+        offset,
+      });
       if (request !== requestId.current) return;
-      setItems(next);
+      const lastOffset =
+        page.total > 0 ? Math.floor((page.total - 1) / page.limit) * page.limit : 0;
+      if (offset > lastOffset) {
+        setTotal(page.total);
+        setOffset(lastOffset);
+        return;
+      }
+      setItems(page.items);
+      setTotal(page.total);
       setExpandedRuns((current) => {
-        const visible = new Set(next.map((item) => item.runId));
+        const visible = new Set(page.items.map((item) => item.runId));
         const retained = new Set([...current].filter((runId) => visible.has(runId)));
-        if (retained.size === 0 && next[0]) retained.add(next[0].runId);
+        if (retained.size === 0 && page.items[0]) retained.add(page.items[0].runId);
         return retained;
       });
       setDrafts((current) => {
         const retained: Record<string, RecoveryDraft> = {};
-        for (const item of next) {
+        for (const item of page.items) {
           const draft = current[item.runId];
           if (draft) retained[item.runId] = draft;
         }
@@ -91,7 +105,7 @@ export function RunSettlementRecoveryPanel() {
       });
       setFormErrors((current) => {
         const retained: Record<string, string> = {};
-        for (const item of next) {
+        for (const item of page.items) {
           const formError = current[item.runId];
           if (formError) retained[item.runId] = formError;
         }
@@ -106,7 +120,7 @@ export function RunSettlementRecoveryPanel() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [offset]);
 
   useEffect(() => {
     void refresh();
@@ -207,6 +221,33 @@ export function RunSettlementRecoveryPanel() {
     }
   };
 
+  const retryAutomatic = async (item: RunSettlementRecoveryView) => {
+    setSubmittingRunId(item.runId);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await window.mingshen.retryRunSettlementRecovery({
+        runId: item.runId,
+        expectedRevision: item.revision,
+      });
+      setNotice(
+        result.outcome === "settled"
+          ? tr("自动结算已重新核验持久证据并完成。未知工具副作用和队列消息均未被自动重发。")
+          : result.outcome === "needs_reconciliation"
+            ? tr("自动重试已定位需要人工核对的精确证据，现已转为恢复项。")
+            : tr("自动重试已继续推进，但结算仍未完成；请稍后刷新并查看最新阻断原因。"),
+      );
+      await refresh();
+    } catch (cause) {
+      setFormErrors((current) => ({
+        ...current,
+        [item.runId]: errorMessage(cause),
+      }));
+    } finally {
+      setSubmittingRunId(null);
+    }
+  };
+
   return (
     <div className="settings-page run-settlement-recovery">
       <section className="settings-block">
@@ -218,7 +259,7 @@ export function RunSettlementRecoveryPanel() {
             </h3>
             <p>
               {tr(
-                "只处理被持久账本标记为需要核对的运行。恢复需要填写观察依据；未知队列派发只能确认未发送，不能重放消息。",
+                "这里列出所有仍会阻止发送的持久结算。正常结算可安全重试，人工恢复必须填写观察依据；未知队列派发只能确认未发送，不能重放消息。",
               )}
             </p>
           </div>
@@ -254,14 +295,12 @@ export function RunSettlementRecoveryPanel() {
             <span>{tr("正在读取持久化结算状态…")}</span>
           </div>
         ) : null}
-        {!loading && !error && items.length === 0 ? (
+        {!loading && !error && total === 0 ? (
           <div className="run-settlement-recovery__empty" role="status">
             <CheckCircle2 aria-hidden="true" size={16} />
             <div>
-              <strong>{tr("没有需要人工恢复的中断结算")}</strong>
-              <span>
-                {tr("正常完成的运行不会显示在这里；启动恢复仍会在后台按持久化边界继续。")}
-              </span>
+              <strong>{tr("没有未完成的持久结算")}</strong>
+              <span>{tr("完全结算的运行不会显示在这里；启动恢复后续出现的记录会重新显示。")}</span>
             </div>
           </div>
         ) : null}
@@ -271,6 +310,7 @@ export function RunSettlementRecoveryPanel() {
             {items.map((item) => {
               const draft = drafts[item.runId] ?? EMPTY_DRAFT;
               const needsNotSent = requiresNotSentConfirmation(item);
+              const diagnosticOnly = item.reconciliationState === "active";
               const busy = submittingRunId === item.runId;
               const anotherBusy = submittingRunId !== null && !busy;
               return (
@@ -331,7 +371,7 @@ export function RunSettlementRecoveryPanel() {
                     </dl>
 
                     <div className="run-settlement-recovery__explanation">
-                      <strong>{tr("为什么需要人工核对")}</strong>
+                      <strong>{tr(diagnosticOnly ? "持久结算诊断" : "为什么需要人工核对")}</strong>
                       <p>{runtimeText(item.reconciliationReason)}</p>
                       {item.blocker ? <small>{runtimeText(item.blocker)}</small> : null}
                     </div>
@@ -369,90 +409,191 @@ export function RunSettlementRecoveryPanel() {
                       </div>
                     ) : null}
 
-                    <div className="run-settlement-recovery__form">
-                      <label className="field">
-                        <span>{tr("核对依据")}</span>
-                        <textarea
-                          value={draft.reason}
-                          maxLength={1024}
-                          disabled={busy}
-                          aria-label={tr("填写结算恢复核对依据")}
-                          placeholder={tr(
-                            "例如：检查持久化工具结果和进程退出记录后，确认写盘已完成。",
-                          )}
-                          onChange={(event) =>
-                            updateDraft(item.runId, { reason: event.target.value })
-                          }
+                    {diagnosticOnly && item.canRetryAutomaticRecovery ? (
+                      <div
+                        className="run-settlement-recovery__diagnostic"
+                        data-testid="run-settlement-recovery-automatic"
+                        role="status"
+                      >
+                        <RefreshCw
+                          aria-hidden="true"
+                          className={busy ? "is-spinning" : ""}
+                          size={16}
                         />
-                        <small>{draft.reason.length} / 1024</small>
-                      </label>
-                      <label className="run-settlement-recovery__confirmation">
-                        <input
-                          type="checkbox"
-                          checked={draft.confirmed}
-                          disabled={busy}
-                          onChange={(event) =>
-                            updateDraft(item.runId, { confirmed: event.target.checked })
-                          }
-                        />
-                        <span>
-                          {tr(
-                            "我已核对当前运行、持久阶段和上述依据；理解恢复可能采用受限终态降级，而不是继续执行未完成的工具。",
-                          )}
-                        </span>
-                      </label>
-                      {needsNotSent ? (
-                        <label className="run-settlement-recovery__confirmation run-settlement-recovery__confirmation--danger">
+                        <div>
+                          <strong>{tr("可安全重试自动结算")}</strong>
+                          <p>
+                            {tr(
+                              "Runtime 已进入终态。宿主会先补完成判定所需的持久证据，再重新核验全部工具、进程、交付、认领、完成、会话和队列边界；任何不确定副作用仍会被转为人工恢复，绝不会自动确认成功。",
+                            )}
+                          </p>
+                          {formErrors[item.runId] ? (
+                            <p className="form-error" role="alert">
+                              {formErrors[item.runId]}
+                            </p>
+                          ) : null}
+                          <div className="run-settlement-recovery__actions">
+                            <span>
+                              {tr("操作会校验当前账本修订；若记录已变化，请刷新后重新查看。")}
+                            </span>
+                            <button
+                              className="btn btn--secondary"
+                              type="button"
+                              disabled={busy || anotherBusy}
+                              onClick={() => void retryAutomatic(item)}
+                            >
+                              <RefreshCw
+                                aria-hidden="true"
+                                className={busy ? "is-spinning" : ""}
+                                size={14}
+                              />
+                              {busy ? tr("正在重试自动结算…") : tr("重试自动结算")}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : !item.canResume ? (
+                      <div
+                        className="run-settlement-recovery__diagnostic"
+                        data-testid="run-settlement-recovery-diagnostic"
+                        role="status"
+                      >
+                        <Clock3 aria-hidden="true" size={16} />
+                        <div>
+                          <strong>
+                            {tr(diagnosticOnly ? "该运行尚未进入人工恢复" : "当前不能提交恢复")}
+                          </strong>
+                          <p>
+                            {tr(
+                              diagnosticOnly
+                                ? "账本仍处于正常结算流程。本页仅展示持久化证据，不会强制改写；宿主会继续核对 Runtime、完成判定、会话与队列边界。"
+                                : "请先处理上方阻断原因，再刷新本页。本次没有修改结算账本或跳到下一步。",
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        className="run-settlement-recovery__form"
+                        data-testid="run-settlement-recovery-form"
+                      >
+                        <label className="field">
+                          <span>{tr("核对依据")}</span>
+                          <textarea
+                            value={draft.reason}
+                            maxLength={1024}
+                            disabled={busy}
+                            aria-label={tr("填写结算恢复核对依据")}
+                            placeholder={tr(
+                              "例如：检查持久化工具结果和进程退出记录后，确认写盘已完成。",
+                            )}
+                            onChange={(event) =>
+                              updateDraft(item.runId, { reason: event.target.value })
+                            }
+                          />
+                          <small>{draft.reason.length} / 1024</small>
+                        </label>
+                        <label className="run-settlement-recovery__confirmation">
                           <input
                             type="checkbox"
-                            checked={draft.notSentConfirmed}
+                            checked={draft.confirmed}
                             disabled={busy}
                             onChange={(event) =>
-                              updateDraft(item.runId, {
-                                notSentConfirmed: event.target.checked,
-                              })
+                              updateDraft(item.runId, { confirmed: event.target.checked })
                             }
                           />
                           <span>
                             {tr(
-                              "我已单独核实这条精确的队列项和请求 ID 未发送。我理解本次恢复不会重发消息，只会解除未知派发标记。",
+                              "我已核对当前运行、持久阶段和上述依据；理解恢复可能采用受限终态降级，而不是继续执行未完成的工具。",
                             )}
                           </span>
                         </label>
-                      ) : null}
-                      {formErrors[item.runId] ? (
-                        <p className="form-error" role="alert">
-                          {formErrors[item.runId]}
-                        </p>
-                      ) : null}
-                      <div className="run-settlement-recovery__actions">
-                        <span>
-                          {tr(
-                            "提交时会校验账本修订和当前队列头；任何变化都会被拒绝并要求重新核对。",
-                          )}
-                        </span>
-                        <button
-                          className="btn btn--danger"
-                          type="button"
-                          disabled={
-                            busy ||
-                            anotherBusy ||
-                            !item.canResume ||
-                            draft.reason.trim().length < 8 ||
-                            !draft.confirmed ||
-                            (needsNotSent && !draft.notSentConfirmed)
-                          }
-                          onClick={() => void resolve(item)}
-                        >
-                          {busy ? tr("正在恢复…") : tr("确认并恢复结算")}
-                        </button>
+                        {needsNotSent ? (
+                          <label className="run-settlement-recovery__confirmation run-settlement-recovery__confirmation--danger">
+                            <input
+                              type="checkbox"
+                              checked={draft.notSentConfirmed}
+                              disabled={busy}
+                              onChange={(event) =>
+                                updateDraft(item.runId, {
+                                  notSentConfirmed: event.target.checked,
+                                })
+                              }
+                            />
+                            <span>
+                              {tr(
+                                "我已单独核实这条精确的队列项和请求 ID 未发送。我理解本次恢复不会重发消息，只会解除未知派发标记。",
+                              )}
+                            </span>
+                          </label>
+                        ) : null}
+                        {formErrors[item.runId] ? (
+                          <p className="form-error" role="alert">
+                            {formErrors[item.runId]}
+                          </p>
+                        ) : null}
+                        <div className="run-settlement-recovery__actions">
+                          <span>
+                            {tr(
+                              "提交时会校验账本修订和当前队列头；任何变化都会被拒绝并要求重新核对。",
+                            )}
+                          </span>
+                          <button
+                            className="btn btn--danger"
+                            type="button"
+                            disabled={
+                              busy ||
+                              anotherBusy ||
+                              draft.reason.trim().length < 8 ||
+                              !draft.confirmed ||
+                              (needsNotSent && !draft.notSentConfirmed)
+                            }
+                            onClick={() => void resolve(item)}
+                          >
+                            {busy ? tr("正在恢复…") : tr("确认并恢复结算")}
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </details>
               );
             })}
           </div>
+        ) : null}
+
+        {total > 0 ? (
+          <nav
+            className="run-settlement-recovery__pagination"
+            data-testid="run-settlement-recovery-pagination"
+            aria-label={tr("恢复记录分页")}
+          >
+            <span>
+              {tr("第 {0}–{1} 项，共 {2} 项", [
+                String(offset + 1),
+                String(Math.min(offset + items.length, total)),
+                String(total),
+              ])}
+            </span>
+            <div>
+              <button
+                className="btn btn--secondary"
+                type="button"
+                disabled={refreshing || submittingRunId !== null || offset === 0}
+                onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+              >
+                {tr("上一页")}
+              </button>
+              <button
+                className="btn btn--secondary"
+                type="button"
+                disabled={refreshing || submittingRunId !== null || offset + items.length >= total}
+                onClick={() => setOffset((current) => current + PAGE_SIZE)}
+              >
+                {tr("下一页")}
+              </button>
+            </div>
+          </nav>
         ) : null}
       </section>
     </div>

@@ -970,6 +970,63 @@ describe("Model protocol streaming", () => {
       cacheRequest: expect.objectContaining({ version: 1, protocol: "openai_responses" }),
     });
   });
+  it.each([200, 503])(
+    "releases a stuck HTTP %i reader even if transport cancellation hangs",
+    async (status) => {
+      const controller = new AbortController();
+      let ready!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const cancel = vi.fn(() => new Promise<void>(() => {}));
+      const body = new ReadableStream<Uint8Array>(
+        { pull: () => ready(), cancel },
+        { highWaterMark: 0 },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(body, { status })),
+      );
+      const request = collect({ ...input("openai_responses"), signal: controller.signal });
+      await reading;
+      controller.abort(new Error("stop this request"));
+      await expect(request).rejects.toThrow("stop this request");
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+    },
+  );
+  it("bounds oversized HTTP error bodies and cancels the remaining stream", async () => {
+    let canceled = false;
+    let chunksRead = 0;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksRead += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream, { status: 500, statusText: "Fixture failure" })),
+    );
+    const onRequestUsage = vi.fn();
+    let error: Error | undefined;
+    try {
+      await collect({ ...input("openai_chat_completions"), onRequestUsage });
+    } catch (cause) {
+      error = cause as Error;
+    }
+    expect(error?.message).toContain("HTTP 500");
+    expect(error?.message).toContain("Response body exceeded 512 KiB");
+    expect(error?.message.length).toBeLessThan(200_000);
+    expect(canceled).toBe(true);
+    // 512 KiB read budget plus one prefetched queue chunk.
+    expect(chunksRead).toBeLessThanOrEqual(10);
+    expect(onRequestUsage).toHaveBeenCalledOnce();
+  });
   it("reports incomplete Responses instead of declaring a partial answer complete", async () => {
     fixture([
       { type: "response.output_text.delta", delta: "Partial" },

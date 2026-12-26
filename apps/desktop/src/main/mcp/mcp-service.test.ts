@@ -31,6 +31,20 @@ async function within<T>(promise: Promise<T>, timeoutMs: number, label: string):
 }
 
 describe("McpService", () => {
+  it("reads plugin ownership once when listing many MCP servers", async () => {
+    const database = openDatabase(":memory:");
+    const repository = new Repository(database);
+    const service = new McpService(repository, new SecretStore(database), "1.4.01");
+    const listExtensions = vi.spyOn(repository, "listExtensions");
+    try {
+      expect(service.list().length).toBeGreaterThan(1);
+      expect(listExtensions).toHaveBeenCalledTimes(1);
+    } finally {
+      service.dispose();
+      database.close();
+    }
+  });
+
   it("merges partial credential updates without dropping untouched secrets", async () => {
     const database = openDatabase(":memory:");
     const repository = new Repository(database);

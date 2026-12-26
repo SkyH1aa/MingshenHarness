@@ -100,12 +100,159 @@ function emptyQueueEvidence(
   };
 }
 
+const LEGACY_SYNTHETIC_ACTIVITY_PREFIX =
+  "Settlement cannot advance past tools: Tool activity exists without durable call and result evidence: ";
+const LEGACY_SYNTHETIC_ACTIVITIES = ["context_compaction", "completion_decision"] as const;
+const TERMINAL_RUNTIME_STATUSES = ["completed", "failed", "interrupted", "blocked_policy"] as const;
+
+function markLegacySyntheticActivityBlocker(
+  settlements: RunSettlementService,
+  activities: readonly string[],
+) {
+  const current = settlements.begin({ runId: "run", sessionId: "session" });
+  return settlements.markNeedsReconciliation({
+    runId: "run",
+    expectedRevision: current.revision,
+    reason: `${LEGACY_SYNTHETIC_ACTIVITY_PREFIX}${activities.join(", ")}`,
+  });
+}
+
 afterEach(async () => {
   for (const root of roots) await rm(root, { recursive: true, force: true });
   roots.clear();
 });
 
 describe("RunSettlementRecoveryService", () => {
+  for (const activity of LEGACY_SYNTHETIC_ACTIVITIES) {
+    for (const status of TERMINAL_RUNTIME_STATUSES) {
+      it(`recovers a legacy ${activity} blocker while preserving ${status} terminal state`, async () => {
+        const { database, settlements } = await fixture(status);
+        try {
+          markLegacySyntheticActivityBlocker(settlements, [activity]);
+          const setSessionTerminal = vi.fn((sessionId: string, nextStatus: string) => {
+            database
+              .prepare("update sessions set status = ? where id = ?")
+              .run(nextStatus, sessionId);
+          });
+          const recovery = new RunSettlementRecoveryService(database, settlements);
+
+          expect(
+            recovery.recover({
+              getRun: () => runtimeView(status),
+              setSessionTerminal,
+              inspectQueue: () => queueEvidence("none"),
+              cleanupAcceptedQueue: () => "none" as const,
+            }),
+          ).toMatchObject({
+            candidates: 1,
+            settled: 1,
+            needsReconciliation: 0,
+          });
+          expect(settlements.get("run")).toMatchObject({
+            phase: "queue_settled",
+            reconciliationState: "settled",
+            intendedTerminalStatus: status,
+            lastReconciliationReason: expect.stringContaining(activity),
+          });
+          expect(setSessionTerminal).toHaveBeenCalledWith(
+            "session",
+            status === "completed" ? "idle" : status === "interrupted" ? "interrupted" : "error",
+          );
+        } finally {
+          database.close();
+        }
+      });
+    }
+  }
+
+  it("keeps a legacy synthetic blocker locked when its persisted terminal intent conflicts", async () => {
+    const { database, settlements } = await fixture("failed");
+    try {
+      markLegacySyntheticActivityBlocker(settlements, ["context_compaction"]);
+      database
+        .prepare(
+          "update run_settlements set intended_terminal_status = 'completed' where run_id = 'run'",
+        )
+        .run();
+      const blocked = settlements.get("run");
+      if (!blocked) throw new Error("Expected the blocked settlement record.");
+      const setSessionTerminal = vi.fn((sessionId: string, status: string) => {
+        database.prepare("update sessions set status = ? where id = ?").run(status, sessionId);
+      });
+      const recovery = new RunSettlementRecoveryService(database, settlements);
+
+      expect(
+        recovery.recover({
+          getRun: () => runtimeView("failed"),
+          setSessionTerminal,
+          inspectQueue: () => queueEvidence("none"),
+          cleanupAcceptedQueue: () => "none" as const,
+        }),
+      ).toMatchObject({ candidates: 1, settled: 0, needsReconciliation: 1 });
+      expect(settlements.get("run")).toEqual(blocked);
+      expect(setSessionTerminal).toHaveBeenCalledWith("session", "error");
+    } finally {
+      database.close();
+    }
+  });
+
+  it("keeps a synthetic blocker locked when an unknown real tool is mixed into its reason", async () => {
+    const { database, settlements } = await fixture("completed");
+    try {
+      markLegacySyntheticActivityBlocker(settlements, ["context_compaction", "run_command"]);
+      const blocked = settlements.get("run");
+      if (!blocked) throw new Error("Expected the blocked settlement record.");
+      const setSessionTerminal = vi.fn((sessionId: string, status: string) => {
+        database.prepare("update sessions set status = ? where id = ?").run(status, sessionId);
+      });
+      const recovery = new RunSettlementRecoveryService(database, settlements);
+
+      expect(
+        recovery.recover({
+          getRun: () => runtimeView("completed"),
+          setSessionTerminal,
+          inspectQueue: () => queueEvidence("none"),
+          cleanupAcceptedQueue: () => "none" as const,
+        }),
+      ).toMatchObject({ candidates: 1, settled: 0, needsReconciliation: 1 });
+      expect(settlements.get("run")).toEqual(blocked);
+      expect(setSessionTerminal).toHaveBeenCalledWith("session", "error");
+    } finally {
+      database.close();
+    }
+  });
+
+  it("keeps a legacy synthetic blocker locked when a real effect domain is unresolved", async () => {
+    const { database, settlements } = await fixture("completed", {
+      observe: (_runId, domain) =>
+        domain === "processes"
+          ? { state: "blocked", blocker: "A process cleanup receipt is still pending." }
+          : { state: "settled", refs: [`fixture:${domain}:settled`] },
+    });
+    try {
+      markLegacySyntheticActivityBlocker(settlements, ["completion_decision"]);
+      const blocked = settlements.get("run");
+      if (!blocked) throw new Error("Expected the blocked settlement record.");
+      const setSessionTerminal = vi.fn((sessionId: string, status: string) => {
+        database.prepare("update sessions set status = ? where id = ?").run(status, sessionId);
+      });
+      const recovery = new RunSettlementRecoveryService(database, settlements);
+
+      expect(
+        recovery.recover({
+          getRun: () => runtimeView("completed"),
+          setSessionTerminal,
+          inspectQueue: () => queueEvidence("none"),
+          cleanupAcceptedQueue: () => "none" as const,
+        }),
+      ).toMatchObject({ candidates: 1, settled: 0, needsReconciliation: 1 });
+      expect(settlements.get("run")).toEqual(blocked);
+      expect(setSessionTerminal).toHaveBeenCalledWith("session", "error");
+    } finally {
+      database.close();
+    }
+  });
+
   it("settles a post-cleanup crash exactly once against the real database", async () => {
     const { database, settlements } = await fixture();
     try {

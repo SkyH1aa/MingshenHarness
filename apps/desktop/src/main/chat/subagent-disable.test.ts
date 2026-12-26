@@ -12,6 +12,7 @@ import { DelegatedTaskRegistry } from "./delegated-task-service";
 const worker = {
   id: "worker",
   name: "Worker",
+  description: "Worker profile",
   role: "subagent",
   enabled: true,
   readOnly: false,
@@ -49,6 +50,12 @@ type Internals = {
   executeOwnedToolCall(input: object, lease: () => void): Promise<ToolResult>;
   availableTools(session: SessionView, model: ModelConfig): Promise<Array<{ name: string }>>;
   buildSystemPrompt(
+    session: SessionView,
+    model: ModelConfig,
+    runId: string,
+    tools: unknown[],
+  ): Promise<string>;
+  buildRuntimePromptContext(
     session: SessionView,
     model: ModelConfig,
     runId: string,
@@ -321,22 +328,50 @@ describe("disabling subagents", () => {
 
   it("reports disabled and no profiles in the real assembled runtime prompt", async () => {
     const { internal } = fixture(0);
-    const prompt = await internal.buildSystemPrompt(
-      { ...session, id: "019ae23e-37d1-7e1f-8ed4-4dc56f380001" },
-      {
-        modelId: "fixture",
-        contextWindow: 10000,
-        maxOutputTokens: 1000,
-        inputModalities: ["text"],
-        toolCalls: true,
-        parallelToolCalls: true,
-      } as ModelConfig,
+    const model = {
+      modelId: "fixture",
+      contextWindow: 10000,
+      maxOutputTokens: 1000,
+      inputModalities: ["text"],
+      toolCalls: true,
+      parallelToolCalls: true,
+    } as ModelConfig;
+    const target = { ...session, id: "019ae23e-37d1-7e1f-8ed4-4dc56f380001" };
+    const stablePrompt = await internal.buildSystemPrompt(
+      target,
+      model,
       "019ae23e-37d1-7e1f-8ed4-4dc56f380002",
       [],
     );
-    expect(prompt).toMatch(/"max_concurrent":\s*0/);
-    expect(prompt).toMatch(/"disabled":\s*true/);
-    expect(prompt).toMatch(/"profiles":\s*\[\s*\]/);
+    const runtimePrompt = await internal.buildRuntimePromptContext(
+      target,
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380002",
+      [],
+    );
+    expect(stablePrompt).not.toContain('"max_concurrent"');
+    expect(stablePrompt).not.toContain('"disabled"');
+    expect(runtimePrompt).toMatch(/"max_concurrent":\s*0/);
+    expect(runtimePrompt).toMatch(/"disabled":\s*true/);
+    expect(runtimePrompt).toMatch(/"profiles":\s*\[\s*\]/);
+
+    const enabled = fixture(2);
+    const enabledStable = await enabled.internal.buildSystemPrompt(
+      target,
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380003",
+      [],
+    );
+    const enabledRuntime = await enabled.internal.buildRuntimePromptContext(
+      target,
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380003",
+      [],
+    );
+    expect(enabledStable).toBe(stablePrompt);
+    expect(enabledRuntime).toMatch(/"max_concurrent":\s*2/);
+    expect(enabledRuntime).toMatch(/"disabled":\s*false/);
+    expect(enabledRuntime).toContain('"id": "worker"');
   });
 
   it("rejects manual @worker before creating a child session", async () => {

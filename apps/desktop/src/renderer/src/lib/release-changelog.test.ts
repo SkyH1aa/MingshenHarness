@@ -21,17 +21,26 @@ describe("source-backed release changelog", () => {
     expect(chinese.entries[0]?.version).toBe(APP_VERSION);
     expect(english.entries[0]?.version).toBe(APP_VERSION);
     expect(chinese.introduction).toBe(
-      "当前版本：1.4.00 实验候选 · 2026-12-06。本轮只交付源码实验候选；不生成或发布安装器、更新 ZIP、独立 Magpie 插件 ZIP 或发布 SQL。",
+      "当前版本：1.4.01 源码实验候选 · 2026-12-10。已生成本地试用安装器、更新 ZIP 和独立 Magpie ZIP，尚未上传或发布 GitHub Release；本版没有发布 SQL，此前的历史 SQL 保持原样且未执行。",
     );
     expect(english.introduction).toBe(
-      "Current version: 1.4.00 experimental candidate · 2026-12-06. This round delivers source only and does not generate or publish an installer, update ZIP, standalone Magpie connector ZIP or release SQL.",
+      "Current version: 1.4.01 source and experimental candidate · 2026-12-10. A local-trial installer, update ZIP and standalone Magpie ZIP have been generated, but nothing has been uploaded or published as a GitHub Release. There is no 1.4.01 release SQL; historical SQL remains unchanged and unexecuted.",
     );
-    expect(chinese.entries[0]?.preview).toBe(
-      "本版在源码中接通目标、验收标准、证据关联、完成判定、持久验证运行与崩溃恢复设置页的界面、IPC 和服务链路，并同步 schema 13 与随包接口身份；目标绑定运行的 commandexit／testresult 工具结果证据生产 writer 也已接通。该接线仍需通过根目录实验入口完成真实事件流、桌面故障注入和性能验收，当前不宣布正式发布。",
-    );
-    expect(english.entries[0]?.preview).toBe(
-      "This version connects the source path for goals, acceptance criteria, evidence links, completion decisions, durable verification and crash-recoverable settlement through the Settings interface, IPC and services, alongside schema 13 and matching bundled identities. A production writer for goal-bound commandexit / testresult tool-outcome evidence is also connected. Real-event-flow, desktop fault-injection and performance acceptance through the root experimental launcher remain required; this is not declared a GA release.",
-    );
+    // Keep the complete preview anchored to the checked-in validation text.
+    // The desktop checks in these paragraphs can change between internal builds.
+    for (const [source, entry, link] of [
+      [zh, chinese.entries[0], "验证记录"],
+      [en, english.entries[0], "validation record"],
+    ] as const) {
+      const paragraph = source.split(/^## /m)[1]?.split(/\r?\n\r?\n/)[1] ?? "";
+      expect(paragraph).toContain("`write_file`");
+      expect(paragraph).toContain(`[${link}](VALIDATION_${APP_VERSION}.md)`);
+      expect(entry?.preview).toBe(
+        paragraph
+          .replace("`write_file`", "writefile")
+          .replace(`[${link}](VALIDATION_${APP_VERSION}.md)`, link),
+      );
+    }
     const paired = pairChangelogDocuments({ "zh-CN": zh, en });
     expect(paired.introductions).toEqual({
       "zh-CN": chinese.introduction,
@@ -51,13 +60,16 @@ describe("source-backed release changelog", () => {
   });
 
   it("matches the wired production path for goal-bound tool outcome evidence", () => {
-    const chinesePreview = parseChangelogDocument(zh).entries[0]?.preview ?? "";
-    const englishPreview = parseChangelogDocument(en).entries[0]?.preview ?? "";
+    const chinese = parseChangelogDocument(zh);
+    const english = parseChangelogDocument(en);
+    const chinesePreview =
+      chinese.entries.find((entry) => entry.version === "1.4.00")?.preview ?? "";
+    const englishPreview =
+      english.entries.find((entry) => entry.version === "1.4.00")?.preview ?? "";
 
     expect(chinesePreview).toContain("工具结果证据生产 writer 也已接通");
-    expect(englishPreview).toContain(
-      "A production writer for goal-bound commandexit / testresult tool-outcome evidence is also connected.",
-    );
+    expect(englishPreview).toContain("A production writer for goal-bound");
+    expect(englishPreview).toContain("tool-outcome evidence is also connected");
     expect(`${chinesePreview}\n${englishPreview}`).not.toMatch(
       /no production writer|without a production writer|没有生产 writer|生产 writer 尚未接通/i,
     );

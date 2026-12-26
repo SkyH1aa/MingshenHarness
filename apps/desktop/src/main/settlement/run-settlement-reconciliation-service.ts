@@ -1,8 +1,10 @@
 import type {
   RunSettlementQueueEvidence,
   RunSettlementRecoveryListInput,
+  RunSettlementRecoveryPage,
   RunSettlementRecoveryResolveInput,
   RunSettlementRecoveryResult,
+  RunSettlementRecoveryRetryInput,
   RunSettlementRecoveryView,
 } from "../../shared/run-settlement-recovery";
 import { RUNTIME_TERMINAL_STATUSES, type RuntimeRunView } from "../../shared/runtime";
@@ -46,16 +48,28 @@ export class RunSettlementReconciliationService {
     private readonly repository: Pick<Repository, "getSession">,
     private readonly runtimeService: { getRun(runId: string): RuntimeRunView },
     private readonly recoveryInput: RunSettlementRecoveryInput,
+    private readonly recoverCompletions?: (runId: string) => unknown,
   ) {}
 
-  list(input: RunSettlementRecoveryListInput = {}): RunSettlementRecoveryView[] {
-    return this.settlements
-      .listIncomplete({
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        limit: input.limit ?? 100,
-      })
-      .filter((settlement) => settlement.reconciliationState === "needs_reconciliation")
+  list(input: RunSettlementRecoveryListInput = {}): RunSettlementRecoveryPage {
+    const limit =
+      Number.isSafeInteger(input.limit) && Number(input.limit) > 0
+        ? Math.min(Number(input.limit), 100)
+        : 100;
+    const offset =
+      Number.isSafeInteger(input.offset) && Number(input.offset) >= 0
+        ? Math.min(Number(input.offset), 1_000_000_000)
+        : 0;
+    const filter = input.sessionId ? { sessionId: input.sessionId } : {};
+    const items = this.settlements
+      .listIncomplete({ ...filter, limit, offset })
       .map((settlement) => this.view(settlement));
+    return {
+      items,
+      offset,
+      limit,
+      total: this.settlements.countIncomplete(filter),
+    };
   }
 
   resolve(input: RunSettlementRecoveryResolveInput): RunSettlementRecoveryResult {
@@ -101,6 +115,7 @@ export class RunSettlementReconciliationService {
         sessionId: current.sessionId,
         itemId: confirmation.itemId,
         requestId: confirmation.requestId,
+        ignoredSettlementRunId: current.runId,
         confirmed: true,
         reason,
       });
@@ -124,18 +139,37 @@ export class RunSettlementReconciliationService {
       terminalReason: before.runtimeTerminalReason,
     });
     const recovery = this.recovery.recoverRun(input.runId, this.recoveryInput);
-    const settlement = this.settlements.get(resumed.runId);
-    if (!settlement) throw new Error(`Run settlement ${input.runId} disappeared during recovery.`);
-    return {
-      outcome:
-        settlement.reconciliationState === "settled"
-          ? "settled"
-          : settlement.reconciliationState === "needs_reconciliation"
-            ? "needs_reconciliation"
-            : "active",
-      settlement: this.viewForState(settlement),
-      recovery,
-    };
+    return this.result(resumed.runId, recovery);
+  }
+
+  retry(input: RunSettlementRecoveryRetryInput): RunSettlementRecoveryResult {
+    const current = this.settlements.get(input.runId);
+    if (!current) throw new Error(`Run settlement ${input.runId} was not found.`);
+    if (current.reconciliationState !== "active")
+      throw new Error("Only active run settlements can use automatic recovery retry.");
+    if (
+      !Number.isSafeInteger(input.expectedRevision) ||
+      input.expectedRevision !== current.revision
+    )
+      throw new Error(
+        `Settlement revision changed from ${input.expectedRevision} to ${current.revision}; refresh and review the current evidence.`,
+      );
+
+    const before = this.view(current);
+    if (!before.canRetryAutomaticRecovery)
+      throw new Error(before.blocker ?? "Automatic settlement recovery is not available.");
+
+    // Re-observe effects and terminal intent before completion recovery can
+    // create any durable decision. Completion is a later settlement phase, so
+    // it may run only when the target ledger safely reaches that boundary.
+    let recovery = this.recovery.recoverRun(current.runId, this.recoveryInput);
+    if (recovery.deferredForCompletion > 0) {
+      if (!this.recoverCompletions)
+        throw new Error("Completion recovery is unavailable for the deferred run.");
+      this.recoverCompletions(current.runId);
+      recovery = this.recovery.recoverRun(current.runId, this.recoveryInput);
+    }
+    return this.result(current.runId, recovery);
   }
 
   private view(settlement: RunSettlement): RunSettlementRecoveryView {
@@ -172,6 +206,16 @@ export class RunSettlementReconciliationService {
       blocker = `Reconciliation cannot upgrade ${settlement.intendedTerminalStatus} to ${resolvedTerminalIntent}.`;
     else if (queueError)
       blocker = `The queued dispatch could not be observed safely: ${queueError}`;
+    else if (settlement.reconciliationState === "active")
+      blocker =
+        "Automatic settlement has not completed. Retry safe automatic recovery to finish it or expose the exact evidence that requires manual review.";
+    const canRetryAutomaticRecovery =
+      settlement.reconciliationState === "active" &&
+      run !== null &&
+      run.sessionId === settlement.sessionId &&
+      resolvedTerminalIntent !== null &&
+      canReconcileTerminalIntent(settlement.intendedTerminalStatus, resolvedTerminalIntent) &&
+      queueError === null;
     return {
       runId: settlement.runId,
       sessionId: settlement.sessionId,
@@ -183,7 +227,9 @@ export class RunSettlementReconciliationService {
       reconciliationReason:
         settlement.reconciliationReason ??
         settlement.lastReconciliationReason ??
-        "Settlement requires explicit recovery.",
+        (settlement.reconciliationState === "active"
+          ? "Automatic settlement has not completed."
+          : "Settlement requires explicit recovery."),
       revision: settlement.revision,
       updatedAt: settlement.updatedAt,
       runtimeStatus: run?.status ?? null,
@@ -192,7 +238,26 @@ export class RunSettlementReconciliationService {
       queue,
       requiresNotSentConfirmation: queue.state === "dispatch_unknown",
       canResume: blocker === null && settlement.reconciliationState === "needs_reconciliation",
+      canRetryAutomaticRecovery,
       blocker,
+    };
+  }
+
+  private result(
+    runId: string,
+    recovery: ReturnType<RunSettlementRecoveryService["recoverRun"]>,
+  ): RunSettlementRecoveryResult {
+    const settlement = this.settlements.get(runId);
+    if (!settlement) throw new Error(`Run settlement ${runId} disappeared during recovery.`);
+    return {
+      outcome:
+        settlement.reconciliationState === "settled"
+          ? "settled"
+          : settlement.reconciliationState === "needs_reconciliation"
+            ? "needs_reconciliation"
+            : "active",
+      settlement: this.viewForState(settlement),
+      recovery,
     };
   }
 }

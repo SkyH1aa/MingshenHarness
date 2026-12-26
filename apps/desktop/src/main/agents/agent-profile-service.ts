@@ -9,7 +9,7 @@ import {
   SUBAGENT_MODEL_OVERRIDE_SETTING,
   type SubagentModelOverride,
 } from "../../shared/agent-profile-model";
-import { ADDITIONAL_BUILTIN_AGENTS } from "../../shared/builtin-agents";
+import { ADDITIONAL_BUILTIN_AGENTS, LEGACY_OPERATIONS_TEXT } from "../../shared/builtin-agents";
 import type {
   AgentPermissionMap,
   AgentProfileRole,
@@ -363,8 +363,20 @@ export class AgentProfileService {
       });
     }
     for (const profile of ADDITIONAL_BUILTIN_AGENTS) {
-      if (!repository.getAgentProfile(profile.id)) {
+      const existing = repository.getAgentProfile(profile.id);
+      if (!existing) {
         repository.saveAgentProfile({ ...profile, modelId: null, builtin: true });
+      } else if (profile.id === "operations" && existing.builtin) {
+        const description =
+          existing.description === LEGACY_OPERATIONS_TEXT.description
+            ? profile.description
+            : existing.description;
+        const instructions =
+          existing.instructions === LEGACY_OPERATIONS_TEXT.instructions
+            ? profile.instructions
+            : existing.instructions;
+        if (description !== existing.description || instructions !== existing.instructions)
+          repository.saveAgentProfile({ ...existing, description, instructions });
       }
     }
   }

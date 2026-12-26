@@ -60,4 +60,30 @@ describe("MarkdownLite streamed plain-text rendering", () => {
     render("Guard fallback &copy; content", true);
     expect(DOMPurify.sanitize).toHaveBeenCalledTimes(3);
   });
+
+  it("keeps long Markdown and KaTeX rich beyond the former plain-text overflow budget", () => {
+    const blocks: string[] = [];
+    const explanation =
+      "这一段用于模拟真实的长篇物理解答，包含推导、结论、边界条件、单位检查，以及足够多的中文说明来形成持续增长的流式正文。";
+    for (let index = 0; index < 140; index++) {
+      blocks.push(
+        `## 长回复第 ${index + 1} 段\n\n${explanation.repeat(4)} 正文包含 **重点** 与 $a_${index}+b_${index}$。\n\n\\[\n\\frac{${index + 1}}{x-${index}} = y\n\\]\n\n`,
+      );
+    }
+    const source = blocks.join("");
+    expect(source.length).toBeGreaterThan(32 * 1024);
+    const html = renderToStaticMarkup(
+      createElement(MarkdownLite, {
+        text: source.slice(0, 32768),
+        streaming: true,
+        streamingTail: source.slice(32768),
+      }),
+    );
+    expect(html).toBe(render(source, false));
+    expect(html).toContain("<h2>长回复第 1 段</h2>");
+    expect(html).toContain("<h2>长回复第 140 段</h2>");
+    expect(html).toContain("<strong>重点</strong>");
+    expect(html.match(/class="math-block"/g)?.length).toBe(140);
+    expect(html.match(/katex-display/g)?.length).toBeGreaterThanOrEqual(140);
+  });
 });

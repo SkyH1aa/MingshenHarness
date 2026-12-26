@@ -1,6 +1,6 @@
 # Mingshen Harness 运行治理
 
-适用版本：1.4.00 正式版 · Windows 10/11 x64
+适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
 
 本文说明统一运行记录、幂等请求、事件续接、重启恢复、模型连接等待、管理策略、工具结果校验和计划任务认领。源码已经提供相应接口，集成验收与正式安装包状态仍以当前验证记录为准；本文不把单元测试、静态源码或接口约定写成真实 Office、付费供应商和安装升级均已通过。
 
@@ -9,7 +9,7 @@
 1. 用户请求先形成可恢复的运行记录，再进入附件处理、命令预处理、模型请求和工具执行。
 2. 状态、停止和恢复都以准确 `runId` 为边界，不能把停止操作误用到同一会话的下一轮。
 3. 运行历史、已提交消息、任务和验证证据保存在本机。断线或重启后先核实状态，再决定是否继续。
-4. 内置安全边界、机器策略、应用策略、模式和项目设置叠加生效。限制只能收紧，不能由项目文件、Agent 提示词或 `full_access` 放宽。
+4. 内置安全边界、机器策略、应用策略、模式和项目设置叠加生效。项目文件和 Agent 提示词不能扩大授权。用户选择 `full_access` 后，Agent 配置和用户应用策略的 `ask` 视为已获授权，机器强制审批、禁止项和内置安全边界仍然生效。
 5. 工具执行成功、输出结构校验、业务验证和办公交付验证是不同状态，不能互相替代。
 
 ## 运行状态
@@ -74,6 +74,8 @@
 
 应用启动时会检查未结束的运行。`accepted`、`preparing`、`running`、`waiting_approval` 和 `waiting_user` 在重启后标为 `interrupted`，并记录 `runtime.recovered` 事件。
 
+1.4.01 修复了模型请求最终失败后会话仍被结算锁住的问题。自动重试产生的 `model_retry` 是内部非工具活动，当前结算效果观察器会跳过该合成活动，不再要求不存在的工具调用和结果；真实孤立的文件、命令、Office、团队或其他工具活动仍会阻断。对旧版特定的已失败运行，若唯一未结算活动是 `project_memory`，启动恢复还会校验一条与当前运行及会话严格匹配的完成回执，再核实工具、进程、Office、验证、团队、claim 与 checkpoint 均无未决副作用后结算。缺少、重复、畸形、冲突回执、活动 Runtime 及其他核对原因继续要求人工处理。整个恢复不重放模型、工具或写操作，不改写原消息和 Runtime 失败状态。定向集成覆盖数据库关闭重开、幂等、缺回执和真实未完成工具阻断；隔离 Electron／合成供应商另测过摘要失败后的编辑重发与继续发送。没有在用户真实旧库上进行写入验收；完整全仓测试之前仍有已记录失败，其他硬件和实际安装器流程仍未完成验收。
+
 恢复不会自动重放模型请求、未完成工具参数或已经开始的命令。用户点击继续后：
 
 1. 先读取会话快照、运行状态、任务、审批和最近事件。
@@ -95,6 +97,8 @@
 写入保护暂时无法存入数据库时，本进程保留原工作目录及其真实路径的待持久化屏障，阻止相关目录和重叠目录的新副作用及快照恢复；只读检查仍可进行。后续调用会尝试补存屏障，成功后回到正常人工核实流程；目录别名变化不能把屏障移到另一个位置。这不是持久存储的替代：若数据库持续不可写且进程退出，内存记录无法跨进程保存，也不能追溯首次登记前发生的路径变化。
 
 `resolve_interrupted` 需要 1–4000 字事实摘要；`evidence_call_ids` 可省略或为空，宿主使用本轮当前不确定状态下成功的只读检查。工具正文附有可显式引用的 `RECOVERY_INSPECTION_EVIDENCE` 编号；伪造、失败、跨运行或状态变化前的检查不能通过。重复上报同一屏障不再清空证据，但新屏障、A→B→A 变化及检查期间的新不确定操作会使旧证据失效。恢复核实期间不运行有写入能力的动作 Hook；用户主动停止的 Interrupt 通知仍保留。
+
+恢复回执记录在真正执行 `resolve_interrupted` 的 resolver run；结算旧 run 时可以跨 run 读取同一会话内的回执，但旧 run 必须被回执的 `affectedRunIds` 明确包含，且 `affectedCallIds` 必须精确匹配待结算调用。回执仍须通过 resolver call ID、问题 ID、回答时间、非空检查证据、`continue/released` 的结果及目标会话一致性校验。错误 session、未列出目标 run、空证据或其他调用都不能借跨 run 匹配解锁结算。
 
 证据校验通过后，宿主才创建 `kind: recovery` 的“恢复核实”面板，普通 Agent 问题不能冒充确认。长摘要按面板预算预览，完整值仍在工具参数中。问题事件丢失时，等待用户状态可从权威待处理快照恢复并手动刷新。用户拒绝、未回答或确认期间状态变化均不解锁；没有待恢复操作的调用是无弹窗的空操作。不确定的旧记录需要检查和人工确认；损坏或无法识别的记录会保留，不能仅凭确认直接清除。
 
@@ -152,7 +156,7 @@
 决策语义：
 
 - `deny` 优先，低层策略不能把它改回 `ask` 或 `allow`。
-- `ask` 要求在实际调用入口取得对应批准；没有批准不能执行。
+- `ask` 要求在实际调用入口取得对应批准。在 Agent 会话中，用户选择的完全访问覆盖 Agent 配置与仅来自用户应用策略的 `ask`，包括主 Agent、子 Agent 和团队成员的待处理请求。机器层也要求审批或来源不明时仍需手动确认。切回请求批准后不会复用完全访问期间的放行。
 - `allow` 只表示管理策略没有额外阻止，不绕过内置边界、Profile、审批、隔离、写入锁或项目信任。
 
 可限制的宿主能力包括供应商与图片请求、网络与网页、浏览器、文件、工具、命令、交互终端、MCP、Skill、插件与 Hook、扩展市场更新、子 Agent、Office 验证和开发者 API。创建交互终端必须在启动 Shell 或其用户 profile 之前先检查 `command.execute`；`deny`、`ask` 和无效策略均 fail-closed，不能弹出空终端，也没有可绕过启动 Shell 的交互审批旁路。
@@ -293,9 +297,9 @@ Persisted approval requests and decisions remain in the database. Older decision
 - 计划 generation、步骤认领和租约。
 - Office 交付回执与临时证据索引。
 
-现行 1.4.00 发布版使用 schema 13，将目标、不可变验收标准修订、证据关联、完成判定、验证任务命令回执、计划快照、运行／团队绑定和有序结算账本并入同一次升级；schema 12 的逐请求用量和旧累计值来源规则保持。schema 12 数据库进入 schema 13 前使用 SQLite `VACUUM INTO` 创建 `.pre-v13-backup-*`；schema 1–11 数据库保留之前逐级升级时创建的 `.pre-v12-backup-*` 恢复点，并在进入 schema 13 前另外创建 schema 12 的 `.pre-v13-backup-*`。备份分别保留 schema 12 或旧来源库，不保存经过 schema 13 的中间状态。备份失败则不开始对应迁移；重启时验证并复用有效备份。新数据库逐级创建到 schema 13，不生成空库备份；已经是 schema 13 的数据库不反复备份。每一步迁移失败会回滚该步，保留原始备份及已完成的中间迁移，不清空历史。
+现行 1.4.01 源码实验候选使用 schema 13，将目标、不可变验收标准修订、证据关联、完成判定、验证任务命令回执、计划快照、运行／团队绑定和有序结算账本并入同一次升级；schema 12 的逐请求用量和旧累计值来源规则保持。schema 12 数据库进入 schema 13 前使用 SQLite `VACUUM INTO` 创建 `.pre-v13-backup-*`；schema 1–11 数据库保留之前逐级升级时创建的 `.pre-v12-backup-*` 恢复点，并在进入 schema 13 前另外创建 schema 12 的 `.pre-v13-backup-*`。备份分别保留 schema 12 或旧来源库，不保存经过 schema 13 的中间状态。备份失败则不开始对应迁移；重启时验证并复用有效备份。新数据库逐级创建到 schema 13，不生成空库备份；已经是 schema 13 的数据库不反复备份。每一步迁移失败会回滚该步，保留原始备份及已完成的中间迁移，不清空历史。
 
-The current 1.4.00 release uses schema 13, adding goals, immutable acceptance-criteria revisions, evidence links, completion decisions, verification command receipts, plan snapshots, run/team bindings and an ordered settlement ledger in one migration while retaining schema 12 usage records and legacy-total provenance. Schema 12 receives a complete SQLite `VACUUM INTO` `.pre-v13-backup-*` copy. Schemas 1–11 retain their earlier `.pre-v12-backup-*` recovery point and receive an additional schema-12 `.pre-v13-backup-*` copy before the v13 migration. A valid existing copy is checked and reused after restart. A backup failure prevents its migration. Fresh databases migrate through to schema 13, and already-current databases do not receive redundant upgrade backups. A failed migration rolls back that step; the original backup and successfully committed intermediate steps remain available.
+The current 1.4.01 source experimental candidate uses schema 13, adding goals, immutable acceptance-criteria revisions, evidence links, completion decisions, verification command receipts, plan snapshots, run/team bindings and an ordered settlement ledger in one migration while retaining schema 12 usage records and legacy-total provenance. Schema 12 receives a complete SQLite `VACUUM INTO` `.pre-v13-backup-*` copy. Schemas 1–11 retain their earlier `.pre-v12-backup-*` recovery point and receive an additional schema-12 `.pre-v13-backup-*` copy before the v13 migration. A valid existing copy is checked and reused after restart. A backup failure prevents its migration. Fresh databases migrate through to schema 13, and already-current databases do not receive redundant upgrade backups. A failed migration rolls back that step; the original backup and successfully committed intermediate steps remain available.
 
 迁移不重写旧消息、任务或工具历史，也不把旧记录追溯标成“已验证”。复制或 fork 会话时，计划会进入新的 generation，但不复制原会话的活动认领；原所有者、租约和写入屏障不会因为产生副本而改变。
 

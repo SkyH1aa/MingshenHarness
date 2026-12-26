@@ -35,6 +35,111 @@ describe("run steering persistence", () => {
     database.close();
   });
 
+  it("preserves FIFO and original send receipts across edits and withdrawal", () => {
+    const runId = "run-1";
+    steering.register(sessionId, runId, new AbortController().signal);
+    const original = { sessionId, runId, requestId: "first", text: "original" };
+    const first = steering.enqueue(original);
+    const second = steering.enqueue({ ...original, requestId: "second", text: "remove" });
+    const target = { sessionId, ...first, expectedRevision: 0 };
+    const before = steering.capturePending(sessionId, runId);
+    steering.update({ ...target, text: "  edited  " });
+    expect(before.changed()).toBe(true);
+    expect(steering.enqueue(original)).toEqual(first);
+    expect(() => steering.enqueue({ ...original, text: "edited" })).toThrow(/不同内容/);
+    expect(steering.pending(sessionId, runId)).toMatchObject([
+      { id: first.messageId, text: "edited", revision: 1 },
+      { id: second.messageId, text: "remove" },
+    ]);
+    expect(() => steering.update({ ...target, text: "stale" })).toThrow(/其他窗口/);
+    expect(() => steering.withdraw(target)).toThrow(/其他窗口/);
+    steering.withdraw({ sessionId, ...second, expectedRevision: 0 });
+    expect(() => steering.enqueue({ ...original, requestId: "second", text: "remove" })).toThrow(
+      /已撤销/,
+    );
+    expect(steering.pending(sessionId, runId)).toHaveLength(1);
+    expect(JSON.stringify(steering.get(sessionId))).not.toMatch(
+      /originalTextHash|requestId|draftRevision/,
+    );
+    expect(JSON.stringify(repository.getSetting(`runSteering.v1.${sessionId}`))).not.toContain(
+      '"remove"',
+    );
+    steering.deliver(sessionId, runId, [first.messageId]);
+    expect(() => steering.withdraw({ ...target, expectedRevision: 1 })).toThrow();
+    steering.close(sessionId, runId, "finished");
+    expect(steering.get(sessionId)).toBeNull();
+    const reloaded = new RunSteeringService(repository, vi.fn());
+    expect(reloaded.get(sessionId)).toBeNull();
+    expect(reloaded.getForRun(sessionId, runId)?.messages).toMatchObject([
+      { id: first.messageId, text: "edited", status: "delivered" },
+    ]);
+  });
+
+  it("rejects wrong runs, sessions, read-only goal updates, invalid payloads and cancelled edits", () => {
+    const controller = new AbortController();
+    steering.register(sessionId, "run-1", controller.signal);
+    const input = { sessionId, runId: "run-1", requestId: "manual", text: "original" };
+    const target = { sessionId, ...steering.enqueue(input), expectedRevision: 0 };
+    const goal = steering.enqueueDeferred(
+      { ...input, requestId: "goal", text: "goal" },
+      { readOnly: true },
+    );
+    goal.publish();
+    for (const invalid of [
+      { ...target, runId: "wrong" },
+      { ...target, sessionId: "other" },
+      { ...target, messageId: "missing" },
+      { ...target, expectedRevision: -1 },
+      { ...target, expectedRevision: Number.NaN },
+      { ...target, ...goal.receipt },
+      { ...target, attachments: [] },
+      { ...target, temporaryInstruction: "extra" },
+    ]) {
+      expect(() => steering.update({ ...invalid, text: "overwrite" })).toThrow();
+      expect(() => steering.withdraw(invalid)).toThrow();
+    }
+    expect(() => steering.update({ ...target, text: "   " })).toThrow();
+    expect(() => steering.update({ ...target, text: "x".repeat(8001) })).toThrow();
+    controller.abort();
+    expect(() => steering.update({ ...target, text: "after stop" })).toThrow();
+    expect(() => steering.withdraw(target)).toThrow();
+    steering.close(sessionId, "run-1", "stopped");
+    expect(steering.get(sessionId)?.messages).toMatchObject([
+      { text: "original", status: "unapplied" },
+      { text: "goal", status: "unapplied", readOnly: true },
+    ]);
+  });
+
+  it("counts only replacement characters and rolls back failed edits and withdrawals", () => {
+    const runId = "run-1";
+    steering.register(sessionId, runId, new AbortController().signal);
+    const receipts = Array.from({ length: 5 }, (_, index) =>
+      steering.enqueue({
+        sessionId,
+        runId,
+        requestId: `r-${index}`,
+        text: "x".repeat(index < 3 ? 8000 : 4000),
+      }),
+    );
+    const last = receipts[4];
+    if (!last) throw new Error("Missing test receipt");
+    const target = { sessionId, ...last, expectedRevision: 0 };
+    const before = steering.capturePending(sessionId, runId);
+    expect(() => steering.update({ ...target, text: "a".repeat(4001) })).toThrow(/32000/);
+    events.length = 0;
+    const failure = vi.spyOn(repository, "setSetting").mockImplementation(() => {
+      throw new Error("full");
+    });
+    expect(() => steering.update({ ...target, text: "shorter" })).toThrow("full");
+    expect(() => steering.withdraw(target)).toThrow("full");
+    failure.mockRestore();
+    expect(events).toHaveLength(0);
+    expect(before.changed()).toBe(false);
+    expect(steering.pending(sessionId, runId)).toEqual(before.messages);
+    steering.update({ ...target, text: "a".repeat(4000) });
+    expect(steering.pending(sessionId, runId).at(-1)?.revision).toBe(1);
+  });
+
   it("rejects corrupted JSON without overwriting its original bytes", () => {
     const key = `runSteering.v1.${sessionId}`;
     const raw = "{ corrupt steering record";

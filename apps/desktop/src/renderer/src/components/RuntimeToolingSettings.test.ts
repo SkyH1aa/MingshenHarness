@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import english from "../i18n/en.json";
 
 const hooks = vi.hoisted(() => {
   type Effect = { deps: readonly unknown[] | undefined; cleanup: (() => void) | undefined };
@@ -90,6 +91,13 @@ function elements(value: unknown): Element[] {
   if (!value || typeof value !== "object" || !("props" in value)) return [];
   const node = value as Element;
   return [node, ...elements(node.props.children)];
+}
+
+function textContent(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(textContent).join("");
+  if (!value || typeof value !== "object" || !("props" in value)) return "";
+  return textContent((value as Element).props.children);
 }
 
 function fixture(initial: Promise<{ maxConcurrentSubagents: number }>) {
@@ -197,5 +205,45 @@ describe("subagent settings refresh ordering", () => {
     await vi.waitFor(() => expect(f.getAgentRuntimeSettings).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(f.input().props.value).toBe("2"));
     expect(f.render().some((node) => node.props.role === "alert")).toBe(true);
+  });
+});
+
+describe("consecutive retry settings copy", () => {
+  const title = "模型请求连续重试";
+  const description =
+    "模型请求断连后按连续失败次数自动重试。默认最多连续重试 5 次，可调整为 0–20 次；0 表示关闭。收到有效输出即结束重连提示，新增有效推进重置计数。";
+  const label = "最大连续重试次数";
+  const hint =
+    "次数只在连续失败时累计，不是每次模型回复的总预算，也不是整段对话上限。重连后收到非空正文、思考或工具参数即结束提示；只有超过断线前最高进度的新增输出才将连续失败计数清零。重复或更短前缀、心跳和仅用量事件不会刷新计数。等待期间可以停止，已完成的工具不会重放。";
+
+  it("renders the consecutive-failure wording instead of the old per-reply budget copy", () => {
+    const f = fixture(Promise.resolve({ maxConcurrentSubagents: 3 }));
+    const rendered = f.render();
+    const heading = rendered.find((node) => node.props.id === "model-retry-heading");
+    expect(textContent(heading)).toBe(title);
+    const visibleText = rendered.map(textContent);
+    expect(visibleText).toContain(description);
+    expect(visibleText).toContain(label);
+    expect(visibleText).toContain(hint);
+    expect(visibleText).not.toContain("模型请求自动重试");
+    expect(visibleText).not.toContain("每次模型回复的最大重试次数");
+    expect(visibleText).not.toContain(
+      "次数是一次模型流调用的总预算，不是每次断连分别计算，也不是整段对话总额。文本、思考或工具参数的部分输出不会重置次数；等待期间可以停止，已完成的工具不会重放。",
+    );
+  });
+
+  it("keeps the English copy aligned and removes the retired long-output notice", () => {
+    expect(english[title]).toBe("Consecutive retries for model requests");
+    expect(english[description]).toBe(
+      "Automatically retries a disconnected model request based on consecutive failures. The default is up to 5 consecutive retries, adjustable from 0 to 20; set 0 to disable. Receiving meaningful output clears the reconnect notice, and new progress resets the count.",
+    );
+    expect(english[label]).toBe("Maximum consecutive retries");
+    expect(english[hint]).toBe(
+      "The count accumulates only across consecutive failures; it is not a per-reply budget or a whole-conversation limit. After reconnecting, any non-empty text, reasoning, or tool-argument output clears the reconnect notice immediately; the consecutive-failure count resets only when an output channel advances beyond its highest pre-disconnect progress. Replayed or shorter prefixes, heartbeats, and usage-only events do not refresh it. You can stop while waiting, and completed tools are not replayed.",
+    );
+    expect(english).not.toHaveProperty("模型请求自动重试");
+    expect(english).not.toHaveProperty(
+      "超长输出继续按原文显示，所有内容均可滚动查看；完成后恢复完整记录格式。",
+    );
   });
 });

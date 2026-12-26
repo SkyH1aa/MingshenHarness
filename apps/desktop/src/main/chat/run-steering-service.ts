@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   COMPOSER_DRAFT_CONFLICT_MESSAGE,
   validateComposerDraftId,
@@ -12,12 +12,15 @@ import {
   type RunSteeringMessage,
   type RunSteeringReceipt,
   type RunSteeringState,
+  type RunSteeringTarget,
+  type RunSteeringUpdate,
 } from "../../shared/run-steering";
 import type { Repository } from "../storage/repository";
 
 interface StoredMessage extends RunSteeringMessage {
   requestId: string;
   draftRevision: string | null;
+  originalTextHash?: string;
 }
 
 interface StoredRun {
@@ -33,6 +36,9 @@ interface StoredSteering {
 interface ActiveRun {
   runId: string;
   signal: AbortSignal;
+  withdrawn: Set<string>;
+  edits: number;
+  hasSubmissions: boolean;
 }
 
 const interruptedReason = "运行已结束或中断，引导未接入模型请求。";
@@ -80,6 +86,12 @@ function readStorage(value: unknown): StoredSteering {
         !validId(message.requestId) ||
         messageIds.has(message.id) ||
         requestIds.has(message.requestId) ||
+        (message.revision !== undefined &&
+          (!Number.isSafeInteger(message.revision) || (message.revision as number) < 0)) ||
+        (message.readOnly !== undefined && typeof message.readOnly !== "boolean") ||
+        (message.originalTextHash !== undefined &&
+          (typeof message.originalTextHash !== "string" ||
+            !/^[a-f0-9]{64}$/.test(message.originalTextHash))) ||
         (message.draftRevision !== null && !validId(message.draftRevision)) ||
         typeof message.text !== "string" ||
         !message.text.trim() ||
@@ -106,6 +118,11 @@ function readStorage(value: unknown): StoredSteering {
         id: message.id,
         requestId: message.requestId,
         draftRevision: message.draftRevision as string | null,
+        ...(typeof message.revision === "number" ? { revision: message.revision } : {}),
+        ...(message.readOnly ? { readOnly: true } : {}),
+        ...(typeof message.originalTextHash === "string"
+          ? { originalTextHash: message.originalTextHash }
+          : {}),
         text: message.text,
         status: message.status,
         createdAt: message.createdAt,
@@ -121,8 +138,17 @@ function readStorage(value: unknown): StoredSteering {
 }
 
 function publicMessage(message: StoredMessage): RunSteeringMessage {
-  const { requestId: _requestId, draftRevision: _draftRevision, ...result } = message;
+  const {
+    requestId: _requestId,
+    draftRevision: _draftRevision,
+    originalTextHash: _hash,
+    ...result
+  } = message;
   return result;
+}
+
+function textHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 export class RunSteeringService {
@@ -139,11 +165,19 @@ export class RunSteeringService {
     const session = this.repository.getSession(sessionId);
     if (!session || session.parentSessionId) throw new Error("该会话不支持运行中引导。");
     if (this.active.has(sessionId)) throw new Error("该会话已有运行中引导状态。");
-    this.active.set(sessionId, { runId, signal });
+    this.active.set(sessionId, {
+      runId,
+      signal,
+      withdrawn: new Set(),
+      edits: 0,
+      hasSubmissions: false,
+    });
     try {
       const storage = this.read(sessionId);
       this.recoverOrphans(sessionId, storage);
       if (storage.runs.some((run) => run.runId === runId)) throw new Error("运行标识已存在。");
+      // Most turns have no guidance. Do not accumulate an empty record for every turn.
+      storage.runs = storage.runs.filter((run) => run.messages.length > 0);
       storage.runs.push({ runId, messages: [] });
       this.write(sessionId, storage);
       this.notify(sessionId, storage);
@@ -197,7 +231,10 @@ export class RunSteeringService {
   }
 
   /** Publish only after the caller's outer transaction has committed. */
-  enqueueDeferred(input: RunSteeringInput): DeferredRunSteeringEnqueue {
+  enqueueDeferred(
+    input: RunSteeringInput,
+    options?: { readOnly: boolean },
+  ): DeferredRunSteeringEnqueue {
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new Error("运行中引导格式无效。");
     validateComposerDraftId(input.sessionId);
@@ -217,6 +254,9 @@ export class RunSteeringService {
       throw new RunSteeringConflictError("该会话不支持运行中引导。");
 
     const result = this.repository.runInSavepoint(() => {
+      const active = this.active.get(input.sessionId);
+      if (active?.runId === input.runId && active.withdrawn.has(input.requestId))
+        throw new RunSteeringConflictError("这条补充已撤销，请重新提交。");
       const storage = this.read(input.sessionId);
       const run = storage.runs.find((entry) => entry.runId === input.runId);
       if (!run) throw new RunSteeringConflictError("运行中引导对应的运行不存在。");
@@ -228,7 +268,9 @@ export class RunSteeringService {
       if (existing) {
         if (
           existing.runId !== input.runId ||
-          existing.message.text !== text ||
+          (existing.message.originalTextHash
+            ? existing.message.originalTextHash !== textHash(text)
+            : existing.message.text !== text) ||
           existing.message.draftRevision !== (input.draftRevision ?? null)
         )
           throw new RunSteeringConflictError("引导请求标识已用于不同内容。");
@@ -257,6 +299,7 @@ export class RunSteeringService {
         createdAt: new Date().toISOString(),
         deliveredAt: null,
         reason: null,
+        ...(options?.readOnly ? { readOnly: true } : {}),
       };
       run.messages.push(message);
       this.write(input.sessionId, storage);
@@ -271,6 +314,9 @@ export class RunSteeringService {
       };
     });
     const { sessionId, runId, requestId, draftRevision } = input;
+    // A rolled-back outer transaction can only disable this read optimization.
+    const active = this.active.get(sessionId);
+    if (active?.runId === runId) active.hasSubmissions = true;
     const { messageId } = result.receipt;
     let published = false;
     return {
@@ -304,6 +350,79 @@ export class RunSteeringService {
     };
   }
 
+  update(input: RunSteeringUpdate): void {
+    if (typeof input?.text !== "string" || input.text.length > MAX_RUN_STEERING_TEXT_CHARS)
+      throw new Error("运行中引导文本格式无效或过长。");
+    const text = input.text.trim();
+    if (!text) throw new Error(`引导文本须为 1 至 ${MAX_RUN_STEERING_TEXT_CHARS} 个字符。`);
+    this.changePending(input, text);
+  }
+
+  withdraw(input: RunSteeringTarget): void {
+    this.changePending(input, null);
+  }
+
+  private changePending(input: RunSteeringTarget, text: string | null): void {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      !Number.isSafeInteger(input.expectedRevision) ||
+      input.expectedRevision < 0 ||
+      input.expectedRevision >= Number.MAX_SAFE_INTEGER
+    )
+      throw new Error("运行中引导格式无效。");
+    const raw = input as unknown as Record<string, unknown>;
+    if (raw.attachments !== undefined || raw.temporaryInstruction !== undefined)
+      throw new Error("运行中引导仅支持文字，不支持附件或临时指令。");
+    const { sessionId, runId, messageId, expectedRevision } = input;
+    validateComposerDraftId(messageId);
+    const active = this.assertActive(sessionId, runId);
+    const { storage, withdrawn } = this.repository.runInSavepoint(() => {
+      const session = this.repository.getSession(sessionId);
+      if (!session || session.parentSessionId || session.archived)
+        throw new RunSteeringConflictError("该会话不支持运行中引导。");
+      const storage = this.read(sessionId);
+      const run = storage.runs.find((entry) => entry.runId === runId);
+      const message = run?.messages.find((entry) => entry.id === messageId);
+      if (!run || message?.status !== "pending" || message.readOnly)
+        throw new RunSteeringConflictError("只能修改或撤销等待接入的补充内容。");
+      if ((message.revision ?? 0) !== expectedRevision)
+        throw new RunSteeringConflictError("补充内容已在其他窗口更新，请重新打开后再编辑。");
+      if (text === null) {
+        run.messages.splice(run.messages.indexOf(message), 1);
+      } else {
+        const otherChars = run.messages.reduce(
+          (sum, item) => sum + (item === message ? 0 : item.text.length),
+          0,
+        );
+        if (otherChars + text.length > MAX_RUN_STEERING_TOTAL_CHARS)
+          throw new RunSteeringConflictError(
+            `本次运行的引导总长度不能超过 ${MAX_RUN_STEERING_TOTAL_CHARS} 个字符。`,
+          );
+        // Preserve the original enqueue receipt without keeping a second copy of the text.
+        message.originalTextHash ??= textHash(message.text);
+        message.text = text;
+        message.revision = expectedRevision + 1;
+      }
+      this.write(sessionId, storage);
+      return { storage, withdrawn: text === null ? message.requestId : null };
+    });
+    // A late duplicate send must not resurrect a withdrawal. No run can resume
+    // accepting requests with its old ID after a stop or process restart.
+    if (withdrawn) active.withdrawn.add(withdrawn);
+    active.edits++;
+    this.notify(sessionId, storage);
+  }
+
+  /** Invalidate an unsent snapshot when a pending item changes during async preparation. */
+  capturePending(sessionId: string, runId: string) {
+    const active = this.assertActive(sessionId, runId);
+    const edits = active.edits;
+    const messages = this.pending(sessionId, runId);
+    return { messages, changed: () => messages.length > 0 && active.edits !== edits };
+  }
+
   hasPending(sessionId: string, runId: string): boolean {
     const active = this.active.get(sessionId);
     return Boolean(
@@ -312,7 +431,7 @@ export class RunSteeringService {
   }
 
   pending(sessionId: string, runId: string): RunSteeringMessage[] {
-    this.assertActive(sessionId, runId);
+    if (!this.assertActive(sessionId, runId).hasSubmissions) return [];
     const run = this.read(sessionId).runs.find((entry) => entry.runId === runId);
     return run?.messages.filter((message) => message.status === "pending").map(publicMessage) ?? [];
   }
@@ -361,24 +480,31 @@ export class RunSteeringService {
     this.active.delete(sessionId);
     const storage = this.read(sessionId);
     const run = storage.runs.find((entry) => entry.runId === runId);
-    if (run) {
+    if (run?.messages.some((message) => message.status === "pending")) {
       for (const message of run.messages) {
         if (message.status === "pending") {
           message.status = "unapplied";
           message.reason = reason.trim().slice(0, 1000) || interruptedReason;
         }
       }
-      this.write(sessionId, storage);
+      try {
+        this.write(sessionId, storage);
+      } finally {
+        // Never leave an editable tray on screen after a failed close write.
+        this.notify(sessionId, storage);
+      }
+      return;
     }
     this.notify(sessionId, storage);
   }
 
-  private assertActive(sessionId: string, runId: string): void {
+  private assertActive(sessionId: string, runId: string): ActiveRun {
     validateComposerDraftId(sessionId);
     validateComposerDraftId(runId);
     const active = this.active.get(sessionId);
     if (!active || active.runId !== runId || active.signal.aborted)
       throw new RunSteeringConflictError("当前运行已结束，不能接收引导。");
+    return active;
   }
 
   private assertEnqueueCapacity(
@@ -440,15 +566,20 @@ export class RunSteeringService {
       ? storage.runs.find((run) => run.runId === active.runId)
       : storage.runs.at(-1);
     if (!current) return null;
+    const accepting = Boolean(active?.runId === current.runId && !active.signal.aborted);
+    // The composer is a live view. Delivered entries remain available in the
+    // transcript and in getForRun(), including after reload or app restart.
+    const messages = storage.runs.flatMap((run) =>
+      run.messages
+        .filter((message) => (accepting && run === current) || message.status === "unapplied")
+        .map(publicMessage),
+    );
+    if (!accepting && !messages.length) return null;
     return {
       sessionId,
       runId: current.runId,
-      accepting: Boolean(active?.runId === current.runId && !active.signal.aborted),
-      messages: storage.runs.flatMap((run) =>
-        run.messages
-          .filter((message) => run === current || message.status === "unapplied")
-          .map(publicMessage),
-      ),
+      accepting,
+      messages,
     };
   }
 

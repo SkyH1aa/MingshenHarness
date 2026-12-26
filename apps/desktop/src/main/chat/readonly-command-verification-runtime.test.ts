@@ -142,12 +142,14 @@ async function fixture(mode: "code" | "work") {
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
   const internal = chat as unknown as {
     buildSystemPrompt(session: SessionView): Promise<string>;
+    buildRuntimePromptContext(...args: unknown[]): Promise<string>;
     prepareProjectMemory(): Promise<void>;
     runPostEditChecks(): Promise<string>;
     runVerification(...args: unknown[]): Promise<string>;
     runPromises: Map<string, Promise<unknown>>;
   };
   vi.spyOn(internal, "buildSystemPrompt").mockResolvedValue("Local fixture");
+  vi.spyOn(internal, "buildRuntimePromptContext").mockResolvedValue("");
   vi.spyOn(internal, "prepareProjectMemory").mockResolvedValue(undefined);
   // The test observes verification dispatch without running unrelated project checks.
   vi.spyOn(internal, "runPostEditChecks").mockResolvedValue("");

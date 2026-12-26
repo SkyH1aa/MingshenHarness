@@ -117,6 +117,7 @@ function fixture() {
     resolved,
     open,
     error,
+    repository,
     settings,
     sessions,
     window,
@@ -138,9 +139,10 @@ function fixture() {
 }
 
 describe("Background question and conflict notifications", () => {
-  it("opens an exact pending question once without supplying any answer", () => {
+  it("opens an exact pending question once without supplying any answer", async () => {
     const f = fixture();
     const pending = f.request();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const toast = mock.notifications[0];
     expect(toast?.options).toMatchObject({
       groupId: "mingshen-questions",
@@ -156,7 +158,7 @@ describe("Background question and conflict notifications", () => {
     expect(toast?.close).toHaveBeenCalled();
   });
 
-  it("consumes body-click routes before opening and leaves multi-question answers untouched", () => {
+  it("consumes body-click routes before opening and leaves multi-question answers untouched", async () => {
     const f = fixture();
     const pending = f.request("multi", "a", {
       questions: [
@@ -176,6 +178,7 @@ describe("Background question and conflict notifications", () => {
         },
       ],
     });
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const tag = mock.notifications[0]?.options.id;
     f.activation("click", tag);
     f.activation("click", tag);
@@ -184,7 +187,7 @@ describe("Background question and conflict notifications", () => {
     expect(f.resolved).not.toHaveBeenCalled();
   });
 
-  it("labels writer conflicts distinctly while opening only the blocked conversation", () => {
+  it("labels writer conflicts distinctly while opening only the blocked conversation", async () => {
     const f = fixture();
     f.settings.set("desktop.locale", "en");
     const pending = f.request("writer", "b", {
@@ -196,6 +199,7 @@ describe("Background question and conflict notifications", () => {
         { label: "Use this Agent", description: "PRIVATE_TRANSFER_WRITER_DETAIL" },
       ],
     });
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const options = mock.notifications[0]?.options;
     expect(options?.actions).toEqual([{ type: "button", text: "Resolve conflict" }]);
     expect(JSON.stringify(options)).not.toContain("PRIVATE_TRANSFER_WRITER_DETAIL");
@@ -208,25 +212,29 @@ describe("Background question and conflict notifications", () => {
   it.each([
     ["zh-CN", "需要核实中断状态", "查看恢复核实"],
     ["en", "Recovery verification needs your decision", "View recovery"],
-  ])("labels a recovery notification in %s without answering it", (locale, headline, action) => {
-    const f = fixture();
-    f.settings.set("desktop.locale", locale);
-    const pending = f.request("recovery", "b", { kind: "recovery" });
-    const options = mock.notifications[0]?.options;
-    expect(options?.body).toContain(headline);
-    expect(options?.actions).toEqual([{ type: "button", text: action }]);
-    f.activation();
-    expect(f.open).toHaveBeenCalledExactlyOnceWith("b");
-    expect(f.broker.list()).toEqual([pending.item]);
-    expect(f.resolved).not.toHaveBeenCalled();
-  });
+  ])(
+    "labels a recovery notification in %s without answering it",
+    async (locale, headline, action) => {
+      const f = fixture();
+      f.settings.set("desktop.locale", locale);
+      const pending = f.request("recovery", "b", { kind: "recovery" });
+      await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
+      const options = mock.notifications[0]?.options;
+      expect(options?.body).toContain(headline);
+      expect(options?.actions).toEqual([{ type: "button", text: action }]);
+      f.activation();
+      expect(f.open).toHaveBeenCalledExactlyOnceWith("b");
+      expect(f.broker.list()).toEqual([pending.item]);
+      expect(f.resolved).not.toHaveBeenCalled();
+    },
+  );
 
-  it("keeps concurrent parent, child and other-session requests independently routed", () => {
+  it("keeps concurrent parent, child and other-session requests independently routed", async () => {
     const f = fixture();
     f.request("parent");
     f.request("child-conflict", "child", { kind: "file_conflict" });
     f.request("other", "b");
-    expect(mock.notifications).toHaveLength(3);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(3));
     for (const toast of mock.notifications) f.activation("action", toast.options.id);
     expect(f.open.mock.calls.map(([id]) => id)).toEqual(["a", "child", "b"]);
     expect(f.broker.list()).toHaveLength(3);
@@ -247,23 +255,24 @@ describe("Background question and conflict notifications", () => {
     expect(mock.notifications).toHaveLength(1);
   });
 
-  it("notifies another chat in the foreground and selected chats hidden or minimized", () => {
+  it("notifies another chat in the foreground and selected chats hidden or minimized", async () => {
     const f = fixture();
     f.focus(true);
     f.service.setActiveSession("a");
     f.request("other", "b");
-    expect(mock.notifications).toHaveLength(1);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     f.hide();
     f.request("tray");
-    expect(mock.notifications).toHaveLength(2);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(2));
     f.minimize();
     f.request("minimized");
-    expect(mock.notifications).toHaveLength(3);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(3));
   });
 
   it("removes an existing route when its question becomes visible in the active foreground", async () => {
     const f = fixture();
     f.request();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const toast = mock.notifications[0];
     f.focus(true);
     f.service.setActiveSession("a");
@@ -276,15 +285,18 @@ describe("Background question and conflict notifications", () => {
   it("invalidates answered and cancelled routes without opening later requests", async () => {
     const f = fixture();
     const answered = f.request();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const answeredTag = mock.notifications[0]?.options.id;
     f.broker.answer({ questionId: answered.item.id, answer: "Proceed" });
     await answered.result;
     f.activation("click", answeredTag);
     expect(f.open).not.toHaveBeenCalled();
     const cancelled = f.request("cancelled");
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(2));
     const cancelledTag = mock.notifications.at(-1)?.options.id;
     cancelled.controller.abort();
     f.request("replacement");
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(3));
     f.activation("action", cancelledTag);
     expect(f.open).not.toHaveBeenCalled();
     expect(f.broker.list().map((item) => item.id)).toEqual(["replacement"]);
@@ -292,11 +304,13 @@ describe("Background question and conflict notifications", () => {
 
   it.each(["run_completed", "run_failed", "run_interrupted"] as const)(
     "removes matching %s routes and preserves unrelated runs",
-    (type) => {
+    async (type) => {
       const f = fixture();
       f.request("ended");
+      await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
       const endedTag = mock.notifications[0]?.options.id;
       f.request("other-run", "b");
+      await vi.waitFor(() => expect(mock.notifications).toHaveLength(2));
       f.service.handle(
         type === "run_failed"
           ? { type, sessionId: "a", runId: "run-a", error: "Fixture run failure" }
@@ -309,12 +323,14 @@ describe("Background question and conflict notifications", () => {
     },
   );
 
-  it("invalidates deleted sessions and reused IDs with a different run", () => {
+  it("invalidates deleted sessions and reused IDs with a different run", async () => {
     const f = fixture();
     const old = f.request();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const tag = mock.notifications[0]?.options.id;
     old.controller.abort();
     f.request("first", "a", { runId: "replacement-run" });
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(2));
     f.activation("click", tag);
     expect(f.open).not.toHaveBeenCalled();
     const deletedTag = mock.notifications.at(-1)?.options.id;
@@ -324,16 +340,18 @@ describe("Background question and conflict notifications", () => {
     expect(f.open).not.toHaveBeenCalled();
   });
 
-  it("supports old profiles, independent enablement, privacy previews and sound settings", () => {
+  it("supports old profiles, independent enablement, privacy previews and sound settings", async () => {
     const f = fixture();
     f.settings.set("desktop.notificationSettings", { nativeEnabled: false });
     f.request();
+    await new Promise((done) => setTimeout(done, 80));
     expect(mock.notifications).toHaveLength(0);
     f.settings.set("desktop.notificationSettings", {
       nativeEnabled: true,
       questionEnabled: false,
     });
     f.service.refreshSettings();
+    await new Promise((done) => setTimeout(done, 80));
     expect(mock.notifications).toHaveLength(0);
     f.settings.set("desktop.notificationSettings", {
       nativeEnabled: true,
@@ -342,7 +360,7 @@ describe("Background question and conflict notifications", () => {
       sound: false,
     });
     f.service.refreshSettings();
-    expect(mock.notifications).toHaveLength(1);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     expect(mock.notifications[0]?.options.title).toBe("Mingshen Harness");
     expect(mock.notifications[0]?.options.silent).toBe(true);
     const privatePreview = JSON.stringify(mock.notifications[0]?.options);
@@ -350,13 +368,13 @@ describe("Background question and conflict notifications", () => {
     expect(privatePreview).not.toContain("Which approach");
     f.settings.set("desktop.notificationSettings", { questionEnabled: false });
     f.service.refreshSettings();
-    expect(mock.notifications[0]?.close).toHaveBeenCalled();
+    await vi.waitFor(() => expect(mock.notifications[0]?.close).toHaveBeenCalled());
     f.activation("click", mock.notifications[0]?.options.id);
     expect(f.open).not.toHaveBeenCalled();
     expect(f.broker.list()).toHaveLength(1);
   });
 
-  it("hides conflict paths and question choices when previews are disabled", () => {
+  it("hides conflict paths and question choices when previews are disabled", async () => {
     const f = fixture();
     f.settings.set("desktop.notificationSettings", { showPreview: false });
     f.request("private", "child", {
@@ -364,6 +382,7 @@ describe("Background question and conflict notifications", () => {
       question: "PRIVATE_WORKSPACE_PATH",
       options: [{ label: "PRIVATE_ANSWER", description: "PRIVATE_DESCRIPTION" }],
     });
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const preview = JSON.stringify(mock.notifications[0]?.options);
     for (const value of [
       "Session child",
@@ -375,7 +394,7 @@ describe("Background question and conflict notifications", () => {
     expect(mock.notifications[0]?.options.actions?.[0]?.text).toBe("处理冲突");
   });
 
-  it("redacts known secrets and bounds the first-question preview", () => {
+  it("redacts known secrets and bounds the first-question preview", async () => {
     const f = fixture();
     const secret = "opaque-question-notification-fixture-secret";
     registerRuntimeSecret(secret);
@@ -384,6 +403,7 @@ describe("Background question and conflict notifications", () => {
       question: secret + "y".repeat(5000),
       options: [{ label: "Proceed", description: "PRIVATE_FULL_OPTION" }],
     });
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const options = mock.notifications[0]?.options;
     expect(JSON.stringify(options)).toContain("[REDACTED]");
     expect(JSON.stringify(options)).not.toContain(secret);
@@ -392,18 +412,20 @@ describe("Background question and conflict notifications", () => {
     expect(options?.body?.length).toBeLessThan(600);
   });
 
-  it("retains pending questions when unsupported, delivery fails or the open callback throws", () => {
+  it("retains pending questions when unsupported, delivery fails or the open callback throws", async () => {
     const f = fixture();
     mock.supported = false;
     f.request();
+    await new Promise((done) => setTimeout(done, 80));
     expect(mock.notifications).toHaveLength(0);
     mock.supported = true;
     mock.failShow = true;
     f.service.refreshSettings();
-    expect(f.error).toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.error).toHaveBeenCalled());
     expect(f.broker.list()).toHaveLength(1);
     mock.failShow = false;
     f.service.refreshSettings();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     f.open.mockImplementationOnce(() => {
       throw new Error("Fixture opening failed");
     });
@@ -413,9 +435,10 @@ describe("Background question and conflict notifications", () => {
     expect(f.resolved).not.toHaveBeenCalled();
   });
 
-  it("ignores forged tags, unknown actions, replies and callbacks after disposal or restart", () => {
+  it("ignores forged tags, unknown actions, replies and callbacks after disposal or restart", async () => {
     const f = fixture();
     f.request();
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
     const tag = mock.notifications[0]?.options.id;
     expect(f.activation("click", "forged")).toBe(false);
     f.activation("action", tag, 9);
@@ -427,16 +450,69 @@ describe("Background question and conflict notifications", () => {
     expect(f.open).not.toHaveBeenCalled();
     const restarted = fixture();
     restarted.request("new");
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(2));
     restarted.activation("click", tag);
     expect(restarted.open).not.toHaveBeenCalled();
     expect(restarted.resolved).not.toHaveBeenCalled();
   });
 
-  it("does not deliver new notifications after the window is destroyed", () => {
+  it("does not deliver new notifications after the window is destroyed", async () => {
     const f = fixture();
     f.destroy();
     f.request();
+    await new Promise((done) => setTimeout(done, 80));
     expect(mock.notifications).toHaveLength(0);
     expect(f.broker.list()).toHaveLength(1);
+  });
+
+  it("coalesces a burst of questions and caps native toasts while retaining every request", async () => {
+    const f = fixture();
+    Array.from({ length: 20 }, (_, index) => f.request(`burst-${index}`, index % 2 ? "b" : "a"));
+    expect(f.broker.list()).toHaveLength(20);
+    await vi.waitFor(() => expect(mock.notifications.length).toBeGreaterThan(0));
+    expect(mock.notifications.length).toBeLessThanOrEqual(6);
+    expect(f.broker.list()).toHaveLength(20);
+    for (const toast of mock.notifications) toast.emit("close");
+    await vi.waitFor(() => expect(mock.notifications.length).toBeGreaterThan(6));
+    expect(mock.notifications.length).toBeLessThanOrEqual(12);
+    expect(f.broker.list()).toHaveLength(20);
+  });
+
+  it("releases a failed toast and automatically promotes the next question", async () => {
+    const f = fixture();
+    Array.from({ length: 7 }, (_, index) => f.request(`failed-${index}`, index % 2 ? "b" : "a"));
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(6));
+    const failed = mock.notifications[0];
+    if (!failed) throw new Error("Missing failed question fixture");
+    failed.emit("failed", {}, new Error("Fixture question delivery failed"));
+    expect(f.error).toHaveBeenCalledWith("Fixture question delivery failed");
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(7));
+    expect(failed.close).toHaveBeenCalled();
+    expect(f.broker.list()).toHaveLength(7);
+  });
+
+  it("contains timer and error-callback exceptions without an uncaught failure", async () => {
+    const f = fixture();
+    f.error.mockImplementation(() => {
+      throw new Error("Fixture onError failed");
+    });
+    vi.spyOn(f.repository, "getSetting").mockImplementationOnce(() => {
+      throw new Error("Fixture question settings unavailable");
+    });
+    f.request();
+    await vi.waitFor(() =>
+      expect(f.error).toHaveBeenCalledWith("Fixture question settings unavailable"),
+    );
+    expect(mock.notifications).toHaveLength(0);
+    f.service.setActiveSession(null);
+    await vi.waitFor(() => expect(mock.notifications).toHaveLength(1));
+  });
+
+  it("cancels a scheduled notification pass when disposed", async () => {
+    const f = fixture();
+    f.request();
+    f.service.dispose();
+    await new Promise((done) => setTimeout(done, 80));
+    expect(mock.notifications).toHaveLength(0);
   });
 });

@@ -194,6 +194,7 @@ interface GenerationRequestView {
 const CANVAS_BUNDLE_FORMAT = ["ming", "shen", "image", "canvas"].join(".");
 const IMAGE_STUDIO_MAX_CONCURRENT_GENERATIONS = 3;
 const IMAGE_STUDIO_MAX_FINISHED_GENERATION_VIEWS = 6;
+const IMAGE_ASSET_RENDER_BATCH = 48;
 const assetUrlPromises = new Map<string, Promise<string>>();
 const assetUrlValues = new ImageStudioUrlCache(32 * 1024 * 1024);
 const workspaceQueue = new ImageStudioWorkspaceQueue((workspace) =>
@@ -936,6 +937,8 @@ export function ImageStudio({
   const [canvasInteracting, setCanvasInteracting] = useState(false);
   const [imageCountDraft, setImageCountDraft] = useState("1");
   const [search, setSearch] = useState("");
+  const [assetRenderLimit, setAssetRenderLimit] = useState(IMAGE_ASSET_RENDER_BATCH);
+  const assetGridRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const referenceInputRef = useRef<HTMLInputElement>(null);
   const bundleInputRef = useRef<HTMLInputElement>(null);
@@ -1002,6 +1005,18 @@ export function ImageStudio({
         asset.prompt?.toLocaleLowerCase().includes(query),
     );
   }, [search, workspace.assets]);
+  const updateSearch = (value: string) => {
+    setSearch(value);
+    setAssetRenderLimit(IMAGE_ASSET_RENDER_BATCH);
+    if (assetGridRef.current) assetGridRef.current.scrollTop = 0;
+  };
+  const visibleAssets = useMemo(() => {
+    if (filteredAssets.length <= assetRenderLimit) return filteredAssets;
+    const selected = new Set(workspace.selectedAssetIds);
+    return filteredAssets.filter(
+      (asset, index) => index < assetRenderLimit || selected.has(asset.id),
+    );
+  }, [assetRenderLimit, filteredAssets, workspace.selectedAssetIds]);
   const filteredCanvasProjects = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
     if (!query) return canvasProjects;
@@ -2300,7 +2315,7 @@ export function ImageStudio({
           }
           setAssetsExpanded(true);
           setInspectorExpanded(false);
-          setSearch("");
+          updateSearch("");
           const savedCount = result.generatedAssets.length;
           if (cancelledLate) {
             showNotice(
@@ -3110,7 +3125,7 @@ export function ImageStudio({
                 </span>
                 <input
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) => updateSearch(event.target.value)}
                   placeholder={
                     libraryView === "assets"
                       ? tx("搜索名称或提示词", "Search name or prompt")
@@ -3270,8 +3285,19 @@ export function ImageStudio({
                       />
                     </div>
                   ) : null}
-                  <div className="image-library__grid">
-                    {filteredAssets.map((asset) => (
+                  <div
+                    ref={assetGridRef}
+                    className="image-library__grid"
+                    onScroll={({ currentTarget: grid }) => {
+                      if (
+                        visibleAssets.length < filteredAssets.length &&
+                        grid.scrollHeight - grid.scrollTop - grid.clientHeight < 400
+                      ) {
+                        setAssetRenderLimit(visibleAssets.length + IMAGE_ASSET_RENDER_BATCH);
+                      }
+                    }}
+                  >
+                    {visibleAssets.map((asset) => (
                       <AssetThumbnail
                         key={asset.id}
                         asset={asset}

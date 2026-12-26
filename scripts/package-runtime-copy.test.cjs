@@ -65,6 +65,22 @@ test('fails after bounded retries and preserves the original filesystem error', 
   assert.equal(tries, 3);
 });
 
+test('default retry window tolerates first-write antivirus scanning', async t => {
+  const f = await fixture(t);
+  const delays = [];
+  await assert.rejects(copyRuntimeFile(f.source, f.destination, {
+    copyFile: async () => { throw denied(); },
+    streamCopy: async () => { throw denied(); },
+    nativeCopy: async () => { throw denied(); },
+    sleep: async ms => { delays.push(ms); },
+  }), /after 10 attempts/);
+  assert.equal(delays.length, 9);
+  assert.ok(
+    delays.reduce((total, value) => total + value, 0) >= 75_000,
+    `Expected a retry window of at least 75 seconds, received ${delays.join(', ')}`,
+  );
+});
+
 test('does not retry a missing source', async t => {
   const f = await fixture(t);
   await assert.rejects(copyRuntimeFile(path.join(f.source, 'missing'), f.destination, {
@@ -91,5 +107,20 @@ test('uses the native Windows copy when both Node copy paths are denied', async 
     },
   });
   assert.equal(nativeCalls, 1);
+  assert.deepEqual(await readFile(f.destination), f.content);
+});
+
+test('stages the fallback and renames when the final DLL name is locked', async t => {
+  const f = await fixture(t);
+  let fallbackDestination = null;
+  await copyRuntimeFile(f.source, f.destination, {
+    copyFile: async () => { throw denied(); },
+    streamCopy: async (source, destination) => {
+      fallbackDestination = destination;
+      assert.notEqual(destination, f.destination);
+      await writeFile(destination, await readFile(source));
+    },
+  });
+  assert.match(path.basename(fallbackDestination), /copied\.dll\.mingshen-copy-/);
   assert.deepEqual(await readFile(f.destination), f.content);
 });

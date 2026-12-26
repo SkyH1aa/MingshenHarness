@@ -25,7 +25,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { CompletionNotificationState, UpdateStatus } from "../../../shared/desktop";
 import type {
   AgentProfileView,
@@ -136,7 +136,7 @@ const SETTINGS_ITEMS: Array<{
   { id: "about", label: tr("\u5173\u4E8E"), icon: Info },
 ];
 
-export function SettingsDrawer({
+export const SettingsDrawer = memo(function SettingsDrawer({
   initialSection = "appearance",
   navigationRequestId = 0,
   providers,
@@ -154,7 +154,6 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [section, setSection] = useState<SettingsSection>(initialSection);
-  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [projectMemoryDirty, setProjectMemoryDirty] = useState(false);
   const [desktopPreferencesPending, setDesktopPreferencesPending] = useState(false);
   const [sessionManagementBusy, setSessionManagementBusy] = useState(false);
@@ -163,6 +162,20 @@ export function SettingsDrawer({
   const { confirm } = useDialog();
   const locale = useLocale();
   const [search, setSearch] = useState("");
+  // Paint the drawer shell and navigation first, then mount the active panel so
+  // a heavy section does not share a single long frame with opening settings.
+  const [bodyReady, setBodyReady] = useState(false);
+  useEffect(() => {
+    let first = 0;
+    let second = 0;
+    first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => setBodyReady(true));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, []);
   const groups = [
     { label: locale === "en" ? "General" : "通用", ids: ["appearance", "desktop"] },
     {
@@ -250,17 +263,7 @@ export function SettingsDrawer({
 
   useEffect(() => {
     // Initial focus belongs to opening the drawer, not to parent state refreshes.
-    closeButtonRef.current?.focus();
-    let active = true;
-    void window.mingshen
-      .getAppInfo()
-      .then((info) => {
-        if (active) setAppInfo(info);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+    closeButtonRef.current?.focus({ preventScroll: true });
   }, []);
 
   useEffect(() => {
@@ -311,9 +314,10 @@ export function SettingsDrawer({
               const items = SETTINGS_ITEMS.filter(
                 (item) =>
                   group.ids.includes(item.id) &&
-                  `${sectionLabel(item)} ${item.id} ${item.id === "desktop" ? "desktop experience 桌面体验" : ""} ${group.label} ${item.id === "runtime" ? "重试 retry reconnect" : ""} ${item.id === "extensions" ? "Token Saver 节省 用量 精简" : ""} ${item.id === "data" ? "会话 文件夹 批量 删除 归档 恢复 conversations folder bulk delete archive restore" : ""}`
-                    .toLowerCase()
-                    .includes(search.trim().toLowerCase()),
+                  (!search ||
+                    `${sectionLabel(item)} ${item.id} ${item.id === "desktop" ? "desktop experience 桌面体验" : ""} ${group.label} ${item.id === "runtime" ? "重试 retry reconnect" : ""} ${item.id === "extensions" ? "Token Saver 节省 用量 精简" : ""} ${item.id === "data" ? "会话 文件夹 批量 删除 归档 恢复 conversations folder bulk delete archive restore" : ""}`
+                      .toLowerCase()
+                      .includes(search.trim().toLowerCase())),
               );
               return items.length ? (
                 <div className="settings-nav__group" key={group.label}>
@@ -361,7 +365,7 @@ export function SettingsDrawer({
           <div className="settings-nav__footer">
             <span>
               {tr("\u7248\u672C")}
-              {appInfo?.version ?? APP_VERSION}
+              {APP_VERSION}
             </span>
             <span>{tr("\u672C\u5730\u8FD0\u884C")}</span>
           </div>
@@ -386,94 +390,106 @@ export function SettingsDrawer({
             </button>
           </header>
 
-          <div className="settings-content__body">
-            {section === "appearance" ? (
-              <AppearanceSettings theme={theme} onThemeChange={onThemeChange} />
-            ) : null}
-            {section === "desktop" ? (
-              <DesktopExperienceSettings onPendingChange={setDesktopPreferencesPending} />
-            ) : null}
-            {section === "providers" ? (
-              <ProviderSetup providers={providers} onChanged={onChanged} compact />
-            ) : null}
-            {section === "context" ? (
-              <ContextSettings
-                providers={providers}
-                session={sessions.find((session) => session.id === activeSessionId) ?? null}
-                onChanged={onChanged}
-              />
-            ) : null}
-            {section === "agents" ? (
-              <AgentSettings profiles={agentProfiles} providers={providers} onChanged={onChanged} />
-            ) : null}
-            {section === "extensions" ? (
-              <ExtensionSettings
-                extensions={extensions}
-                onChanged={onChanged}
-                sessionId={activeSessionId}
-              />
-            ) : null}
-            {section === "project" ? (
-              <ProjectMemorySettings
-                sessionId={activeSessionId}
-                providers={providers}
-                sessions={sessions}
-                onDirtyChange={setProjectMemoryDirty}
-                workspacePath={
-                  sessions.find((session) => session.id === activeSessionId)?.workspacePath ?? null
-                }
-              />
-            ) : null}
-            {section === "mcp" ? <McpSettings servers={mcpServers} onChanged={onChanged} /> : null}
-            {section === "browser" ? (
-              <BrowserConnectionsSettings sessionId={activeSessionId} />
-            ) : null}
-            {section === "github" ? <GitHubPluginSettings /> : null}
-            {section === "schedules" ? (
-              <ScheduledTaskSettings
-                tasks={scheduledTasks}
-                sessions={sessions}
-                onChanged={onChanged}
-              />
-            ) : null}
-            {section === "permissions" ? <PermissionSettings providers={providers} /> : null}
-            {section === "data" ? (
-              <DataSettings
-                activeSessionId={activeSessionId}
-                onChanged={onChanged}
-                managementBusy={sessionManagementBusy}
-                onManagementBusyChange={onSessionManagementBusy}
-              />
-            ) : null}
-            {section === "history" ? (
+          <div className="settings-content__body" aria-busy={!bodyReady}>
+            {bodyReady ? (
               <>
-                <RuntimeHistorySettings sessions={sessions} activeSessionId={activeSessionId} />
-                <RunSettlementRecoveryPanel />
+                {section === "appearance" ? (
+                  <AppearanceSettings theme={theme} onThemeChange={onThemeChange} />
+                ) : null}
+                {section === "desktop" ? (
+                  <DesktopExperienceSettings onPendingChange={setDesktopPreferencesPending} />
+                ) : null}
+                {section === "providers" ? (
+                  <ProviderSetup providers={providers} onChanged={onChanged} compact />
+                ) : null}
+                {section === "context" ? (
+                  <ContextSettings
+                    providers={providers}
+                    session={sessions.find((session) => session.id === activeSessionId) ?? null}
+                    onChanged={onChanged}
+                  />
+                ) : null}
+                {section === "agents" ? (
+                  <AgentSettings
+                    profiles={agentProfiles}
+                    providers={providers}
+                    onChanged={onChanged}
+                  />
+                ) : null}
+                {section === "extensions" ? (
+                  <ExtensionSettings
+                    extensions={extensions}
+                    onChanged={onChanged}
+                    sessionId={activeSessionId}
+                  />
+                ) : null}
+                {section === "project" ? (
+                  <ProjectMemorySettings
+                    sessionId={activeSessionId}
+                    providers={providers}
+                    sessions={sessions}
+                    onDirtyChange={setProjectMemoryDirty}
+                    workspacePath={
+                      sessions.find((session) => session.id === activeSessionId)?.workspacePath ??
+                      null
+                    }
+                  />
+                ) : null}
+                {section === "mcp" ? (
+                  <McpSettings servers={mcpServers} onChanged={onChanged} />
+                ) : null}
+                {section === "browser" ? (
+                  <BrowserConnectionsSettings sessionId={activeSessionId} />
+                ) : null}
+                {section === "github" ? <GitHubPluginSettings /> : null}
+                {section === "schedules" ? (
+                  <ScheduledTaskSettings
+                    tasks={scheduledTasks}
+                    sessions={sessions}
+                    onChanged={onChanged}
+                  />
+                ) : null}
+                {section === "permissions" ? <PermissionSettings providers={providers} /> : null}
+                {section === "data" ? (
+                  <DataSettings
+                    activeSessionId={activeSessionId}
+                    onChanged={onChanged}
+                    managementBusy={sessionManagementBusy}
+                    onManagementBusyChange={onSessionManagementBusy}
+                  />
+                ) : null}
+                {section === "history" ? (
+                  <>
+                    <RuntimeHistorySettings sessions={sessions} activeSessionId={activeSessionId} />
+                    <RunSettlementRecoveryPanel />
+                  </>
+                ) : null}
+                {section === "logs" ? <RuntimeLogSettings /> : null}
+                {section === "runtime" ? (
+                  <RuntimeToolingSettings
+                    session={sessions.find((session) => session.id === activeSessionId) ?? null}
+                    onOpenExternal={(url) => window.mingshen.openExternalUrl(url)}
+                    providers={providers}
+                    governanceAdapter={{
+                      load: () => window.mingshen.getRuntimeGovernance(),
+                      saveWatchdog: (settings) =>
+                        window.mingshen.setModelWatchdogSettings(settings),
+                      saveManagedUserPolicy: (request) =>
+                        window.mingshen.saveManagedUserPolicy(request),
+                      saveOfficeDelivery: (settings) =>
+                        window.mingshen.setOfficeDeliverySettings(settings),
+                    }}
+                  />
+                ) : null}
+                {section === "about" ? <AboutSettings /> : null}
               </>
             ) : null}
-            {section === "logs" ? <RuntimeLogSettings /> : null}
-            {section === "runtime" ? (
-              <RuntimeToolingSettings
-                session={sessions.find((session) => session.id === activeSessionId) ?? null}
-                onOpenExternal={(url) => window.mingshen.openExternalUrl(url)}
-                providers={providers}
-                governanceAdapter={{
-                  load: () => window.mingshen.getRuntimeGovernance(),
-                  saveWatchdog: (settings) => window.mingshen.setModelWatchdogSettings(settings),
-                  saveManagedUserPolicy: (request) =>
-                    window.mingshen.saveManagedUserPolicy(request),
-                  saveOfficeDelivery: (settings) =>
-                    window.mingshen.setOfficeDeliverySettings(settings),
-                }}
-              />
-            ) : null}
-            {section === "about" ? <AboutSettings appInfo={appInfo} /> : null}
           </div>
         </div>
       </section>
     </div>
   );
-}
+});
 
 function AppearanceSettings({
   theme,
@@ -1096,9 +1112,14 @@ function DataSettings({
   );
 }
 
-function AboutSettings({ appInfo }: { appInfo: AppInfo | null }) {
+function AboutSettings() {
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
   useEffect(() => {
+    void window.mingshen
+      .getAppInfo()
+      .then(setAppInfo)
+      .catch(() => undefined);
     void window.mingshen.getUpdateStatus().then(setUpdates);
     return window.mingshen.onUpdateEvent((event) => setUpdates(event.status));
   }, []);

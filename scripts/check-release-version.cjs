@@ -7,10 +7,10 @@ const { parse: parseYaml } = desktopRequire('yaml');
 
 // Historical release notes, migration fixtures and third-party dependencies have
 // their own versions. This checks current release surfaces and first-party runtime.
-const CURRENT_RELEASE = '1.4.00';
+const CURRENT_RELEASE = '1.4.01';
 const STABLE_RELEASE = '1.3.92';
-const EXPERIMENTAL_RELEASE = false;
-const PUBLIC_HISTORY_RELEASES = new Set(['1.3.91', STABLE_RELEASE]);
+const EXPERIMENTAL_RELEASE = true;
+const PUBLIC_HISTORY_RELEASES = new Set(['1.3.91', STABLE_RELEASE, '1.4.00']);
 const releaseVersions = text =>
   text.match(/(?<![\d.])1\.[0-4]\.\d+(?:[_-]\d+)?(?!\d)/g) || [];
 const currentHeaderFiles = [
@@ -91,22 +91,22 @@ const currentBodyVersionClaims = [
   ],
   [
     'docs/LOCAL_MODEL_IMPORT.md',
-    /当前发布版 \*\*([0-9.]+)\*\* 随包提供同版本 Magpie 连接插件源码/,
-    'bundled Magpie release version',
+    /当前 \*\*([0-9.]+) 源码实验候选\*\*将 Magpie 连接插件源码同步为/,
+    'current Magpie source-candidate version',
   ],
   [
     'docs/USER_GUIDE.md',
-    /当前发布版 ([0-9.]+) 随包提供 Magpie 连接插件源码/,
-    'bundled Magpie guide version',
+    /当前 ([0-9.]+) 源码实验候选的 Magpie 连接插件源码同步为/,
+    'current Magpie guide version',
   ],
   [
     'docs/USER_GUIDE.en.md',
-    /The current ([0-9.]+) release bundles the Magpie connector source/,
-    'bundled Magpie guide version',
+    /The current ([0-9.]+) source experimental candidate synchronizes its Magpie connector source/,
+    'current Magpie guide version',
   ],
   [
     'docs/LOCAL_MODEL_IMPORT.md',
-    /本版定向检查见 \[([0-9.]+) 检查清单\]/,
+    /最终检查见 \[([0-9.]+) 验证记录\]/,
     'current validation checklist',
   ],
   [
@@ -195,16 +195,19 @@ function auditReleaseFiles(files) {
   includes('apps/desktop/resources/sdk/mingshen-acp.mjs', `process.env.MINGSHEN_VERSION || "${CURRENT_RELEASE}"`);
   includes('integrations/magpie-agent-mingshen-harness/agent.js', `export const pluginVersion = "${CURRENT_RELEASE}";`);
   includes('integrations/magpie-agent-mingshen-harness/agent.js', `连接插件 ${CURRENT_RELEASE}`);
-  includes('integrations/magpie-agent-mingshen-harness/README.md', `插件版本：**${CURRENT_RELEASE}**`);
   includes(
     'integrations/magpie-agent-mingshen-harness/README.md',
-    `The matching ${CURRENT_RELEASE} connector ZIP is distributed with this release.`,
+    `插件版本：**${CURRENT_RELEASE} 本地试用实验候选**`,
   );
-  includes('README.md', `**${CURRENT_RELEASE} 正式版 / Stable release`);
+  includes(
+    'integrations/magpie-agent-mingshen-harness/README.md',
+    `Connector version: **${CURRENT_RELEASE} local trial experimental candidate**.`,
+  );
+  includes('README.md', `**${CURRENT_RELEASE} 源码实验候选 / Source experimental candidate`);
   includes('README.md', `docs/RELEASE_${CURRENT_RELEASE}.md`);
   includes(
     'README.md',
-    `The ${CURRENT_RELEASE} installer, update ZIP and Magpie connector ZIP are packaged locally; publication is tracked separately.`,
+    `**${CURRENT_RELEASE} 已生成本地试用安装器、更新 ZIP 和独立 Magpie 连接插件 ZIP，供实验验收；尚未上传、发布或执行 SQL。**`,
   );
   includes('README.md', `MingshenHarness-Magpie-Agent-${STABLE_RELEASE}.zip`);
   includes('README.md', `MingshenHarness-${STABLE_RELEASE}-x64.exe`);
@@ -237,11 +240,19 @@ function auditReleaseFiles(files) {
       const matches = releaseVersions(scanned);
       for (const version of matches) {
         const history = historicComments.get(file);
+        const permanentUpdateThreshold =
+          file === 'apps/desktop/src/main/desktop/update-service.ts' &&
+          line.trim() === 'return isVersionAtLeast(version, "1.4.00");';
         const stableReadme =
           file === 'README.md' &&
           PUBLIC_HISTORY_RELEASES.has(version) &&
           stableReadmeLines.has(index);
-        if (version !== CURRENT_RELEASE && !stableReadme && !(history?.[0] === version && history[1].test(line)))
+        if (
+          version !== CURRENT_RELEASE &&
+          !stableReadme &&
+          !permanentUpdateThreshold &&
+          !(history?.[0] === version && history[1].test(line))
+        )
           throw new Error(`Stale first-party version ${version}: ${file}:${index + 1}`);
       }
     }

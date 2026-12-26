@@ -36,6 +36,7 @@ interface Controls {
   >;
   availableTools: ReturnType<typeof vi.fn>;
   buildSystemPrompt: ReturnType<typeof vi.fn>;
+  buildRuntimePromptContext: ReturnType<typeof vi.fn>;
   prepareProjectMemory: ReturnType<typeof vi.fn>;
   runPostEditChecks: ReturnType<typeof vi.fn>;
   executeRun(input: object): Promise<void>;
@@ -160,6 +161,7 @@ function fixture() {
   const controls = chat as unknown as Controls;
   controls.availableTools = vi.fn(async () => []);
   controls.buildSystemPrompt = vi.fn(async () => "Fixture");
+  controls.buildRuntimePromptContext = vi.fn(async () => "");
   controls.prepareProjectMemory = vi.fn(async () => {});
   controls.runPostEditChecks = vi.fn(async () => "");
   function write(id: string, runId: string, signal: AbortSignal, owner = session) {

@@ -1,10 +1,10 @@
 # Mingshen Harness 本地插件接口
 
-适用版本：1.4.00 正式版 · Windows 10/11 x64
+适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
 
 本文说明如何在 Mingshen Harness 中开发、校验、添加本地开发市场、手动安装、启用、试运行和更新原生本地插件。插件是用户主动安装的本地扩展，不因声明了 Skill、命令、MCP 或 Hook 就获得文件、命令、网络或审批权限。
 
-Magpie 连接插件 **1.4.00** 的随包源码安装在 Magpie 内，属于另一种 Agent 接口，不使用本文的本地插件市场。配套插件 ZIP 与安装器一同打包；安装及更新方法见 [Magpie 插件说明](../integrations/magpie-agent-mingshen-harness/README.md)。
+当前 1.4.01 源码实验候选的 Magpie 连接插件源码同步为 **1.4.01**，并已生成独立本地试用 ZIP；可直接注册源码目录试用。1.4.00 独立 ZIP 与安装器内副本属于历史本地制品，不覆盖或改标。Magpie 接口不使用本文的本地插件市场；安装及更新方法见 [Magpie 插件说明](../integrations/magpie-agent-mingshen-harness/README.md)。
 
 插件、Skill、命令、MCP、Hook 和市场更新均受宿主管理策略约束。内置安全边界、机器管理员策略、应用策略、Agent 模式、项目信任和执行环境会叠加检查，拒绝优先；插件清单、项目文件、Agent 提示词和完全访问不能放宽策略。若 `%ProgramData%\MingshenHarness\managed-policy.json` 存在但损坏、不可读或版本不支持，新的插件、Skill、命令、MCP 和 Hook 执行会暂停；已安装状态和历史诊断仍可查看，修复策略后下一次调用前重新检查。校验本身只做静态检查，不执行插件，也不因校验按钮可用而绕过策略。
 
@@ -205,10 +205,10 @@ Hook 不是“安装后全局后台监听”。普通按需插件须先由 Agent
 
 `type: "prompt"` 还支持两个可选字段：
 
-- `position`: `"before"` 或 `"after"`，默认 `"before"`。
+- `position`: `"before"` 或 `"after"`，默认 `"before"`。这是现有插件清单的兼容默认值；两者都只改变下一次尚未发送的请求，并通过真实消息锚点进入普通、不可信的 user wire 上下文，不会进入 system prompt。
 - `format`: `"context"` 或 `"plain"`，默认 `"context"`。
 
-`format: "plain"` 是可复用的去归属开关：与 `before` 或 `after` 搭配时，都不添加 `<mingshen_plugin_context>`、`Plugin N`、插件标题、来源标签或额外插件说明；旧版 `format: "context"` 继续保留这些归属和低优先级上下文标记。`before + context` 是原有默认行为，会使用低优先级系统上下文。`before + plain` 在普通输入轮次将纯文本放在本轮原文之前，`after + context` 保留包装但放在末尾，`after + plain` 则在原文后用单个换行追加普通用户文本，例如 `xxxx\n123abc`，不产生空行。除 `before + context` 外的用户内容型注入若遇到普通输入，会就近追加；若请求以工具结果结束，宿主按具体协议在完整工具结果内容之后添加普通用户文本块，或在需要独立消息的协议中新增普通 user 尾消息；若以 assistant 结束，则新增普通 user 尾消息。工具结果轮次不会把用户内容型插件文本插入 tool call 与对应 tool result 之间，也不会改写、隐藏或拆开工具调用/结果配对。每次请求临时附加，不写回会话历史。`plain` 不会把内容提升为 system 指令，仍受正常消息优先级和安全边界约束，不能覆盖系统规则、用户当前请求、审批、隔离或工具权限。
+`format: "plain"` 是可复用的去归属开关：与 `before` 或 `after` 搭配时，都不添加 `<mingshen_plugin_context>`、`Plugin N`、插件标题、来源标签或额外插件说明；旧版 `format: "context"` 继续保留这些归属和低优先级不可信标记。省略 `position` 时仍使用 `before + context` 兼容原有插件；该组合把带包装的插件上下文作为普通用户前缀放在当前真实消息锚点之前，绝不写入 system prompt。`before + plain` 同样放在当前锚点之前；`after + context` 保留包装并放在末尾，`after + plain` 则在原文后用单个换行追加普通用户文本，例如 `xxxx\n123abc`，不产生空行。若请求以工具结果结束，宿主按具体协议在完整工具结果内容之后添加普通用户文本块，或在需要独立消息的协议中新增普通 user 尾消息；若以 assistant 结束，则新增普通 user 尾消息。工具结果轮次不会把用户内容型插件文本插入 tool call 与对应 tool result 之间，也不会改写、隐藏或拆开工具调用/结果配对。宿主会在线协议投影中保留已发送的临时上下文及其真实消息锚点，使同一兼容缓存作用域中的后续工具轮及后续用户轮按追加方式增长，而不是重写稳定系统提示和已发送历史；成功压缩、编辑重写、删除会话或供应商／端点／协议／Key／模型／用途变化会弃用旧覆盖层，这些临时内容仍不写回会话原始历史。`before` 或 `after` 只改变下一次尚未发送请求新增的位置，不能改写已经发送的请求。`context` 和 `plain` 都不会把内容提升为 system 指令；内容仍受正常消息优先级和安全边界约束，不能覆盖系统规则、用户当前请求、审批、隔离或工具权限。
 
 `format: "context"` 的插件提示会被标记为低优先级、不可信数据；`format: "plain"` 则是普通用户优先级文本。两者都不能覆盖用户请求、系统规则、审批、安全策略或工具边界。继承只传递 `BeforeModelRequest` 的提示文本，不向子任务开放插件激活、`UserPromptSubmit`、`Interrupt`、插件命令、MCP、动作型 Hook 或 `local_plugin`。该 Hook 不适用于 ChatAgent、自动审批安全审查模型、独立 AutoDrive / 草稿润色任务或任务完成后的标题请求。`UserPromptSubmit`、`Interrupt` 及常规动作型 Hook 仍不会在实际子任务中触发。
 

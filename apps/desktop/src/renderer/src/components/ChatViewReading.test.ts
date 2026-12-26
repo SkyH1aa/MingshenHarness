@@ -1,7 +1,7 @@
 import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionMessage, SessionView } from "../../../shared/domain";
+import type { ApprovalRequest, SessionMessage, SessionView } from "../../../shared/domain";
 import type { RuntimeRunStatus } from "../../../shared/runtime";
 import type { SessionMessagePage } from "../../../shared/session-catalog";
 import { LivePreviewStore } from "../lib/live-preview-store";
@@ -280,5 +280,33 @@ describe("selected Simple conversation reading surface", () => {
     expect(html).toContain('aria-label="重试消息"');
     expect(html).not.toContain("不能编辑或重新发送");
     expect(html).not.toContain("data:image/png;base64");
+  });
+
+  it("bounds oversized approval detail and tolerates malformed approval text", () => {
+    const approval = {
+      id: "approval-guard",
+      sessionId: session.id,
+      runId: "run-guard",
+      toolCallId: "call-guard",
+      toolName: undefined as unknown as string,
+      summary: undefined as unknown as string,
+      detail: `HEAD-${"x".repeat(30_000)}-TAIL`,
+      pathScope: null,
+      commandPrefix: null,
+      risk: "normal",
+      createdAt: session.createdAt,
+      review: {
+        state: "reviewing",
+        reason: "r".repeat(3_000),
+      },
+    } satisfies ApprovalRequest;
+
+    const html = render({ approval });
+
+    expect(html).toContain("操作审批");
+    expect(html).toContain("操作详情");
+    expect(html).toContain("HEAD-");
+    expect(html).not.toContain("-TAIL");
+    expect(html).toContain('maxLength="2000"');
   });
 });

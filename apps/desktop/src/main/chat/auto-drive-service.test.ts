@@ -175,6 +175,7 @@ describe("AutoDriveService", () => {
     );
     expect(f.runner).toHaveBeenCalledWith(
       expect.objectContaining({
+        sessionId: "session",
         provider,
         model,
         apiKey: "secret",
@@ -274,7 +275,12 @@ describe("AutoDriveService", () => {
     const f = fixture({}, { useDefaultRunner: true });
     await f.service.suggest("session", new AbortController().signal);
     expect(streamModelTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ tools: [], toolChoice: "none" }),
+      expect.objectContaining({
+        cacheScope: "auto_drive",
+        tools: [],
+        toolChoice: "none",
+        messages: [expect.objectContaining({ sessionId: "session" })],
+      }),
     );
   });
 

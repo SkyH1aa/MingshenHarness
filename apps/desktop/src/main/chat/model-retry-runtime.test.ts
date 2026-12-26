@@ -4,6 +4,8 @@ import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ChatService } from "./chat-service";
 
+const RUN_ID = "00000000-0000-4000-8000-000000000001";
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -61,11 +63,13 @@ function fixture() {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     executeToolCall: ReturnType<typeof vi.fn>;
     executeRun(input: object): Promise<void>;
   };
   internal.availableTools = vi.fn(async () => []);
   internal.buildSystemPrompt = vi.fn(async () => "Fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "Fixture runtime context");
   internal.executeToolCall = vi.fn(async () => ({
     output: "File operation completed once",
     isError: false,
@@ -84,7 +88,7 @@ function fixture() {
         session,
         provider,
         model,
-        runId: "retry-run",
+        runId: RUN_ID,
         signal: controller.signal,
         generateTitle: false,
       }),
@@ -92,6 +96,24 @@ function fixture() {
 }
 const sse = (...events: unknown[]) =>
   new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+function controlledSse() {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const stream = new ReadableStream<Uint8Array>({
+    start(value) {
+      controller = value;
+    },
+  });
+  return {
+    response: new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+    send: (event: unknown) => {
+      controller?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    },
+    close: () => {
+      controller?.close();
+    },
+  };
+}
 describe("runtime model retry boundaries", () => {
   it("persists validated retry settings without changing schema or subagent limits", () => {
     const f = fixture();
@@ -188,7 +210,7 @@ describe("runtime model retry boundaries", () => {
         .filter((event) => event.type === "activity")
         .map((event) => event.activity);
       expect(
-        activities.findLast((activity) => activity.id === "retry-run:discarded-call")?.status,
+        activities.findLast((activity) => activity.id === `${RUN_ID}:discarded-call`)?.status,
       ).toBe("failed");
       expect(activities.findLast((activity) => activity.toolName === "model_retry")?.status).toBe(
         "completed",
@@ -301,7 +323,7 @@ describe("runtime model retry boundaries", () => {
       f.database.close();
     }
   });
-  it("gives each model round one bounded retry budget without replaying completed tools", async () => {
+  it("renews a round's retry budget after new output and still fails without replaying completed tools", async () => {
     vi.useFakeTimers();
     const f = fixture();
     f.chat.setModelRetrySettings({ maxRetries: 2 });
@@ -330,7 +352,7 @@ describe("runtime model retry boundaries", () => {
       const pending = f.run();
       await vi.runAllTimersAsync();
       await pending;
-      expect(fetcher).toHaveBeenCalledTimes(6);
+      expect(fetcher).toHaveBeenCalledTimes(8);
       expect(f.internal.executeToolCall).toHaveBeenCalledTimes(1);
       const reconnecting = f.events
         .filter((event) => event.type === "activity")
@@ -341,9 +363,144 @@ describe("runtime model retry boundaries", () => {
         "正在自动尝试重连（2/2）",
         "正在自动尝试重连（1/2）",
         "正在自动尝试重连（2/2）",
+        "正在自动尝试重连（1/2）",
+        "正在自动尝试重连（2/2）",
       ]);
       const stored = JSON.stringify(f.repository.getMessages(f.session.id));
       expect(stored).not.toContain("Failed partial output");
+      expect(f.events.some((event) => event.type === "run_failed")).toBe(true);
+      expect(f.repository.getSession(f.session.id)?.status).toBe("error");
+    } finally {
+      f.database.close();
+    }
+  });
+  it("clears reconnecting on replayed output, renews only on forward progress, and never replays a completed tool", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.chat.setModelRetrySettings({ maxRetries: 2 });
+    f.chat.setModelWatchdogSettings({ firstResponseTimeoutMs: 0, idleTimeoutMs: 0 });
+    f.internal.availableTools.mockResolvedValue([
+      {
+        name: "read_file",
+        description: "Read a file",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+    ]);
+    const streams: Array<ReturnType<typeof controlledSse>> = [];
+    let request = 0;
+    const fetcher = vi.fn(async () => {
+      request++;
+      if (request === 1)
+        return sse(
+          {
+            type: "response.output_item.added",
+            item: {
+              type: "function_call",
+              call_id: "completed-call",
+              name: "read_file",
+              arguments: '{"path":"notes.txt"}',
+            },
+          },
+          { type: "response.completed" },
+        );
+      const stream = controlledSse();
+      streams.push(stream);
+      return stream.response;
+    });
+    vi.stubGlobal("fetch", fetcher);
+    let completedRetries = 0;
+    const recoveryWaiters: Array<{ count: number; resolve: () => void }> = [];
+    const emit = f.events.push.bind(f.events);
+    f.events.push = (...events) => {
+      const size = emit(...events);
+      for (const event of events) {
+        if (
+          event.type === "activity" &&
+          event.activity.toolName === "model_retry" &&
+          event.activity.status === "completed"
+        )
+          completedRetries++;
+      }
+      for (const waiter of [...recoveryWaiters]) {
+        if (completedRetries < waiter.count) continue;
+        recoveryWaiters.splice(recoveryWaiters.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+      return size;
+    };
+    const waitForRecoveries = (count: number) =>
+      completedRetries >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => recoveryWaiters.push({ count, resolve }));
+    try {
+      const pending = f.run();
+      await vi.runAllTimersAsync();
+      expect(streams).toHaveLength(1);
+      // Round 2 attempt 1 produces a partial response and drops.
+      streams[0]?.send({ type: "response.output_text.delta", delta: "Partial " });
+      streams[0]?.close();
+      await vi.runAllTimersAsync();
+      expect(streams).toHaveLength(2);
+      // Attempt 2 replays the same prefix: UI recovers immediately, budget does not renew.
+      streams[1]?.send({ type: "response.output_text.delta", delta: "Partial " });
+      await waitForRecoveries(1);
+      const replayRecovery = f.events
+        .filter((event) => event.type === "activity")
+        .map((event) => event.activity)
+        .findLast(
+          (activity) => activity.toolName === "model_retry" && activity.status === "completed",
+        );
+      expect(replayRecovery).toMatchObject({
+        id: `${RUN_ID}:retry:1`,
+        title: "连接已恢复",
+        detail: "",
+        status: "completed",
+      });
+      streams[1]?.close();
+      await vi.runAllTimersAsync();
+      expect(streams).toHaveLength(3);
+      // Attempt 3 exceeds the highest text progress: the consecutive count resets to zero.
+      streams[2]?.send({ type: "response.output_text.delta", delta: "Partial and more" });
+      await waitForRecoveries(2);
+      streams[2]?.close();
+      await vi.runAllTimersAsync();
+      expect(streams).toHaveLength(4);
+      // The next disconnection starts again at 1/2, then 2/2 with no new output.
+      streams[3]?.close();
+      await vi.runAllTimersAsync();
+      expect(streams).toHaveLength(5);
+      streams[4]?.close();
+      await vi.runAllTimersAsync();
+      await pending;
+      expect(fetcher).toHaveBeenCalledTimes(6);
+      expect(f.internal.executeToolCall).toHaveBeenCalledTimes(1);
+      const retryActivities = f.events
+        .filter((event) => event.type === "activity")
+        .map((event) => event.activity)
+        .filter((activity) => activity.toolName === "model_retry");
+      expect(
+        retryActivities
+          .filter((activity) => activity.status === "running")
+          .map((activity) => activity.title),
+      ).toEqual([
+        "正在自动尝试重连（1/2）",
+        "正在自动尝试重连（2/2）",
+        "正在自动尝试重连（1/2）",
+        "正在自动尝试重连（2/2）",
+      ]);
+      expect(retryActivities.at(-1)).toMatchObject({ status: "failed" });
+      const finalRetryState = new Map(
+        retryActivities.map((activity) => [activity.id, activity.status]),
+      );
+      expect([...finalRetryState.values()]).not.toContain("running");
+      expect(completedRetries).toBe(2);
+      const stored = JSON.stringify(f.repository.getMessages(f.session.id));
+      expect(stored).toContain("File operation completed once");
+      expect(stored).not.toContain("Partial and more");
       expect(f.events.some((event) => event.type === "run_failed")).toBe(true);
       expect(f.repository.getSession(f.session.id)?.status).toBe("error");
     } finally {
@@ -406,7 +563,7 @@ describe("runtime model retry boundaries", () => {
         .filter((event) => event.type === "activity")
         .map((event) => event.activity);
       expect(
-        activities.findLast((activity) => activity.id === "retry-run:incomplete")?.status,
+        activities.findLast((activity) => activity.id === `${RUN_ID}:incomplete`)?.status,
       ).toBe("failed");
       expect(f.repository.getSession(f.session.id)?.status).toBe("error");
     } finally {

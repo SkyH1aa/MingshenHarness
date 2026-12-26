@@ -754,7 +754,10 @@ function formatBeforeModelRequestContextBlock(entries: PluginPromptContextEntry[
   ].join("\n\n");
 }
 
-function formatBeforeModelRequestSuffix(entries: PluginPromptContextEntry[]): string {
+function formatBeforeModelRequestUserContent(
+  entries: PluginPromptContextEntry[],
+  position: "before" | "after",
+): string {
   const blocks: string[] = [];
   let group: PluginPromptContextEntry[] = [];
   let groupFormat: "context" | "plain" | undefined;
@@ -770,7 +773,7 @@ function formatBeforeModelRequestSuffix(entries: PluginPromptContextEntry[]): st
   };
 
   for (const entry of entries) {
-    if (entry.position !== "after") continue;
+    if (entry.position !== position) continue;
     const format = entry.format === "plain" ? "plain" : "context";
     if (groupFormat !== undefined && groupFormat !== format) flush();
     groupFormat = format;
@@ -789,19 +792,11 @@ export function formatBeforeModelRequestContext(
     position: entry.position === "after" ? ("after" as const) : ("before" as const),
     format: entry.format === "plain" ? ("plain" as const) : ("context" as const),
   }));
-  if (normalized.every((entry) => entry.position === "before" && entry.format === "context")) {
-    return formatBeforeModelRequestContextBlock(normalized);
-  }
-
-  const systemContext = formatBeforeModelRequestContextBlock(
-    normalized.filter((entry) => entry.position === "before" && entry.format === "context"),
-  );
-  const userPrefix = normalized
-    .filter((entry) => entry.position === "before" && entry.format === "plain")
-    .map((entry) => entry.text)
-    .join("\n");
-  const userSuffix = formatBeforeModelRequestSuffix(normalized);
-  return { systemContext, userPrefix, userSuffix };
+  return {
+    systemContext: "",
+    userPrefix: formatBeforeModelRequestUserContent(normalized, "before"),
+    userSuffix: formatBeforeModelRequestUserContent(normalized, "after"),
+  };
 }
 
 export class PluginHookService {

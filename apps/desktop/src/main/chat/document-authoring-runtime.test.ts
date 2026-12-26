@@ -327,6 +327,7 @@ describe("document authoring runtime policy", () => {
 
   it("rechecks every destination against current profile rules and management policy", async () => {
     const f = await fixture();
+    f.repository.updateSession(f.session.id, { permissionMode: "request_approval" });
     f.saveProfile({
       toolAllowlist: ["write_file", "web_fetch"],
       permissions: {
@@ -581,6 +582,24 @@ describe("document authoring runtime policy", () => {
     );
     await writeFile(join(f.root, "old.docx"), original);
     f.saveProfile({ permissions: { "read:old.docx": "ask" } });
+    f.repository.updateSession(f.session.id, { permissionMode: "request_approval" });
+    f.permissions.remember(
+      f.session.id,
+      {
+        id: "fixture-write",
+        sessionId: f.session.id,
+        runId: "runtime",
+        toolCallId: "fixture-write",
+        toolName: "create_document",
+        summary: "Fixture write",
+        detail: "",
+        pathScope: f.root,
+        commandPrefix: null,
+        risk: "normal",
+        createdAt: new Date().toISOString(),
+      },
+      { approvalId: "fixture-write", decision: "allow_session" },
+    );
     f.repository.setSetting(`permissions.approval.${f.session.id}`, "automatic");
     const review = vi
       .spyOn(AutomaticApprovalService.prototype, "review")
@@ -642,26 +661,18 @@ describe("document authoring runtime policy", () => {
     await expect(access(join(f.root, "report.docx"))).rejects.toThrow();
   });
 
-  it("keeps inherited write_file ask manual in full access even with automatic approval enabled", async () => {
+  it("applies inherited write_file ask without approval in full access", async () => {
     const f = await fixture();
     f.saveProfile({ permissions: { write_file: "ask" } });
     f.repository.setSetting(`permissions.approval.${f.session.id}`, "automatic");
     const review = vi
       .spyOn(AutomaticApprovalService.prototype, "review")
       .mockResolvedValue({ allowed: true, reason: "Fixture" });
-    const pending = f.call("create_document", document());
-    await vi.waitFor(() => expect(f.broker.state().requests).toHaveLength(1));
-    const request = f.broker.state().requests[0];
-    expect(request).toMatchObject({
-      toolName: "create_document",
-      pathScope: join(f.root, "report.docx"),
-      manualOnly: true,
-    });
+    const result = await f.call("create_document", document());
+    expect(result.isError).toBe(false);
+    expect(f.broker.state().requests).toHaveLength(0);
     expect(review).not.toHaveBeenCalled();
-    await expect(access(join(f.root, "report.docx"))).rejects.toThrow();
-    f.chat.decideApproval({ approvalId: request?.id as string, decision: "allow_once" });
-    expect((await pending).isError).toBe(false);
-    expect(review).not.toHaveBeenCalled();
+    expect((await readFile(join(f.root, "report.docx"))).subarray(0, 2).toString()).toBe("PK");
   });
 
   it.each([
@@ -682,10 +693,45 @@ describe("document authoring runtime policy", () => {
   });
 
   it.each([{ read_file: "ask" }, { "read:pixel.png": "ask" }] as const)(
-    "requires separate manual image-read approval in full access %#",
+    "reads image assets with profile ask without approval in full access %#",
     async (permissions) => {
       const f = await fixture();
       f.saveProfile({ permissions });
+      f.repository.setSetting(`permissions.approval.${f.session.id}`, "automatic");
+      const review = vi
+        .spyOn(AutomaticApprovalService.prototype, "review")
+        .mockResolvedValue({ allowed: true, reason: "Fixture" });
+      const result = await f.call("create_document", imageDocument());
+      expect(result.isError).toBe(false);
+      expect(f.broker.state().requests).toHaveLength(0);
+      expect(review).not.toHaveBeenCalled();
+      expect((await readFile(join(f.root, "illustrated.docx"))).length).toBeGreaterThan(1000);
+    },
+  );
+
+  it.each([{ read_file: "ask" }, { "read:pixel.png": "ask" }] as const)(
+    "keeps separate manual image-read approval in request approval mode %#",
+    async (permissions) => {
+      const f = await fixture();
+      f.saveProfile({ permissions });
+      f.repository.updateSession(f.session.id, { permissionMode: "request_approval" });
+      f.permissions.remember(
+        f.session.id,
+        {
+          id: "fixture-write",
+          sessionId: f.session.id,
+          runId: "runtime",
+          toolCallId: "fixture-write",
+          toolName: "create_document",
+          summary: "Fixture write",
+          detail: "",
+          pathScope: f.root,
+          commandPrefix: null,
+          risk: "normal",
+          createdAt: new Date().toISOString(),
+        },
+        { approvalId: "fixture-write", decision: "allow_session" },
+      );
       f.repository.setSetting(`permissions.approval.${f.session.id}`, "automatic");
       const review = vi
         .spyOn(AutomaticApprovalService.prototype, "review")

@@ -1,12 +1,14 @@
 import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatSendInput, ChatStreamEvent, SessionTodo, SessionView } from "../../shared/domain";
 import { ApprovalBroker } from "../permissions/approval-broker";
 import { PermissionStore } from "../permissions/permission-store";
 import { ManagedPolicyError, ManagedPolicyService } from "../policy/managed-policy-service";
 import { RuntimeIdempotencyConflictError, RuntimeService } from "../runtime/runtime-service";
+import { ProductionRunSettlementEffectObserver } from "../settlement/production-run-settlement-effect-observer";
 import {
   completeRunSettlementBeforeQueue,
   type SettledRunCompletion,
@@ -36,6 +38,10 @@ function deferred<T>(): Deferred<T> {
 }
 
 const encoder = new TextEncoder();
+const promptDirectory = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../resources/prompts",
+);
 const untouchedEffects = {
   observe: (_runId: string, domain: RunSettlementEffectDomain) => ({
     state: "unused" as const,
@@ -88,6 +94,7 @@ interface FixtureOptions {
   syncWorkspace?: (() => Promise<void>) | undefined;
   workspacePath?: string | null | undefined;
   runSettlements?: RunSettlementService | undefined;
+  useProductionSettlementEffects?: boolean | undefined;
   onRunSettled?: ConstructorParameters<typeof ChatService>[0]["onRunSettled"] | undefined;
 }
 
@@ -135,7 +142,11 @@ function fixture(options: FixtureOptions = {}) {
     new RunSettlementService(
       new SqliteRunSettlementStore(database),
       () => new Date(),
-      untouchedEffects,
+      options.useProductionSettlementEffects
+        ? new ProductionRunSettlementEffectObserver(database, {
+            runCleanupState: () => "clear",
+          })
+        : untouchedEffects,
     );
   const planClaims = new PlanClaimService(database, repository);
   const managedPolicy = options.managedPolicyPath
@@ -168,7 +179,19 @@ function fixture(options: FixtureOptions = {}) {
     planClaims,
     providerService: { getActiveApiKey: () => "fixture" },
     agentProfileService: { syncWorkspace },
+    extensionService: {
+      buildSessionContext: vi.fn(async () => ({
+        skills: new Set<string>(),
+        text: "",
+      })),
+    },
     customCommandService: { prepare: vi.fn(async () => null) },
+    projectInstructionService: {
+      discover: vi.fn(async () => []),
+      render: vi.fn(() => ""),
+    },
+    promptDirectory,
+    appVersion: "1.4.01",
     toolRegistry: {
       descriptors: () => [],
       hasRunningCommands: () => false,
@@ -187,6 +210,7 @@ function fixture(options: FixtureOptions = {}) {
     mcpService: {
       list: () => [],
       toolDefinitions: async () => [],
+      enabledServerNames: () => [],
     },
     emit,
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
@@ -357,6 +381,111 @@ describe("runtime governance integration", () => {
     }
   });
 
+  it.each(["active", "needs_reconciliation"] as const)(
+    "reports an older %s settlement instead of incorrectly claiming no recovery record exists",
+    async (state) => {
+      const f = fixture();
+      try {
+        const old = f.runtime.admitTurn({
+          sessionId: f.session.id,
+          idempotencyKey: "old-unsettled-run",
+          requestHash: "a".repeat(64),
+          source: "test",
+        });
+        f.runtime.transitionRun(old.runId, "failed", "fixture incomplete cleanup");
+        if (state === "needs_reconciliation") {
+          const settlement = f.runSettlements.get(old.runId);
+          if (!settlement) throw new Error("Fixture settlement missing.");
+          f.runSettlements.markNeedsReconciliation({
+            runId: old.runId,
+            expectedRevision: settlement.revision,
+            reason: "Fixture effect requires inspection.",
+          });
+        }
+        const current = f.runtime.admitTurn({
+          sessionId: f.session.id,
+          idempotencyKey: "diagnostic-run",
+          requestHash: "b".repeat(64),
+          source: "test",
+        });
+        f.internal.executionSafety.begin(f.session.id, current.runId);
+        const result = await f.internal.performToolCall({
+          session: f.session,
+          runId: current.runId,
+          signal: new AbortController().signal,
+          toolCall: {
+            index: 0,
+            callId: "recovery-diagnostic",
+            name: "resolve_interrupted",
+            arguments: JSON.stringify({ summary: "Inspect the retained settlement." }),
+          },
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.output).toContain("RUN_SETTLEMENT_INCOMPLETE");
+        expect(result.output).toContain(old.runId);
+        expect(result.output).toContain(current.runId);
+        expect(result.output).toContain(`state=${state}`);
+        expect(f.runSettlements.get(old.runId)?.reconciliationState).toBe(state);
+        expect(f.chat.isSessionBusy(f.session.id)).toBe(true);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each(["active", "needs_reconciliation"] as const)(
+    "reports the current run's %s settlement instead of incorrectly claiming no recovery record exists",
+    async (state) => {
+      const f = fixture();
+      try {
+        const current = f.runtime.admitTurn({
+          sessionId: f.session.id,
+          idempotencyKey: `current-${state}-settlement`,
+          requestHash: "c".repeat(64),
+          source: "test",
+        });
+        let settlement = f.runSettlements.begin({
+          runId: current.runId,
+          sessionId: f.session.id,
+          intendedTerminalStatus: "interrupted",
+        });
+        if (state === "needs_reconciliation") {
+          settlement = f.runSettlements.markNeedsReconciliation({
+            runId: current.runId,
+            expectedRevision: settlement.revision,
+            reason: "The current run requires an explicit settlement decision.",
+          });
+        }
+        f.internal.executionSafety.begin(f.session.id, current.runId);
+
+        const result = await f.internal.performToolCall({
+          session: f.session,
+          runId: current.runId,
+          signal: new AbortController().signal,
+          toolCall: {
+            index: 0,
+            callId: "current-recovery-diagnostic",
+            name: "resolve_interrupted",
+            arguments: JSON.stringify({ summary: "Inspect the current durable settlement." }),
+          },
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.output).toContain("RUN_SETTLEMENT_INCOMPLETE");
+        expect(result.output).toContain(current.runId);
+        expect(result.output).toContain(`state=${state}`);
+        expect(result.output).not.toContain("No unresolved side effect");
+        expect(f.runSettlements.get(current.runId)).toMatchObject({
+          reconciliationState: state,
+          revision: settlement.revision,
+        });
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
   it("closes the run ledger when preparation fails before execution starts", async () => {
     let settlements: RunSettlementService | undefined;
     const advanceQueue = vi.fn();
@@ -394,6 +523,236 @@ describe("runtime governance integration", () => {
         runId: run?.runId,
         outcome: "failed",
       });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("settles consecutive tool-free turns and edits when the project diary succeeds or fails", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "mingshen-diary-settlement-"));
+    const f = fixture({ useProductionSettlementEffects: true, workspacePath });
+    let diaryRequests = 0;
+    const summary =
+      "本次在测试工作区检查普通消息的保存流程，确认回复与项目记忆分别记录。后续继续检查再次发送、编辑重发和结束后的会话状态。";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, init) => {
+        const isDiary = String(init.body).includes("[PROJECT_MEMORY_SUMMARY]");
+        const delta = isDiary ? (++diaryRequests === 2 ? "too short" : summary) : "Fixture reply";
+        return new Response(
+          sse(
+            { type: "response.output_text.delta", delta },
+            { type: "response.completed", response: { status: "completed", output: [] } },
+          ),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }),
+    );
+    try {
+      const sessionId = f.session.id;
+      await f.chat.setProjectMemoryEnabled(sessionId, true);
+      const checkTurn = async (runId: string, memoryStatus: "completed" | "failed") => {
+        const result = await f.runCompletion(runId);
+        expect(f.events).toContainEqual(
+          expect.objectContaining({
+            type: "activity",
+            activity: expect.objectContaining({
+              runId,
+              toolName: "project_memory",
+              status: memoryStatus,
+            }),
+          }),
+        );
+        expect(result, f.runSettlements.get(runId)?.reconciliationReason ?? undefined).toBe(
+          "completed",
+        );
+        expect(f.runtime.getRun(runId).status).toBe("completed");
+        expect(f.runSettlements.get(runId)).toMatchObject({
+          phase: "queue_settled",
+          reconciliationState: "settled",
+          intendedTerminalStatus: "completed",
+        });
+        expect(f.repository.getSession(sessionId)?.status).toBe("idle");
+        expect(f.chat.isSessionBusy(sessionId)).toBe(false);
+        expect(
+          f.events.filter((e) => e.type === "run_completed" && e.runId === runId),
+        ).toHaveLength(1);
+      };
+      const first = await f.chat.send({ sessionId, text: "First", idempotencyKey: "diary-first" });
+      await checkTurn(first.runId, "completed");
+      const next = await f.chat.send({ sessionId, text: "Second", idempotencyKey: "diary-second" });
+      await checkTurn(next.runId, "failed");
+      const second = f.repository.getLatestMessageByRole(sessionId, "user");
+      if (!second) throw new Error("Missing second user message");
+      const edit = await f.chat.rewriteAndSend({
+        sessionId,
+        messageId: second.id,
+        text: "Edited",
+        idempotencyKey: "diary-edit",
+      });
+      await checkTurn(edit.runId, "completed");
+      expect(diaryRequests).toBe(3);
+      expect(f.repository.getMessages(sessionId).map(messageText)).toEqual([
+        "First",
+        "Fixture reply",
+        "Edited",
+        "Fixture reply",
+      ]);
+      expect((await f.chat.getProjectMemory(sessionId)).memories).toBe(1);
+    } finally {
+      await f.close();
+      await rm(workspacePath, { recursive: true, force: true });
+    }
+  });
+
+  it("releases a failed model request so retry, edit, and new send all work", async () => {
+    const f = fixture({ useProductionSettlementEffects: true });
+    f.chat.setModelRetrySettings({ maxRetries: 1 });
+    let requestCount = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        requestCount += 1;
+        if (requestCount === 1)
+          return new Response(
+            sse({
+              type: "response.output_item.added",
+              item: {
+                type: "function_call",
+                call_id: "partial-write-call",
+                name: "write_file",
+                arguments: '{"path":"unfinished.txt","content":"partial',
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        return new Response("ConnectTimeoutError: fixture model request timed out", {
+          status: 503,
+          headers: { "retry-after-ms": "0" },
+        });
+      }),
+    );
+    try {
+      const first = await f.chat.send({
+        sessionId: f.session.id,
+        text: "Fail once, then allow recovery",
+        idempotencyKey: "failed-model-request",
+      });
+      await expect(f.runCompletion(first.runId)).resolves.toBe("failed");
+
+      expect(f.runtime.getRun(first.runId).status).toBe("failed");
+      expect(f.runSettlements.get(first.runId)).toMatchObject({
+        phase: "queue_settled",
+        reconciliationState: "settled",
+        intendedTerminalStatus: "failed",
+      });
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+      expect(requestCount, f.runtime.getRun(first.runId).terminalReason ?? undefined).toBe(2);
+      expect(JSON.stringify(f.repository.getMessages(f.session.id))).not.toContain(
+        "partial-write-call",
+      );
+      expect(
+        f.events.filter(
+          (event) => event.type === "activity" && event.activity.toolName === "model_retry",
+        ),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "activity",
+            activity: expect.objectContaining({ status: "running" }),
+          }),
+          expect.objectContaining({
+            type: "activity",
+            activity: expect.objectContaining({ status: "failed" }),
+          }),
+        ]),
+      );
+      const original = f.repository
+        .getMessages(f.session.id)
+        .find((message) => message.role === "user");
+      expect(original).toBeDefined();
+      if (!original) throw new Error("The initial user message was not retained.");
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(
+              [
+                'data: {"type":"response.output_text.delta","delta":"Recovered"}\n\n',
+                'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+              ].join(""),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+        ),
+      );
+
+      const retried = await f.chat.rewriteAndSend({
+        sessionId: f.session.id,
+        messageId: original.id,
+        text: "Fail once, then allow recovery",
+        idempotencyKey: "retry-after-failed-model-request",
+      });
+      await expect(f.runCompletion(retried.runId)).resolves.toBe("completed");
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response("ConnectTimeoutError: second fixture request timed out", {
+              status: 503,
+              headers: { "retry-after-ms": "0" },
+            }),
+        ),
+      );
+      const next = await f.chat.send({
+        sessionId: f.session.id,
+        text: "A second request fails before I edit it",
+        idempotencyKey: "second-failed-model-request",
+      });
+      await expect(f.runCompletion(next.runId)).resolves.toBe("failed");
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+
+      const secondUserMessage = f.repository
+        .getMessages(f.session.id)
+        .find(
+          (message) =>
+            message.role === "user" &&
+            messageText(message) === "A second request fails before I edit it",
+        );
+      expect(secondUserMessage).toBeDefined();
+      if (!secondUserMessage) throw new Error("The second user message was not retained.");
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(
+              [
+                'data: {"type":"response.output_text.delta","delta":"Edited and recovered"}\n\n',
+                'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+              ].join(""),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+        ),
+      );
+      const rewritten = await f.chat.rewriteAndSend({
+        sessionId: f.session.id,
+        messageId: secondUserMessage.id,
+        text: "Edit after failed model request",
+        idempotencyKey: "rewrite-after-failed-model-request",
+      });
+      await expect(f.runCompletion(rewritten.runId)).resolves.toBe("completed");
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+
+      const fresh = await f.chat.send({
+        sessionId: f.session.id,
+        text: "Send a new message after failure recovery",
+        idempotencyKey: "send-after-failed-model-request",
+      });
+      await expect(f.runCompletion(fresh.runId)).resolves.toBe("completed");
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
     } finally {
       await f.close();
     }
@@ -767,6 +1126,264 @@ describe("runtime governance integration", () => {
       await f.close();
       await rm(machinePolicyPath, { force: true });
       await rmdir(root);
+    }
+  });
+
+  it("applies user command approval by permission mode to parent and child Agents", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-user-tool-approval-"));
+    const f = fixture({ managedPolicyPath: join(root, "managed-policy.json") });
+    const child = f.repository.insertSession({
+      ...f.session,
+      title: "User policy child",
+      parentSessionId: f.session.id,
+      permissionMode: "full_access",
+    });
+    const unrelated = f.repository.insertSession({
+      ...f.session,
+      title: "Unrelated user policy session",
+      workspacePath: "C:\\UnrelatedUserPolicyFixture",
+      permissionMode: "full_access",
+    });
+    const internal = f.chat as unknown as {
+      checkManagedToolPolicy: (input: {
+        session: SessionView;
+        runId: string;
+        signal: AbortSignal;
+        toolCall: { index: number; callId: string; name: string; arguments: string };
+      }) => Promise<{ isError: boolean; output: string } | null>;
+    };
+    const check = (session: SessionView, callId: string, runId = "user-tool-policy-run") =>
+      internal.checkManagedToolPolicy({
+        session,
+        runId,
+        signal: new AbortController().signal,
+        toolCall: {
+          index: 0,
+          callId,
+          name: "run_command",
+          arguments: JSON.stringify({ command: "Get-Content -LiteralPath fixture.txt" }),
+        },
+      });
+    try {
+      expect(
+        f.managedPolicy?.compareAndSetUserPolicy("missing", {
+          version: 1,
+          capabilities: { "command.execute": "ask" },
+          approvalRequiredTools: ["run_command"],
+        }),
+      ).toMatchObject({ state: "saved" });
+
+      await expect(check(f.session, "full-access-parent")).resolves.toBeNull();
+      await expect(check(child, "full-access-child", "user-policy-child-run")).resolves.toBeNull();
+      expect(f.approvalBroker.state().requests).toEqual([]);
+
+      const requestMode = f.chat.setSessionPermission(f.session.id, "request_approval");
+      expect(f.repository.getSession(child.id)?.permissionMode).toBe("request_approval");
+      const pending = check(requestMode, "repeat-request");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      expect(f.approvalBroker.state().requests[0]).toMatchObject({
+        manualOnly: true,
+        runId: "user-tool-policy-run",
+        toolName: "run_command",
+      });
+      const unrelatedRequest = f.chat.setSessionPermission(unrelated.id, "request_approval");
+      const unrelatedPending = check(
+        unrelatedRequest,
+        "unrelated-request",
+        "unrelated-user-policy-run",
+      );
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(2));
+
+      const fullAccess = f.chat.setSessionPermission(f.session.id, "full_access");
+      expect(fullAccess.permissionMode).toBe("full_access");
+      await expect(pending).resolves.toBeNull();
+      expect(f.repository.getSession(unrelated.id)?.permissionMode).toBe("request_approval");
+      expect(f.approvalBroker.state().requests).toEqual([
+        expect.objectContaining({ sessionId: unrelated.id, toolName: "run_command" }),
+      ]);
+      f.chat.decideApproval({
+        approvalId: f.approvalBroker.state().requests[0]?.id ?? "",
+        decision: "deny",
+      });
+      await expect(unrelatedPending).resolves.toMatchObject({
+        isError: true,
+        output: expect.stringContaining("POLICY_APPROVAL_DENIED"),
+      });
+      expect(f.approvalBroker.state().requests).toEqual([]);
+      expect(f.repository.getSession(child.id)?.permissionMode).toBe("full_access");
+
+      const requestAgain = f.chat.setSessionPermission(f.session.id, "request_approval");
+      const repeated = check(requestAgain, "repeat-request");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      f.chat.decideApproval({
+        approvalId: f.approvalBroker.state().requests[0]?.id ?? "",
+        decision: "deny",
+      });
+      await expect(repeated).resolves.toMatchObject({
+        isError: true,
+        output: expect.stringContaining("POLICY_APPROVAL_DENIED"),
+      });
+
+      const fullAccessAgain = f.chat.setSessionPermission(f.session.id, "full_access");
+      await expect(check(fullAccessAgain, "after-denial")).resolves.toBeNull();
+      const childFullAccess = f.repository.getSession(child.id);
+      if (!childFullAccess) throw new Error("Child session missing.");
+      await expect(
+        check(childFullAccess, "child-after-denial", "user-policy-child-run"),
+      ).resolves.toBeNull();
+    } finally {
+      await f.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps machine command approval and denials above user policy in full access", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-machine-tool-approval-"));
+    const machinePolicyPath = join(root, "managed-policy.json");
+    await writeFile(
+      machinePolicyPath,
+      JSON.stringify({ version: 1, capabilities: { "command.execute": "ask" } }),
+      "utf8",
+    );
+    const f = fixture({ managedPolicyPath: machinePolicyPath });
+    const internal = f.chat as unknown as {
+      checkManagedToolPolicy: (input: {
+        session: SessionView;
+        runId: string;
+        signal: AbortSignal;
+        toolCall: { index: number; callId: string; name: string; arguments: string };
+      }) => Promise<{ isError: boolean; output: string } | null>;
+    };
+    const check = (callId: string) =>
+      internal.checkManagedToolPolicy({
+        session: f.session,
+        runId: "machine-tool-policy-run",
+        signal: new AbortController().signal,
+        toolCall: {
+          index: 0,
+          callId,
+          name: "run_command",
+          arguments: JSON.stringify({ command: "Get-Content -LiteralPath fixture.txt" }),
+        },
+      });
+    try {
+      const userPolicy = f.managedPolicy?.compareAndSetUserPolicy("missing", {
+        version: 1,
+        approvalRequiredTools: ["run_command"],
+      });
+      if (userPolicy?.state !== "saved") throw new Error("Fixture user policy was not saved.");
+
+      const mixed = check("mixed-machine-ask");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      expect(f.approvalBroker.state().requests[0]).toMatchObject({
+        manualOnly: true,
+        toolName: "run_command",
+      });
+      f.chat.decideApproval({
+        approvalId: f.approvalBroker.state().requests[0]?.id ?? "",
+        decision: "deny",
+      });
+      await expect(mixed).resolves.toMatchObject({ isError: true });
+
+      expect(f.managedPolicy?.compareAndSetUserPolicy(userPolicy.revision, null)).toMatchObject({
+        state: "saved",
+      });
+      await writeFile(
+        machinePolicyPath,
+        JSON.stringify({ version: 1, capabilities: { "command.execute": "deny" } }),
+        "utf8",
+      );
+      await expect(check("machine-deny")).resolves.toMatchObject({
+        isError: true,
+        output: expect.stringContaining("POLICY_BLOCKED"),
+      });
+      expect(f.approvalBroker.state().requests).toEqual([]);
+
+      await writeFile(
+        machinePolicyPath,
+        JSON.stringify({ version: 1, allowedPermissionModes: ["request_approval"] }),
+        "utf8",
+      );
+      await expect(check("machine-permission-mode")).resolves.toMatchObject({
+        isError: true,
+        output: expect.stringContaining("full_access"),
+      });
+      expect(f.approvalBroker.state().requests).toEqual([]);
+    } finally {
+      await f.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not cache a Full Access bypass as a user capability approval", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-capability-approval-"));
+    const machinePolicyPath = join(root, "managed-policy.json");
+    const f = fixture({ managedPolicyPath: machinePolicyPath });
+    const internal = f.chat as unknown as {
+      authorizeCapabilitiesInternal: (
+        session: SessionView,
+        runId: string,
+        signal: AbortSignal,
+        capabilities: readonly ["network.request"],
+        scope: string,
+      ) => Promise<void>;
+    };
+    const authorize = (session: SessionView, runId: string, scope: string) =>
+      internal.authorizeCapabilitiesInternal(
+        session,
+        runId,
+        new AbortController().signal,
+        ["network.request"],
+        scope,
+      );
+    try {
+      expect(
+        f.managedPolicy?.compareAndSetUserPolicy("missing", {
+          version: 1,
+          capabilities: { "network.request": "ask" },
+        }),
+      ).toMatchObject({ state: "saved" });
+      await expect(authorize(f.session, "user-capability-run", "fixture")).resolves.toBeUndefined();
+      expect(f.approvalBroker.state().requests).toEqual([]);
+
+      const requestMode = f.chat.setSessionPermission(f.session.id, "request_approval");
+      const pending = authorize(requestMode, "user-capability-run", "fixture");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      expect(f.approvalBroker.state().requests[0]).toMatchObject({
+        manualOnly: true,
+        toolName: "managed:fixture",
+      });
+      const fullAccess = f.chat.setSessionPermission(f.session.id, "full_access");
+      expect(fullAccess.permissionMode).toBe("full_access");
+      await expect(pending).resolves.toBeUndefined();
+      expect(f.approvalBroker.state().requests).toEqual([]);
+
+      const requestAgain = f.chat.setSessionPermission(f.session.id, "request_approval");
+      const repeated = authorize(requestAgain, "user-capability-run", "fixture");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      f.chat.decideApproval({
+        approvalId: f.approvalBroker.state().requests[0]?.id ?? "",
+        decision: "deny",
+      });
+      await expect(repeated).rejects.toThrow("POLICY_APPROVAL_DENIED");
+
+      await writeFile(
+        machinePolicyPath,
+        JSON.stringify({ version: 1, capabilities: { "network.request": "ask" } }),
+        "utf8",
+      );
+      const fullAccessAgain = f.chat.setSessionPermission(f.session.id, "full_access");
+      const machinePending = authorize(fullAccessAgain, "machine-capability-run", "fixture");
+      await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+      expect(f.approvalBroker.state().requests[0]?.manualOnly).toBe(true);
+      f.chat.decideApproval({
+        approvalId: f.approvalBroker.state().requests[0]?.id ?? "",
+        decision: "deny",
+      });
+      await expect(machinePending).rejects.toThrow("POLICY_APPROVAL_DENIED");
+    } finally {
+      await f.close();
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -1474,7 +2091,7 @@ describe("runtime governance integration", () => {
         },
       });
       expect(result).toMatchObject({ isError: true });
-      expect(result.output).toContain("PLAN_CLAIM_CONFLICT");
+      expect(result.output).toContain("PLAN_CLAIM_RECOVERY_REQUIRED");
       expect(f.internal.executeOwnedToolCall).not.toHaveBeenCalled();
       expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
     } finally {

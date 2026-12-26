@@ -21,6 +21,7 @@ export function usageRecorder(
     Partial<Pick<Repository, "usageDashboard">>,
   sessionId: string,
   kind: TokenUsageKind,
+  cacheDiagnosticDomain: string = kind,
 ): (usage: RequestUsage) => void {
   return (usage) => {
     if (usage.wireStarted === false || !repository.getSession(sessionId)) return;
@@ -67,7 +68,14 @@ export function usageRecorder(
       };
       repository.setSetting(key, stored);
       if (usage.cacheRequest)
-        recordCacheDiagnostic(repository, sessionId, kind, usage.cacheRequest, usage);
+        recordCacheDiagnostic(
+          repository,
+          sessionId,
+          kind,
+          usage.cacheRequest,
+          usage,
+          cacheDiagnosticDomain,
+        );
     };
     if (repository.usageDashboard) repository.usageDashboard.record(sessionId, kind, usage, commit);
     else commit();

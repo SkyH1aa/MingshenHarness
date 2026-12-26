@@ -1614,6 +1614,8 @@ function permissionRuntime(
   permissions: AgentProfileView["permissions"],
   toolAllowlist: string[] = ["read_file", "use_skill", "read_tool_output"],
   extensionService: Record<string, unknown> = {},
+  permissionMode: SessionView["permissionMode"] = "full_access",
+  toolRegistry?: Record<string, unknown>,
 ) {
   const profile = {
     id: "permission-profile",
@@ -1626,7 +1628,7 @@ function permissionRuntime(
     agentProfileId: profile.id,
     agentMode: "code",
     workspacePath: null,
-    permissionMode: "full_access",
+    permissionMode,
     executionMode: "host",
     patchOnly: false,
   } as SessionView;
@@ -1642,6 +1644,9 @@ function permissionRuntime(
     repository,
     providerService: {},
     extensionService,
+    customToolService: { has: async () => false },
+    dockerService: { getImage: () => null },
+    ...(toolRegistry ? { toolRegistry } : {}),
     promptDirectory: join(process.cwd(), "resources", "prompts"),
     emit: vi.fn(),
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
@@ -1808,10 +1813,47 @@ describe("Agent profile permission resolution", () => {
       permissions: { read: "allow", "read_tool_output:retained-call": "ask" },
     },
   ] as const)("asks only after $name passes deny and allowlist checks", async (testCase) => {
-    const runtime = permissionRuntime({ ...testCase.permissions }, ["read_file"]);
+    const runtime = permissionRuntime(
+      { ...testCase.permissions },
+      ["read_file"],
+      {},
+      "request_approval",
+    );
     const result = await runtime.execute(testCase.name, testCase.args);
     expect(result).toMatchObject({ isError: true, output: "用户拒绝了读取。" });
     expect(runtime.requestApproval).toHaveBeenCalledOnce();
+  });
+
+  it("runs a profile-ask command without approval in full access", async () => {
+    const execute = vi.fn(async () => ({ output: "command output", isError: false }));
+    const runtime = permissionRuntime(
+      { read: "allow", run_command: "ask" },
+      ["run_command"],
+      {},
+      "full_access",
+      { descriptors: () => [], execute },
+    );
+
+    const result = await runtime.execute("run_command", { command: "npm test" });
+
+    expect(result).toEqual({ output: "command output", isError: false });
+    expect(runtime.requestApproval).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("reads a profile-ask capability without approval in full access", async () => {
+    const discoverCapabilities = vi.fn(async () => "combined capability index");
+    const runtime = permissionRuntime(
+      { read: "allow", "discover_capabilities:creator": "ask" },
+      ["discover_capabilities"],
+      { discoverCapabilities },
+    );
+
+    const result = await runtime.execute("discover_capabilities", { query: "creator" });
+
+    expect(result).toEqual({ output: "combined capability index", isError: false });
+    expect(runtime.requestApproval).not.toHaveBeenCalled();
+    expect(discoverCapabilities).toHaveBeenCalledOnce();
   });
 });
 

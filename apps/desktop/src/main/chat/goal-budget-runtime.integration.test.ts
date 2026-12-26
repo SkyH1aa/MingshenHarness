@@ -124,6 +124,7 @@ function fixture(options: { stubRuntimeTooling?: boolean } = {}) {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     executeOwnedToolCall: ReturnType<typeof vi.fn>;
     managedCollaborators: Map<
       string,
@@ -171,6 +172,7 @@ function fixture(options: { stubRuntimeTooling?: boolean } = {}) {
     });
   }
   internal.buildSystemPrompt = vi.fn(async () => "Goal budget runtime fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
 
   return {
@@ -653,13 +655,25 @@ describe("Goal runtime integration", () => {
       releaseFirstRequest();
       await expect(f.runCompletion(accepted.runId)).resolves.toBe("completed");
       expect(requests.length).toBeGreaterThanOrEqual(2);
-      expect(requests[1]?.systemPrompt).toContain("Deliver the revised target during this run.");
-      expect(requests[1]?.systemPrompt).toContain("Preserve existing local edits.");
+      expect(JSON.stringify(requests[1]?.firstRequestContext)).toContain(
+        "Deliver the revised target during this run.",
+      );
+      expect(JSON.stringify(requests[1]?.firstRequestContext)).toContain(
+        "Preserve existing local edits.",
+      );
+      expect(requests[1]?.systemPrompt).not.toContain(
+        "Deliver the revised target during this run.",
+      );
       for (const request of requests) {
-        expect(request.systemPrompt).toContain("The frozen artifact exists.");
-        expect(request.systemPrompt).toContain('"verifierKind":"artifact_exists"');
-        expect(request.systemPrompt).toContain('"specJson":{"path":"dist/frozen-result.txt"}');
-        expect(request.systemPrompt).not.toContain("dist/later-result.txt");
+        const context = request.firstRequestContext;
+        const contextText =
+          typeof context === "string"
+            ? context
+            : (context?.userSuffix ?? context?.userPrefix ?? context?.systemContext ?? "");
+        expect(contextText).toContain("The frozen artifact exists.");
+        expect(contextText).toContain('"verifierKind":"artifact_exists"');
+        expect(contextText).toContain('"specJson":{"path":"dist/frozen-result.txt"}');
+        expect(contextText).not.toContain("dist/later-result.txt");
       }
       expect(JSON.stringify(requests[1]?.messages)).toContain("[交付目标已调整]");
       expect(f.chat.getSteeringForRun(f.session.id, accepted.runId)?.messages).toContainEqual(
@@ -795,9 +809,16 @@ describe("Goal runtime integration", () => {
       );
       expect(childRequests).toHaveLength(6);
       for (const request of childRequests) {
-        expect(request.systemPrompt).toContain("Updated shared delivery target.");
-        expect(request.systemPrompt).toContain("Updated constraint for every worker.");
-        expect(request.systemPrompt).toContain("Return the frozen delivery response.");
+        expect(JSON.stringify(request.firstRequestContext)).toContain(
+          "Updated shared delivery target.",
+        );
+        expect(JSON.stringify(request.firstRequestContext)).toContain(
+          "Updated constraint for every worker.",
+        );
+        expect(request.systemPrompt).not.toContain("Updated shared delivery target.");
+        expect(JSON.stringify(request.firstRequestContext)).toContain(
+          "Return the frozen delivery response.",
+        );
       }
       releaseParent();
       await expect(f.runCompletion(parent.runId)).resolves.toBe("completed");

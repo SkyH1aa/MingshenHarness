@@ -10,7 +10,7 @@ import {
   type RunSettlement,
   type RunSettlementTerminalIntent,
 } from "./run-settlement";
-import type { RunSettlementService } from "./run-settlement-service";
+import { legacyUnclaimedPlanReason, type RunSettlementService } from "./run-settlement-service";
 
 export type LegacyQueueSettlementInspection =
   | "none"
@@ -27,6 +27,7 @@ export interface QueueDispatchNotSentConfirmation {
   sessionId: string;
   itemId: string;
   requestId: string;
+  ignoredSettlementRunId?: string;
   confirmed: true;
   reason: string;
 }
@@ -61,13 +62,87 @@ export interface RunSettlementRecoverySummary {
   deferredForCompletion: number;
 }
 
-function terminalIntent(status: RuntimeRunStatus): RunSettlementTerminalIntent | null {
+function terminalIntent(
+  status: RuntimeRunStatus,
+): Exclude<RunSettlementTerminalIntent, "pending"> | null {
   return status === "completed" ||
     status === "failed" ||
     status === "interrupted" ||
     status === "blocked_policy"
     ? status
     : null;
+}
+
+const LEGACY_SYNTHETIC_ACTIVITY_PREFIX =
+  "Settlement cannot advance past tools: Tool activity exists without durable call and result evidence: ";
+const LEGACY_FAILED_SYNTHETIC_ACTIVITIES = new Set([
+  "project_memory",
+  "model_retry",
+  "write_file",
+  "replace_in_file",
+  "apply_patch",
+  "delete_file",
+  "create_document",
+  "web_download",
+]);
+const LEGACY_RUNTIME_TERMINAL_SYNTHETIC_ACTIVITIES = new Set([
+  "context_compaction",
+  "completion_decision",
+]);
+
+interface LegacySyntheticActivityRecovery {
+  activities: string[];
+  intendedTerminalStatus: Exclude<RunSettlementTerminalIntent, "pending">;
+}
+
+function legacySyntheticActivityRecovery(
+  settlement: RunSettlement,
+  run: RuntimeRunView,
+): LegacySyntheticActivityRecovery | null {
+  const prefix = LEGACY_SYNTHETIC_ACTIVITY_PREFIX;
+  const reason = settlement.reconciliationReason ?? "";
+  if (settlement.reconciliationState !== "needs_reconciliation" || !reason.startsWith(prefix))
+    return null;
+
+  const blockedActivities = reason
+    .slice(prefix.length)
+    .split(",")
+    .map((toolName) => toolName.trim());
+  if (
+    blockedActivities.length === 0 ||
+    !blockedActivities.every(
+      (toolName) =>
+        LEGACY_FAILED_SYNTHETIC_ACTIVITIES.has(toolName) ||
+        LEGACY_RUNTIME_TERMINAL_SYNTHETIC_ACTIVITIES.has(toolName),
+    )
+  )
+    return null;
+
+  const runtimeIntent = terminalIntent(run.status);
+  if (!runtimeIntent || run.runId !== settlement.runId || run.sessionId !== settlement.sessionId)
+    return null;
+  if (
+    blockedActivities.includes("project_memory") &&
+    (settlement.phase !== "pending_effects" ||
+      run.status !== "failed" ||
+      blockedActivities.filter((name) => name === "project_memory").length !== 1)
+  )
+    return null;
+  if (
+    settlement.intendedTerminalStatus !== "pending" &&
+    settlement.intendedTerminalStatus !== runtimeIntent
+  )
+    return null;
+
+  const containsRuntimeTerminalSynthetic = blockedActivities.some((toolName) =>
+    LEGACY_RUNTIME_TERMINAL_SYNTHETIC_ACTIVITIES.has(toolName),
+  );
+  if (!containsRuntimeTerminalSynthetic && run.status !== "failed") return null;
+
+  return {
+    activities: [...new Set(blockedActivities)],
+    intendedTerminalStatus: runtimeIntent,
+  };
 }
 
 function phaseBefore(phase: RunSettlement["phase"], later: RunSettlement["phase"]): boolean {
@@ -102,15 +177,49 @@ export class RunSettlementRecoveryService {
       deferredForCompletion: 0,
     };
     for (const candidate of candidates) {
-      const settlement = this.settlements.get(candidate.runId);
+      let settlement = this.settlements.get(candidate.runId);
       if (!settlement || settlement.reconciliationState === "settled") {
         summary.alreadySettled += 1;
         continue;
       }
       if (settlement.reconciliationState === "needs_reconciliation") {
-        input.setSessionTerminal(settlement.sessionId, "error");
-        summary.needsReconciliation += 1;
-        continue;
+        const observedRun = input.getRun(settlement.runId);
+        const unstartedPlan =
+          settlement.phase === "team_settled" &&
+          settlement.intendedTerminalStatus === "pending" &&
+          settlement.reconciliationReason === legacyUnclaimedPlanReason(settlement.runId) &&
+          observedRun?.runId === settlement.runId &&
+          observedRun.sessionId === settlement.sessionId &&
+          observedRun.status === "failed";
+        const recovery = observedRun
+          ? legacySyntheticActivityRecovery(settlement, observedRun)
+          : null;
+        if (!observedRun || (!unstartedPlan && !recovery)) {
+          input.setSessionTerminal(settlement.sessionId, "error");
+          summary.needsReconciliation += 1;
+          continue;
+        }
+        try {
+          // Only reopen recognized legacy blockers after verifying their evidence.
+          this.settlements.verifyEffectDomains(
+            settlement.runId,
+            recovery?.activities.filter((name) => name === "project_memory"),
+          );
+          settlement = this.settlements.resumeAfterReconciliation({
+            runId: settlement.runId,
+            expectedRevision: settlement.revision,
+            observedPhase: settlement.phase,
+            reason: recovery
+              ? `Automatically cleared the legacy synthetic activity blocker (${recovery.activities.join(", ")}) after rechecking durable effect evidence.`
+              : "Verified the pending plan was never claimed and rechecked all durable effects.",
+            intendedTerminalStatus: recovery?.intendedTerminalStatus ?? "failed",
+            terminalReason: observedRun.terminalReason,
+          });
+        } catch {
+          input.setSessionTerminal(settlement.sessionId, "error");
+          summary.needsReconciliation += 1;
+          continue;
+        }
       }
 
       const run = input.getRun(settlement.runId);

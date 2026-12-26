@@ -2,11 +2,23 @@
   display: contents;
 }
 
-.markdown-body > .markdown-stream-block:first-child > :first-child {
+.markdown-stream-batch {
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 900px;
+}
+
+.markdown-stream-batch[aria-busy="true"] {
+  content-visibility: hidden;
+}
+
+.markdown-body > .markdown-stream-block:first-child > :first-child,
+.markdown-stream-batch:first-child > .markdown-stream-block:first-child > :first-child {
   margin-top: 0;
 }
 
-.rich-text > .markdown-stream-block:last-child > :last-child {
+.rich-text > .markdown-stream-block:last-child > :last-child,
+.markdown-stream-batch:last-child > .markdown-stream-block:last-child > :last-child {
   margin-bottom: 0;
 }
 

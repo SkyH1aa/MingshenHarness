@@ -11,6 +11,7 @@ import {
 import { readCacheDiagnostics } from "../providers/cache-diagnostics";
 import {
   estimateModelInputTokens,
+  type ModelWireContextLedger,
   type RequestUserContext,
   type StreamToolDefinition,
 } from "../providers/model-stream";
@@ -108,6 +109,7 @@ export class TokenSaverService {
     model: ModelConfig;
     systemPrompt: string;
     requestContext?: RequestUserContext;
+    wireContextLedger?: ModelWireContextLedger;
     tools: StreamToolDefinition[];
     messages: SessionMessage[];
     protectedMessages?: SessionMessage[];

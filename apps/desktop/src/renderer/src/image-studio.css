@@ -186,6 +186,7 @@
   display: flex;
   grid-column: 1;
   flex-direction: column;
+  container: image-library / inline-size;
   border-right: 1px solid var(--line);
 }
 
@@ -237,6 +238,7 @@
   flex: 0 0 28px;
   width: 28px;
   height: 28px;
+  justify-content: center;
   padding: 0;
 }
 
@@ -526,6 +528,8 @@
 
 .image-library__grid {
   display: grid;
+  /* Keep the action row inside each clipped card, even when the list needs to scroll. */
+  grid-auto-rows: max-content;
   align-content: start;
   flex: 1;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -541,6 +545,9 @@
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface);
+  /* Large libraries render in batches; skip offscreen card paint/layout too. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 
 .image-asset--selected {
@@ -647,6 +654,21 @@
 .image-asset__actions button:disabled {
   cursor: wait;
   opacity: 0.65;
+}
+
+@container image-library (max-width: 210px) {
+  .image-asset__actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .image-library__batch-actions button {
+    padding-inline: 2px;
+    white-space: nowrap;
+  }
+
+  .image-library__batch-actions button > svg {
+    display: none;
+  }
 }
 
 .image-library__empty {

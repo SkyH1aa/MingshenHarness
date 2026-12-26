@@ -4,6 +4,14 @@ export const RUNTIME_EVENT_BATCH_MAX = 512;
 export const RUNTIME_EVENT_BATCH_MIN_MS = 16;
 export const RUNTIME_EVENT_BATCH_MAX_MS = 33;
 
+export function canQueueRuntimeEvent(event: ChatStreamEvent): boolean {
+  return (
+    event.type === "activity" ||
+    event.type === "assistant_delta" ||
+    event.type === "reasoning_delta"
+  );
+}
+
 export interface RuntimeEventDeliveryOptions {
   persist(event: ChatStreamEvent): void;
   emit(event: ChatStreamEvent): void;
@@ -108,24 +116,24 @@ export class RuntimeEventDelivery {
   private deliverPending(): void {
     if (!this.pending.length) return;
     const batch = this.pending.splice(0, this.pending.length);
-    const latestActivityById = new Map<string, number>();
-    for (const [index, event] of batch.entries()) {
+    const latestActivityById = new Map<string, Extract<ChatStreamEvent, { type: "activity" }>>();
+    for (const event of batch) {
       if (event.type === "activity") {
         const { sessionId, runId, id } = event.activity;
-        latestActivityById.set(JSON.stringify([sessionId, runId, id]), index);
+        latestActivityById.set(JSON.stringify([sessionId, runId, id]), event);
       }
     }
-    for (const [index, event] of batch.entries()) {
-      if (
-        event.type === "activity" &&
-        event.activity.status === "running" &&
-        latestActivityById.get(
-          JSON.stringify([event.activity.sessionId, event.activity.runId, event.activity.id]),
-        ) !== index
-      ) {
+    const deliveredActivityIds = new Set<string>();
+    for (const event of batch) {
+      if (event.type !== "activity") {
+        this.persistAndEmit(event);
         continue;
       }
-      this.persistAndEmit(event);
+      const { sessionId, runId, id } = event.activity;
+      const key = JSON.stringify([sessionId, runId, id]);
+      if (deliveredActivityIds.has(key)) continue;
+      deliveredActivityIds.add(key);
+      this.persistAndEmit(latestActivityById.get(key) ?? event);
     }
   }
 

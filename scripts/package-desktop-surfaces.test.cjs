@@ -157,11 +157,11 @@ test("checks source HTML, preload, and companion artwork entry points", () => {
     }
     fs.writeFileSync(
       path.join(desktop, "src/renderer/index.html"),
-      '<script type="module" src="/src/main.tsx"></script>',
+      '<script type="module" src="/src/bootstrap.tsx"></script>',
     );
     assert.throws(
       () => checkDesktopSurfaceSources(temporary),
-      /Missing source renderer reference: \/src\/main\.tsx/,
+      /Missing source renderer reference: \/src\/bootstrap\.tsx/,
     );
   } finally {
     const safeTempRoot = fs.realpathSync(os.tmpdir());
@@ -170,6 +170,25 @@ test("checks source HTML, preload, and companion artwork entry points", () => {
     assert.ok(relative && relative !== ".." && !relative.startsWith(`..${path.sep}`));
     fs.rmSync(target, { recursive: true, force: true });
   }
+});
+
+test("keeps first paint independent from the business renderer graph", () => {
+  const renderer = path.join(ROOT, "apps/desktop/src/renderer");
+  const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
+  const bootstrap = fs.readFileSync(path.join(renderer, "src/bootstrap.tsx"), "utf8");
+  const main = fs.readFileSync(path.join(renderer, "src/main.tsx"), "utf8");
+  const surface = fs.readFileSync(path.join(renderer, "src/DesktopSurface.tsx"), "utf8");
+
+  assert.match(html, /<script type="module" src="\/src\/bootstrap\.tsx"><\/script>/);
+  assert.doesNotMatch(bootstrap, /from\s+["']react["']|from\s+["']react-dom\/client["']/);
+  assert.doesNotMatch(bootstrap, /from\s+["']\.\/App["']|from\s+["']\.\/DesktopSurface["']/);
+  assert.match(
+    bootstrap,
+    /await waitForBootstrapPaint\(\(\) => window\.mingshen\.reportStartupPainted\(\)\);[\s\S]*await import\("\.\/main"\)/,
+  );
+  assert.doesNotMatch(main, /katex\/dist|from\s+["']\.\/App["']|from\s+["']\.\/components\/DesktopShell["']/);
+  assert.match(surface, /import\("\.\/App"\)/);
+  assert.match(surface, /import\("\.\/SurfaceStyles"\)|import\s+["']\.\/SurfaceStyles["']/);
 });
 
 test("rejects missing, duplicate, and unreferenced compiled motion assets", () => {

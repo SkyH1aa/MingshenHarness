@@ -95,7 +95,7 @@ function fixture(
 }
 
 describe("Plugin prompt context", () => {
-  it("keeps the legacy before/context wrapper and string return", () => {
+  it("maps legacy default context to an untrusted user prefix instead of system context", () => {
     const formatted = formatBeforeModelRequestContext([
       {
         extensionId: "plugin",
@@ -104,9 +104,12 @@ describe("Plugin prompt context", () => {
       },
     ]);
 
-    expect(formatted).toBeTypeOf("string");
-    expect(formatted).toContain('<mingshen_plugin_context event="BeforeModelRequest"');
-    expect(formatted).toContain("legacy context");
+    expect(formatted).not.toBeTypeOf("string");
+    if (typeof formatted === "string") throw new Error("Expected structured context.");
+    expect(formatted.systemContext).toBe("");
+    expect(formatted.userPrefix).toContain('<mingshen_plugin_context event="BeforeModelRequest"');
+    expect(formatted.userPrefix).toContain("legacy context");
+    expect(formatted.userSuffix).toBe("");
   });
 
   it("merges plain prompt positions into the request without plugin wrappers", () => {
@@ -161,6 +164,48 @@ describe("Plugin prompt context", () => {
     expect(formatted.userSuffix).toContain('<mingshen_plugin_context event="BeforeModelRequest"');
     expect(formatted.userSuffix).toContain("after context");
     expect(formatted.userSuffix).toMatch(/<\/mingshen_plugin_context>\n\nplain suffix$/u);
+  });
+
+  it("preserves declaration order across interleaved before/context and before/plain hooks", () => {
+    const formatted = formatBeforeModelRequestContext([
+      {
+        extensionId: "plugin",
+        extensionName: "Test plugin",
+        text: "context one",
+        position: "before",
+        format: "context",
+      },
+      {
+        extensionId: "plugin",
+        extensionName: "Test plugin",
+        text: "plain one",
+        position: "before",
+        format: "plain",
+      },
+      {
+        extensionId: "plugin",
+        extensionName: "Test plugin",
+        text: "context two",
+        position: "before",
+        format: "context",
+      },
+      {
+        extensionId: "plugin",
+        extensionName: "Test plugin",
+        text: "plain two",
+        position: "before",
+        format: "plain",
+      },
+    ]);
+
+    if (typeof formatted === "string") throw new Error("Expected structured context.");
+    expect(formatted.systemContext).toBe("");
+    expect(formatted.userSuffix).toBe("");
+    const markers = ["context one", "plain one", "context two", "plain two"];
+    const positions = markers.map((marker) => formatted.userPrefix.indexOf(marker));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
+    expect(formatted.userPrefix.match(/<mingshen_plugin_context\b/gu)).toHaveLength(2);
   });
 
   it("preserves declaration order across interleaved after/context and after/plain hooks", () => {
@@ -485,7 +530,13 @@ describe("Plugin prompt context", () => {
     await expect(
       service.loadBeforeModelRequestContext(child, "run", signal, ["plugin"], {}, options),
     ).resolves.toEqual({
-      contexts: [{ extensionId: "plugin", extensionName: "Test plugin", text: "child=child" }],
+      contexts: [
+        {
+          extensionId: "plugin",
+          extensionName: "Test plugin",
+          text: "child=child",
+        },
+      ],
       errors: [],
     });
     await expect(service.loadPromptContext(child)).resolves.toEqual({ contexts: [], errors: [] });

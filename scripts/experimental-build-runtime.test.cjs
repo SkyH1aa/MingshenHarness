@@ -42,7 +42,7 @@ const fixture = t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mingshen-experimental-build-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   fs.mkdirSync(path.join(directory, 'apps/desktop'), { recursive: true });
-  const metadata = `${JSON.stringify({ version: '1.4.00' })}\n`;
+  const metadata = `${JSON.stringify({ version: '1.4.01' })}\n`;
   fs.writeFileSync(path.join(directory, 'package.json'), metadata);
   fs.writeFileSync(path.join(directory, 'apps/desktop/package.json'), metadata);
   return directory;
@@ -184,7 +184,7 @@ test('a completed build receipt binds every output with size and SHA-256', t => 
   const receipt = completeFixture(directory, attempt);
   assert.equal(receipt.id, buildId);
   assert.equal(receipt.root, directory);
-  assert.equal(receipt.version, '1.4.00');
+  assert.equal(receipt.version, '1.4.01');
   assert.equal(receipt.source, 'post-build-artifact-manifest');
   assert.equal(receipt.receiptSchema, 1);
   assert.equal(receipt.artifactRoot, 'apps/desktop/out');

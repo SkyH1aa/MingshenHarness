@@ -73,7 +73,6 @@
 .selection-side-chat__paging { position: absolute; top: 88px; right: 16px; z-index: 1; margin: 0; padding: 3px 6px; background: var(--surface-raised); border-radius: 4px; pointer-events: none; }
 .selection-side-chat__page { display: block; margin: 8px auto 14px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--surface-raised); font-size: 12px; }
 .selection-side-chat__page:not(:disabled):hover { background: var(--surface-hover); }
-.selection-side-chat__message > .selection-side-chat__truncated { margin-top: 6px; color: var(--muted); }
 .selection-side-chat__error { margin: 0 12px 8px; color: var(--danger); overflow-wrap: anywhere; font-size: 12px; }
 .selection-side-chat__composer { display: flex; flex-direction: column; gap: 7px; margin: 0 10px 10px; padding: 8px; background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 6px; }
 .selection-side-chat__quote { display: flex; align-items: flex-start; gap: 4px; min-width: 0; padding: 5px 6px; background: var(--surface); border-radius: 4px; }

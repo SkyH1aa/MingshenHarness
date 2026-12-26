@@ -38,6 +38,60 @@ describe("Native Windows sandbox boundaries", () => {
     ).rejects.toThrow("expectedHash is only valid");
   });
   it.runIf(process.env.MINGSHEN_NATIVE_E2E === "1")(
+    "preserves line counts and document size after allow_once writes",
+    async () => {
+      const prefix = join(tmpdir(), "mingshen-approval-diff-");
+      const root = await mkdtemp(prefix);
+      const workspace = join(root, "workspace");
+      try {
+        await mkdir(workspace);
+        const registry = new ToolRegistry(
+          new NativeSandboxService(
+            resolve("resources/native/codex-sandbox.exe"),
+            join(root, "profiles"),
+          ),
+        );
+        const approvals: string[] = [];
+        const write = (toolName: string, args: Record<string, unknown>) =>
+          registry.execute(toolName, args, {
+            session: {
+              id: "approved-files",
+              workspacePath: workspace,
+              permissionMode: "request_approval",
+              executionMode: "host",
+            } as SessionView,
+            runId: "run",
+            toolCallId: `call-${toolName}`,
+            toolName,
+            signal: AbortSignal.timeout(60_000),
+            permissions: new PermissionStore(),
+            requestApproval: async (request) => {
+              approvals.push(request.toolName);
+              return { approvalId: request.id, decision: "allow_once" };
+            },
+          });
+        const content = "const first = 1;\nconst second = 2;";
+        const code = await write("write_file", { path: "sample.ts", content });
+        expect(code.isError, code.output).toBe(false);
+        expect(code.fileChange).toMatchObject({ additions: 2, deletions: 0 });
+        expect(await readFile(join(workspace, "sample.ts"), "utf8")).toBe(content);
+        const doc = await write("create_document", {
+          path: "report.docx",
+          blocks: [{ type: "paragraph", text: "Report" }],
+        });
+        expect(doc.isError, doc.output).toBe(false);
+        const bytes = await readFile(join(workspace, "report.docx"));
+        expect(bytes.length).toBeGreaterThan(0);
+        expect(doc.fileChange?.sizeBytes).toBe(bytes.length);
+        expect(approvals).toEqual(["write_file", "create_document"]);
+      } finally {
+        if (resolve(root).startsWith(resolve(prefix)))
+          await rm(root, { recursive: true, force: true });
+      }
+    },
+    130_000,
+  );
+  it.runIf(process.env.MINGSHEN_NATIVE_E2E === "1")(
     "executes approved tools and blocks outside paths, junctions, child escape, network and missing runtimes",
     async () => {
       const root =

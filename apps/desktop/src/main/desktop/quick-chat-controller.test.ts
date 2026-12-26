@@ -778,6 +778,18 @@ describe("Quick chat ten minute sliding session", () => {
     }
     expect(quick.permitsIpc(IPC_CHANNELS.runSteeringGet, [active.id])).toBe(true);
     expect(quick.permitsIpc(IPC_CHANNELS.runSteeringGet, ["other"])).toBe(false);
+    for (const channel of [IPC_CHANNELS.runSteeringUpdate, IPC_CHANNELS.runSteeringWithdraw]) {
+      const input = {
+        sessionId: active.id,
+        runId: "run",
+        messageId: "message",
+        expectedRevision: 0,
+      };
+      expect(quick.permitsIpc(channel, [input])).toBe(true);
+      expect(quick.permitsIpc(channel, [{ ...input, sessionId: "other" }])).toBe(false);
+      expect(quick.permitsIpc(channel, [input, "extra"])).toBe(false);
+      expect(quick.permitsIpc(channel, [null])).toBe(false);
+    }
     expect(
       quick.permitsIpc(IPC_CHANNELS.runSteeringSend, [
         { sessionId: active.id, runId: "run", requestId: "request", text: "Use the new scope" },

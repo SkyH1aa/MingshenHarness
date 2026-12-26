@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -132,6 +133,29 @@ function appendDisplaySummary(f: ReturnType<typeof fixture>) {
   });
 }
 
+function legacyUsageConfiguration(
+  f: ReturnType<typeof fixture>,
+  session = f.session,
+  provider = f.provider,
+  model = f.model,
+): Record<string, unknown> {
+  const configuration = (
+    f.service as unknown as {
+      usageConfiguration: (
+        session: typeof f.session,
+        provider: typeof f.provider,
+        model: typeof f.model,
+      ) => Record<string, unknown>;
+    }
+  ).usageConfiguration(session, provider, model);
+  const { contextAccountingVersion: _accountingVersion, ...legacy } = configuration;
+  return legacy;
+}
+
+function hash(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
 describe("context usage restoration", () => {
   it("restores bounded request and provider usage for a large checkpoint across SQLite reopen", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-large-context-restore-"));
@@ -143,7 +167,7 @@ describe("context usage restoration", () => {
       await prepareLargeCheckpoint(f);
       const initial = f.service.state(f.session.id);
       expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).toMatchObject({
-        version: 2,
+        version: 3,
         usedTokens: initial?.usedTokens,
       });
       expect(await f.createService().restore(f.session.id)).toMatchObject({
@@ -161,7 +185,7 @@ describe("context usage restoration", () => {
       const saved = f.service.state(f.session.id) as ContextUsageView;
       expect(saved).toMatchObject({ usedTokens: 32500, source: "provider" });
       const snapshot = f.repository.getSetting(`context.snapshot.${f.session.id}`);
-      expect(snapshot).toMatchObject({ version: 2, usedTokens: 32500 });
+      expect(snapshot).toMatchObject({ version: 3, usedTokens: 32500 });
       appendDisplaySummary(f);
       f.database.close();
       reopened = openDatabase(path);
@@ -237,10 +261,14 @@ describe("context usage restoration", () => {
         });
       else f.repository.updateSession(f.session.id, { systemPrompt: "Changed prompt" });
       const restored = await f.createService().restore(f.session.id);
-      expect(restored?.source).toBe("estimate");
+      expect(restored?.source).toBe(mutation === "append" ? "provider" : "estimate");
       expect(restored?.estimateScope).toBe("local");
       expect(restored?.usedTokens).not.toBe(32500);
-      expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).toBeNull();
+      if (mutation === "append")
+        expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).toMatchObject({
+          version: 3,
+        });
+      else expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).toBeNull();
     } finally {
       f.database.close();
     }
@@ -396,6 +424,131 @@ describe("context usage restoration", () => {
         restored: true,
       });
       expect(f.service.state(f.session.id)?.modelId).toBe(f.model.id);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("migrates a retained legacy-valid small snapshot instead of restoring its inflated count", async () => {
+    const f = fixture();
+    try {
+      const session = f.repository.updateSession(f.session.id, { modelId: f.model.id });
+      f.append("Existing task");
+      f.service.recordResponse({ ...f.input, session }, { inputTokens: 128_624, outputTokens: 0 });
+      const saved = f.service.state(f.session.id) as ContextUsageView;
+      const observation = f.repository.getSetting(`context.observation.${f.session.id}`) as Record<
+        string,
+        unknown
+      >;
+      const {
+        configuration: _observationConfiguration,
+        history: _observationHistory,
+        ...legacyObservation
+      } = observation;
+      f.repository.setSetting(`context.observation.${f.session.id}`, legacyObservation);
+      const legacyHistory = (
+        f.service as unknown as {
+          smallHistorySignature: (sessionId: string) => string | null;
+        }
+      ).smallHistorySignature(f.session.id);
+      const legacySnapshot = hash({
+        ...legacyUsageConfiguration(f, session),
+        history: legacyHistory,
+      });
+      const inflated = 214_376;
+      f.repository.setSetting(`context.snapshot.${f.session.id}`, legacySnapshot);
+      f.repository.setSetting(`context.view.${f.session.id}`, {
+        ...saved,
+        usedTokens: inflated,
+        source: "estimate",
+        estimateScope: "local",
+        updatedAt: "2026-12-09T00:00:00.000Z",
+      });
+      const restored = await f.createService().restore(f.session.id);
+      expect(restored).toMatchObject({
+        usedTokens: 128_624,
+        source: "provider",
+        restored: true,
+      });
+      expect(restored?.usedTokens).not.toBe(inflated);
+      expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).not.toBe(legacySnapshot);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("migrates a retained legacy-valid large snapshot through the provider observation", async () => {
+    const f = fixture();
+    try {
+      await prepareLargeCheckpoint(f);
+      f.service.recordResponse(f.input, { inputTokens: 128_624, outputTokens: 0 });
+      const saved = f.service.state(f.session.id) as ContextUsageView;
+      const observation = f.repository.getSetting(`context.observation.${f.session.id}`) as Record<
+        string,
+        unknown
+      >;
+      const {
+        configuration: _observationConfiguration,
+        history: _observationHistory,
+        ...legacyObservation
+      } = observation;
+      f.repository.setSetting(`context.observation.${f.session.id}`, legacyObservation);
+      const currentSnapshot = f.repository.getSetting(`context.snapshot.${f.session.id}`) as Record<
+        string,
+        unknown
+      >;
+      const inflated = 214_376;
+      f.repository.setSetting(`context.snapshot.${f.session.id}`, {
+        ...currentSnapshot,
+        version: 2,
+        configuration: hash(legacyUsageConfiguration(f)),
+        usedTokens: inflated,
+        source: "estimate",
+        estimateScope: "local",
+        updatedAt: "2026-12-09T00:00:00.000Z",
+      });
+      f.repository.setSetting(`context.view.${f.session.id}`, {
+        ...saved,
+        usedTokens: inflated,
+        source: "estimate",
+        estimateScope: "local",
+        updatedAt: "2026-12-09T00:00:00.000Z",
+      });
+      expect(currentSnapshot).toMatchObject({ version: 3 });
+      expect(
+        (
+          f.service as unknown as {
+            matchesLegacyUsageSnapshot: (
+              session: typeof f.session,
+              provider: typeof f.provider,
+              model: typeof f.model,
+              saved: ContextUsageView,
+            ) => boolean;
+          }
+        ).matchesLegacyUsageSnapshot(
+          f.repository.getSession(f.session.id) as typeof f.session,
+          f.provider,
+          f.model,
+          {
+            ...saved,
+            usedTokens: inflated,
+            source: "estimate",
+            estimateScope: "local",
+            updatedAt: "2026-12-09T00:00:00.000Z",
+          },
+        ),
+      ).toBe(true);
+
+      const restored = await f.createService().restore(f.session.id);
+      expect(restored).toMatchObject({
+        usedTokens: 128_624,
+        source: "provider",
+        restored: true,
+      });
+      expect(f.repository.getSetting(`context.snapshot.${f.session.id}`)).toMatchObject({
+        version: 3,
+        usedTokens: 128_624,
+      });
     } finally {
       f.database.close();
     }

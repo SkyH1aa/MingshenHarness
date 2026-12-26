@@ -129,6 +129,17 @@ function snapshotMatchesPlanDefinition(snapshot: PlanSnapshot, plan: SessionPlan
   });
 }
 
+function snapshotStepMatchesDefinition(snapshot: PlanSnapshot, step: SessionTodo): boolean {
+  const snapshotStep = snapshot.steps.find((item) => item.id === step.id);
+  if (!snapshotStep) return false;
+  return (
+    snapshotStep.content.trim() === step.content.trim() &&
+    snapshotStep.priority === step.priority &&
+    JSON.stringify([...snapshotStep.dependsOn].sort()) ===
+      JSON.stringify([...(step.dependsOn ?? [])].sort())
+  );
+}
+
 export interface PlanStepTransactionInput {
   sessionId: string;
   nextSteps: SessionTodo[];
@@ -290,7 +301,15 @@ export class PlanClaimService {
           existing.ownerSessionId === input.ownerSessionId &&
           existing.status === "active"
         ) {
-          const claim = this.heartbeat({ claimId: existing.id, ownerRunId: input.runId });
+          const claim =
+            existing.revision === current.revision
+              ? this.heartbeat({ claimId: existing.id, ownerRunId: input.runId })
+              : this.resumeClaimAfterRevisionAdvance({
+                  claim: existing,
+                  current,
+                  runId: input.runId,
+                  ownerSessionId: input.ownerSessionId,
+                });
           this.database.exec(`release ${savepoint};`);
           return { plan: this.readPlan(input.sessionId), claim };
         }
@@ -400,6 +419,88 @@ export class PlanClaimService {
     if (Number(updated.changes) !== 1) throw this.claimMutationConflict(input.claimId, "renewed");
     const claim = this.getClaim(input.claimId);
     if (!claim) throw new Error("Plan claim disappeared while renewing its lease.");
+    return claim;
+  }
+
+  private resumeClaimAfterRevisionAdvance(input: {
+    claim: PlanStepClaimView;
+    current: SessionPlan;
+    runId: string;
+    ownerSessionId: string;
+  }): PlanStepClaimView {
+    this.refreshExpiredClaim(input.claim.id);
+    const row = this.claimRow(input.claim.id);
+    if (!row) throw new PlanClaimError("claim_not_found", "The plan step claim no longer exists.");
+    const snapshot = this.requireClaimSnapshot(row);
+    if (
+      text(row.owner_run_id) !== input.runId ||
+      text(row.owner_session_id) !== input.ownerSessionId
+    )
+      throw new PlanClaimError(
+        "claim_owner_mismatch",
+        "Only the session and run that own this plan step may resume it.",
+      );
+    if (text(row.status) !== "active")
+      throw new PlanClaimError(
+        "claim_inspection_required",
+        `A ${text(row.status)} claim cannot resume without inspection.`,
+      );
+    const rowGeneration = integer(row.generation, 1);
+    if (rowGeneration !== input.current.generation)
+      throw new PlanClaimError(
+        "claim_inspection_required",
+        "The claim belongs to an old plan generation. Inspect it before recovery.",
+      );
+    const timestamp = now();
+    if (!this.isLeaseLive(text(row.lease_until), timestamp))
+      throw new PlanClaimError(
+        "claim_inspection_required",
+        "The claim lease is no longer live. Inspect it before recovery.",
+      );
+    const rowRevision = integer(row.revision);
+    if (rowRevision > input.current.revision)
+      throw new PlanClaimError(
+        "claim_inspection_required",
+        "The claim revision is ahead of the canonical plan. Inspect it before recovery.",
+      );
+    const step = input.current.steps.find((item) => item.id === text(row.step_id));
+    if (
+      !step ||
+      !["pending", "in_progress"].includes(step.status) ||
+      !snapshotStepMatchesDefinition(snapshot, step)
+    )
+      throw new PlanClaimError(
+        "claim_snapshot_invalid",
+        "The plan step definition changed after the claim snapshot was frozen. Inspect the claim before recovery.",
+      );
+    const claimVersion = integer(row.claim_version, 1);
+    const updated = this.database
+      .prepare(
+        `update plan_step_claims
+         set revision = ?, lease_until = ?, heartbeat_at = ?,
+           claim_version = claim_version + 1, updated_at = ?
+         where id = ? and session_id = ? and generation = ? and revision = ?
+           and owner_session_id = ? and owner_run_id = ? and status = 'active'
+           and claim_version = ? and lease_until >= ?`,
+      )
+      .run(
+        input.current.revision,
+        addMilliseconds(timestamp, CLAIM_LEASE_MS),
+        timestamp,
+        timestamp,
+        input.claim.id,
+        input.claim.sessionId,
+        input.current.generation,
+        rowRevision,
+        input.ownerSessionId,
+        input.runId,
+        claimVersion,
+        timestamp,
+      );
+    if (Number(updated.changes) !== 1)
+      throw this.claimMutationConflict(input.claim.id, "resumed after the plan changed");
+    const claim = this.getClaim(input.claim.id);
+    if (!claim) throw new Error("Plan claim disappeared while resuming it.");
     return claim;
   }
 
@@ -562,7 +663,8 @@ export class PlanClaimService {
       const initialRows = this.database
         .prepare(
           `select id, owner_run_id, session_id from plan_step_claims
-           where owner_run_id = ? and status = 'active'`,
+           where owner_run_id = ?
+             and status in ('active', 'stale', 'cancel_requested')`,
         )
         .all(ownerRunId) as Row[];
       for (const sessionId of new Set(initialRows.map((row) => text(row.session_id)))) {
@@ -571,11 +673,15 @@ export class PlanClaimService {
       const rows = this.database
         .prepare(
           `select * from plan_step_claims
-           where owner_run_id = ? and status = 'active'`,
+           where owner_run_id = ?
+             and status in ('active', 'stale', 'cancel_requested')`,
         )
         .all(ownerRunId) as Row[];
       const sessions = new Set<string>();
       for (const row of rows) {
+        const sessionId = text(row.session_id);
+        if (sessionId) sessions.add(sessionId);
+        if (text(row.status) !== "active") continue;
         if (!this.claimSnapshot(row, { allowLegacyExemption: true })) continue;
         const result = this.applySettlement({
           claimId: text(row.id),
@@ -629,13 +735,13 @@ export class PlanClaimService {
       const generation = input.advanceGeneration ? current.generation + 1 : current.generation;
       if (input.advanceGeneration) this.setGeneration(input.sessionId, generation);
       const written = write(generation);
-      if (!input.advanceGeneration)
-        this.reconcileClaimsAfterUpdate(
-          current.generation,
-          input.nextSteps,
-          input.ownerRunId ?? null,
-          claims,
-        );
+      this.reconcileClaimsAfterUpdate(
+        generation,
+        current.revision + 1,
+        input.nextSteps,
+        input.ownerRunId ?? null,
+        claims,
+      );
       this.database.exec(`release ${savepoint};`);
       if (!this.deferredCoordinationNotifications.has(input.sessionId))
         this.changed?.(input.sessionId);
@@ -828,44 +934,36 @@ export class PlanClaimService {
         updated.steps.length !== expectedSteps.length ||
         expectedSteps.some(
           (step, index) => !updated.steps[index] || !sameStep(step, updated.steps[index]),
-        ) ||
-        JSON.stringify(this.unresolvedClaims(input.sessionId, current.generation)) !==
-          JSON.stringify(claims)
+        )
       )
         throw new PlanClaimError(
           "plan_changed",
           "The coordination update changed existing plan or claim state. No steps were appended.",
         );
 
-      const settledAt = now();
-      for (const claim of claims) {
-        if (claim.status !== "active") continue;
-        const changed = this.database
-          .prepare(
-            `update plan_step_claims
-             set revision = ?, claim_version = claim_version + 1, updated_at = ?
-             where id = ? and session_id = ? and generation = ? and revision = ?
-               and owner_session_id = ? and owner_run_id = ? and status = 'active'
-               and claim_version = ? and lease_until >= ?`,
-          )
-          .run(
-            updated.revision,
-            settledAt,
-            claim.id,
-            input.sessionId,
-            current.generation,
-            current.revision,
-            claim.ownerSessionId,
-            claim.ownerRunId,
-            claim.claimVersion,
-            settledAt,
+      const updatedClaims = this.unresolvedClaims(input.sessionId, current.generation);
+      const updatedClaimsById = new Map(updatedClaims.map((claim) => [claim.id, claim]));
+      const claimsPreserved =
+        updatedClaims.length === claims.length &&
+        claims.every((claim) => {
+          const updatedClaim = updatedClaimsById.get(claim.id);
+          if (!updatedClaim || updatedClaim.status !== claim.status) return false;
+          if (claim.status !== "active")
+            return JSON.stringify(updatedClaim) === JSON.stringify(claim);
+          return (
+            updatedClaim.revision === updated.revision &&
+            updatedClaim.claimVersion === claim.claimVersion + 1 &&
+            updatedClaim.generation === claim.generation &&
+            updatedClaim.ownerSessionId === claim.ownerSessionId &&
+            updatedClaim.ownerRunId === claim.ownerRunId &&
+            updatedClaim.planSnapshotId === claim.planSnapshotId
           );
-        if (Number(changed.changes) !== 1)
-          throw new PlanClaimError(
-            "claim_version_conflict",
-            "An active claim changed or expired while coordination work was appended. Refresh and inspect it.",
-          );
-      }
+        });
+      if (!claimsPreserved)
+        throw new PlanClaimError(
+          "plan_changed",
+          "The coordination update changed existing claim ownership or snapshot state. No steps were appended.",
+        );
       this.database.exec(`release ${savepoint};`);
       this.changed?.(input.sessionId);
       return result;
@@ -911,55 +1009,105 @@ export class PlanClaimService {
 
   private reconcileClaimsAfterUpdate(
     generation: number,
+    revision: number,
     nextSteps: SessionTodo[],
     ownerRunId: string | null,
     claims: PlanStepClaimView[],
   ): void {
-    if (!ownerRunId) return;
     const byId = new Map(nextSteps.map((step) => [step.id, step]));
+    const timestamp = now();
     for (const claim of claims) {
-      if (claim.ownerRunId !== ownerRunId || claim.status !== "active" || !claim.planSnapshotId)
-        continue;
+      if (claim.status !== "active" || !claim.planSnapshotId) continue;
       const step = byId.get(claim.stepId);
       if (!step) continue;
+      const row = this.claimRow(claim.id);
+      if (!row)
+        throw new PlanClaimError("claim_not_found", "The plan step claim no longer exists.");
+      const snapshot = this.requireClaimSnapshot(row);
+      if (!snapshotStepMatchesDefinition(snapshot, step))
+        throw new PlanClaimError(
+          "claim_snapshot_invalid",
+          `Plan step ${claim.stepId} no longer matches its immutable claim snapshot.`,
+        );
+      const ownedByRun = Boolean(ownerRunId && claim.ownerRunId === ownerRunId);
+      let updated: { changes: number | bigint };
       if (step.status === "completed" || step.status === "cancelled") {
-        const timestamp = now();
-        this.database
+        if (!ownedByRun) continue;
+        updated = this.database
           .prepare(
             `update plan_step_claims
-             set status = 'completed', summary = case
+             set revision = ?, status = 'completed', summary = case
                    when summary = '' then ? else summary end,
                  updated_at = ?, completed_at = ?, claim_version = claim_version + 1
-             where id = ? and generation = ? and owner_run_id = ? and status = 'active'`,
+             where id = ? and session_id = ? and generation = ? and revision = ?
+               and owner_session_id = ? and owner_run_id = ? and status = 'active'
+               and claim_version = ?`,
           )
           .run(
+            revision,
             step.status === "completed"
               ? "Completed through update_todos."
               : "Cancelled through update_todos.",
             timestamp,
             timestamp,
             claim.id,
+            claim.sessionId,
             generation,
+            claim.revision,
+            claim.ownerSessionId,
             ownerRunId,
+            claim.claimVersion,
           );
       } else if (step.status !== "in_progress") {
-        const timestamp = now();
-        this.database
+        if (!ownedByRun) continue;
+        updated = this.database
           .prepare(
             `update plan_step_claims
-             set status = 'released', summary = ?, updated_at = ?, completed_at = ?,
+             set revision = ?, status = 'released', summary = ?, updated_at = ?, completed_at = ?,
                claim_version = claim_version + 1
-             where id = ? and generation = ? and owner_run_id = ? and status = 'active'`,
+             where id = ? and session_id = ? and generation = ? and revision = ?
+               and owner_session_id = ? and owner_run_id = ? and status = 'active'
+               and claim_version = ?`,
           )
           .run(
+            revision,
             "Released through update_todos without completion.",
             timestamp,
             timestamp,
             claim.id,
+            claim.sessionId,
             generation,
+            claim.revision,
+            claim.ownerSessionId,
             ownerRunId,
+            claim.claimVersion,
+          );
+      } else {
+        updated = this.database
+          .prepare(
+            `update plan_step_claims
+             set revision = ?, claim_version = claim_version + 1, updated_at = ?
+             where id = ? and session_id = ? and generation = ? and revision = ?
+               and owner_session_id = ? and owner_run_id = ? and status = 'active'
+               and claim_version = ?`,
+          )
+          .run(
+            revision,
+            timestamp,
+            claim.id,
+            claim.sessionId,
+            generation,
+            claim.revision,
+            claim.ownerSessionId,
+            claim.ownerRunId,
+            claim.claimVersion,
           );
       }
+      if (Number(updated.changes) !== 1)
+        throw new PlanClaimError(
+          "claim_version_conflict",
+          `Plan step claim ${claim.id} changed while the plan revision was advancing. Refresh and inspect it.`,
+        );
     }
   }
 

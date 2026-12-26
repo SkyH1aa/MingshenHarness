@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { spawn as spawnPortable } from "cross-spawn";
 import type {
+  ExtensionView,
   McpOAuthStartResult,
   McpServerSaveInput,
   McpServerTestResult,
@@ -424,11 +425,14 @@ export class McpService {
   }
 
   list(): McpServerView[] {
-    return this.repository.listMcpServers().map((server) => {
+    const servers = this.repository.listMcpServers();
+    if (!servers.length) return [];
+    const pluginOwners = this.pluginServerOwners(this.repository.listExtensions());
+    return servers.map((server) => {
       const secrets = this.secretConfig(server.id);
       const oauth = secrets.oauth;
       const oauthAuthenticated = Boolean(oauth?.accessToken || oauth?.refreshToken);
-      const pluginAvailable = this.isPluginServerAvailable(server.id);
+      const pluginAvailable = this.isPluginServerAvailable(server.id, pluginOwners);
       const hasConnection =
         server.transport === "stdio" ? Boolean(server.command) : Boolean(server.url);
       const secretsConfigured =
@@ -446,16 +450,26 @@ export class McpService {
     });
   }
 
-  private isPluginServerAvailable(serverId: string): boolean {
-    const owners = this.repository
-      .listExtensions()
-      .filter(
-        (extension) =>
-          extension.type === "plugin" &&
-          extension.mcpServerNames.some(
-            (serverName) => pluginMcpServerId(extension.id, serverName) === serverId,
-          ),
-      );
+  private pluginServerOwners(extensions: readonly ExtensionView[]): Map<string, ExtensionView[]> {
+    const owners = new Map<string, ExtensionView[]>();
+    for (const extension of extensions) {
+      if (extension.type !== "plugin") continue;
+      for (const serverName of extension.mcpServerNames) {
+        const serverId = pluginMcpServerId(extension.id, serverName);
+        const current = owners.get(serverId);
+        if (current) {
+          if (current.at(-1) !== extension) current.push(extension);
+        } else owners.set(serverId, [extension]);
+      }
+    }
+    return owners;
+  }
+
+  private isPluginServerAvailable(
+    serverId: string,
+    pluginOwners = this.pluginServerOwners(this.repository.listExtensions()),
+  ): boolean {
+    const owners = pluginOwners.get(serverId) ?? [];
     return owners.length === 0 || (owners.length === 1 && Boolean(owners[0]?.enabled));
   }
 

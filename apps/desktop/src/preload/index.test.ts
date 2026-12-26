@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { HISTORY_IMPORT_BYTE_BUDGET, HISTORY_IMPORT_MAX_SESSIONS } from "../shared/history-import";
 import { IPC_CHANNELS, type MingshenDesktopApi } from "../shared/ipc";
+import { STARTUP_PRESENTATION_CHANNELS } from "../shared/startup-presentation";
 
 const electron = vi.hoisted(() => ({
   listeners: new Map<string, (...args: unknown[]) => void>(),
@@ -36,6 +37,15 @@ describe("chat stop preload", () => {
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.chatStop, "session", "run");
     await expect(api.stopChat("session")).resolves.toBeUndefined();
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.chatStop, "session", undefined);
+  });
+});
+
+describe("startup paint preload", () => {
+  it("uses the dedicated one-way startup paint acknowledgement", () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.send.mockClear();
+    api.reportStartupPainted();
+    expect(electron.send).toHaveBeenLastCalledWith(STARTUP_PRESENTATION_CHANNELS.rendererPainted);
   });
 });
 
@@ -147,13 +157,22 @@ describe("plan approval preload", () => {
 describe("Run settlement recovery preload", () => {
   it("forwards bounded list and explicit recovery inputs through dedicated channels", async () => {
     const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
-    electron.invoke.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce({
-      outcome: "settled",
-    });
-    await api.listRunSettlementRecoveries({ sessionId: "session-1", limit: 20 });
+    electron.invoke
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [],
+        offset: 40,
+        limit: 20,
+        total: 0,
+      })
+      .mockResolvedValueOnce({
+        outcome: "settled",
+      });
+    await api.listRunSettlementRecoveries({ sessionId: "session-1", limit: 20, offset: 40 });
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.runSettlementRecoveryList, {
       sessionId: "session-1",
       limit: 20,
+      offset: 40,
     });
     await api.listRunSettlementRecoveries();
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.runSettlementRecoveryList, {});
@@ -175,6 +194,14 @@ describe("Run settlement recovery preload", () => {
       IPC_CHANNELS.runSettlementRecoveryResolve,
       input,
     );
+    await api.retryRunSettlementRecovery({
+      runId: "run-1",
+      expectedRevision: 4,
+    });
+    expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.runSettlementRecoveryRetry, {
+      runId: "run-1",
+      expectedRevision: 4,
+    });
   });
 });
 
@@ -198,6 +225,30 @@ describe("snapshot management preload", () => {
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotRetentionGet);
     await api.setSnapshotRetention(retention);
     expect(electron.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.snapshotRetentionSet, retention);
+  });
+});
+
+describe("trajectory metadata preload", () => {
+  it("forwards metadata and exact payload lookups through dedicated channels", async () => {
+    const api = electron.exposed.get("mingshen") as MingshenDesktopApi;
+    electron.invoke.mockReset().mockResolvedValue([]);
+
+    const cursor = { createdAt: "2026-01-01", sequence: 1, rowId: 1, snapshotRowId: 3 };
+    await api.listTrajectoryHeaders("session-1", cursor);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.trajectoryHeaders,
+      "session-1",
+      cursor,
+    );
+
+    await api.getTrajectoryPayload("session-1", "run-1", "event-1", 2);
+    expect(electron.invoke).toHaveBeenLastCalledWith(
+      IPC_CHANNELS.trajectoryPayload,
+      "session-1",
+      "run-1",
+      "event-1",
+      2,
+    );
   });
 });
 

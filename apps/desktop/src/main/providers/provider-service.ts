@@ -30,11 +30,13 @@ import { geminiModelPath, geminiRecord } from "./gemini-format";
 import { parseImageGenerationCandidatesDetailed } from "./image-generation";
 import { normalizeRemoteImageUrl } from "./image-result-download";
 import type { BeforeModelRequestHook } from "./model-stream";
+import { readResponseChunks } from "./response-reader";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const IMAGE_CONNECTION_TEST_TIMEOUT_MS = 600_000;
 const MAX_DIAGNOSTIC_BODY = 50_000;
 const MAX_CONNECTION_TEST_RESPONSE_BYTES = 36 * 1024 * 1024;
+const MAX_MODEL_LIST_RESPONSE_BYTES = 8 * 1024 * 1024;
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PROTOCOLS = [
   "anthropic_messages",
@@ -523,33 +525,30 @@ function buildConnectionTestRequest(
   }
 }
 
-async function readBoundedResponse(response: Response, maxBytes: number): Promise<string> {
+async function readBoundedResponse(
+  response: Response,
+  maxBytes: number,
+  label = "供应商连接测试响应",
+  signal?: AbortSignal,
+): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length") ?? 0);
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new Error("供应商连接测试响应超过安全上限。");
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`${label}超过安全上限。`);
   }
-  const reader = response.body?.getReader();
-  if (!reader) {
+  if (!response.body) {
+    signal?.throwIfAborted();
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > maxBytes) throw new Error("供应商连接测试响应超过安全上限。");
+    if (bytes.length > maxBytes) throw new Error(`${label}超过安全上限。`);
     return bytes.toString("utf8");
   }
 
   const chunks: Buffer[] = [];
   let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error("供应商连接测试响应超过安全上限。");
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const value of readResponseChunks(response.body, signal)) {
+    total += value.byteLength;
+    if (total > maxBytes) throw new Error(`${label}超过安全上限。`);
+    chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks, total).toString("utf8");
 }
@@ -938,7 +937,12 @@ export class ProviderService {
         headers: buildAuthHeaders(headers),
         signal,
       });
-      const raw = await response.text();
+      const raw = await readBoundedResponse(
+        response,
+        MAX_MODEL_LIST_RESPONSE_BYTES,
+        "模型列表响应",
+        signal,
+      );
 
       if (!response.ok) {
         throw new Error(
@@ -1022,7 +1026,12 @@ export class ProviderService {
         body: JSON.stringify(request.body),
         signal: controller.signal,
       });
-      const raw = await readBoundedResponse(response, MAX_CONNECTION_TEST_RESPONSE_BYTES);
+      const raw = await readBoundedResponse(
+        response,
+        MAX_CONNECTION_TEST_RESPONSE_BYTES,
+        "供应商连接测试响应",
+        controller.signal,
+      );
       const latencyMs = Math.round(performance.now() - startedAt);
       let payload: unknown = null;
       let body = raw;
@@ -1101,11 +1110,15 @@ export class ProviderService {
 
   getActiveApiKey(
     providerId: string,
-    options: { approved?: boolean; modelConfigId?: string } = {},
+    options: {
+      approved?: boolean;
+      modelConfigId?: string;
+      onKeyResolved?: (keyId: string) => void;
+    } = {},
   ): string {
     this.managedPolicy?.assertOperational("供应商请求");
     this.managedPolicy?.assertProvider(providerId, options.modelConfigId, options);
-    return this.readActiveKey(this.requireProvider(providerId));
+    return this.readActiveKey(this.requireProvider(providerId), options.onKeyResolved);
   }
 
   private requireProvider(providerId: string): ProviderView {
@@ -1116,11 +1129,12 @@ export class ProviderService {
     return provider;
   }
 
-  private readActiveKey(provider: ProviderView): string {
+  private readActiveKey(provider: ProviderView, onKeyResolved?: (keyId: string) => void): string {
     const activeKey = this.repository.getActiveKey(provider.id);
     if (!activeKey) {
       throw new Error("该供应商没有可用的 API Key。");
     }
+    onKeyResolved?.(activeKey.id);
     return this.secretStore.read(activeKey.secretRef);
   }
 

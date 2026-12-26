@@ -17,7 +17,7 @@ import {
   Workflow,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CustomCommandView, SessionView } from "../../../shared/domain";
 import type {
@@ -41,9 +41,9 @@ import { SearchMatch } from "./SearchMatch";
 import "./CommandPalette.css";
 
 export interface CommandPaletteProps {
-  open: boolean;
   onClose: () => void;
   sessionId?: string | null;
+  selectedSession: SessionView | null;
   onOpenFile: (absolutePath: string) => void;
   onSelectSession: (sessionId: string) => void;
   onCommand: (commandId: string) => void;
@@ -273,10 +273,44 @@ async function settle<T>(promise: Promise<T>): Promise<{ value: T | null; error:
   }
 }
 
+// Keep the modal's visibility local so opening it does not rerender the workbench
+// or restart its background and title effects while the dialog takes focus.
+export function CommandPaletteTrigger(props: Omit<CommandPaletteProps, "onClose">) {
+  const en = useLocale() === "en";
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const togglePalette = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyP") {
+        if (event.isComposing || event.repeat) return;
+        event.preventDefault();
+        setOpen((current) => !current);
+      }
+    };
+    window.addEventListener("keydown", togglePalette);
+    return () => window.removeEventListener("keydown", togglePalette);
+  }, []);
+  return (
+    <>
+      <button
+        className="icon-button"
+        type="button"
+        title={en ? "Command palette (Ctrl+Shift+P)" : "命令面板（Ctrl+Shift+P）"}
+        aria-label={en ? "Command palette" : "命令面板"}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <CommandIcon size={16} aria-hidden="true" />
+      </button>
+      {open ? <CommandPalette {...props} onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
 export function CommandPalette({
-  open,
   onClose,
   sessionId,
+  selectedSession,
   onOpenFile,
   onSelectSession,
   onCommand,
@@ -287,7 +321,6 @@ export function CommandPalette({
   const dialogRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const filePagerRef = useRef<WorkspaceFileSearchPages | null>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
   const requestRef = useRef(0);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -306,11 +339,15 @@ export function CommandPalette({
   } | null>(null);
   const [sessions, setSessions] = useState<SessionView[]>([]);
   const [contexts, setContexts] = useState<SessionProjectContexts["contexts"]>({});
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState("");
   const [error, setError] = useState("");
-  const currentSession = currentPaletteSession(session, sessionId);
+  const knownSession = currentPaletteSession(selectedSession, sessionId);
+  const currentSession = knownSession ?? currentPaletteSession(session, sessionId);
+  const agentMode = currentSession?.agentMode;
+  const commandWorkspace =
+    currentSession?.parentSessionId || agentMode === "chat" ? null : currentSession?.workspacePath;
   const currentFileResults =
     currentSession && fileResults && paletteSearchScopeMatches(fileResults, sessionId, query)
       ? fileResults
@@ -341,56 +378,34 @@ export function CommandPalette({
     }
   }, []);
 
-  useEffect(() => {
-    if (!open) return;
+  useLayoutEffect(() => {
     const modal = modalRef.current;
+    const previous = document.activeElement;
     try {
       if (modal && !modal.open) modal.showModal();
     } catch {
       // Closing or replacing the portal can race with the browser modal lifecycle.
     }
-    restoreFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setQuery("");
-    setSelectedIndex(0);
-    setFileResults(null);
-    setSessions([]);
-    setContexts({});
-    setError("");
-    requestAnimationFrame(() => inputRef.current?.focus());
+    inputRef.current?.focus({ preventScroll: true });
     return () => {
       if (modal?.open) modal.close();
-      const previous = restoreFocusRef.current;
-      if (previous?.isConnected) requestAnimationFrame(() => previous.focus());
+      if (
+        document.activeElement === document.body &&
+        previous instanceof HTMLElement &&
+        previous.isConnected
+      )
+        previous.focus({ preventScroll: true });
     };
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    let alive = true;
     setSession(null);
-    setCustomCommands(null);
-    if (!open || !sessionId) {
-      return;
-    }
+    if (knownSession || !sessionId) return;
+    let alive = true;
     void window.mingshen
       .getSession(sessionId)
-      .then(async (current) => {
-        if (!alive) return;
-        setSession(current);
-        if (!current?.workspacePath) {
-          return;
-        }
-        const commands = await window.mingshen.listCustomCommands(current.workspacePath);
-        if (alive)
-          setCustomCommands({
-            sessionId,
-            commands: commands.filter(
-              (command) =>
-                !command.agent ||
-                command.agent === current.agentMode ||
-                (command.agent === "code" && current.agentMode === "work"),
-            ),
-          });
+      .then((current) => {
+        if (alive) setSession(current);
       })
       .catch((cause) => {
         if (alive) setError(cause instanceof Error ? cause.message : String(cause));
@@ -398,10 +413,35 @@ export function CommandPalette({
     return () => {
       alive = false;
     };
-  }, [open, sessionId]);
+  }, [knownSession, sessionId]);
 
   useEffect(() => {
-    if (!open) return;
+    setCustomCommands(null);
+    if (!sessionId || !commandWorkspace) return;
+    let alive = true;
+    void window.mingshen
+      .listCustomCommands(commandWorkspace)
+      .then((commands) => {
+        if (!alive || !commands.length) return;
+        setCustomCommands({
+          sessionId,
+          commands: commands.filter(
+            (command) =>
+              !command.agent ||
+              command.agent === agentMode ||
+              (command.agent === "code" && agentMode === "work"),
+          ),
+        });
+      })
+      .catch((cause) => {
+        if (alive) setError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sessionId, commandWorkspace, agentMode]);
+
+  useEffect(() => {
     const request = beginLatestRequest(requestRef);
     const search = query.trim();
     setLoading(true);
@@ -440,7 +480,7 @@ export function CommandPalette({
       window.clearTimeout(timer);
       invalidateLatestRequests(requestRef);
     };
-  }, [open, query]);
+  }, [query]);
 
   useEffect(() => {
     const search = query.trim();
@@ -449,7 +489,6 @@ export function CommandPalette({
     setFileLoading(false);
     setFileResults(null);
     if (
-      !open ||
       !sessionId ||
       !search ||
       !currentSession?.workspacePath ||
@@ -475,14 +514,7 @@ export function CommandPalette({
       if (filePagerRef.current === pager) filePagerRef.current = null;
       pager.cancel();
     };
-  }, [
-    open,
-    query,
-    sessionId,
-    currentSession?.agentMode,
-    currentSession?.workspacePath,
-    loadFilePage,
-  ]);
+  }, [query, sessionId, currentSession?.agentMode, currentSession?.workspacePath, loadFilePage]);
 
   const loadMoreFiles = useCallback(() => {
     const pager = filePagerRef.current;
@@ -490,7 +522,7 @@ export function CommandPalette({
   }, [fileLoading, fileError, loadFilePage]);
 
   useEffect(() => {
-    if (!open || fileLoading || fileError || !currentFileResults?.hasMore) return;
+    if (fileLoading || fileError || !currentFileResults?.hasMore) return;
     const results = resultsRef.current;
     if (
       !currentFileResults.items.length ||
@@ -499,7 +531,7 @@ export function CommandPalette({
       const timer = window.setTimeout(loadMoreFiles, 40);
       return () => window.clearTimeout(timer);
     }
-  }, [open, currentFileResults, fileLoading, fileError, loadMoreFiles]);
+  }, [currentFileResults, fileLoading, fileError, loadMoreFiles]);
 
   const commandItems = useMemo(() => {
     const sourceQuery = normalized(query);
@@ -576,7 +608,8 @@ export function CommandPalette({
     [commandItems, fileItems, sessionItems],
   );
   const flatItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
-  const activeItem = flatItems[Math.min(selectedIndex, Math.max(0, flatItems.length - 1))];
+  const activeIndex = Math.min(selectedIndex, flatItems.length - 1);
+  const activeItem = flatItems[activeIndex];
   const rows = useMemo<PaletteRow[]>(() => {
     let itemIndex = 0;
     return sections.flatMap((section) => [
@@ -589,19 +622,39 @@ export function CommandPalette({
       })),
     ]);
   }, [sections]);
-  const selectedRow = rows.findIndex(
-    (row) => row.kind === "item" && row.item.key === activeItem?.key,
+  const selectedRow = useMemo(() => {
+    if (activeIndex < 0) return -1;
+    let index = activeIndex;
+    let headings = 0;
+    for (const section of sections) {
+      headings++;
+      if (index < section.items.length) return activeIndex + headings;
+      index -= section.items.length;
+    }
+    return -1;
+  }, [activeIndex, sections]);
+  const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
+  const estimateSize = useCallback(
+    (index: number) => (rows[index]?.kind === "heading" ? 30 : 48),
+    [rows],
+  );
+  const rangeExtractor = useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indexes = defaultRangeExtractor(range);
+      if (selectedRow < 0) return indexes;
+      if (selectedRow < (indexes[0] ?? Infinity)) indexes.unshift(selectedRow);
+      else if (selectedRow > (indexes.at(-1) ?? -1)) indexes.push(selectedRow);
+      return indexes;
+    },
+    [selectedRow],
   );
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => resultsRef.current,
-    getItemKey: (index) => rows[index]?.key ?? index,
-    estimateSize: (index) => (rows[index]?.kind === "heading" ? 30 : 48),
-    rangeExtractor: (range) =>
-      [
-        ...new Set([...defaultRangeExtractor(range), ...(selectedRow >= 0 ? [selectedRow] : [])]),
-      ].sort((left, right) => left - right),
-    overscan: 8,
+    getItemKey,
+    estimateSize,
+    rangeExtractor,
+    overscan: 3,
   });
 
   useEffect(() => {
@@ -624,8 +677,6 @@ export function CommandPalette({
       onClose();
     }
   };
-
-  if (!open) return null;
 
   const moveSelection = (next: number) => {
     if (!flatItems.length) return;
@@ -760,7 +811,7 @@ export function CommandPalette({
                   </h3>
                 );
               const { item, itemIndex: index } = row;
-              const selected = index === selectedIndex;
+              const selected = index === activeIndex;
               return (
                 <button
                   className="command-palette__item"
@@ -776,7 +827,7 @@ export function CommandPalette({
                   type="button"
                   role="option"
                   aria-selected={selected}
-                  onMouseMove={() => setSelectedIndex(index)}
+                  onMouseEnter={() => setSelectedIndex(index)}
                   onClick={() => activate(item)}
                 >
                   <span className="command-palette__icon">

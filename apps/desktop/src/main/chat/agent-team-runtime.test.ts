@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatStreamEvent, SessionView } from "../../shared/domain";
+import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import { AgentTeamService } from "../agents/agent-team-service";
 import {
   CompletionDecisionService,
@@ -53,6 +53,21 @@ function deferred<T>() {
 
 function wire(init: RequestInit | undefined): WireBody {
   return JSON.parse(String(init?.body)) as WireBody;
+}
+
+function wireText(body: WireBody): string {
+  return JSON.stringify(body);
+}
+
+function isTeamMemberWire(body: WireBody): boolean {
+  return wireText(body).includes("User-configured Agent Team member rules");
+}
+
+function teamMemberBody(bodies: WireBody[], rule: string): WireBody | undefined {
+  return bodies.find((body) => {
+    const text = wireText(body);
+    return isTeamMemberWire(body) && text.includes(rule);
+  });
 }
 
 function insertFixtureModel(repository: Repository, providerId: string, modelId: string) {
@@ -250,6 +265,7 @@ function fixture(
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     runPostEditChecks: ReturnType<typeof vi.fn>;
     runPromises: Map<string, Promise<unknown>>;
     activeSubagents: number;
@@ -270,6 +286,7 @@ function fixture(
     async (owner: SessionView) =>
       `FIXTURE:${owner.id}:${owner.agentProfileId}\n${owner.systemPrompt}`,
   );
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   internal.runPostEditChecks = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
   cleanups.push(async () => {
@@ -325,9 +342,11 @@ describe("Agent Team execution", () => {
         const body = wire(init);
         bodies.push(body);
         assertToolPairs(body);
-        if (body.instructions?.includes("MEMBER_IMPLEMENTATION"))
-          return reply("IMPLEMENTATION_RESULT_REAL");
-        if (body.instructions?.includes("MEMBER_REVIEW")) return reply("REVIEW_RESULT_REAL");
+        const text = wireText(body);
+        if (isTeamMemberWire(body)) {
+          if (text.includes("MEMBER_IMPLEMENTATION")) return reply("IMPLEMENTATION_RESULT_REAL");
+          if (text.includes("MEMBER_REVIEW")) return reply("REVIEW_RESULT_REAL");
+        }
         leaderRequests += 1;
         if (leaderRequests === 1) return reply("I will integrate the team results.");
         const input = JSON.stringify(body.input);
@@ -445,9 +464,11 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (body.instructions?.includes("MEMBER_IMPLEMENTATION"))
-          return reply("NO_GOAL_IMPLEMENTATION_RESULT");
-        if (body.instructions?.includes("MEMBER_REVIEW")) return reply("NO_GOAL_REVIEW_RESULT");
+        const text = wireText(body);
+        if (isTeamMemberWire(body)) {
+          if (text.includes("MEMBER_IMPLEMENTATION")) return reply("NO_GOAL_IMPLEMENTATION_RESULT");
+          if (text.includes("MEMBER_REVIEW")) return reply("NO_GOAL_REVIEW_RESULT");
+        }
         leaderRequests += 1;
         if (leaderRequests === 1) return reply("PRELIMINARY_NO_GOAL_LEADER_TEXT");
         const input = JSON.stringify(body.input);
@@ -481,7 +502,7 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (body.instructions?.includes("User-configured Agent Team member rules"))
+        if (isTeamMemberWire(body))
           return await new Promise<Response>((_resolve, reject) => {
             init?.signal?.addEventListener(
               "abort",
@@ -530,7 +551,7 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        seen.push(body.instructions ?? "");
+        seen.push(wireText(body));
         return reply("Done with evidence.");
       }),
     );
@@ -599,12 +620,8 @@ describe("Agent Team execution", () => {
     expect(
       firstSnapshot?.members.find((member) => member.agentProfileId === "fixture-reviewer"),
     ).toMatchObject({ modelId: reviewA.id, profileName: reviewer.name });
-    expect(bodies.find((body) => body.instructions?.includes("MEMBER_IMPLEMENTATION"))?.model).toBe(
-      "preparation-global-a",
-    );
-    expect(bodies.find((body) => body.instructions?.includes("MEMBER_REVIEW"))?.model).toBe(
-      "preparation-review-a",
-    );
+    expect(teamMemberBody(bodies, "MEMBER_IMPLEMENTATION")?.model).toBe("preparation-global-a");
+    expect(teamMemberBody(bodies, "MEMBER_REVIEW")?.model).toBe("preparation-review-a");
 
     bodies.length = 0;
     const secondRun = await f.chat.send({ sessionId: f.session.id, text: "Run the next turn." });
@@ -616,12 +633,8 @@ describe("Agent Team execution", () => {
     expect(
       secondSnapshot?.members.find((member) => member.agentProfileId === "fixture-reviewer"),
     ).toMatchObject({ modelId: reviewB.id, profileName: "Updated reviewer" });
-    expect(bodies.find((body) => body.instructions?.includes("MEMBER_IMPLEMENTATION"))?.model).toBe(
-      "preparation-global-b",
-    );
-    expect(bodies.find((body) => body.instructions?.includes("MEMBER_REVIEW"))?.model).toBe(
-      "preparation-review-b",
-    );
+    expect(teamMemberBody(bodies, "MEMBER_IMPLEMENTATION")?.model).toBe("preparation-global-b");
+    expect(teamMemberBody(bodies, "MEMBER_REVIEW")?.model).toBe("preparation-review-b");
   });
 
   it.each(["disabled", "removed"] as const)(
@@ -711,9 +724,7 @@ describe("Agent Team execution", () => {
     expect(f.teams.getRunRecord(dispatched.runId)?.snapshot.members[0]?.modelId).toBe(
       atDispatch.id,
     );
-    expect(bodies.find((body) => body.instructions?.includes("MEMBER_IMPLEMENTATION"))?.model).toBe(
-      "queued-model-b",
-    );
+    expect(teamMemberBody(bodies, "MEMBER_IMPLEMENTATION")?.model).toBe("queued-model-b");
   });
 
   it.each([false, true])(
@@ -726,8 +737,7 @@ describe("Agent Team execution", () => {
         "fetch",
         vi.fn(async (_url: unknown, init?: RequestInit) => {
           const body = wire(init);
-          if (!body.instructions?.includes("User-configured Agent Team member rules"))
-            return reply("Waiting for members.");
+          if (!isTeamMemberWire(body)) return reply("Waiting for members.");
           memberRequests += 1;
           memberStarted.resolve();
           return await new Promise<Response>((_resolve, reject) => {
@@ -811,7 +821,7 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (!body.instructions?.includes("User-configured Agent Team member rules")) {
+        if (!isTeamMemberWire(body)) {
           leaderStarted.resolve();
           return reply("Waiting for members.");
         }
@@ -877,8 +887,7 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (!body.instructions?.includes("User-configured Agent Team member rules"))
-          return reply("Waiting for members.");
+        if (!isTeamMemberWire(body)) return reply("Waiting for members.");
         memberRequests += 1;
         if (memberRequests === 2) bothStarted.resolve();
         return await new Promise<Response>((_resolve, reject) => {
@@ -1019,8 +1028,11 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (body.instructions?.includes("MEMBER_IMPLEMENTATION")) return reply("   ");
-        if (body.instructions?.includes("MEMBER_REVIEW")) return reply("NONEMPTY_REVIEW_RESULT");
+        const text = wireText(body);
+        if (isTeamMemberWire(body)) {
+          if (text.includes("MEMBER_IMPLEMENTATION")) return reply("   ");
+          if (text.includes("MEMBER_REVIEW")) return reply("NONEMPTY_REVIEW_RESULT");
+        }
         return reply("SYNTHESIS_AFTER_EMPTY_MEMBER");
       }),
     );
@@ -1100,6 +1112,52 @@ describe("Agent Team execution", () => {
     ).toBe(true);
   });
 
+  it("starts configured team members under full access without repeating their profile ask", async () => {
+    const f = fixture();
+    const profile = f.repository.getAgentProfile("fixture-lead");
+    if (!profile) throw new Error("Missing fixture profile.");
+    f.repository.saveAgentProfile({ ...profile, permissions: { spawn_subagent: "ask" } });
+    f.repository.updateSession(f.session.id, { permissionMode: "full_access" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("All configured team members completed under full access.")),
+    );
+    const requests: ApprovalRequest[] = [];
+    const originalRequest = f.approvalBroker.request.bind(f.approvalBroker);
+    vi.spyOn(f.approvalBroker, "request").mockImplementation((request, signal) => {
+      requests.push(request);
+      const pending = originalRequest(request, signal);
+      queueMicrotask(() => {
+        if (f.approvalBroker.get(request.id))
+          f.approvalBroker.decide(
+            { approvalId: request.id, decision: "allow_once" },
+            { source: "local_control" },
+          );
+      });
+      return pending;
+    });
+
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "Run the configured team without redundant approval.",
+    });
+    await f.internal.runPromises.get(accepted.runId);
+
+    expect(requests).toEqual([]);
+    expect(f.repository.getSession(f.session.id)?.permissionMode).toBe("full_access");
+    expect(
+      f.repository
+        .listChildSessions(f.session.id)
+        .map((child) => child.agentProfileId)
+        .sort(),
+    ).toEqual(f.team.members.map((member) => member.agentProfileId).sort());
+    expect(
+      f.teams
+        .getRunRecord(accepted.runId)
+        ?.members.every((member) => member.status === "completed"),
+    ).toBe(true);
+  });
+
   it.each(["primary", "plan"] as const)(
     "uses frozen team models after approval for a %s member and a SubAgent",
     async (role) => {
@@ -1165,12 +1223,8 @@ describe("Agent Team execution", () => {
       expect(children.find((child) => child.agentProfileId === "fixture-reviewer")?.modelId).toBe(
         reviewModel.id,
       );
-      expect(
-        bodies.find((body) => body.instructions?.includes("MEMBER_IMPLEMENTATION"))?.model,
-      ).toBe("global-a");
-      expect(bodies.find((body) => body.instructions?.includes("MEMBER_REVIEW"))?.model).toBe(
-        "review-model",
-      );
+      expect(teamMemberBody(bodies, "MEMBER_IMPLEMENTATION")?.model).toBe("global-a");
+      expect(teamMemberBody(bodies, "MEMBER_REVIEW")?.model).toBe("review-model");
     },
   );
 
@@ -1184,8 +1238,8 @@ describe("Agent Team execution", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         const body = wire(init);
-        if (body.instructions?.includes("User-configured Agent Team member rules"))
-          memberRequests.push(body.instructions);
+        const text = wireText(body);
+        if (isTeamMemberWire(body)) memberRequests.push(text);
         return reply("Read-only evidence.");
       }),
     );

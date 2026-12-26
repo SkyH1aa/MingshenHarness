@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   estimateModelInputTokens,
+  GatewayTurnState,
+  modelCredentialCacheId,
   type PreparedModelRequest,
   type StreamTurnInput,
   streamModelTurn,
@@ -50,14 +52,17 @@ function input(protocol: StreamTurnInput["provider"]["protocol"]): StreamTurnInp
     signal: new AbortController().signal,
   };
 }
-function response(protocol: StreamTurnInput["provider"]["protocol"]): Response {
+function response(
+  protocol: StreamTurnInput["provider"]["protocol"],
+  headers: Record<string, string> = {},
+): Response {
   const complete =
     protocol === "anthropic_messages"
       ? { type: "message_stop" }
       : protocol === "openai_responses"
         ? { type: "response.completed" }
         : { choices: [{ delta: {}, finish_reason: "stop" }] };
-  return new Response(`data: ${JSON.stringify(complete)}\n\n`);
+  return new Response(`data: ${JSON.stringify(complete)}\n\n`, { headers });
 }
 async function consume(value: StreamTurnInput) {
   for await (const _event of streamModelTurn(value)) {
@@ -65,6 +70,311 @@ async function consume(value: StreamTurnInput) {
   }
 }
 describe("cache transport observers and tool-free compaction", () => {
+  it("discards a superseded request before preparing snapshots, delivery or usage accounting", async () => {
+    const fetcher = vi.fn();
+    const callback = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await consume({
+      ...input("openai_responses"),
+      isRequestCurrent: () => false,
+      onRequestPrepared: callback,
+      onBeforeRequest: callback,
+      onWireRequestStarted: callback,
+      onRequestUsage: callback,
+      retry: { maxRetries: 1, onRetry: callback },
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it("keeps gateway session affinity opt-in and never fabricates turn state", async () => {
+    const value = input("openai_responses");
+    const fetcher = vi.fn(async () => response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume(value);
+
+    const headers = new Headers(
+      (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].headers,
+    );
+    expect(headers.has("session_id")).toBe(false);
+    expect(headers.has("x-codex-turn-state")).toBe(false);
+  });
+
+  it("uses stable opaque gateway affinity per conversation only when enabled", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const fetcher = vi.fn(async () => response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume(value);
+    await consume(value);
+    const first = new Headers(
+      (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].headers,
+    );
+    const second = new Headers(
+      (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].headers,
+    );
+    expect(first.get("session_id")).toMatch(/^msh-session:[a-f0-9]{40}$/u);
+    expect(second.get("session_id")).toBe(first.get("session_id"));
+    expect(first.has("x-codex-turn-state")).toBe(false);
+
+    const otherSession = input("openai_responses");
+    otherSession.provider = value.provider;
+    const source = otherSession.messages[0];
+    if (!source) throw new Error("Missing fixture message");
+    otherSession.messages = [{ ...source, sessionId: "other-session" }];
+    await consume(otherSession);
+    const other = new Headers(
+      (fetcher.mock.calls[2] as unknown as [string, RequestInit])[1].headers,
+    );
+    expect(other.get("session_id")).not.toBe(first.get("session_id"));
+  });
+
+  it("binds cache and gateway identities to the credential actually sent", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      activeKeyId: "unchanged-key-id",
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const firstSecret = "cache-fixture-secret-one";
+    const rotatedSecret = "cache-fixture-secret-two";
+    const fetcher = vi.fn(async () => response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume({ ...value, apiKey: firstSecret });
+    await consume({ ...value, apiKey: firstSecret });
+    await consume({ ...value, apiKey: rotatedSecret });
+
+    const requests = fetcher.mock.calls.map((call) => {
+      const init = (call as unknown as [string, RequestInit])[1];
+      return { headers: new Headers(init.headers), body: JSON.parse(String(init.body)) };
+    });
+    const first = requests[0];
+    const repeated = requests[1];
+    const rotated = requests[2];
+    if (!first || !repeated || !rotated) throw new Error("Missing fixture requests");
+
+    expect(first.headers.get("authorization")).toBe(`Bearer ${firstSecret}`);
+    expect(repeated.headers.get("authorization")).toBe(`Bearer ${firstSecret}`);
+    expect(rotated.headers.get("authorization")).toBe(`Bearer ${rotatedSecret}`);
+    expect(first.body.prompt_cache_key).toMatch(/^msh:[a-f0-9]{60}$/u);
+    expect(first.headers.get("session_id")).toMatch(/^msh-session:[a-f0-9]{40}$/u);
+    expect(repeated.body.prompt_cache_key).toBe(first.body.prompt_cache_key);
+    expect(repeated.headers.get("session_id")).toBe(first.headers.get("session_id"));
+    expect(rotated.body.prompt_cache_key).not.toBe(first.body.prompt_cache_key);
+    expect(rotated.headers.get("session_id")).not.toBe(first.headers.get("session_id"));
+    expect(JSON.stringify(requests.map(({ body }) => body))).not.toContain(firstSecret);
+    expect(JSON.stringify(requests.map(({ body }) => body))).not.toContain(rotatedSecret);
+  });
+
+  it("does not let a caller-provided cache identity mask a rotated secret", async () => {
+    const value = input("openai_responses");
+    const keyId = "caller-wrapped-key-id";
+    value.provider = {
+      ...value.provider,
+      activeKeyId: keyId,
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const firstSecret = "{{SECRET_7wzkgm2c}}";
+    const rotatedSecret = "{{SECRET_m3vlfv2u}}";
+    const fetcher = vi.fn(async () => response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    const wrapped = (secret: string) => ({
+      ...value,
+      provider: {
+        ...value.provider,
+        activeKeyId: modelCredentialCacheId(keyId, secret),
+      },
+      apiKey: secret,
+    });
+    await consume(wrapped(firstSecret));
+    const rawFetcher = vi.fn(async () => response("openai_responses"));
+    vi.stubGlobal("fetch", rawFetcher);
+    await consume({ ...value, apiKey: firstSecret });
+    vi.stubGlobal("fetch", fetcher);
+    await consume(wrapped(rotatedSecret));
+
+    const requests = fetcher.mock.calls.map((call) => {
+      const init = (call as unknown as [string, RequestInit])[1];
+      return { headers: new Headers(init.headers), body: JSON.parse(String(init.body)) };
+    });
+    const rawInit = (rawFetcher.mock.calls[0] as unknown as [string, RequestInit])[1];
+    const raw = { headers: new Headers(rawInit.headers), body: JSON.parse(String(rawInit.body)) };
+    const first = requests[0];
+    const rotated = requests[1];
+    if (!first || !rotated) throw new Error("Missing fixture requests");
+
+    expect(raw.body.prompt_cache_key).toBe(first.body.prompt_cache_key);
+    expect(raw.headers.get("session_id")).toBe(first.headers.get("session_id"));
+    expect(rotated.body.prompt_cache_key).not.toBe(first.body.prompt_cache_key);
+    expect(rotated.headers.get("session_id")).not.toBe(first.headers.get("session_id"));
+  });
+
+  it("replays an opaque turn state only through the same user-turn instance", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const state = new GatewayTurnState();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response("openai_responses", { "x-codex-turn-state": "turn-one" }))
+      .mockResolvedValueOnce(response("openai_responses", { "x-codex-turn-state": "turn-two" }))
+      .mockResolvedValueOnce(response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume({ ...value, gatewayTurnState: state });
+    await consume({ ...value, gatewayTurnState: state });
+    await consume({ ...value, gatewayTurnState: new GatewayTurnState() });
+
+    const headers = fetcher.mock.calls.map(
+      (call) => new Headers((call as unknown as [string, RequestInit])[1].headers),
+    );
+    expect(headers[0]?.get("x-codex-turn-state")).toBeNull();
+    expect(headers[1]?.get("x-codex-turn-state")).toBe("turn-one");
+    expect(headers[2]?.get("x-codex-turn-state")).toBeNull();
+  });
+
+  it("replays a turn state returned by a retryable HTTP failure", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const state = new GatewayTurnState();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("Unavailable", {
+          status: 503,
+          headers: { "retry-after-ms": "0", "x-codex-turn-state": "retry-turn" },
+        }),
+      )
+      .mockResolvedValueOnce(response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume({
+      ...value,
+      gatewayTurnState: state,
+      retry: { maxRetries: 1, onRetry: vi.fn() },
+    });
+
+    const retriedHeaders = new Headers(
+      (fetcher.mock.calls[1] as unknown as [string, RequestInit])[1].headers,
+    );
+    expect(retriedHeaders.get("x-codex-turn-state")).toBe("retry-turn");
+  });
+
+  it("clears captured turn state when gateway affinity is disabled", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const state = new GatewayTurnState();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response("openai_responses", { "x-codex-turn-state": "turn-one" }))
+      .mockResolvedValueOnce(response("openai_responses"))
+      .mockResolvedValueOnce(response("openai_responses"));
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume({ ...value, gatewayTurnState: state });
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "off",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    await consume({ ...value, gatewayTurnState: state });
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    await consume({ ...value, gatewayTurnState: state });
+
+    const headers = fetcher.mock.calls.map(
+      (call) => new Headers((call as unknown as [string, RequestInit])[1].headers),
+    );
+    expect(headers[1]?.has("x-codex-turn-state")).toBe(false);
+    expect(headers[2]?.has("x-codex-turn-state")).toBe(false);
+  });
+
+  it("never exposes the opaque turn state in request snapshots or usage", async () => {
+    const value = input("openai_responses");
+    value.provider = {
+      ...value.provider,
+      promptCaching: {
+        mode: "auto",
+        ttl: "5m",
+        modelFamily: "auto",
+        gatewaySessionAffinity: true,
+      },
+    };
+    const prepared = vi.fn();
+    const usage = vi.fn();
+    const fetcher = vi.fn(async () =>
+      response("openai_responses", { "x-codex-turn-state": "opaque-turn-state" }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    await consume({
+      ...value,
+      gatewayTurnState: new GatewayTurnState(),
+      onRequestPrepared: prepared,
+      onRequestUsage: usage,
+    });
+
+    expect(JSON.stringify([prepared.mock.calls, usage.mock.calls])).not.toContain(
+      "opaque-turn-state",
+    );
+  });
+
   it.each(["anthropic_auto", "anthropic_breakpoints"] as const)(
     "marks the actual immutable-summary boundary after Anthropic serialization: %s",
     async (mode) => {

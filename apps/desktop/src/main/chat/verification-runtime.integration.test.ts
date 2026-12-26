@@ -316,6 +316,7 @@ async function fixture(
   });
   const internal = chat as unknown as {
     buildSystemPrompt: (session: SessionView) => Promise<string>;
+    buildRuntimePromptContext: (...args: unknown[]) => Promise<string>;
     prepareProjectMemory: () => Promise<void>;
     runPostEditChecks: () => Promise<string>;
     runVerification: (
@@ -338,6 +339,7 @@ async function fixture(
     runPromises: Map<string, Promise<unknown>>;
   };
   vi.spyOn(internal, "buildSystemPrompt").mockResolvedValue("Verification runtime fixture");
+  vi.spyOn(internal, "buildRuntimePromptContext").mockResolvedValue("");
   vi.spyOn(internal, "prepareProjectMemory").mockResolvedValue(undefined);
   vi.spyOn(internal, "runPostEditChecks").mockResolvedValue("");
   chat.setModelRetrySettings({ maxRetries: 0 });

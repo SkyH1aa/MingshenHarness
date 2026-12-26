@@ -100,6 +100,7 @@ export class CompactionRequestCache {
       baseSystemPrompt,
       messages: request.messages,
       tools: request.tools,
+      cacheScope: request.cacheScope ?? "agent",
       reasoningLevel: request.reasoningLevel,
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.topP !== undefined ? { topP: request.topP } : {}),

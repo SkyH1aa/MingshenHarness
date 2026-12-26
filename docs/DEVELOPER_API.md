@@ -1,6 +1,6 @@
 # Mingshen Harness 开发者接口
 
-适用版本：1.4.00 正式版 · Windows 10/11 x64
+适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
 
 本文说明本机 `/v1` API、随包 JavaScript SDK、CLI 和 ACP bridge。接口用于连接已经运行的 Mingshen Harness 桌面或托盘进程，不会启动独立后台服务，也不提供公网托管。
 
@@ -22,7 +22,7 @@
 
 ```json
 {
-  "version": "1.4.00",
+  "version": "1.4.01",
   "apiVersion": "v1",
   "runtimeEvents": true,
   "eventReplay": true,
@@ -176,6 +176,8 @@ Last-Event-ID: 129
 需要在模型工作期间补充要求时，向 `POST /v1/runs/{runId}/steer` 发送 `{"text":"保留旧格式"}`，并提供 `Idempotency-Key` 请求头。也可以在 JSON 中传 `requestId`，两处同时提供时必须一致。每条最多 8,000 个字符，同一运行最多同时等待 10 条，引导文本合计最多 32,000 个字符。服务端从运行记录确定所属会话。同键、同内容的重发沿用原 `messageId`，同键改内容或向已结束运行提交新引导会收到 `409`。
 
 HTTP `202` 表示宿主已经保存引导。通过 `GET /v1/runs/{runId}/activity` 查看 `steering.messages`，`pending` 表示排队，`delivered` 表示已接入模型请求上下文，`unapplied` 表示结束前未接入。`subagents` 列出本次运行目前可见的子任务、执行身份与活动，客户端可先检查 `runSteering`、`runActivity` 能力。
+
+桌面端允许用户修改或撤销仍在等待接入的手动补充。修改保留消息 ID 和顺序，`revision` 缺省为 0，每次保存递增。撤销后该条目从待发送列表移除。`readOnly` 为 `true` 的系统通知不可编辑。运行结束后输入区自动收起已接入的提示，按运行 ID 查询仍可查看该轮最终接入的内容和未应用的记录。
 
 运行中的子任务 `activity` 为 `preparing`（准备上下文或处理模型结果）、`waiting_model`（模型请求已发出，尚无有效流式进展）、`streaming_model`（已收到正文、思考或工具参数的有效增量）、`retrying_model`（模型请求重试期间）、`executing_tool`、`waiting_workspace_lock`、`waiting_approval` 或 `waiting_user`。会话显示正在等待用户处理但暂时无法核对具体请求时返回 `waiting_user_or_approval`；排队及结束任务沿用任务状态。若多个活动同时存在，审批、提问、工作区锁和工具依次优先于模型阶段。阶段是查询时刻的本地诊断，不代表模型已经停滞或外部副作用已结束。辅助模型调用和上下文压缩目前归入准备阶段。
 

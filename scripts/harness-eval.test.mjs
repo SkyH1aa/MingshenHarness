@@ -46,7 +46,7 @@ test("model fingerprints include actual routing and every generation budget", ()
 test("fixed offline baseline is reproducible and never claims a paid model evaluation", async () => {
   const suite = await loadBaseline();
   assert.equal(suite.version, 3);
-  assert.equal(suite.applicationVersion, "1.4.00");
+  assert.equal(suite.applicationVersion, "1.4.01");
   assert.equal(suite.tasks.length, 60);
   assert.deepEqual(
     Object.fromEntries(["L1", "L2", "L3"].map(tier => [tier, suite.tasks.filter(task => task.tier === tier).length])),
@@ -95,7 +95,7 @@ test("baseline loader validates tiers, unique tasks, fixture shapes, and the saf
   });
   const writeSuite = async (name, tasks) => {
     const path = resolve(root, `${name}.json`);
-    await writeFile(path, JSON.stringify({ version: 3, name, applicationVersion: "1.4.00", tasks }));
+    await writeFile(path, JSON.stringify({ version: 3, name, applicationVersion: "1.4.01", tasks }));
     return path;
   };
   try {
@@ -160,7 +160,7 @@ test("CLI exits non-zero for an incomplete evidence suite and zero only for comp
   const suite = fixtureObservations => ({
     version: 3,
     name: "CLI exit fixture",
-    applicationVersion: "1.4.00",
+    applicationVersion: "1.4.01",
     tasks: [
       {
         id: "always-observed",
@@ -282,7 +282,7 @@ test("captured Responses state and returned images are not confused with wire re
 });
 
 test("A/B comparisons reject mismatched models and unobserved Token Saver settings", () => {
-  const suite = { tasks: [{ id: "task" }], applicationVersion: "1.4.00" };
+  const suite = { tasks: [{ id: "task" }], applicationVersion: "1.4.01" };
   const first = { taskId: "task", taskFingerprint: "same-task", evidenceSource: "live_local_api", status: "pass", modelConfigurationFingerprint: "one", tokenSaver: false, tokenSaverVerified: true };
   const second = { ...first, tokenSaver: true, tokenSaverVerified: false };
   assert.equal(summarizeReport(suite, [first, second], "live_local_api").comparisons[0].comparable, false);

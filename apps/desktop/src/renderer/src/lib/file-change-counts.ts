@@ -1,4 +1,5 @@
 import type { FileChange } from "../../../shared/domain";
+import { fileChangeCountsUnavailable } from "../../../shared/file-change-counts";
 
 type FileChangeCounts = Pick<FileChange, "additions" | "deletions" | "countsIncomplete">;
 
@@ -17,5 +18,8 @@ export function fileChangeActivityDetail(
   detail: string,
   change: FileChange | null | undefined,
 ): string {
-  return change?.countsIncomplete ? detail.replace(/^\+\d+\s+-\d+\s*(?:·\s*)?/, "") : detail;
+  if (!change) return detail;
+  if (change.countsIncomplete) return detail.replace(/^\+\d+\s+-\d+\s*(?:·\s*)?/, "");
+  if (fileChangeCountsUnavailable(change)) return detail.replace(/^\+0\s+-0\s*(?:·\s*)?/, "");
+  return detail;
 }

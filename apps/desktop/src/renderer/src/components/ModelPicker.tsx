@@ -22,6 +22,7 @@ import {
 import { useFloatingPanel } from "../lib/use-floating-panel";
 import { useProviderOrderDrag } from "../lib/use-provider-order-drag";
 import { ModelCatalogFeedback, useModelCatalog } from "./ModelCatalogPreferences";
+import { ModelCatalogRows } from "./ModelCatalogRows";
 import { ModelCatalogSearch } from "./ModelCatalogSearch";
 
 export interface ModelSelection {
@@ -67,11 +68,13 @@ export function ModelPicker({
   const panelId = useId();
   const ordered = useMemo(
     () =>
-      orderCatalogProviders(
-        purpose === "image" ? imageOutputProviders(providers) : textOutputProviders(providers),
-        catalog.preferences.providerOrder,
-      ),
-    [providers, purpose, catalog.preferences.providerOrder],
+      open
+        ? orderCatalogProviders(
+            purpose === "image" ? imageOutputProviders(providers) : textOutputProviders(providers),
+            catalog.preferences.providerOrder,
+          )
+        : [],
+    [open, providers, purpose, catalog.preferences.providerOrder],
   );
   const searching = Boolean(query.trim());
   const visible = useMemo(() => filterCatalogProviders(ordered, query), [ordered, query]);
@@ -355,7 +358,10 @@ export function ModelPicker({
                     {favoritesExpanded ? (
                       <div className="model-picker__favorites-list">
                         {favorites.length ? (
-                          favorites.map(({ provider, model }) => modelRow(provider, model, true))
+                          <ModelCatalogRows
+                            items={favorites}
+                            render={({ provider, model }) => modelRow(provider, model, true)}
+                          />
                         ) : (
                           <p>
                             {locale === "en"
@@ -464,7 +470,14 @@ export function ModelPicker({
                                 {tr("\u8BE5\u4F9B\u5E94\u5546\u5C1A\u672A\u914D\u7F6E\u6A21\u578B")}
                               </p>
                             ) : (
-                              provider.models.map((model) => modelRow(provider, model))
+                              <ModelCatalogRows
+                                key={query}
+                                items={provider.models}
+                                selected={
+                                  isCurrentProvider && !searching ? selectedModel : undefined
+                                }
+                                render={(model) => modelRow(provider, model)}
+                              />
                             )}
                           </div>
                         ) : null}

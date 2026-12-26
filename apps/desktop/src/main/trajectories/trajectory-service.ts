@@ -1,5 +1,34 @@
-import type { ChatStreamEvent, TrajectoryView } from "../../shared/domain";
+import type {
+  ApprovalRequest,
+  ChatStreamEvent,
+  TrajectoryEvent,
+  TrajectoryHeaderCursor,
+  TrajectoryHeaderPage,
+  TrajectoryPayloadPage,
+  TrajectoryView,
+} from "../../shared/domain";
+import { buildTrajectoryViews } from "../../shared/trajectory-views";
 import type { Repository } from "../storage/repository";
+
+const TRAJECTORY_HEADER_PAGE_SIZE = 512;
+
+function withoutReviewInput(request: ApprovalRequest): ApprovalRequest {
+  if (request.reviewInput === undefined) return request;
+  const { reviewInput: _reviewInput, ...approval } = request;
+  return approval;
+}
+
+function sanitizeTrajectoryEvent(event: TrajectoryEvent): TrajectoryEvent {
+  if (event.type !== "approval_required" || !event.payload || typeof event.payload !== "object")
+    return event;
+  const payload = event.payload as {
+    type?: string;
+    approval?: ApprovalRequest;
+  };
+  if (payload.type !== "approval_required" || !payload.approval) return event;
+  const approval = withoutReviewInput(payload.approval);
+  return approval === payload.approval ? event : { ...event, payload: { ...payload, approval } };
+}
 
 function assertNever(value: never): never {
   const type = (value as ChatStreamEvent).type;
@@ -106,54 +135,33 @@ export class TrajectoryService {
       runId,
       type: event.type,
       summary: summarize(event),
-      payload: event,
+      payload:
+        event.type === "approval_required"
+          ? { ...event, approval: withoutReviewInput(event.approval) }
+          : event,
     });
   }
 
   list(sessionId: string, runId?: string): TrajectoryView[] {
-    const events = this.repository.listTrajectory(sessionId, runId);
-    const groups = new Map<string, TrajectoryView>();
-    for (const event of events) {
-      const current = groups.get(event.runId);
-      if (current) {
-        current.events.push(event);
-      } else {
-        groups.set(event.runId, {
-          runId: event.runId,
-          sessionId: event.sessionId,
-          startedAt: event.createdAt,
-          stepSummaries: [],
-          events: [event],
-        });
-      }
-    }
-    return [...groups.values()]
-      .map((trajectory) => ({
-        ...trajectory,
-        stepSummaries: buildStepSummaries(trajectory.events),
-      }))
-      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+    return buildTrajectoryViews(
+      this.repository.listTrajectory(sessionId, runId).map(sanitizeTrajectoryEvent),
+    );
+  }
+
+  listHeaders(sessionId: string, cursor: TrajectoryHeaderCursor | null): TrajectoryHeaderPage {
+    return this.repository.listTrajectoryHeaderPage(sessionId, cursor, TRAJECTORY_HEADER_PAGE_SIZE);
+  }
+
+  getPayload(
+    sessionId: string,
+    runId: string,
+    eventId: string,
+    page: number,
+  ): TrajectoryPayloadPage {
+    return this.repository.getTrajectoryPayload(sessionId, runId, eventId, page);
   }
 
   getRun(sessionId: string, runId: string): TrajectoryView | null {
     return this.list(sessionId, runId)[0] ?? null;
   }
-}
-
-function buildStepSummaries(events: TrajectoryView["events"]): string[] {
-  const summaries: string[] = [];
-  let last = "";
-  for (const event of events) {
-    if (
-      event.type === "assistant_delta" ||
-      event.type === "reasoning_delta" ||
-      event.type === "usage" ||
-      event.summary === last
-    ) {
-      continue;
-    }
-    summaries.push(event.summary);
-    last = event.summary;
-  }
-  return summaries;
 }

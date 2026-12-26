@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ModelConfig, ProviderView, SessionView } from "../../shared/domain";
+import type { ModelRequestContext } from "../providers/model-stream";
 import { CoordinationLeaseError } from "../workspace/file-lock-service";
 import { ChatService } from "./chat-service";
 
@@ -225,30 +226,63 @@ describe("Subagent concurrency", () => {
         runId: string,
         tools: unknown[],
       ) => Promise<string>;
+      buildRuntimePromptContext: (
+        session: SessionView,
+        model: unknown,
+        runId: string,
+        tools: unknown[],
+      ) => Promise<string>;
     };
-    const prompt = await internal.buildSystemPrompt(
-      {
-        id: "019ae23e-37d1-7e1f-8ed4-4dc56f380001",
-        parentSessionId: "parent",
-        workspacePath: null,
-        permissionMode: "full_access",
-        executionMode: "host",
-        reasoningLevel: null,
-      } as SessionView,
-      {
-        modelId: "fixture",
-        contextWindow: 10000,
-        maxOutputTokens: 1000,
-        inputModalities: ["text"],
-        toolCalls: true,
-        parallelToolCalls: true,
-      },
+    const child = {
+      id: "019ae23e-37d1-7e1f-8ed4-4dc56f380001",
+      parentSessionId: "parent",
+      agentMode: "code",
+      workspacePath: null,
+      permissionMode: "full_access",
+      executionMode: "host",
+      reasoningLevel: null,
+    } as SessionView;
+    const model = {
+      modelId: "fixture",
+      contextWindow: 10000,
+      maxOutputTokens: 1000,
+      inputModalities: ["text"],
+      toolCalls: true,
+      parallelToolCalls: true,
+    };
+    const childStable = await internal.buildSystemPrompt(
+      child,
+      model,
       "019ae23e-37d1-7e1f-8ed4-4dc56f380002",
       [],
     );
-    expect(prompt).toMatch(/"agent_depth":\s*1/);
-    expect(prompt).toContain("# 子 Agent 职责");
-    expect(prompt).toContain("命令工具的工作区只读");
+    const childRuntime = await internal.buildRuntimePromptContext(
+      child,
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380002",
+      [],
+    );
+    expect(childStable).toContain("# 子 Agent 职责");
+    expect(childStable).toContain("命令工具的工作区只读");
+    expect(childStable).not.toContain('"agent_depth"');
+    expect(childRuntime).toMatch(/"agent_depth":\s*1/);
+    expect(childRuntime).not.toContain("# 子 Agent 职责");
+
+    const parentStable = await internal.buildSystemPrompt(
+      { ...child, parentSessionId: null },
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380003",
+      [],
+    );
+    const parentRuntime = await internal.buildRuntimePromptContext(
+      { ...child, parentSessionId: null },
+      model,
+      "019ae23e-37d1-7e1f-8ed4-4dc56f380003",
+      [],
+    );
+    expect(parentStable).not.toContain("# 子 Agent 职责");
+    expect(parentStable).not.toContain('"agent_depth"');
+    expect(parentRuntime).toMatch(/"agent_depth":\s*0/);
   });
 
   it.each([
@@ -820,7 +854,9 @@ describe("Subagent concurrency", () => {
       getAssistantOutputPrefix: () => "Done",
       getAssistantFinalOutput: () => finalOutput("Done"),
     };
-    let requestHook: ((provider: ProviderView, model: ModelConfig) => Promise<string>) | undefined;
+    let requestHook:
+      | ((provider: ProviderView, model: ModelConfig) => Promise<ModelRequestContext>)
+      | undefined;
     let finishWait!: () => void;
     const wait = new Promise<void>((resolve) => {
       finishWait = resolve;
@@ -842,7 +878,7 @@ describe("Subagent concurrency", () => {
         signal: AbortSignal,
         provider: ProviderView,
         model: ModelConfig,
-      ) => (provider: ProviderView, model: ModelConfig) => Promise<string>;
+      ) => (provider: ProviderView, model: ModelConfig) => Promise<ModelRequestContext>;
       runActivatedPlugins: Map<string, Set<string>>;
       subagentPromptPlugins: Map<string, { parentRunId: string; extensionIds: Set<string> }>;
       managedCollaborators: Map<string, { parentRunId: string }>;
@@ -879,11 +915,17 @@ describe("Subagent concurrency", () => {
     await vi.waitFor(() => expect(requestHook).toBeTypeOf("function"));
     expect(internal.managedCollaborators.get(child.id)?.parentRunId).toBe("parent-run");
     expect(selected).toEqual(new Set(["selected-plugin"]));
-    expect(await requestHook?.(childProvider, childModel)).toContain("marker:selected-plugin");
-    expect(await requestHook?.(childProvider, childModel)).toContain("marker:activated-before");
+    expect(JSON.stringify(await requestHook?.(childProvider, childModel))).toContain(
+      "marker:selected-plugin",
+    );
+    expect(JSON.stringify(await requestHook?.(childProvider, childModel))).toContain(
+      "marker:activated-before",
+    );
 
     internal.activatePluginForRun("parent", "parent-run", "activated-during");
-    expect(await requestHook?.(childProvider, childModel)).toContain("marker:activated-during");
+    expect(JSON.stringify(await requestHook?.(childProvider, childModel))).toContain(
+      "marker:activated-during",
+    );
     expect(loadBeforeModelRequestContext).toHaveBeenCalledTimes(3);
     for (const call of loadBeforeModelRequestContext.mock.calls) {
       expect(call[1]).toBe("child-run");

@@ -1,7 +1,7 @@
 {
   "name": "mingshen-harness-magpie-agent",
-  "version": "1.4.00",
-  "displayVersion": "1.4.00",
+  "version": "1.4.01",
+  "displayVersion": "1.4.01",
   "description": "Connect Magpie's local model gateway to MingshenHarness",
   "type": "module",
   "files": ["agent.js", "README.md"],

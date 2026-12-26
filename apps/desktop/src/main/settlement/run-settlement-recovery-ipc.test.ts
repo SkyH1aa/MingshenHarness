@@ -7,30 +7,30 @@ import type {
 import {
   normalizeRunSettlementRecoveryListInput,
   normalizeRunSettlementRecoveryResolveInput,
+  normalizeRunSettlementRecoveryRetryInput,
   registerRunSettlementRecoveryIpc,
 } from "./run-settlement-recovery-ipc";
 
 function fixture() {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  const list = vi.fn(() => []);
-  const resolve = vi.fn(
-    () =>
-      ({
-        outcome: "settled",
-        settlement: {
-          runId: "run-1",
-        } as RunSettlementRecoveryView,
-        recovery: {
-          candidates: 0,
-          settled: 1,
-          needsReconciliation: 0,
-          alreadySettled: 0,
-          deferredForCompletion: 0,
-        },
-      }) as RunSettlementRecoveryResult,
-  );
+  const list = vi.fn(() => ({ items: [], offset: 0, limit: 100, total: 0 }));
+  const recoveryResult = {
+    outcome: "settled",
+    settlement: {
+      runId: "run-1",
+    } as RunSettlementRecoveryView,
+    recovery: {
+      candidates: 0,
+      settled: 1,
+      needsReconciliation: 0,
+      alreadySettled: 0,
+      deferredForCompletion: 0,
+    },
+  } as RunSettlementRecoveryResult;
+  const resolve = vi.fn(() => recoveryResult);
+  const retry = vi.fn(() => recoveryResult);
   const services = {
-    runSettlementReconciliationService: { list, resolve },
+    runSettlementReconciliationService: { list, resolve, retry },
   };
   registerRunSettlementRecoveryIpc(
     (channel, handler) => handlers.set(channel, handler),
@@ -40,6 +40,7 @@ function fixture() {
     handlers,
     list,
     resolve,
+    retry,
     invoke(channel: string, ...args: unknown[]) {
       const handler = handlers.get(channel);
       if (!handler) throw new Error("Unregistered run settlement recovery IPC");
@@ -49,17 +50,18 @@ function fixture() {
 }
 
 describe("run settlement recovery IPC", () => {
-  it("registers only the two bounded recovery channels", () => {
+  it("registers only the bounded recovery channels", () => {
     const current = fixture();
     expect([...current.handlers.keys()]).toEqual([
       IPC_CHANNELS.runSettlementRecoveryList,
       IPC_CHANNELS.runSettlementRecoveryResolve,
+      IPC_CHANNELS.runSettlementRecoveryRetry,
     ]);
   });
 
   it("forwards valid list filters and resolve commands", () => {
     const current = fixture();
-    const listInput = { sessionId: "session-1", limit: 25 };
+    const listInput = { sessionId: "session-1", limit: 25, offset: 50 };
     const resolveInput = {
       runId: "run-1",
       expectedRevision: 4,
@@ -75,11 +77,20 @@ describe("run settlement recovery IPC", () => {
 
     current.invoke(IPC_CHANNELS.runSettlementRecoveryList, listInput);
     current.invoke(IPC_CHANNELS.runSettlementRecoveryResolve, resolveInput);
+    current.invoke(IPC_CHANNELS.runSettlementRecoveryRetry, {
+      runId: "run-1",
+      expectedRevision: 4,
+    });
 
     expect(current.list).toHaveBeenCalledOnce();
     expect(current.list).toHaveBeenCalledWith(listInput);
     expect(current.resolve).toHaveBeenCalledOnce();
     expect(current.resolve).toHaveBeenCalledWith(resolveInput);
+    expect(current.retry).toHaveBeenCalledOnce();
+    expect(current.retry).toHaveBeenCalledWith({
+      runId: "run-1",
+      expectedRevision: 4,
+    });
   });
 
   it("normalizes an omitted list input to an empty query", () => {
@@ -95,6 +106,11 @@ describe("run settlement recovery IPC", () => {
     for (const limit of [0, 101, 1.5, Number.NaN, "10"]) {
       expect(() => normalizeRunSettlementRecoveryListInput({ limit })).toThrow(
         "whole number from 1 to 100",
+      );
+    }
+    for (const offset of [-1, 1.5, Number.NaN, 1_000_000_001, "10"]) {
+      expect(() => normalizeRunSettlementRecoveryListInput({ offset })).toThrow(
+        "offset must be a whole number",
       );
     }
   });
@@ -154,5 +170,27 @@ describe("run settlement recovery IPC", () => {
         },
       }),
     ).toThrow("unsupported field: extra");
+  });
+
+  it("strictly normalizes automatic recovery input", () => {
+    expect(
+      normalizeRunSettlementRecoveryRetryInput({
+        runId: "run-1",
+        expectedRevision: 2,
+      }),
+    ).toEqual({ runId: "run-1", expectedRevision: 2 });
+    expect(() =>
+      normalizeRunSettlementRecoveryRetryInput({
+        runId: "run-1",
+        expectedRevision: 2,
+        confirmed: true,
+      }),
+    ).toThrow("unsupported field: confirmed");
+    expect(() =>
+      normalizeRunSettlementRecoveryRetryInput({
+        runId: "run-1",
+        expectedRevision: 0,
+      }),
+    ).toThrow("positive whole number");
   });
 });

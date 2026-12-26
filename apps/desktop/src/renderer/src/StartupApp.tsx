@@ -65,6 +65,17 @@ export function StartupApp() {
     document.documentElement.lang = locale;
   }, [locale]);
   useEffect(() => {
+    let firstFrame = 0;
+    let secondFrame = 0;
+    firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => window.startupPresentation.reportPainted());
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      cancelAnimationFrame(secondFrame);
+    };
+  }, []);
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.repeat) return;
       event.preventDefault();

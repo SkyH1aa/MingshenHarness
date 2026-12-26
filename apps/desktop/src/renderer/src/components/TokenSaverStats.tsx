@@ -191,12 +191,25 @@ export function TokenSaverStats({
                 {diagnostics.map(([kind, label]) => {
                   const diagnostic = cacheDiagnostics?.[kind];
                   if (!diagnostic) return null;
+                  const additionalChanges =
+                    diagnostic.changedSections?.filter(
+                      (section) => section !== diagnostic.change,
+                    ) ?? [];
                   return (
                     <li key={kind} data-cache-kind={kind}>
                       <strong>{tr(label)}</strong>
                       <p data-cache-change={diagnostic.change}>
                         {tr(cacheChanges[diagnostic.change])}
                       </p>
+                      {additionalChanges.length ? (
+                        <p data-cache-additional-changes>
+                          {tr("同时变化：{0}", [
+                            additionalChanges
+                              .map((section) => tr(cacheChanges[section]))
+                              .join("；"),
+                          ])}
+                        </p>
+                      ) : null}
                       <p>
                         {tr("匹配历史块 {0} / {1} · 本次 {2} 块", [
                           diagnostic.matchedBlocks,

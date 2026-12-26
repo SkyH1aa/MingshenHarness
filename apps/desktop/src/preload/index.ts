@@ -10,6 +10,7 @@ import {
 import type { ComposerDraftFlushPurpose, MingshenDesktopApi } from "../shared/ipc";
 import { IPC_CHANNELS } from "../shared/ipc";
 import { isScenePowerState } from "../shared/scene-power";
+import { STARTUP_PRESENTATION_CHANNELS } from "../shared/startup-presentation";
 
 function isHistoryProgress(value: unknown): value is HistoryImportProgress {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -156,6 +157,7 @@ const api: MingshenDesktopApi = {
   getStartupAnimationEnabled: () => ipcRenderer.invoke(IPC_CHANNELS.startupAnimationGet),
   setStartupAnimationEnabled: (enabled) =>
     ipcRenderer.invoke(IPC_CHANNELS.startupAnimationSet, enabled),
+  reportStartupPainted: () => ipcRenderer.send(STARTUP_PRESENTATION_CHANNELS.rendererPainted),
   getCompanionState: () => ipcRenderer.invoke(COMPANION_IPC_CHANNELS.getState),
   getCompanionPreferences: () => ipcRenderer.invoke(COMPANION_IPC_CHANNELS.getPreferences),
   setCompanionPreferences: (patch) =>
@@ -382,6 +384,8 @@ const api: MingshenDesktopApi = {
     ipcRenderer.invoke(IPC_CHANNELS.runSettlementRecoveryList, input),
   resolveRunSettlementRecovery: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.runSettlementRecoveryResolve, input),
+  retryRunSettlementRecovery: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runSettlementRecoveryRetry, input),
   getAutoDriveSuggestions: (sessionId) =>
     ipcRenderer.invoke(IPC_CHANNELS.autoDriveSuggest, sessionId),
   cancelAutoDrive: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.autoDriveCancel, sessionId),
@@ -434,6 +438,8 @@ const api: MingshenDesktopApi = {
   listSchedulerTasks: (input) => ipcRenderer.invoke(IPC_CHANNELS.schedulerTasksList, input),
   getSchedulerTaskDetail: (runId) => ipcRenderer.invoke(IPC_CHANNELS.schedulerTaskDetail, runId),
   steerRun: (input) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringSend, input),
+  updateRunSteering: (input) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringUpdate, input),
+  withdrawRunSteering: (input) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringWithdraw, input),
   listQueuedPrompts: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptList, sessionId),
   addQueuedPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptAdd, input),
   updateQueuedPrompt: (input) => ipcRenderer.invoke(IPC_CHANNELS.queuedPromptUpdate, input),
@@ -550,6 +556,7 @@ const api: MingshenDesktopApi = {
   testMcpServer: (id) => ipcRenderer.invoke(IPC_CHANNELS.mcpTest, id),
   startMcpOAuth: (id) => ipcRenderer.invoke(IPC_CHANNELS.mcpOAuthStart, id),
   listAgentProfiles: () => ipcRenderer.invoke(IPC_CHANNELS.agentProfilesList),
+  syncAgentProfiles: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.agentProfilesSync, sessionId),
   saveAgentProfile: (input) => ipcRenderer.invoke(IPC_CHANNELS.agentProfileSave, input),
   removeAgentProfile: (id) => ipcRenderer.invoke(IPC_CHANNELS.agentProfileRemove, id),
   getSubagentModelOverride: () => ipcRenderer.invoke(IPC_CHANNELS.subagentModelOverrideGet),
@@ -578,6 +585,10 @@ const api: MingshenDesktopApi = {
     ipcRenderer.invoke(IPC_CHANNELS.snapshotRestore, snapshotId, workspacePath),
   listTrajectories: (sessionId, runId) =>
     ipcRenderer.invoke(IPC_CHANNELS.trajectoriesList, sessionId, runId),
+  listTrajectoryHeaders: (sessionId, cursor) =>
+    ipcRenderer.invoke(IPC_CHANNELS.trajectoryHeaders, sessionId, cursor),
+  getTrajectoryPayload: (sessionId, runId, eventId, page) =>
+    ipcRenderer.invoke(IPC_CHANNELS.trajectoryPayload, sessionId, runId, eventId, page),
   exportTrajectory: (sessionId, runId, format) =>
     ipcRenderer.invoke(IPC_CHANNELS.trajectoryExport, sessionId, runId, format),
   listCustomCommands: (workspacePath) =>

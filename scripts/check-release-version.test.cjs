@@ -15,7 +15,7 @@ const change = (file, find, replacement) => {
 };
 
 test('current source identity agrees while historical downloads, screenshots and design comments remain permitted', () => {
-  assert.equal(EXPERIMENTAL_RELEASE, false);
+  assert.equal(EXPERIMENTAL_RELEASE, true);
   assert.equal(auditReleaseFiles(source), CURRENT_RELEASE);
 });
 
@@ -88,6 +88,20 @@ test('allows current installer overrides but does not exempt historical names ou
   assert.throws(() => auditReleaseFiles({ ...source, [file]: `${source[file]}\nextraMetadata:\n  releaseLabel: COMPANION_ANIMATIONS_1.3.5.md\n` }), /Stale first-party version/);
 });
 
+test('allows only the exact permanent GitHub update threshold outside current release surfaces', () => {
+  const file = 'apps/desktop/src/main/desktop/update-service.ts';
+  const threshold = 'return isVersionAtLeast(version, "1.4.00");';
+  assert.equal(auditReleaseFiles(source), CURRENT_RELEASE);
+  assert.throws(
+    () => auditReleaseFiles({ ...source, [file]: source[file].replace(threshold, 'return isVersionAtLeast(version, "1.4.00"); // 1.4.00') }),
+    /Stale first-party version/,
+  );
+  assert.throws(
+    () => auditReleaseFiles({ ...source, [file]: `${source[file]}\nconst stale = "1.3.90";\n` }),
+    /Stale first-party version/,
+  );
+});
+
 test('a design-history exception does not allow another version on the same line', () => {
   const file = 'apps/desktop/src/renderer/src/workbench.css';
   assert.throws(() => auditReleaseFiles(change(file, '1.2.8 workbench:', '1.2.8 workbench: 1.3.90')), /Stale first-party version/);
@@ -101,15 +115,15 @@ test('the previous stable identity is confined to marked public history and its 
   assert.throws(() => auditReleaseFiles({ ...source, [file]: `${source[file]}\n[old](docs/VALIDATION_1.3.90.md)\n` }), /Stale first-party version/);
 });
 
-test('the release README identifies local package outputs and keeps marked historical assets', () => {
+test('the release README identifies the source candidate and keeps marked historical assets', () => {
   const file = 'README.md';
   assert.throws(
     () =>
       auditReleaseFiles(
         change(
           file,
-          `The ${CURRENT_RELEASE} installer, update ZIP and Magpie connector ZIP are packaged locally; publication is tracked separately.`,
-          'The release artifacts have been removed.',
+          `**${CURRENT_RELEASE} 本版只交付源码实验候选，不生成或发布安装器、更新 ZIP、独立 Magpie 连接插件 ZIP 或发布 SQL。**`,
+          'This source candidate also publishes release artifacts.',
         ),
       ),
     /missing/,
@@ -131,7 +145,7 @@ test('embedded policy and runtime guide headers remain current without changing 
     'docs/TERMS_OF_SERVICE.md',
     'docs/PRIVACY_POLICY.en.md',
     'docs/RUNTIME_GOVERNANCE.md',
-    'docs/VALIDATION_1.4.00.md',
+    `docs/VALIDATION_${CURRENT_RELEASE}.md`,
     'docs/DEVELOPER_API.md',
     'docs/DOCUMENT_TOOLS.md',
     'docs/GITHUB_OAUTH_SETUP.md',
@@ -154,26 +168,26 @@ test('current examples and Magpie claims are checked outside document headers', 
     ],
     [
       'docs/LOCAL_MODEL_IMPORT.md',
-      `当前发布版 **${CURRENT_RELEASE}** 随包提供同版本 Magpie 连接插件源码`,
-      '当前发布版 **1.3.91** 随包提供同版本 Magpie 连接插件源码',
-      /stale bundled Magpie release version/,
+      `当前 **${CURRENT_RELEASE} 源码实验候选**将 Magpie 连接插件源码同步为`,
+      '当前 **1.3.91 源码实验候选**将 Magpie 连接插件源码同步为',
+      /stale current Magpie source-candidate version/,
     ],
     [
       'docs/USER_GUIDE.md',
-      `当前发布版 ${CURRENT_RELEASE} 随包提供 Magpie 连接插件源码`,
-      '当前发布版 1.3.81 随包提供 Magpie 连接插件源码',
-      /stale bundled Magpie guide version/,
+      `当前 ${CURRENT_RELEASE} 源码实验候选的 Magpie 连接插件源码同步为`,
+      '当前 1.3.81 源码实验候选的 Magpie 连接插件源码同步为',
+      /stale current Magpie guide version/,
     ],
     [
       'docs/USER_GUIDE.en.md',
-      `The current ${CURRENT_RELEASE} release bundles the Magpie connector source`,
-      'The current 1.3.81 release bundles the Magpie connector source',
-      /stale bundled Magpie guide version/,
+      `The current ${CURRENT_RELEASE} source experimental candidate synchronizes its Magpie connector source`,
+      'The current 1.3.81 source experimental candidate synchronizes its Magpie connector source',
+      /stale current Magpie guide version/,
     ],
     [
       'docs/LOCAL_MODEL_IMPORT.md',
-      `[${CURRENT_RELEASE} 检查清单]`,
-      '[1.3.91 检查清单]',
+      `[${CURRENT_RELEASE} 验证记录]`,
+      '[1.3.91 验证记录]',
       /stale current validation checklist/,
     ],
     [

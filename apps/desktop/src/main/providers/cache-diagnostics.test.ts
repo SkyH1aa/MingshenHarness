@@ -100,6 +100,76 @@ describe("actual request cache diagnostics", () => {
     });
   });
 
+  it("does not misclassify an edited historical block as append-only", () => {
+    const input = {
+      ...base(),
+      provider: { ...base().provider, protocol: "anthropic_messages" as const },
+      path: "/messages",
+      body: {
+        model: "fixture-model",
+        system: "Stable system",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Original user request" },
+              { type: "text", text: "Original follow-up" },
+            ],
+          },
+        ],
+      } as Record<string, unknown>,
+    };
+    const before = createWireCacheFingerprint(input);
+    input.body.messages = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Edited user request" },
+          { type: "text", text: "Original follow-up" },
+          { type: "text", text: "New follow-up" },
+        ],
+      },
+    ];
+
+    expect(compareWireCacheFingerprints(before, createWireCacheFingerprint(input))).toMatchObject({
+      change: "history",
+      matchedBlocks: 1,
+      previousBlocks: 3,
+      currentBlocks: 4,
+    });
+  });
+
+  it("does not misclassify changed tool ids as append-only", () => {
+    const input = base();
+    input.body.input = [
+      { role: "user", content: "Use the tool" },
+      { type: "function_call", call_id: "call-original", name: "read", arguments: "{}" },
+      {
+        type: "function_call_output",
+        call_id: "call-original",
+        output: "original result",
+      },
+    ];
+    const before = createWireCacheFingerprint(input);
+    input.body.input = [
+      { role: "user", content: "Use the tool" },
+      { type: "function_call", call_id: "call-replaced", name: "read", arguments: "{}" },
+      {
+        type: "function_call_output",
+        call_id: "call-replaced",
+        output: "original result",
+      },
+      { role: "assistant", content: "New completion" },
+    ];
+
+    expect(compareWireCacheFingerprints(before, createWireCacheFingerprint(input))).toMatchObject({
+      change: "history",
+      matchedBlocks: 2,
+      previousBlocks: 4,
+      currentBlocks: 6,
+    });
+  });
+
   it("separates intentional moving cache markers from content changes", () => {
     const input = {
       ...base(),
@@ -242,6 +312,19 @@ describe("actual request cache diagnostics", () => {
     );
   });
 
+  it("reports every changed structural section without hiding a simultaneous history change", () => {
+    const input = base();
+    const before = createWireCacheFingerprint(input);
+    input.body.tools = [];
+    input.body.instructions = "Changed instructions";
+    input.body.input = [{ role: "user", content: "Changed history" }];
+
+    expect(compareWireCacheFingerprints(before, createWireCacheFingerprint(input))).toMatchObject({
+      change: "tools",
+      changedSections: ["tools", "system", "history"],
+    });
+  });
+
   it("reports output and reasoning settings separately without assuming prefix invalidation", () => {
     const input = base();
     const before = createWireCacheFingerprint(input);
@@ -377,6 +460,29 @@ describe("actual request cache diagnostics", () => {
       cachedInputTokens: 100,
     });
     expect(readCacheDiagnostics(repo, "session").title?.cacheOutcome).toBe("full");
+  });
+
+  it("isolates batch and AutoDrive diagnostics from the interactive Agent baseline", () => {
+    const repo = repository();
+    const current = createWireCacheFingerprint(base());
+    recordCacheDiagnostic(
+      repo,
+      "session",
+      "agent",
+      current,
+      { inputTokens: 100, cachedInputTokens: 40 },
+      "office_batch",
+    );
+    expect(readCacheDiagnostics(repo, "session").agent).toBeUndefined();
+
+    recordCacheDiagnostic(repo, "session", "agent", current, {
+      inputTokens: 100,
+      cachedInputTokens: 80,
+    });
+    expect(readCacheDiagnostics(repo, "session").agent).toMatchObject({
+      change: "first_observation",
+      cachedInputTokens: 80,
+    });
   });
 
   it("rejects impossible measured counts and corrupted saved state without losing the request", () => {

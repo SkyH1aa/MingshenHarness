@@ -557,6 +557,17 @@ export class ManualEvidenceService {
   }
 
   hasOutstandingMandatoryCriteria(raw: unknown): boolean {
+    return this.hasOutstandingMandatoryCriteriaFor(raw, ["manual_confirmation", "response_only"]);
+  }
+
+  hasOutstandingMandatoryManualCriteria(raw: unknown): boolean {
+    return this.hasOutstandingMandatoryCriteriaFor(raw, ["manual_confirmation"]);
+  }
+
+  private hasOutstandingMandatoryCriteriaFor(
+    raw: unknown,
+    verifierKinds: readonly ("manual_confirmation" | "response_only")[],
+  ): boolean {
     const context = this.readContext(raw);
     if (context.stale) return false;
     const frozen = this.readRunBinding(context.runId);
@@ -568,8 +579,7 @@ export class ManualEvidenceService {
       const criterion = record(rawCriterion);
       return (
         criterion?.mandatory === true &&
-        (criterion.verifierKind === "manual_confirmation" ||
-          criterion.verifierKind === "response_only")
+        verifierKinds.includes(criterion.verifierKind as (typeof verifierKinds)[number])
       );
     });
     if (!required.length) return false;
@@ -745,6 +755,82 @@ export class ManualEvidenceService {
         };
       });
     });
+  }
+
+  recordLatestResponseOnlyFromRun(raw: unknown): ManualEvidenceRecord[] {
+    const input = parseContextInput(raw);
+    return this.transaction(() => {
+      const completionRow = this.database
+        .prepare(
+          `select seq, payload_json from runtime_events
+           where run_id = ? and session_id = ? and type = 'run_completed'
+           order by seq desc limit 1`,
+        )
+        .get(input.runId, input.sessionId) as Row | undefined;
+      if (!completionRow) return [];
+      let completionEvent: Record<string, unknown>;
+      try {
+        completionEvent = JSON.parse(String(completionRow.payload_json)) as Record<string, unknown>;
+      } catch {
+        return [];
+      }
+      if (
+        completionEvent.type !== "run_completed" ||
+        completionEvent.runId !== input.runId ||
+        completionEvent.sessionId !== input.sessionId ||
+        completionEvent.kind === "compaction"
+      )
+        return [];
+
+      const assistantRow = this.database
+        .prepare(
+          `select payload_json from runtime_events
+           where run_id = ? and session_id = ? and type = 'assistant_message' and seq < ?
+           order by seq desc limit 1`,
+        )
+        .get(input.runId, input.sessionId, Number(completionRow.seq)) as Row | undefined;
+      if (!assistantRow) return [];
+      let assistantEvent: Record<string, unknown>;
+      try {
+        assistantEvent = JSON.parse(String(assistantRow.payload_json)) as Record<string, unknown>;
+      } catch {
+        return [];
+      }
+      if (
+        assistantEvent.type !== "assistant_message" ||
+        assistantEvent.runId !== input.runId ||
+        assistantEvent.sessionId !== input.sessionId
+      )
+        return [];
+      const message = record(assistantEvent.message);
+      if (message?.role !== "assistant" || message.sessionId !== input.sessionId) return [];
+      const assistantMessageId =
+        typeof message.id === "string" && message.id.trim() ? message.id.trim() : null;
+      if (!assistantMessageId || assistantMessageId.length > MAX_MANUAL_EVIDENCE_ID_CHARS)
+        return [];
+      const persisted = this.database
+        .prepare("select role, session_id, parts_json from messages where id = ?")
+        .get(assistantMessageId) as MessageRow | undefined;
+      if (
+        persisted?.role !== "assistant" ||
+        persisted.session_id !== input.sessionId ||
+        !this.hasTextualAssistantParts(persisted.parts_json)
+      )
+        return [];
+      return this.recordResponseOnly({
+        sessionId: input.sessionId,
+        runId: input.runId,
+        assistantMessageId,
+      });
+    });
+  }
+
+  private hasTextualAssistantParts(partsJson: string): boolean {
+    try {
+      return assistantMessageHasText(partsJson);
+    } catch {
+      return false;
+    }
   }
 
   private readRunBinding(runId: string): RunBindingRow {

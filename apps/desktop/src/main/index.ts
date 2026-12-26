@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { IpcMainInvokeEvent, OpenDialogOptions } from "electron";
+import type { IpcMainEvent, IpcMainInvokeEvent, OpenDialogOptions } from "electron";
 import {
   app,
   BrowserWindow,
@@ -18,7 +18,12 @@ import {
   webContents,
 } from "electron";
 import { COMPANION_IPC_CHANNELS } from "../shared/desktop-companion";
-import type { BootstrapData, ChatStreamEvent, SessionUpdateInput } from "../shared/domain";
+import type {
+  BootstrapData,
+  ChatStreamEvent,
+  SessionUpdateInput,
+  TrajectoryHeaderCursor,
+} from "../shared/domain";
 import { HISTORY_IMPORT_SOURCES } from "../shared/history-import";
 import { IMAGE_STUDIO_MAX_ASSETS } from "../shared/image-studio";
 import type { AppInfo } from "../shared/ipc";
@@ -49,6 +54,7 @@ import {
 import type { AppServices } from "./app-services";
 import { createAppServices } from "./app-services";
 import { ApprovalNotifications } from "./desktop/approval-notifications";
+import { rendererApprovalEvent, rendererApprovalState } from "./desktop/approval-renderer-view";
 import { settleWithin } from "./desktop/bounded-cleanup";
 import { type CompanionBounds, CompanionController } from "./desktop/companion-controller";
 import { buildCompanionMenu } from "./desktop/companion-menu";
@@ -70,13 +76,19 @@ import { MainRendererRecovery } from "./desktop/renderer-recovery";
 import { RuntimeDependencies } from "./desktop/runtime-dependencies";
 import { ScenePowerMonitor } from "./desktop/scene-power";
 import {
+  readStartupPresentationPreference,
+  writeStartupPresentationPreference,
+} from "./desktop/startup-preference";
+import {
   StartupPresentationController,
   type StartupPresentationSurface,
+  waitForStartupPresentationBootstrap,
 } from "./desktop/startup-presentation";
 import {
   readPolicyAfterReveal,
+  StartupRendererThrottleGuard,
   StartupRevealGate,
-  StartupVisibilityConfirmation,
+  StartupWindowRevealCoordinator,
 } from "./desktop/startup-reveal-gate";
 import { assertUpdateInstallerLaunch } from "./desktop/update-launch-policy";
 import { UpdateService } from "./desktop/update-service";
@@ -89,6 +101,7 @@ import {
   installRuntimeLog,
   RuntimeLogService,
   recordRuntimeError,
+  recordRuntimeWarning,
 } from "./diagnostics/runtime-log";
 import { registerGoalIpc } from "./goals/goal-ipc";
 import { ModelCatalogService } from "./providers/model-catalog-service";
@@ -140,6 +153,7 @@ let startupRevealGate: StartupRevealGate | null = null;
 let resumeMainWindowStartup: (() => void) | null = null;
 let confirmMainWindowStartupVisibility: (() => void) | null = null;
 let cancelMainWindowStartupVisibility: (() => void) | null = null;
+let markMainWindowRendererPainted: (() => void) | null = null;
 let mainWindowDocumentRevision = 0;
 let quickChat: QuickChatController | null = null;
 let shortcuts: DesktopShortcuts | null = null;
@@ -153,6 +167,8 @@ let desktop: DesktopController | null = null;
 let updates: UpdateService | null = null;
 let dependencies: RuntimeDependencies | null = null;
 let backgroundStarted = false;
+let startupMaintenanceScheduled = false;
+let startupMaintenanceStarted = false;
 let companionRestored = false;
 let completions: CompletionNotifications | null = null;
 let runtimeLogs: RuntimeLogService | null = null;
@@ -211,6 +227,55 @@ function isRendererFrame(
   return frame.url.split(/[?#]/)[0] === pathToFileURL(join(__dirname, "../renderer", page)).href;
 }
 
+const STARTUP_RENDERER_PAINT_WAIT_MS = 2_000;
+
+function observeStartupRendererPainted(window: BrowserWindow): () => Promise<boolean> {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let resolvePaint!: (painted: boolean) => void;
+  const result = new Promise<boolean>((resolve) => {
+    resolvePaint = resolve;
+  });
+  const finish = (painted: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) clearTimeout(timer);
+    ipcMain.removeListener(STARTUP_PRESENTATION_CHANNELS.startupPainted, onPainted);
+    window.removeListener("closed", onClosed);
+    resolvePaint(painted);
+  };
+  const onPainted = (event: IpcMainEvent) => {
+    if (
+      !window.isDestroyed() &&
+      event.sender.id === window.webContents.id &&
+      isRendererFrame(event, "startup.html")
+    )
+      finish(true);
+  };
+  const onClosed = () => finish(false);
+  if (window.isDestroyed() || window.webContents.isDestroyed()) {
+    finish(false);
+  } else {
+    ipcMain.on(STARTUP_PRESENTATION_CHANNELS.startupPainted, onPainted);
+    window.once("closed", onClosed);
+  }
+  return async () => {
+    if (!settled && timer === null) {
+      timer = setTimeout(() => finish(false), STARTUP_RENDERER_PAINT_WAIT_MS);
+      timer.unref?.();
+    }
+    const painted = await result;
+    if (!painted && !window.isDestroyed()) {
+      recordRuntimeWarning(
+        "desktop.startup-presentation",
+        "The startup renderer did not acknowledge its first painted frame before the bounded wait.",
+        { status: "paint-timeout" },
+      );
+    }
+    return painted;
+  };
+}
+
 function createStartupSurface(): StartupPresentationSurface {
   const bounds = screen.getPrimaryDisplay().bounds;
   const window = new BrowserWindow({
@@ -247,14 +312,45 @@ function createStartupSurface(): StartupPresentationSurface {
   observeRendererDiagnostics(window, "startup");
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   window.webContents.on("will-navigate", (event) => event.preventDefault());
-  window.webContents.on("render-process-gone", () => startupPresentation?.fail());
-  window.on("unresponsive", () => startupPresentation?.fail());
+  window.webContents.on("render-process-gone", (_event, details) => {
+    recordRuntimeError(
+      "desktop.startup-presentation.renderer",
+      `Startup renderer process exited: ${details.reason}`,
+      { code: String(details.exitCode) },
+    );
+    startupPresentation?.handleSurfaceUnavailable();
+    resumeMainWindowStartup?.();
+  });
+  let unresponsiveSince: number | null = null;
+  window.on("unresponsive", () => {
+    if (unresponsiveSince !== null || startupPresentation?.isPresenting() !== true) return;
+    unresponsiveSince = performance.now();
+    recordRuntimeWarning(
+      "desktop.startup-presentation.unresponsive",
+      "The startup presentation renderer became unresponsive; keeping the main window behind its paint gate.",
+      { status: "unresponsive" },
+    );
+  });
+  window.on("responsive", () => {
+    if (unresponsiveSince === null) return;
+    const durationMs = Math.max(0, performance.now() - unresponsiveSince);
+    unresponsiveSince = null;
+    recordRuntimeWarning(
+      "desktop.startup-presentation.unresponsive",
+      "The startup presentation renderer recovered.",
+      { status: "responsive", durationMs: String(Math.round(durationMs)) },
+    );
+  });
   return {
     senderId: window.webContents.id,
-    load: () =>
-      isDevelopment && process.env.ELECTRON_RENDERER_URL
-        ? window.loadURL(new URL("startup.html", process.env.ELECTRON_RENDERER_URL).href)
-        : window.loadFile(join(__dirname, "../renderer/startup.html")),
+    load: async () => {
+      if (isDevelopment && process.env.ELECTRON_RENDERER_URL) {
+        await window.loadURL(new URL("startup.html", process.env.ELECTRON_RENDERER_URL).href);
+      } else {
+        await window.loadFile(join(__dirname, "../renderer/startup.html"));
+      }
+    },
+    observeFirstPaint: () => observeStartupRendererPainted(window),
     show: () => {
       if (!window.isDestroyed()) {
         window.showInactive();
@@ -365,6 +461,8 @@ async function flushApplicationDrafts(
 }
 
 function rendererRuntimeEvent(event: ChatStreamEvent): ChatStreamEvent {
+  const projectedApproval = rendererApprovalEvent(event);
+  if (projectedApproval !== event) return projectedApproval;
   if (event.type !== "user_message") return event;
   return {
     ...event,
@@ -685,57 +783,89 @@ function createMainWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
+  const rendererThrottle = new StartupRendererThrottleGuard((allowed) => {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+    try {
+      window.webContents.setBackgroundThrottling(allowed);
+    } catch (cause) {
+      recordRuntimeWarning("desktop.main-window.background-throttling", cause, {
+        status: allowed ? "restore" : "acquire",
+      });
+    }
+  });
+  let unresponsiveSince: number | null = null;
+  window.on("unresponsive", () => {
+    if (unresponsiveSince !== null) return;
+    unresponsiveSince = performance.now();
+    recordRuntimeWarning(
+      "desktop.main-window.unresponsive",
+      "The main window renderer became unresponsive while preserving the startup reveal gate.",
+      { status: "unresponsive" },
+    );
+  });
+  window.on("responsive", () => {
+    if (unresponsiveSince === null) return;
+    const durationMs = Math.max(0, performance.now() - unresponsiveSince);
+    unresponsiveSince = null;
+    recordRuntimeWarning(
+      "desktop.main-window.unresponsive",
+      "The main window renderer recovered.",
+      { status: "responsive", durationMs: String(Math.round(durationMs)) },
+    );
+  });
   scenePower.observeMainWindow(window);
   const revealGate = new StartupRevealGate();
   let presentationFinished = false;
-  const canReveal = () =>
-    presentationFinished &&
+  const isCurrentMainWindow = () =>
     !disposed &&
     !disposal &&
     mainWindow === window &&
     startupRevealGate === revealGate &&
     !window.isDestroyed();
-  const visibilityConfirmation = new StartupVisibilityConfirmation({
-    isCurrent: canReveal,
+  startupRevealGate = revealGate;
+  const revealCoordinator = new StartupWindowRevealCoordinator({
+    isCurrent: isCurrentMainWindow,
     isVisible: () => window.isVisible() && !window.isMinimized(),
-    onVisible: () => revealGate.reveal(),
+    show: () => {
+      if (!window.isVisible()) window.show();
+    },
+    reveal: () => {
+      if (!isCurrentMainWindow()) return;
+      presentationFinished = true;
+      startupPresentation?.ready();
+      revealGate.reveal();
+      scheduleStartupMaintenanceAfterPaint();
+    },
     onFailure: (cause) => {
-      revealGate.cancelPending();
       recordRuntimeError("desktop.main-show", cause);
     },
   });
-  const confirmMainWindowReveal = () => visibilityConfirmation.request();
+  const requestMainWindowShow = () => revealCoordinator.requestShow();
+  const confirmMainWindowReveal = () => revealCoordinator.requestShow();
   const cancelMainWindowReveal = () => {
-    visibilityConfirmation.cancel();
-    revealGate.cancelPending();
+    revealCoordinator.cancelPendingVisibility();
   };
   window.on("show", confirmMainWindowReveal);
   window.on("restore", confirmMainWindowReveal);
-  const revealMainWindow = () => {
-    if (!canReveal()) return;
-    try {
-      if (!window.isVisible()) window.showInactive();
-      window.show();
-      // Windows can return from show() before Electron reports the window visible.
-      confirmMainWindowReveal();
-    } catch (cause) {
-      revealGate.cancelPending();
-      recordRuntimeError("desktop.main-show", cause);
-    }
-  };
-  startupRevealGate = revealGate;
-  resumeMainWindowStartup = revealMainWindow;
-  confirmMainWindowStartupVisibility = confirmMainWindowReveal;
+  resumeMainWindowStartup = requestMainWindowShow;
+  confirmMainWindowStartupVisibility = requestMainWindowShow;
   cancelMainWindowStartupVisibility = cancelMainWindowReveal;
+  markMainWindowRendererPainted = () => {
+    rendererThrottle.release();
+    revealCoordinator.reportRendererPainted();
+  };
   window.once("closed", () => {
-    visibilityConfirmation.cancel();
+    rendererThrottle.close();
+    revealCoordinator.close();
+    revealGate.cancelPending();
     revealGate.close();
     if (startupRevealGate === revealGate) startupRevealGate = null;
-    if (resumeMainWindowStartup === revealMainWindow) resumeMainWindowStartup = null;
-    if (confirmMainWindowStartupVisibility === confirmMainWindowReveal)
+    if (resumeMainWindowStartup === requestMainWindowShow) resumeMainWindowStartup = null;
+    if (confirmMainWindowStartupVisibility === requestMainWindowShow)
       confirmMainWindowStartupVisibility = null;
     if (cancelMainWindowStartupVisibility === cancelMainWindowReveal)
       cancelMainWindowStartupVisibility = null;
+    markMainWindowRendererPainted = null;
   });
 
   if (process.platform === "win32")
@@ -757,11 +887,7 @@ function createMainWindow(): BrowserWindow {
           : join(app.getAppPath(), "build", "icon.png"),
       ),
     );
-    if (startupPresentation?.isPresenting()) window.showInactive();
-    void (startupPresentation?.ready() ?? Promise.resolve()).then(() => {
-      presentationFinished = true;
-      revealMainWindow();
-    });
+    requestMainWindowShow();
   });
 
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -778,11 +904,15 @@ function createMainWindow(): BrowserWindow {
   });
   window.webContents.on("did-start-loading", () => {
     mainWindowDocumentRevision++;
+    if (!presentationFinished) rendererThrottle.resetForReload();
+    revealCoordinator.resetRendererPaint();
     cancelMainWindowReveal();
     shortcuts?.setCallbacksSuppressed(false);
   });
   window.webContents.on("render-process-gone", (_event, details) => {
     mainWindowDocumentRevision++;
+    if (!presentationFinished) rendererThrottle.resetForReload();
+    revealCoordinator.resetRendererPaint();
     cancelMainWindowReveal();
     shortcuts?.setCallbacksSuppressed(false);
     recordRuntimeError("renderer.process", `Renderer process exited: ${details.reason}`, {
@@ -880,6 +1010,25 @@ function requireServices(): AppServices {
     throw new Error("Application services are not ready.");
   }
   return services;
+}
+
+function scheduleStartupMaintenanceAfterPaint(): void {
+  if (startupMaintenanceStarted || startupMaintenanceScheduled || disposed || disposal) return;
+  startupMaintenanceScheduled = true;
+  const timer = setImmediate(() => {
+    startupMaintenanceScheduled = false;
+    const current = services;
+    if (!current || disposed || disposal || desktop?.state().accepted !== true) return;
+    startupMaintenanceStarted = true;
+    scheduleStartupIndexWarmup({
+      shouldRun: () => !disposed && !disposal && desktop?.state().accepted === true,
+      warm: () => current.repository.warmStartupIndexes(),
+    });
+    void current.localModelImportService
+      .syncMagpieContextsOnStartup()
+      .catch((cause) => recordRuntimeError("local-model-import.startup-sync", cause));
+  });
+  timer.unref?.();
 }
 
 function requireMainWindowSender(event: IpcMainInvokeEvent): number {
@@ -1016,6 +1165,16 @@ function registerIpcHandlers(): void {
   ipcMain.on(STARTUP_PRESENTATION_CHANNELS.skip, (event) => {
     if (isRendererFrame(event, "startup.html")) startupPresentation?.handleSkip(event.sender.id);
   });
+  ipcMain.on(STARTUP_PRESENTATION_CHANNELS.rendererPainted, (event) => {
+    const window = mainWindow;
+    if (
+      window &&
+      !window.isDestroyed() &&
+      event.sender.id === window.webContents.id &&
+      isRendererFrame(event, "index.html")
+    )
+      markMainWindowRendererPainted?.();
+  });
   ipcMain.handle(IPC_CHANNELS.startupAnimationGet, () =>
     startupPresentationEnabled(
       requireServices().repository.getSetting(STARTUP_PRESENTATION_SETTING_KEY),
@@ -1024,6 +1183,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.startupAnimationSet, (_event, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw new Error("Invalid startup animation preference.");
     requireServices().repository.setSetting(STARTUP_PRESENTATION_SETTING_KEY, enabled);
+    try {
+      writeStartupPresentationPreference(app.getPath("userData"), enabled);
+    } catch (cause) {
+      recordRuntimeWarning("desktop.startup-preference", cause);
+    }
     return enabled;
   });
   const requireCompanion = () => {
@@ -1464,6 +1628,7 @@ function registerIpcHandlers(): void {
     if (!desktop) throw new Error("Application services are not ready.");
     await desktop.accept(consent);
     startBackgroundServices();
+    scheduleStartupMaintenanceAfterPaint();
   });
   ipcMain.handle(IPC_CHANNELS.updateStatus, () => updates?.status());
   ipcMain.handle(IPC_CHANNELS.updateCheck, () => updates?.check({ approved: true }));
@@ -1509,14 +1674,8 @@ function registerIpcHandlers(): void {
       options?: { paged?: boolean; selectedId?: string | null },
     ): Promise<BootstrapData> => {
       const current = requireServices();
-      if (desktop?.state().accepted)
-        await current.localModelImportService.syncMagpieContextsOnStartup();
       startBackgroundServices();
       current.scheduledTaskService.start();
-      const workspaces = options?.paged ? [] : current.repository.sessionWorkspacePaths();
-      for (const workspace of workspaces) {
-        await current.agentProfileService.syncWorkspace(workspace);
-      }
       const page = options?.paged ? current.repository.sessionPage({ limit: 100 }) : null;
       const sessions = page ? page.sessions : current.repository.listWorkspaceSessions();
       if (options?.selectedId && !sessions.some((item) => item.id === options.selectedId)) {
@@ -1535,11 +1694,6 @@ function registerIpcHandlers(): void {
           if (!sessions.some((value) => value.id === parent.id)) sessions.push(parent);
           parentId = parent.parentSessionId;
         }
-      }
-      if (options?.paged) {
-        const selected = sessions.find((item) => item.id === options.selectedId) ?? sessions[0];
-        if (selected?.workspacePath)
-          await current.agentProfileService.syncWorkspace(selected.workspacePath);
       }
       return {
         providers: current.repository.listProviders(),
@@ -1562,7 +1716,7 @@ function registerIpcHandlers(): void {
         extensions: current.repository.listExtensions(),
         scheduledTasks: current.repository.listScheduledTasks(),
         mcpServers: current.mcpService.list(),
-        approvalState: current.approvalBroker.state(),
+        approvalState: rendererApprovalState(current.approvalBroker.state()),
         questionState: current.questionBroker.state(),
         pendingQuestions: current.questionBroker.list(),
         contextStates: sessions.flatMap((session) => {
@@ -2071,6 +2225,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.runSteeringSend, (_event, input) =>
     requireServices().chatService.steerRun(input),
   );
+  ipcMain.handle(IPC_CHANNELS.runSteeringUpdate, (_event, input) =>
+    requireServices().chatService.updateRunSteering(input),
+  );
+  ipcMain.handle(IPC_CHANNELS.runSteeringWithdraw, (_event, input) =>
+    requireServices().chatService.withdrawRunSteering(input),
+  );
   ipcMain.handle(IPC_CHANNELS.composerDraftGet, (_event, sessionId: string) =>
     requireServices().chatService.getComposerDraft(sessionId),
   );
@@ -2161,7 +2321,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.approvalDecide, (_event, input) => {
     requireServices().chatService.decideApproval(input);
   });
-  ipcMain.handle(IPC_CHANNELS.approvalState, () => requireServices().approvalBroker.state());
+  ipcMain.handle(IPC_CHANNELS.approvalState, () =>
+    rendererApprovalState(requireServices().approvalBroker.state()),
+  );
   ipcMain.handle(IPC_CHANNELS.compactionModelGet, () =>
     requireServices().chatService.contextCompaction.globalModel(),
   );
@@ -2569,6 +2731,18 @@ function registerIpcHandlers(): void {
     return requireServices().agentProfileService.list();
   });
 
+  ipcMain.handle(IPC_CHANNELS.agentProfilesSync, async (event, sessionId: unknown) => {
+    if (event.sender !== mainWindow?.webContents || !isRendererFrame(event, "index.html"))
+      throw new Error("Invalid agent profile sync source.");
+    if (typeof sessionId !== "string" || !sessionId.trim() || sessionId.length > 128)
+      throw new Error("Invalid workspace session.");
+    const current = requireServices();
+    const session = current.repository.getSession(sessionId);
+    if (!session || session.agentMode === "chat") return current.agentProfileService.list();
+    await current.agentProfileService.syncWorkspace(session.workspacePath);
+    return current.agentProfileService.list();
+  });
+
   registerRunSettlementRecoveryIpc(ipcMain.handle.bind(ipcMain), requireServices);
   registerGoalIpc(ipcMain.handle.bind(ipcMain), () => {
     const services = requireServices();
@@ -2688,6 +2862,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.trajectoriesList, (_event, sessionId: string, runId?: string) => {
     return requireServices().trajectoryService.list(sessionId, runId);
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.trajectoryHeaders,
+    (_event, sessionId: string, cursor: TrajectoryHeaderCursor | null) => {
+      return requireServices().trajectoryService.listHeaders(sessionId, cursor);
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.trajectoryPayload,
+    (_event, sessionId: string, runId: string, eventId: string, page: number) => {
+      return requireServices().trajectoryService.getPayload(sessionId, runId, eventId, page);
+    },
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.trajectoryExport,
@@ -3301,6 +3489,32 @@ if (!isExperimental && !app.requestSingleInstanceLock()) {
         scenePower.setBattery(null);
         recordRuntimeError("desktop.scene-power", cause);
       }
+      startupPresentation = new StartupPresentationController({
+        // The early startup surface must paint before synchronous database
+        // migration and recovery work can occupy the main process.
+        readEnabled: () => readStartupPresentationPreference(app.getPath("userData")) ?? true,
+        readLocale: () => (app.getLocale().toLowerCase().startsWith("zh") ? "zh-CN" : "en"),
+        createSurface: createStartupSurface,
+        onSurfaceUnavailable: () => resumeMainWindowStartup?.(),
+        onSkipRequested: () => resumeMainWindowStartup?.(),
+        onLifetimeExpired: (maxLifetimeMs) => {
+          recordRuntimeWarning(
+            "desktop.startup-presentation",
+            "Startup presentation exceeded its display bound; waiting for a painted main window before reveal.",
+            { durationMs: String(maxLifetimeMs) },
+          );
+          resumeMainWindowStartup?.();
+        },
+      });
+      startupPresentation.setStage("settings");
+      const startupSurfaceStarted = await waitForStartupPresentationBootstrap(startupPresentation);
+      if (!startupSurfaceStarted) {
+        recordRuntimeWarning(
+          "desktop.startup-presentation",
+          "The startup surface did not finish its bootstrap paint within the bounded wait; continuing local-service initialization.",
+          { status: "bootstrap-timeout" },
+        );
+      }
       if (
         process.platform === "win32" &&
         isDevelopment &&
@@ -3370,24 +3584,22 @@ if (!isExperimental && !app.requestSingleInstanceLock()) {
           }
         },
       });
-      startupPresentation = new StartupPresentationController({
-        readEnabled: () =>
-          requireServices().repository.getSetting(STARTUP_PRESENTATION_SETTING_KEY),
-        readLocale: () => requireServices().repository.getSetting("desktop.locale"),
-        createSurface: createStartupSurface,
-        onPresentationShown: () => {
-          scheduleStartupIndexWarmup({
-            shouldRun: () =>
-              !disposed &&
-              !disposal &&
-              startupPresentation?.isPresenting() === true &&
-              desktop?.state().accepted === true,
-            warm: () => services?.repository.warmStartupIndexes(),
-          });
-        },
-      });
-      startupPresentation.start();
-      startupPresentation.setStage("services");
+      const configuredLocale =
+        services.repository.getSetting("desktop.locale") === "en" ? "en" : "zh-CN";
+      startupPresentation.setLocale(configuredLocale);
+      const configuredStartupAnimation = startupPresentationEnabled(
+        services.repository.getSetting(STARTUP_PRESENTATION_SETTING_KEY),
+      );
+      try {
+        writeStartupPresentationPreference(app.getPath("userData"), configuredStartupAnimation);
+      } catch (cause) {
+        recordRuntimeWarning("desktop.startup-preference", cause);
+      }
+      if (configuredStartupAnimation) {
+        startupPresentation.setStage("services");
+      } else {
+        startupPresentation.ready();
+      }
       companion = new CompanionController({
         repository: services.repository,
         createWindow: createCompanionWindow,

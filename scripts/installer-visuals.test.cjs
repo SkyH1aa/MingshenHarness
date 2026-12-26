@@ -6,7 +6,8 @@ const path = require("node:path");
 const test = require("node:test");
 const yaml = require("yaml");
 
-const desktop = path.resolve(__dirname, "../apps/desktop");
+const ROOT = path.resolve(__dirname, "..");
+const desktop = path.join(ROOT, "apps/desktop");
 const build = path.join(desktop, "build");
 
 function readBmp(name) {
@@ -129,6 +130,23 @@ test("update handoff carries both Electron and legacy NSIS update flags", () => 
   );
 });
 
+test("Finish-page launch starts the installed executable with its working directory", () => {
+  const include = fs.readFileSync(path.join(build, "installer.nsh"), "utf8");
+  assert.match(include, /!macro customFinishPage[\s\S]*?Function mingshenStartAppAfterFinish/);
+  assert.match(include, /SetOutPath "\$INSTDIR"/);
+  assert.match(include, /Exec '\"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}\" --updated'/);
+  assert.match(include, /Exec '\"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}\"'/);
+  assert.match(include, /\$\{GetOptions\} \$0 "--updated" \$1/);
+  assert.match(include, /\$\{GetOptions\} \$0 "\/updated" \$1/);
+  assert.match(include, /!define MUI_FINISHPAGE_RUN_FUNCTION "mingshenStartAppAfterFinish"/);
+  const assistedInstaller = fs.readFileSync(
+    path.join(ROOT, "node_modules/app-builder-lib/templates/nsis/assistedInstaller.nsh"),
+    "utf8",
+  );
+  assert.match(assistedInstaller, /!ifmacrodef customFinishPage/);
+  assert.match(assistedInstaller, /!insertmacro customFinishPage/);
+});
+
 test("installer welcome titles use the actual builder version in both languages", () => {
   const include = fs.readFileSync(path.join(build, "installer.nsh"), "utf8");
   assert.match(include, /LangString MSH_SETUP_TITLE 1033 "Welcome to MingshenHarness \$\{VERSION\}"/);
@@ -160,10 +178,12 @@ test("custom NSIS welcome page compiles in an isolated UI-only fixture", t => {
     `OutFile "${path.join(fixture, "installer-ui-fixture.exe")}"`,
     '!include "MUI2.nsh"',
     `!define VERSION "${JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8")).version}"`,
+    '!define APP_EXECUTABLE_FILENAME "MingshenHarness.exe"',
     `!define BUILD_RESOURCES_DIR "${build}"`,
     `!include "${path.join(build, "installer.nsh")}"`,
     "!insertmacro customWelcomePage",
     "!insertmacro MUI_PAGE_INSTFILES",
+    "!insertmacro customFinishPage",
     ...muiLanguages.map(language => `!insertmacro MUI_LANGUAGE "${language}"`),
     "Section \"UI fixture only\"",
     "SectionEnd",

@@ -87,7 +87,7 @@ export function RuntimeToolingSettings({
     try {
       const saved = await window.mingshen.setModelRetrySettings({ maxRetries: Number(retryCount) });
       setRetryCount(String(saved.maxRetries));
-      setRetryNotice({ error: false, text: tr("自动重试设置已保存。") });
+      setRetryNotice({ error: false, text: tr("连续重试设置已保存。") });
     } catch (cause) {
       setRetryNotice({ error: true, text: String(cause) });
     } finally {
@@ -271,16 +271,16 @@ export function RuntimeToolingSettings({
       ) : null}
       <section className="settings-block" aria-labelledby="model-retry-heading">
         <div className="settings-block__heading">
-          <h3 id="model-retry-heading">{tr("模型请求自动重试")}</h3>
+          <h3 id="model-retry-heading">{tr("模型请求连续重试")}</h3>
         </div>
         <p>
           {tr(
-            "默认每次模型回复最多重试 5 次，可调整为 0–20 次；0 表示关闭。部分输出不会重置本次预算，下一模型轮次重新计算。",
+            "模型请求断连后按连续失败次数自动重试。默认最多连续重试 5 次，可调整为 0–20 次；0 表示关闭。收到有效输出即结束重连提示，新增有效推进重置计数。",
           )}
         </p>
         <div className="settings-form-grid">
           <label className="field">
-            <span>{tr("每次模型回复的最大重试次数")}</span>
+            <span>{tr("最大连续重试次数")}</span>
             <input
               aria-describedby="model-retry-hint"
               type="number"
@@ -295,7 +295,7 @@ export function RuntimeToolingSettings({
         </div>
         <p id="model-retry-hint">
           {tr(
-            "次数是一次模型流调用的总预算，不是每次断连分别计算，也不是整段对话总额。文本、思考或工具参数的部分输出不会重置次数；等待期间可以停止，已完成的工具不会重放。",
+            "次数只在连续失败时累计，不是每次模型回复的总预算，也不是整段对话上限。重连后收到非空正文、思考或工具参数即结束提示；只有超过断线前最高进度的新增输出才将连续失败计数清零。重复或更短前缀、心跳和仅用量事件不会刷新计数。等待期间可以停止，已完成的工具不会重放。",
           )}
         </p>
         <div className="settings-actions">

@@ -51,4 +51,48 @@ describe("parseServerSentEvents", () => {
 
     expect(events).toEqual([{ event: null, data: '{"ok":true}' }]);
   });
+
+  it("aborts and cancels an oversized unterminated line instead of buffering it", async () => {
+    let canceled = false;
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`data: ${"x".repeat(256)}`));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const events: unknown[] = [];
+    await expect(
+      (async () => {
+        for await (const event of parseServerSentEvents(source, { maxEventChars: 64 })) {
+          events.push(event);
+        }
+      })(),
+    ).rejects.toThrow("安全上限");
+    expect(events).toEqual([]);
+    expect(canceled).toBe(true);
+  });
+
+  it("aborts an event whose accumulated data lines exceed the safety limit", async () => {
+    let canceled = false;
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode("data: 12345678\ndata: 12345678\ndata: 12345678\n"),
+        );
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    await expect(
+      (async () => {
+        for await (const _event of parseServerSentEvents(source, { maxEventChars: 20 })) {
+          throw new Error("unexpected event");
+        }
+      })(),
+    ).rejects.toThrow("安全上限");
+    expect(canceled).toBe(true);
+  });
 });

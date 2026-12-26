@@ -154,6 +154,74 @@ function createLinkedGoal(
   return { goal, link };
 }
 
+function addAssistantMessage(
+  database: ReturnType<typeof openDatabase>,
+  inputValue: { runId: string; sessionId: string; messageId: string },
+): void {
+  const message = {
+    id: inputValue.messageId,
+    sessionId: inputValue.sessionId,
+    seq: 1,
+    role: "assistant",
+    parts: [{ type: "text", text: "Completed the requested work." }],
+    createdAt: START,
+  };
+  database
+    .prepare(
+      `insert into messages(id, session_id, seq, role, parts_json, created_at)
+       values(?,?,?,?,?,?)`,
+    )
+    .run(
+      message.id,
+      message.sessionId,
+      message.seq,
+      message.role,
+      JSON.stringify(message.parts),
+      message.createdAt,
+    );
+  const event = {
+    type: "assistant_message",
+    sessionId: inputValue.sessionId,
+    runId: inputValue.runId,
+    message,
+  };
+  const payloadJson = JSON.stringify(event);
+  database
+    .prepare(
+      `insert into runtime_events(session_id, run_id, seq, type, payload_json, byte_size, created_at)
+       values(?,?,?,?,?,?,?)`,
+    )
+    .run(
+      inputValue.sessionId,
+      inputValue.runId,
+      1,
+      event.type,
+      payloadJson,
+      Buffer.byteLength(payloadJson),
+      START,
+    );
+  const completed = {
+    type: "run_completed",
+    sessionId: inputValue.sessionId,
+    runId: inputValue.runId,
+  };
+  const completedPayload = JSON.stringify(completed);
+  database
+    .prepare(
+      `insert into runtime_events(session_id, run_id, seq, type, payload_json, byte_size, created_at)
+       values(?,?,?,?,?,?,?)`,
+    )
+    .run(
+      inputValue.sessionId,
+      inputValue.runId,
+      2,
+      completed.type,
+      completedPayload,
+      Buffer.byteLength(completedPayload),
+      START,
+    );
+}
+
 function insertDecision(
   f: ReturnType<typeof fixture>,
   inputValue: {
@@ -306,7 +374,38 @@ describe("CompletionRecoveryService", () => {
     ).toBe(1);
   });
 
-  it("skips terminal runs that still owe mandatory manual or response evidence", () => {
+  it("limits targeted recovery and projection to the requested Runtime run", () => {
+    const f = fixture();
+    const target = createLinkedGoal(f, { runId: "run-target" });
+    const untouched = createLinkedGoal(f, { runId: "run-untouched" });
+    const criterion = target.goal.acceptanceCriteria[0];
+    if (!criterion) throw new Error("Missing target Goal criterion.");
+    f.manualEvidence.submit({
+      sessionId: target.goal.goal.sessionId,
+      goalId: target.goal.goal.id,
+      runId: target.link.runtimeRunId,
+      expectedGoalRevision: target.goal.goal.revision,
+      expectedAcceptanceContractSha256: target.link.acceptanceContractSha256,
+      criterionId: criterion.id,
+      expectedCriterionRevision: criterion.revision,
+      verdict: "passed",
+      summary: "The targeted acceptance evidence is complete.",
+    });
+
+    expect(f.recovery.recoverRun("run-target")).toMatchObject({
+      candidates: 1,
+      decisionsCreated: 1,
+      skippedOutstandingEvidence: 0,
+      goalsProjected: 1,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId("run-target")).not.toBeNull();
+    expect(f.decisions.getByRuntimeRunId("run-untouched")).toBeNull();
+    expect(f.goals.get(target.goal.goal.id).goal.status).toBe("delivered");
+    expect(f.goals.get(untouched.goal.goal.id).goal.status).toBe("active");
+  });
+
+  it("restores completed response-only evidence and defers only missing manual confirmation", () => {
     const f = fixture();
     const manual = createLinkedGoal(f, {
       runId: "run-manual",
@@ -316,18 +415,147 @@ describe("CompletionRecoveryService", () => {
       runId: "run-response",
       goal: input("session-1", "response_only"),
     });
+    addAssistantMessage(f.database, {
+      runId: "run-response",
+      sessionId: "session-1",
+      messageId: "assistant-response",
+    });
 
     const result = f.recovery.recover();
 
     expect(result).toMatchObject({
       candidates: 2,
-      decisionsCreated: 0,
-      skippedOutstandingEvidence: 2,
-      goalsProjected: 0,
+      decisionsCreated: 1,
+      skippedOutstandingEvidence: 1,
+      goalsProjected: 1,
       failures: [],
     });
     expect(f.goals.get(manual.goal.goal.id).goal.status).toBe("active");
-    expect(f.goals.get(response.goal.goal.id).goal.status).toBe("active");
+    expect(f.goals.get(response.goal.goal.id).goal.status).toBe("delivered");
+    expect(f.decisions.getByRuntimeRunId("run-response")).toMatchObject({
+      deliveryStatus: "delivered",
+      evidenceSnapshot: {
+        criteria: [{ sourceRef: "assistant-response", covered: true }],
+      },
+    });
+    expect(
+      f.database
+        .prepare(
+          "select runtime_run_id, reason_code from completion_decision_deferrals order by runtime_run_id",
+        )
+        .all(),
+    ).toEqual([{ runtime_run_id: "run-manual", reason_code: "MANUAL_EVIDENCE_PENDING" }]);
+  });
+
+  it("does not turn failed runtime outcomes into manual-evidence deferrals", () => {
+    const f = fixture();
+    const { goal, link } = createLinkedGoal(f, {
+      runId: "run-failed-manual",
+      goal: input("session-1", "manual_confirmation"),
+      status: "failed",
+    });
+
+    expect(f.recovery.recoverRun(link.runtimeRunId)).toMatchObject({
+      candidates: 1,
+      decisionsCreated: 1,
+      skippedOutstandingEvidence: 0,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId(link.runtimeRunId)).toMatchObject({
+      runtimeStatus: "failed",
+      deliveryStatus: "failed",
+    });
+    expect(
+      f.database
+        .prepare(
+          "select count(*) as count from completion_decision_deferrals where runtime_run_id = ?",
+        )
+        .get(link.runtimeRunId),
+    ).toEqual({ count: 0 });
+    expect(f.goals.get(goal.goal.id).goal.status).toBe("failed");
+  });
+
+  it("does not infer response-only evidence without a durable final assistant message", () => {
+    const f = fixture();
+    const { link } = createLinkedGoal(f, {
+      runId: "run-no-response-message",
+      goal: input("session-1", "response_only"),
+    });
+
+    expect(f.recovery.recoverRun(link.runtimeRunId)).toMatchObject({
+      candidates: 1,
+      decisionsCreated: 1,
+      skippedOutstandingEvidence: 0,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId(link.runtimeRunId)).toMatchObject({
+      deliveryStatus: "blocked",
+      evidenceSnapshot: { criteria: [{ covered: false }] },
+    });
+    expect(
+      f.database
+        .prepare(
+          "select count(*) as count from completion_decision_deferrals where runtime_run_id = ?",
+        )
+        .get(link.runtimeRunId),
+    ).toEqual({ count: 0 });
+  });
+
+  it("ignores Goal links owned only by SubAgent runs", () => {
+    const f = fixture();
+    const { goal, link } = createLinkedGoal(f, { runId: "run-subagent" });
+    f.database
+      .prepare("update goal_run_links set relation = 'subagent' where runtime_run_id = ?")
+      .run(link.runtimeRunId);
+
+    expect(f.recovery.recoverRun(link.runtimeRunId)).toMatchObject({
+      candidates: 0,
+      decisionsCreated: 0,
+      goalsProjected: 0,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId(link.runtimeRunId)).toBeNull();
+    expect(f.goals.get(goal.goal.id).goal.status).toBe("active");
+  });
+
+  it("retries completion recovery after deferring for manual evidence", () => {
+    const f = fixture();
+    const { goal, link } = createLinkedGoal(f, { runId: "run-manual-evidence" });
+
+    expect(f.recovery.recoverRun(link.runtimeRunId)).toMatchObject({
+      candidates: 1,
+      decisionsCreated: 0,
+      skippedOutstandingEvidence: 1,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId(link.runtimeRunId)).toBeNull();
+    expect(
+      f.database
+        .prepare("select reason_code from completion_decision_deferrals where runtime_run_id = ?")
+        .get(link.runtimeRunId),
+    ).toEqual({ reason_code: "MANUAL_EVIDENCE_PENDING" });
+
+    const criterion = goal.acceptanceCriteria[0];
+    if (!criterion) throw new Error("Missing Goal criterion.");
+    f.manualEvidence.submit({
+      sessionId: goal.goal.sessionId,
+      goalId: goal.goal.id,
+      runId: link.runtimeRunId,
+      expectedGoalRevision: goal.goal.revision,
+      expectedAcceptanceContractSha256: link.acceptanceContractSha256,
+      criterionId: criterion.id,
+      expectedCriterionRevision: criterion.revision,
+      verdict: "passed",
+      summary: "The manual acceptance evidence is complete.",
+    });
+
+    expect(f.recovery.recoverRun(link.runtimeRunId)).toMatchObject({
+      candidates: 1,
+      decisionsCreated: 1,
+      skippedOutstandingEvidence: 0,
+      failures: [],
+    });
+    expect(f.decisions.getByRuntimeRunId(link.runtimeRunId)).not.toBeNull();
   });
 
   it("does not create or project a delivered decision for a legacy run without settlement history", () => {

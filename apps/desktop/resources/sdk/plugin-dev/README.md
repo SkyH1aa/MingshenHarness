@@ -1,6 +1,6 @@
 # Mingshen Local Plugin SDK
 
-Version 1.4.00 experimental candidate.
+Version 1.4.01 source experimental candidate. It is not packaged or uploaded, and there is no 1.4.01 release SQL.
 
 `mingshen-plugin.mjs` is a dependency-free scaffolding and preflight helper for
 Mingshen's native local-plugin format.
@@ -87,18 +87,19 @@ primary run, including network retry requests, run-owned context compaction, and
 session-owned memory analysis or summaries. It handles only bounded `type:"prompt"`
 text for that request. Each prompt accepts optional `position` (`"before"` or `"after"`,
 default `"before"`) and `format` (`"context"` or `"plain"`, default `"context"`).
-The defaults retain the existing wrapped system-context format. `format:"plain"` is the
-reusable attribution opt-out: with either `position` value it omits `Plugin N`, the plugin
+`position:"before"` places the declared content before the current user anchor;
+`position:"after"` places it after that input. The default `before + context` keeps the
+wrapped low-priority plugin format and sends it as ordinary untrusted user-prefix
+content, never as a system instruction. `format:"plain"` is the reusable attribution
+opt-out: with either `position` value it omits `Plugin N`, the plugin
 heading, source attribution and the `<mingshen_plugin_context>` wrapper. Legacy
 `format:"context"` keeps that attribution. `plain` sends only the declared text as
-ordinary user-visible request text; `position:"after"` places it at the end of the current
-request rather than before the original input. This does not make the text a
-higher-priority system instruction. `before + context` remains system context. In
-a tool-result round, user-content `plain` or `after` text is never inserted between a
-tool call and its result: the host preserves the full call/result group, then adds the
-text in the protocol-valid position, either as a content block in the existing user
-message or as a separate user tail message. It cannot change a request already sent and
-never executes command/MCP actions. Hook load, file, timeout, or
+ordinary user-visible request text. Neither format makes the text a higher-priority
+system instruction. In a tool-result round, user-content additions are never inserted
+between a tool call and its result: the host preserves the full call/result group, then
+adds the text in the protocol-valid position, either as a content block in the existing
+user message or as a separate user tail message. It cannot change a request already sent
+and never executes command/MCP actions. Hook load, file, timeout, or
 validation errors are logged and fail closed: the affected model request is not sent and
 the failure is returned to its owning generation, compaction, or memory operation
 rather than silently continuing without the hook context. Cancellation propagates. Actual

@@ -22,7 +22,7 @@ const receiptPath = resolve(reviewDirectory, "experimental-build-attempts", `${b
 const receiptBytes = await readFile(receiptPath);
 const claimedReceipt = JSON.parse(receiptBytes.toString("utf8"));
 const version = JSON.parse(await readFile("package.json", "utf8")).version;
-assert.equal(version, "1.4.00");
+assert.equal(version, "1.4.01");
 assert.equal(claimedReceipt.id, buildId);
 assert.equal(resolve(claimedReceipt.root).toLowerCase(), root.toLowerCase());
 assert.equal(claimedReceipt.version, version);

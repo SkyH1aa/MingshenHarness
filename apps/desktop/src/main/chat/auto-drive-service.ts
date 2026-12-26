@@ -78,6 +78,7 @@ export interface AutoDriveProjectContext {
 }
 
 interface AutoDriveModelRequest {
+  sessionId: string;
   provider: ProviderView;
   model: ModelConfig;
   apiKey: string;
@@ -235,12 +236,13 @@ async function defaultModelRunner(input: AutoDriveModelRequest): Promise<string>
   for await (const event of streamModelTurn({
     provider: input.provider,
     model: input.model,
+    cacheScope: "auto_drive",
     apiKey: input.apiKey,
     systemPrompt: input.systemPrompt,
     messages: [
       {
         id: randomUUID(),
-        sessionId: "autodrive",
+        sessionId: input.sessionId,
         seq: 1,
         role: "user",
         parts: [{ type: "text", text: input.userPrompt }],
@@ -317,7 +319,7 @@ function userPrompt(session: SessionView, context: AutoDriveProjectContext): str
 }
 
 function usageRecorder(repository: AutoDriveRepository, sessionId: string) {
-  return createUsageRecorder(repository, sessionId, "agent");
+  return createUsageRecorder(repository, sessionId, "agent", "auto_drive");
 }
 
 export class AutoDriveService {
@@ -391,6 +393,7 @@ export class AutoDriveService {
     };
     const policyHook = this.providerService.managedPolicyRequestHook?.();
     const raw = await this.modelRunner({
+      sessionId: session.id,
       provider,
       model,
       apiKey: this.providerService.getActiveApiKey(provider.id, {

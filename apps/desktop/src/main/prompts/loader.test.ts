@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assembleSystemPrompt, readPromptFile } from "./loader";
+import {
+  assembleRuntimePrompt,
+  assembleStableSystemPrompt,
+  assembleSystemPrompt,
+  readPromptFile,
+} from "./loader";
 import type { RuntimeContext } from "./runtime-context";
 
 const promptDirectory = join(process.cwd(), "resources", "prompts");
@@ -38,6 +43,30 @@ const runtime: RuntimeContext = {
 };
 
 describe("assembleSystemPrompt", () => {
+  it("keeps stable instructions separate from changing runtime snapshots", async () => {
+    const stable = await assembleStableSystemPrompt({ promptDirectory, agentDepth: 0 });
+    const nextStable = await assembleStableSystemPrompt({ promptDirectory, agentDepth: 0 });
+    const firstRuntime = await assembleRuntimePrompt({ promptDirectory, runtime });
+    const nextRuntime = await assembleRuntimePrompt({
+      promptDirectory,
+      runtime: {
+        ...runtime,
+        session_id: "019ae23e-37d1-7e1f-8ed4-4dc56f380003",
+        turn_id: "019ae23e-37d1-7e1f-8ed4-4dc56f380004",
+        workspace_trusted: false,
+        permission_mode: "full_access",
+      },
+    });
+
+    expect(nextStable.system).toBe(stable.system);
+    expect(stable.system).not.toContain("workspace_path");
+    expect(stable.system).not.toContain(runtime.session_id);
+    expect(firstRuntime).not.toContain(runtime.session_id);
+    expect(firstRuntime).not.toContain(runtime.turn_id);
+    expect(nextRuntime).not.toBe(firstRuntime);
+    expect(nextRuntime).toContain('"permission_mode": "full_access"');
+  });
+
   it("places the immutable safety prompt before the core prompt", async () => {
     const bundle = await assembleSystemPrompt({
       promptDirectory,
@@ -161,7 +190,8 @@ describe("assembleSystemPrompt", () => {
     expect(work).toContain("build a\nconcise source inventory as needed");
     expect(work).toContain("Directly perform a small, well-specified edit");
     expect(bundle.system).toContain("范围明确的常规修复、编辑或问答无需");
-    expect(bundle.system).toContain("已有活动计划时，先调用 `begin_plan_step`");
+    expect(bundle.system).toContain("先调用 `begin_plan_step` 认领满足依赖的待办，再执行该步骤");
+    expect(bundle.system).toContain("停止后重发或 `review_plan keep` 后也要重新认领待办");
     expect(bundle.system).toContain("已知路径或精确文本可直接读取或搜索");
     expect(work).toContain("Treat validation as several gates");
     expect(work).toContain("inspect every final page or slide");

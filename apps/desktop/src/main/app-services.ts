@@ -19,7 +19,7 @@ import { BrowserService } from "./browser/browser-service";
 import { GitHubService } from "./browser/github-service";
 import { ChatService } from "./chat/chat-service";
 import { QueuedPromptService } from "./chat/queued-prompt-service";
-import { RuntimeEventDelivery } from "./chat/runtime-event-delivery";
+import { canQueueRuntimeEvent, RuntimeEventDelivery } from "./chat/runtime-event-delivery";
 import { createRuntimeEventDiagnostics } from "./chat/runtime-event-diagnostics";
 import {
   CompletionDecisionService,
@@ -615,7 +615,7 @@ export function createAppServices(input: {
     }
   };
   const emit = (event: ChatStreamEvent): void => {
-    if (event.type === "activity") runtimeEvents.enqueue(event);
+    if (canQueueRuntimeEvent(event)) runtimeEvents.enqueue(event);
     else runtimeEvents.enqueueBarrier(event);
   };
   runtimeEvents = new RuntimeEventDelivery({
@@ -836,7 +836,8 @@ export function createAppServices(input: {
   chatService = chatServiceInstance;
   snapshotService.startMaintenance();
   const queuedPromptServiceInstance = new QueuedPromptService(repository, {
-    isSessionBusy: (sessionId) => chatServiceInstance.isSessionBusy(sessionId),
+    isSessionBusy: (sessionId, ignoredSettlementRunId) =>
+      chatServiceInstance.isSessionBusy(sessionId, true, ignoredSettlementRunId),
     hasRunSince: (sessionId, createdAt) => runtimeService.hasRunSince(sessionId, createdAt),
     send: (input) => chatServiceInstance.sendQueuedPrompt(input),
     changed: (sessionId) => emit({ type: "queued_prompts_updated", sessionId }),
@@ -869,6 +870,11 @@ export function createAppServices(input: {
     repository,
     runtimeService,
     settlementRecoveryInput,
+    (runId) => {
+      if (!completionRecoveryService)
+        throw new Error("Completion recovery service was not initialized.");
+      return completionRecoveryService.recoverRun(runId);
+    },
   );
   const startupRecovery = recoverStartupState({
     recoverSettlements: () => settlementRecoveryService.recover(settlementRecoveryInput),

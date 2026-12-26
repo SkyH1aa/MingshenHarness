@@ -152,12 +152,14 @@ function fixture() {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     runPromises: Map<string, Promise<unknown>>;
     activeRuns: Map<string, AbortController>;
     activeSubagents: number;
   };
   internal.availableTools = vi.fn(async () => []);
   internal.buildSystemPrompt = vi.fn(async () => "Local parallelism fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
   queued = new QueuedPromptService(repository, {
     isSessionBusy: (sessionId) => chat.isSessionBusy(sessionId),
@@ -356,7 +358,8 @@ describe("ordinary Agent conversation parallelism", () => {
         for (const mode of MODES) expect(f.chat.isSessionBusy(f.sessions[mode].id)).toBe(false);
       });
       expect(f.queue.list(f.sessions.code.id)).toHaveLength(1);
-      expect(f.chat.getRunSteering(f.sessions.chat.id)?.messages).toEqual([
+      expect(f.chat.getRunSteering(f.sessions.chat.id)).toBeNull();
+      expect(f.chat.getSteeringForRun(f.sessions.chat.id, chatRun.runId)?.messages).toEqual([
         expect.objectContaining({ id: guidance.messageId, status: "delivered" }),
       ]);
       expect(f.internal.activeSubagents).toBe(0);

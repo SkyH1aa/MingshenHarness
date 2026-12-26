@@ -1,10 +1,10 @@
 # Mingshen Harness 开发交接与维护记录
 
-最后核对日期：2026-12-07（Asia/Shanghai）。适用工作区版本：1.4.00。
+最后核对日期：2026-12-26（Asia/Shanghai）。适用工作区版本：1.4.01。
 
 README 的 Magpie 安装、连接、模型导入及使用说明见第107节，插件 1.3.8_2 与窗口刷新修复见第116节；QunaAPI 图文接入与赞助信息见第115节。1.3.81 安装包及对应发布 SQL 的历史交付见第117节；第114节的1.3.8旧包不含第115、116节的新内容。
 
-**当前工作区版本为 1.4.00；本地 Windows x64 安装器、更新 ZIP、独立 Magpie ZIP 与旧客户端桥接 SQL 已生成。** GitHub Release 尚未上传，SQL 尚未执行；此处交付不表示干净安装、覆盖升级、卸载或线上更新已验收。自动更新在 1.3.92 及更早版本保留 Supabase SQL 通道，从 1.4.00 起改为读取 GitHub 最新稳定 Release。完整制品与哈希记录见第 130 节及[1.4.00发布说明](docs/RELEASE_1.4.00.md)。1.3.92 历史资产保持原样；协议修订号仍为 `2026-11-04.3`。
+**当前工作区版本为 1.4.01 源码实验候选；本版已生成供本地试用的安装器、更新 ZIP 和独立 Magpie ZIP，但尚未上传或发布为 GitHub Release，也没有 1.4.01 发布 SQL。** 1.4.00 的本地安装器、更新 ZIP、Magpie ZIP、SQL、哈希和截图是历史制品，保持原字节与版本身份且 SQL 仍未执行。自动更新在 1.3.92 及更早版本保留 Supabase SQL 通道，从 1.4.00 起读取 GitHub 最新稳定 Release；1.4.01 没有新 SQL。当前修复与证据边界见第 131 节及[1.4.01发布说明](docs/RELEASE_1.4.01.md)。协议修订号仍为 `2026-11-04.3`，schema 仍为 13。
 
 12 月 4 日根 CMD 实验构建 `b7f425d0`：简约空首页全幅显示方块；有消息的对话无论运行、结束、中断或重开，方块都在两侧活动，向内逐渐淡到正文的纯白／纯黑。渐变静态绘制，末端与纯色层重叠以避免分数缩放的细线。日夜、宽窄共 36 组窗口状态已实测。`5bab8708` 是此前的思考天平与纯色阅读面修订，`2b0f10a3` 是工作流、文件预览、用量首页及光轨的验收构建。各次实测范围、图片和性能数据见[实验版验收记录](docs/VALIDATION_1.3.91.md)。
 
@@ -18,9 +18,9 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 4. 先阅读 [1.3.8验证记录](docs/VALIDATION_1.3.8.md)及[本地模型导入说明](docs/LOCAL_MODEL_IMPORT.md)。历史行为参考[1.3.7验证记录](docs/VALIDATION_1.3.7.md)、[1.3.6验证记录](docs/VALIDATION_1.3.6.md)、[1.3.5验证记录](docs/VALIDATION_1.3.5.md)、[1.3.4验证记录](docs/VALIDATION_1.3.4.md)、[1.3.3验证记录](docs/VALIDATION_1.3.3.md)、[1.3.2验证记录](docs/VALIDATION_1.3.2.md)、[1.3.1验证记录](docs/VALIDATION_1.3.1.md)、[1.3.0验证记录](docs/VALIDATION_1.3.0.md)、[1.2.9验证记录](docs/VALIDATION_1.2.9.md)、[1.2.8验证](docs/VALIDATION_1.2.8.md)、[1.2.7验证](docs/VALIDATION_1.2.7.md)、[1.2.6验证](docs/VALIDATION_1.2.6.md)、[1.2.5验证](docs/VALIDATION_1.2.5.md)、[1.2.4验证](docs/VALIDATION_1.2.4.md)、[1.2.3验证](docs/VALIDATION_1.2.3.md)、[1.2.2验证](docs/VALIDATION_1.2.2.md)和[1.2.1全量记录](docs/FULL_VALIDATION_1.2.1.md)，区分历史结果、模拟验证、真实集成和未验证项目。
 5. 完成后记录改了什么、执行了什么、结果及剩余边界；变更协议、打包、数据结构或安全边界时同步本文和对应文档。
 
-**当前交付说明。** 1.4.00 的隔离实验版桌面验收已通过，并已生成本地正式 Windows 安装器、更新 ZIP、独立 Magpie ZIP 与 Supabase 旧客户端桥接 SQL。发布文件及精确哈希见第 130 节。GitHub Release 附件上传及云端 SQL 执行仍由维护者另行完成；历史验证、安装、升级与签名边界见本版记录。
+**当前交付说明。** 12 月 19 日已重新生成 [1.4.01 公司内测安装器](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe) 和更新 ZIP。新增待接入补充的编辑、撤销及本轮结束自动收起，修复启动失败、排队回执及流式读取的稳定性问题，保留此前长回复与重连修复。EXE 的 SHA-256 以 `af41412c` 开头，替换项目输出目录内 12 月 15 日的同名包。桌面 Vitest 最终回归 6,893 项通过，19 项跳过，0 项失败。未上传或发布，没有新增发布 SQL。实际 NSIS Finish 页、用户旧库写入恢复和间歇性 GPU 崩溃仍未验收关闭，详见第 131 节末及验证记录。第 130 节保留 1.4.00 历史制品记录。
 
-当前工作区版本为 **1.4.00**，数据库目标 schema 为 **13**，界面规则沿用 [DESIGN.md](DESIGN.md) 的 Lattice Signal 与四种主题。1.4.00 在 1.3.92 基线上增加 Goal／验收条件、证据关联、完成判定、验证记录、计划快照、团队绑定和跨 session／checkpoint／Runtime／team／claim／queue 的持久结算账本等能力；运行接线与隔离桌面验收见第 127、129 节，正式制品复核见第 130 节。独立干净安装、覆盖升级、卸载与真实付费供应商请求仍未验证，不得以源码或隔离 profile 启动冒充这些证据。
+当前工作区版本为 **1.4.01**，数据库目标 schema 为 **13**，界面规则沿用 [DESIGN.md](DESIGN.md) 的 Lattice Signal 与四种主题。1.4.01 在 1.4.00 的 Goal、证据、完成判定与持久结算基础上，严格识别内部 `model_retry` 回执和文件变更工具“准备 → 未完成请求已丢弃”的完整活动序列；只有没有持久调用/派发证据时才不按真实工具副作用处理。旧版失败账本需在启动时重验所有持久副作用域后才恢复；畸形活动及真实孤立工具仍阻断。定向测试见第 131 节，完整桌面与性能验收尚未冻结。独立干净安装、覆盖升级、卸载与真实付费供应商请求仍不在本源码候选范围内。
 
 1.3.0 包含内置 DOCX/PPTX/PDF、按 profile 配置子模型、原生 Responses 状态、图片工具、管道命令、分页读取/受控并发、父会话验证转交与 Token Saver 质量默认值；随后补充模型首次预填、K/M 数值输入、供应商连接编辑和 TencentDB 记忆库。最新工作区记忆设置及模型语义提取见第30节，取代历史离线规则摘录；官方提示词逐字对齐与真实请求核验见第31节。第二套“光轨”界面保留默认“简约”，按已确认预览重构为独立工作台，独立结构见第26节，最新材质打磨及主界面模型/供应商标签见第27节；第24节为首次接入历史。选择自动保存、重载或重启生效，共用全部业务功能。运行信息展开/收起、完整诊断与命令详情见第25节，并在独立结构中回归。各轮实际结果和未验证边界见 [1.3.0 验证记录](docs/VALIDATION_1.3.0.md)。主会话窗口15%的压缩输出预算及触顶恢复、TencentDB 本地记忆核心及项目二选一、工具参数流与 UTF-16 读写修复、缓存前缀优化与诊断、供应商缓存配置、同模型压缩复用、提问/修改冲突通知、Token Saver、执行链、项目记忆、自动重试及剪贴板图片附件见 [1.2.9 验证记录](docs/VALIDATION_1.2.9.md)；下方历史版本结果不能替代本轮验证。
 
@@ -53,7 +53,7 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 - 不擅自重建项目、迁移框架、移动模块、创建替代仓库或改变包管理器。
 - 不执行 `git reset --hard`、`git checkout --`、`git clean -fd` 等丢弃现有工作的命令；不把已有未跟踪源码当临时文件删除。
 - 未经明确请求不提交、推送、发布 GitHub Release、不执行云端 SQL、不生成或安装正式安装包。`--dir` 解包验证与正式 NSIS 安装包是两个不同操作。
-- 当前工作区版本为 **1.4.00**；本地正式制品见第 130 节。主程序、ACP 默认身份与随包 Magpie 源码锁步为 1.4.00；1.3.91／1.3.92 历史制品保持原样。未上传 GitHub Release，也未执行 Supabase SQL。检查使用隔离配置，不覆盖日常数据；静态打包审计不是干净 Windows 安装、覆盖升级或卸载证据。
+- 当前工作区版本为 **1.4.01 源码实验候选**；1.4.00 制品见第 130 节。主程序、ACP 默认身份与 Magpie 源码锁步为 1.4.01；1.3.91／1.3.92／1.4.00 历史制品保持原样。1.4.01 已生成仅供本地试用的安装包、更新 ZIP 和独立插件 ZIP；未上传或发布 GitHub Release，没有发布 SQL。检查使用隔离配置，不覆盖日常数据；源码启动不是干净 Windows 安装、覆盖升级或卸载证据。
 - 保留用户已确定的水青色原子图标。不要替换成旧红色 M 或 Electron 默认图标。
 - 不将真实 API Key、OAuth Secret、Token、Cookie、个人数据库、日志、私人截图或会话内容加入代码、文档和测试夹具。README 的公开产品截图仅使用隔离演示配置，在确认不含隐私后收录；其原始验收收据继续保留在本地忽略目录。历史对话中的测试 Key 不得再次使用。
 - 不通过关闭防护、加白名单、改系统 ACL、删除 DLL、修改官方二进制或跳过哈希校验来“修复”打包与隔离。
@@ -67,7 +67,7 @@ README 的 Magpie 安装、连接、模型导入及使用说明见第107节，�
 | 产品名 / Agent 名 | Mingshen Harness / Mingshen |
 | 发布者 / 维护主体 | Ming / 新哲文院算法社 |
 | 平台 | Windows 10/11 x64 桌面 GUI；原生 MXC 需要兼容的较新 Windows 11，旧系统选择 Docker |
-| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.4.00 |
+| 应用版本 | 根 `package.json`、桌面 `package.json`、`apps/desktop/src/shared/release.ts` 中的 1.4.01 |
 | 协议修订号 | `apps/desktop/src/shared/release.ts` 中的 `2026-11-04.3`，与应用版本分别管理；新增备用审批/压缩供应商的数据发送说明，旧版用户重新同意 |
 | 分发 | 当前用户 x64 NSIS、首版不签名；1.2.6起确认后后台下载/校验ZIP并在会话结束后启动安装器，旧网页链接手动打开 |
 | 语言与外观 | 默认简体中文，支持 English；简约／光轨保留既有动效边界；新增两仪（纯白／纯黑）与魅紫（粉／深暗紫），无动态背景。风格重载或重启生效，日夜即时切换，原子图标保留 |
@@ -2082,7 +2082,7 @@ Crow5报告仅为公开资料对比；没有安装对手产品、跑性能基准
 
 版本保持1.3.6。每个本地插件 `BeforeModelRequest` 的 `type: "prompt"` 声明现在可独立设置 `position: "before" | "after"` 与 `format: "context" | "plain"`；省略时兼容旧行为 `before + context`。`plain` 不附加插件名、ID、来源或 `<mingshen_plugin_context>` 包装；`after + plain` 可把 `123abc` 直接放在本轮 `xxxx` 请求原文之后。这里的前后位置指发往模型的当前请求，不是模型响应。`context` 仍带低优先级、不可信的插件上下文标签，`plain` 是普通用户优先级文本；两者均不提高权限，也不保证模型遵从。
 
-- 每次活动主 Code/Work 运行模型请求重新收集声明，包含重试、工具循环、运行关联的压缩/记忆请求，以及活动父运行经 `runSubagent` 派生子任务的首个和后续请求。注入只存在于请求载荷，不写回对话历史或下一轮；按需激活从下一次未发送的请求开始。
+- 每次活动主 Code/Work 运行模型请求重新收集声明，包含重试、工具循环、运行关联的压缩/记忆请求，以及活动父运行经 `runSubagent` 派生子任务的首个和后续请求。该历史阶段只把内容视为请求载荷，不写回会话原始历史；1.4.01 起，已发送的普通 user wire context 由会话级 append-only ledger 在兼容缓存作用域内跨工具轮及后续用户轮重放，并在压缩、历史重写、删除或作用域变化时清理。按需激活仍从下一次未发送的请求开始。
 - 四种组合保持相互独立。普通用户轮次中按声明位置装饰本轮输入；在 Anthropic/Gemini 等工具结果轮次中，按协议把用户文本放在完整工具结果内容之后，不把它插到 tool call / tool result 配对之间，也不拆分工具结果和随附附件。`after` 的注入不会伪装为新的用户响应或改变已发送请求。
 - 中英文 README、用户指南、更新日志、Release 草案、本地插件接口说明、SDK 与插件创建技能均已同步字段、示例、默认值、预算/失败语义和信任边界。普通插件作者可在单条 `type: "prompt"` 上组合两个字段，不需专用运行时接口或工具调用。
 
@@ -3701,3 +3701,199 @@ SQL URL/size/SHA static match: passed
 ```
 
 未宣称正式安装器已启动、干净安装／覆盖升级／卸载、线上 GitHub API、代码签名或 Supabase 执行；这些必须由发布者在实际发布环境单独验收。
+
+## 131. 2026-12-07 / 1.4.01 源码实验候选：失败对话恢复与版本收尾
+
+用户报告模型请求报错停止后，重新编辑、重发原消息或发送新消息全部失败。根因不是消息存储损坏：最终失败请求写入了
+终态 `model_retry` 活动；若此前模型流还输出了部分文件工具参数，也会写入“准备编辑/删除”和“未完成工具请求已丢弃”的活动，旧生产结算观察器把这些 UI/准备轨迹当成没有工具 call/result 的孤立工具副作用，将运行留在
+`needs_reconciliation`。未完成 settlement 又使 `isSessionBusy()` 持续为真，`chat:rewrite` 与新发送被
+`RUN_SETTLEMENT_INCOMPLETE` 拒绝。
+
+修复将 `model_retry` 限定为精确内部重试回执；文件工具活动只有在同一调用 ID 下出现完整的准备活动与固定丢弃终态、且没有持久工具调用或派发记录时，才判定为未执行的部分请求。缺任一端、活动 ID/标题/kind/状态不符、或存在真实 call/result/outbox 时仍阻断。启动恢复服务仅对 Runtime 终态为 `failed`、阻塞原因只包含允许的内部重试/部分文件工具活动名、且重新执行 `verifyEffectDomains()` 后确认所有 durable effect 域均已结算或未使用的旧记录自动恢复。恢复保留正文、附件、失败结果与会话错误状态，不重放消息，也不把
+失败运行改写成成功；其他 reconciliation 原因或仍存在真实副作用的记录继续阻塞。
+
+本轮同时处理 1.4.00 安装后首次启动可能黑屏、关闭重启才恢复的问题。主窗口显示请求不再直接撤下启动展示层；只有原生
+`isVisible() && !isMinimized()`、同一窗口代际和 Renderer 连续两帧绘制确认同时成立，才揭示主窗口。4 秒后备入口只把主窗口
+显示在启动层后方，8 秒启动展示上限只记录诊断并请求安全显示，均不绕过首帧门。文档重载、渲染进程重建和窗口替换会清除旧
+绘制确认。非关键 Magpie 上下文同步和工作区 Agent 配置发现移动到首帧之后，单个启动数据任务超过 30 秒会进入可重试错误
+界面，避免无限停在空白加载。该修改解决的是源码启动顺序和阻塞点，尚未用历史 1.4.00 安装器重放用户现场；最终 1.4.01
+自然实验启动仍需观察启动层、首帧和主窗口顺序。
+
+当前身份为 **1.4.01 源码实验候选**。根包、桌面包、`APP_VERSION`、ACP 默认身份、实验入口、Windows 打包入口和
+Magpie 源码报告 1.4.01；协议修订号仍为 `2026-11-04.3`，schema 仍为 13。1.4.01 已生成本地试用安装器、更新 ZIP
+和独立 Magpie ZIP，但尚未上传 GitHub Release，也未生成或执行发布 SQL。1.4.00 的本地制品和 SQL 保持原字节、哈希与版本身份，
+SQL 未执行。从安装版 1.4.00 起，常规更新改由 GitHub Releases 完成；1.3.92 及更早版本继续依赖旧 SQL 桥。
+
+当前定向证据：
+
+```text
+5 focused settlement/retry files: 81/81 passed
+5 focused startup first-paint files: 64/64 passed
+release version gate tests: 29/29 passed
+pnpm typecheck: passed
+Biome on affected source files: passed
+git diff --check: passed
+```
+
+Runtime Governance 集成测试覆盖部分 `write_file` 参数流耗尽重试后的会话解锁、原文重试、再次失败后的编辑重发和后续新消息；观察器测试覆盖完整合法的重试/丢弃回执、畸形或孤立活动、字段缺失、以及存在未完成真实调用时继续阻塞。Legacy 恢复成功用例关闭并重开隔离数据库；真实未结算工具仍阻塞。
+
+2026-12-09 又按用户导出的 1.4.00 日志修复了第二条死锁链：claim 心跳过期后，当前 run 的旧认领没有进入恢复集合；随后 uncertain 命令无法被结算，形成 `PLAN_CLAIM_CONFLICT → effect is uncertain → RUN_SETTLEMENT_INCOMPLETE`。现在心跳失败会把精确的 `plan-claim:<claimId>:<claimVersion>` 登记为不确定效果；恢复集合包含当前 run 及 canonical 父子会话中的 stale/cancel_requested 认领并按 ID 去重。当前 run 自己的过期认领只允许在成功只读证据、用户确认、活动命令/工具/清理/租约复核和 CAS 通过后释放，未完成步骤只回 `pending`，不重放工具、不标完成。结算观察器可在同一 session 的 resolver run 中读取释放回执，但仍要求 `affectedRunIds` 明确包含目标旧 run，并继续校验 resolver call、question、answeredAt、evidence、choice/result 与精确 call ID；错误 run、空证据或错误 session 仍 fail closed。最终逐文件串行重跑的 5 个恢复/结算测试文件 **126/126** 通过（治理集成36、计划认领恢复47、结算观察器30、恢复集成5、恢复服务8），`pnpm typecheck`、五个受影响文件的 Biome 检查及 `git diff --check` 通过。旧的 137/137 统计已被验证记录更正；该轮未重新打包 1.4.01 制品或 SQL，真实 Electron 日志回放、安装/升级与极端负载仍未据此宣称完成。
+
+启动首帧定向测试覆盖启动层寿命到期不盲拆、4 秒后备、原生可见与 Renderer 双帧联合门、文档重载清除旧确认、30 秒启动
+任务超时和 preload 通道；当前完整 `pnpm typecheck` 已通过。此段“仍未验证”记的是本地制品生成前的候选阶段。最终生产构建、
+资源预检与静态制品审计已在本节末补记。真实 Electron 首次启动黑屏复现、失败恢复故障注入、完整 Vitest／Lint、四主题布局、
+长对话／大仓库／多 SubAgent 性能及自然退出仍未验证，不能据此宣称 1.4.01 全量验收完成。详细证据与未完成项见
+[1.4.01验证记录](docs/VALIDATION_1.4.01.md)和
+[发布核对清单](docs/RELEASE_CHECKLIST_1.4.01.md)。
+
+2026-12-08 的 1.4.01 缓存优化已进入源码，不只是文档同步，也不改 schema 或发布制品。主聊天路径把动态运行引导、团队 leader、
+插件文本、Token Saver 与实时 Goal 从稳定 System Prompt 移到普通 user wire context；`BeforeModelRequest` 省略 `position` 仍保持
+兼容默认 `before`，显式 `after` 才把变化内容放到请求尾部。会话级 `ModelWireContextLedger` 的 `stage()` 只投影，只有实际请求
+开始后的 `commit()` 才保留已发送内容，在兼容作用域内跨工具轮和后续用户轮按真实消息锚点追加；成功压缩、编辑重写历史、
+删除会话或供应商／端点／协议／Key／模型／缓存用途变化会弃用旧覆盖层。压缩预算与 Token Saver 共用已提交 ledger，推测估算
+不提交。每个用户运行使用独立 `GatewayTurnState` 锁定并复用首个有效 `x-codex-turn-state`，不同运行不复用，关闭 affinity 时
+不发送旧状态；v2 `prompt_cache_key` 隔离供应商、规范化端点、协议、实际 Key ID、该 Key 所用 secret 的 SHA-256 指纹、模型、
+缓存配置、用途和会话，同一 Key ID 下替换 secret 会轮换缓存域，原始 secret 不进入键或诊断；显式开启的 `session_id` 仍要求
+网关按实际鉴权凭据隔离并保持强粘性。缓存与请求上下文定向回归 6 文件 **308/308** 通过，`cache-diagnostics` 的消息原子
+前缀与历史改写负例 **23/23**，`GatewayTurnState` 专项 **20/20**、重试与实际凭据绑定 2 文件 **80/80**，插件声明与 Hook 兼容
+另有 2 文件 **80/80**；`pnpm typecheck`、受影响文件 Biome 和
+`git diff --check` 通过；没有发起付费供应商请求，也没有命中率或账单证据。
+
+### 1.4.01 本地试用打包与静态验包（2026-12-09）
+
+用户明确要求先生成本地试用安装器与配套 Magpie 插件，不写本轮 Release 简介、不上传发布、不生成或执行 SQL。
+根目录 `package-win.cmd` 完整自然退出 0；Electron 45.2.1／electron-builder 26.18.0，构建缓存为
+`%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.4.01-VmUQrS`。13,895 项生产资源预检、版本门和生产构建通过；
+版本与 Magpie 定向测试 35/35 通过，`package-win.cmd --check` 通过。随包文档及 Magpie 三文件已在最终构建输入中同步；
+打包后逐项对照当前源码、实际 BuildCache 内容与发布目录副本；无代码签名证书，未运行安装器。
+
+最终可交付文件位于 `apps/desktop/release-artifacts/`：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| [MingshenHarness-1.4.01-x64.exe](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe) | 378042374 | `829901134b6d175d737816d7c387ff430d708b4d5b80962ad100c937d7dcd3ed` |
+| [MingshenHarness-1.4.01-x64.exe.blockmap](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe.blockmap) | 392583 | `903144d4ac71cec6344bdc6bcb5bf6a45d93e1ae663f48debe808fc011eba710` |
+| [MingshenHarness-1.4.01-x64.zip](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.zip) | 377996536 | `003079dd70f33a0030707fbfbe8b58d4c784baeb43545b605e4f31666f5f8ca7` |
+| [MingshenHarness-1.4.01-x64.zip.json](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.zip.json) | 218 | `a0ebda597c94e98c18e04501cbd0768f5fcd019d31059f0ac4184bfa062f063b` |
+| [MingshenHarness-1.4.01-x64.zip.sha256](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.zip.sha256) | 97 | `5aa00382032fd28b4875e83294a9e8aa0d169ffc7493c92c0ac539c95e9bf199` |
+| [MingshenHarness-Magpie-Agent-1.4.01.zip](apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.4.01.zip) | 7847 | `09ad20c004202f0d627255d9922464ee948ae4e291daad8fa62c7a022e52eb26` |
+
+最终审计收据 `.impeccable/review/v1401-postbuild-20261209-artifacts.json` 为 7,520 字节，SHA-256
+`50ecc344eacbe89c96701a07e497845831d0e6c810bce5af8e2bcad039046d5f`。独立后构建输入快照覆盖 15,667 个文件，
+`.impeccable/review/v1401-postbuild-20261209-source-freeze.json` SHA-256 为
+`47184f0abc145df8d8a8261846aa2637ae2135be6b4245f43dfa1f144c43b91b`；该快照标记为后构建比较基准，不冒充打包前源码
+冻结证据。审计将当前编译输出、随包文档/提示词/SDK/native/TencentDB/Magpie 资源与 `win-unpacked` 对照；最终构建目录与
+发布副本的 EXE、blockmap、ZIP、两个 sidecar 五项大小及 SHA-256 相同。更新 ZIP 只有根目录同名安装器，其 SHA-256 与独立
+EXE 相同，两个 sidecar 的版本、文件名、大小与摘要一致。Magpie ZIP 恰含 `package.json`、`agent.js`、`README.md`，均与源码
+逐字节对应。7-Zip 静态审计确认安装器 NSIS 内的 1,013 个应用文件（含主程序宿主与 941 个资源）和外置 extraResources
+与 `win-unpacked` 逐项大小及 SHA-256 一致；没有执行安装器。`app.asar` 为 267,989,295 字节，SHA-256
+`8d9eb9cdf8a99e71b4e561fb5ddbc9d9df1a4f637c6b22fd19868a45414a2ed7`，包含 30,783 项。外部版本身份为 `1.4.01`；
+Windows PE 的 FileVersion／ProductVersion 经 electron-builder 规范化为 `1.4.1`，Authenticode 为 `NotSigned`。
+
+1.4.01 尚未上传或发布 GitHub Release；本轮未新增 Release 简介，没有生成或执行 1.4.01 SQL。完整 Vitest／Lint、
+真实安装与覆盖升级、首次启动黑屏复现、自然退出和极端长对话／大仓库性能仍不是本次制品静态核验的范围。
+
+### 2026-12-09 / 恢复查询假阴性与完成证据收尾
+
+复核用户提供的 `MingshenHarness-1.4.00-logs-2026-12-09T10-36-58-447Z.json` 和截图后确认：日志能证明 stale plan claim、`PLAN_CLAIM_CONFLICT`、不确定命令副作用和 `RUN_SETTLEMENT_INCOMPLETE` 的死锁链，但没有成功的 `recovery_decision`，也没有“没有可恢复记录”的原始事件。因此该提示只能作为恢复查询假阴性处理，不能据此断言持久记录不存在。
+
+本轮继续收紧 1.4.01 完成恢复：候选和 Goal 投影仅接受 `primary`/`resume` 关联，忽略 `subagent`；已完成运行从同一 run 的持久 `assistant_message` 事件恢复 `response_only` 证据；仅缺少 `manual_confirmation` 时才写入 `MANUAL_EVIDENCE_PENDING`；失败、中断和策略阻断运行直接生成终态完成判定，不再错误延期。恢复仍按目标 `runId` 限定。
+
+本轮证据：完成恢复、结算复核、恢复面板和恢复集成定向测试 34/34；Runtime Governance 40/40；计划认领恢复 50/50；结算观察器 42/42；结算恢复集成 5/5；结算恢复服务 8/8；合计 179/179。`pnpm typecheck`、受影响文件 Biome 和 `git diff --check` 通过。现有 1.4.01 安装器、更新 ZIP 和 Magpie ZIP 是修复前源码生成的本地试用制品，本轮未重打包；没有上传 Release、生成或执行 SQL。真实 Electron 用户库回放、安装/升级和极端负载仍未验证。
+
+### 2026-12-10 / 1.4.01 安装器重打包
+
+按用户要求重新生成包含最新恢复修复的 1.4.01 本地安装器。首次 `package-win.cmd` 在复制 Electron `d3dcompiler_47.dll` 时遇到 `EPERM`，失败构建缓存保留；未修改 ACL、防护、官方二进制，也没有删除缓存。第二次根 `package-win.cmd` 完整退出 0，缓存为 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.4.01-STwawU`，Electron 45.2.1、electron-builder 26.18.0；生产构建与 afterPack 资源验证通过，打包内 `package:check` 和单独 `package-win.cmd --check` 均通过 13,895 项资源、依赖与版本预检。
+
+最终制品位于 `apps/desktop/release-artifacts/`：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| [MingshenHarness-1.4.01-x64.exe](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe) | 378040993 | `827bcd802e95d0ea8224ecfba07f6e208237bd8272437f52945b617fccc37f7c` |
+| [MingshenHarness-1.4.01-x64.exe.blockmap](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe.blockmap) | 392777 | `4c45ca60d8d607e64bbb74ced84ccb7aa77e652cb4da34ccd31db871aa55d59f` |
+| [MingshenHarness-1.4.01-x64.zip](apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.zip) | 377995312 | `9f50571fa202e464c0927c042bd4afe92a3c22acfb97dcd2b11384a0833e6cf1` |
+| `MingshenHarness-1.4.01-x64.zip.json` | 218 | `40f62d85ce5c72539fa3a10110067cafc6c2899e80cc22bf367ab535fa9ce09c` |
+| `MingshenHarness-1.4.01-x64.zip.sha256` | 97 | `bbba6498cc7eeebe10a698234bc42d96ef5cd5d0c1c0d5ec2a6fc1f206993060` |
+| [MingshenHarness-Magpie-Agent-1.4.01.zip](apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.4.01.zip) | 7847 | `09ad20c004202f0d627255d9922464ee948ae4e291daad8fa62c7a022e52eb26` |
+
+更新 ZIP 只含根目录同名安装器，解压后与独立 EXE 逐字节相同；JSON sidecar 的版本、大小和 SHA-256 与 ZIP 匹配。EXE 与 BuildCache 输出一致，blockmap 按 electron-builder 的规范化 `1.4.1` 缓存文件名核对后与交付副本一致。Magpie ZIP 与当前三个源码文件一致并安全复用。PE FileVersion／ProductVersion 为 electron-builder 规范化后的 `1.4.1`，Authenticode 为 `NotSigned`。没有运行安装器、上传 GitHub Release、生成或执行 SQL；真实安装、升级、首次启动与极端负载性能仍未验证。
+
+### 2026-12-10 / 安装后启动、未响应与上下文高估修复续接
+
+收到用户最新报告后，按供应商实际 usage 与 Codex 固定提交 `f9a8ca295af6025577cde8b01ba7cf16c079852f` 的上下文边界核对：旧计数在有效 usage 后仍取整段本地历史估算的最大值。现在 CTX、自动压缩和发送前预算统一使用 `providerUsed + max(0, currentLocalEstimate - baselineLocalEstimate)`，以供应商完整输入及实际输出为锚点，只估计后续新增。有效正数 total 优先，零／缺失 total 可回退输入加输出；缓存读取只在输入中计一次。128,624 若为完整用量，在 200,000 中是 64.312%，未达 170,000；供应商若只显示输入，仍须计入实际输出。无有效回执时继续显示估算，不改写原始消息或 usage。
+
+快照版本为 3，计数算法版本为 4，schema 仍为 13；验证通过的旧高估快照可重新校准。发送校准绑定实际凭据指纹、模型、提示词、工具、历史和检查点，历史重写或作用域变化使旧值失效。准备历史仍受 8 项／24 MiB 预算，另保存最多 128 个轻量锚点，在缓存淘汰后接收有效 usage，避免同步重读超长历史。锚点的基础估算不含临时 steering／collaboration 尾消息，生产链路在请求前持久化它们后只计一次。持久 CTX 恢复本身无法仅凭相同 Key ID 识别 secret 轮换，实际发送仍按凭据指纹重新校验；不能宣称该恢复边界不存在。
+
+启动先显示轻量展示层，再同步初始化本地服务；独立原子偏好 sidecar 兼容旧设置。主 App／QuickChat 按需加载，首帧不依赖完整业务数据，非关键索引与发现推迟到首帧后。主窗口可信双帧 ACK 前暂时关闭后台节流，ACK 后恢复，预揭示重载重新获取保护。原生可见、当前主 frame 与窗口代际校验不变，4 秒／8 秒后备均不绕过绘制门。preload 不再早于通道注册发起 power IPC；Composer 草稿生命周期同步安装，避免退出等待 30 秒。流式主进程按 16–33 ms／最多 512 项合批，Renderer 按可见 rAF／隐藏 250 ms／最多 1,000 项刷新。正文增量、终态 barrier 和活动首次出现的位置保留；600／800 个内存 SQLite 流式增量全部保留，事件写入降至 36／56 次。
+
+长历史实测还发现内部压缩进度与完成回执被误当真实孤立工具。观察器仅接受精确内部 ID、会话／运行、状态、标题、时间和成对进度，畸形活动与真实工具冲突仍阻断；历史恢复重验持久效果域并按 revision／phase CAS 结算，保留原终态。
+
+最终定向上下文／恢复／发送预算／缓存／主与渲染批处理为 **6 文件、252/252**（上下文 **96/96**），日志 `v1401-context-batching-final-p2-20261210.log`；结算／恢复 5 文件 **183/183**，Windows 链接类 15 文件 **347/347**。完整类型检查、全项目 Lint（1,088 文件）通过。完整 Vitest 的一轮结果仍为 503 文件 465 通过、35 失败、3 跳过；6,728 项 6,593 通过、117 失败、18 跳过。后续定向通过不能写为最终全仓一次全绿。
+
+最终自然实验构建 `7af84d9f-e1d1-486b-998e-03121df15c9d` 共 146 文件、61,622,446 字节，产物清单 SHA-256 `900a847f81dc096df936b6a53cd853fb478ce8f453921834d70d30b9e5f13caf`。简约／光轨分别以 6,000 条合成历史、270 段正文和 12 次可信输入顺序实测，消息各持久化一次、成功结算、自然退出 0；输入至双帧 P95 为 10.6／14.8 ms，帧间隔 P95 为 8.4／4.3 ms、最大 12.6／12.5 ms，Renderer >=50 ms 长任务与连续阻塞窗口均 0。常驻背景 canvas 有连续变化，侧栏／顶栏／Git 面板非计时变化为 0。这是本机 Ultra 9 275HX／32 GiB、特定合成场景的 Renderer 定时结果，不是物理 FPS、所有设备或超大真实旧库保证。
+
+自然启动收据 `.impeccable/review/v1401-startup-smoke-1796911238883/result.json` 的冷启动、同 profile 热启动、关闭展示 sidecar、`--updated` 加不同 cwd 四项通过，显示耗时约 2.67–3.40 秒，GPU 崩溃／未响应窗口 0，自然退出 0，未切换用户输入桌面。初次 profile 停在同意页；完整业务性能由独立流式测试覆盖。**另一轮同一最终构建冷启动仍出现两次 GPU `0xC0000005` 访问冲突**，更早两轮各三次，失败收据均保留。无 dump／fault module 可归因，不能由四项通过推断已修复 GPU。安装模板静态核对仍为 per-user／不提权、通过开始菜单快捷方式 `ExecShellAsUser` 启动，未发现可证明的权限或 cwd 差异；真实 NSIS Finish 页没有执行。同步旧 schema 大库迁移仍未测量，不把安装器现场根因或全量稳定性宣称关闭。完整收据路径与 Codex 源码引用见 [1.4.01 验证记录](docs/VALIDATION_1.4.01.md)。
+
+上述源码启动和安装器模板静态检查后，又确认 electron-builder 默认 Finish 页运行按钮会经 Shell 打开开始菜单快捷方式。当前工作树覆写 `customFinishPage`：显式把当前目录设为 `$INSTDIR`，直接执行安装目录下 EXE，更新安装保留 `--updated`。`node --test scripts/installer-visuals.test.cjs` 为 8/8，makensis UI-only fixture 编译通过，新增断言覆盖 Finish callback／路径／cwd／更新参数。上下文与恢复用例 124/124、受影响文件 Biome 和完整 typecheck 通过。它仍不是 NSIS 安装后真实点击 Finish 的证据；GPU 间歇性崩溃未被此路径改变或解释，新包与 `win-unpacked` smoke 结果待后续追加。
+
+此前 `STwawU` 安装器是本轮修改前制品，需要在文档与源码冻结后重新生成并静态审计；后续最终制品及解包应用启动证据另行追加。保留用户数据、正式安装目录和历史制品，不执行 NSIS、上传、SQL 或新 Release 简介。
+
+### 2026-12-12 / 1.4.01 弹窗响应与重载实验版
+
+本次用户要求先交付实验版。最新源码构建 `9b93f813-ae9e-419f-9191-ab8ce8e12b9c`，使用根 `run-experimental.cmd` 验收。设置不再预读全部归档，轨迹元数据按快照分页，单条详情展开后分段读取。优化模型目录、命令面板、悬浮菜单定位、重复刷新、插件归属和无本地通配符的项目指令读取。保留物理路径别名与子会话归属检查。复现隐藏重载卡在启动层，业务导入等待改为最多 250 ms，真实双帧 ACK 要求不变。
+
+完整类型检查、Biome 1,101 文件、差异检查、实验入口检查通过，定向 Vitest 445 通过、3 跳过，脚本 14 通过。隔离桌面隐藏重载及简约／光轨弹窗 161 项检查通过，126 次计时交互，无可见窗口挂起。简约首次命令面板仍记录到 57 ms 长任务。四主题各 6,000 条历史、270 段输出和 12 次输入通过。收据、失败记录、时间分布及未覆盖范围见 [验证记录](docs/VALIDATION_1.4.01.md)。本轮未重打正式安装器，真实 NSIS Finish、间歇 GPU 访问冲突和用户现场重负载未验证。
+
+### 2026-12-12 / 结算恢复和弹窗最终实验版
+
+截图中的失败运行显示正常回复后仍留下 `project_memory` 宿主活动，旧结算记录无法推进，持久 Session 仍被渲染成运行中。没有读取或写入用户数据库。结算观察器现在只接受与运行、会话、id、标题、状态、时间、详情格式和唯一性精确匹配的项目记忆收据；旧版失败运行仅在此收据有效并且当前所有效果域无副作用时按 revision／phase CAS 自动恢复。缺失、重复、异常记忆收据或未结束的真实工具仍阻止恢复。保留原失败终态、历史消息，不重发请求与工具。启动接入现有 `recoverStartupState()`，用户现场真实旧库并没有载入这个隔离测试。
+
+修复结算观察器在没有 uncertain 工具结果时按需跳过跨会话轨迹恢复扫描。有限七次本机查询基准中位数从 49.11 ms 降至 1.50 ms，只反映同域数据库观测耗时。命令面板状态、快捷键和入口按钮改由独立触发器管理，避免开闭时重新渲染大型 App 或重算首页背景空闲状态；简约／光轨的面板、键盘操作和输出中弹窗都在实际可见隔离 Electron 窗口通过。性能验收保留一次简约空闲首次设置打开附近的 56 ms Renderer 长任务；没有在本机复现可见窗口挂起，不将其推广为所有电脑零卡顿保证。
+
+冻结实验候选 `b560f182-a1ba-4b44-973f-cc1ffa77bd18`，150 文件、61,660,761 字节，清单 SHA-256 `2972a71d397a8495e57cf88fb6e9945be0e2e763d6e96fb546372fba482116df`，renderer HTML SHA-256 `6d4675ee57297a6e4ca959f03cafe49f0efd44bbe31c2bbc139f8de3ca211c79`。修复版只通过 [run-experimental.cmd](run-experimental.cmd) 交付；此前 1.4.01 安装器和 Magpie 包不含此构建。定向回归 27 文件 462/462、typecheck、Biome 1,101 文件、脚本 14/14、`run-experimental.cmd --check` 通过。可见隔离 Electron 的弹窗修复通过 166 项；简约／光轨各自 6,000 条历史流式测试输入至双帧 P95 为 7.3／7.1 ms。完整全仓 Vitest 已知有失败，本节数字仅是定向范围。真实数据库写入验收、所有机器、真实大旧库、安装器 Finish 页、间歇性 GPU 访问冲突未关闭。证据详见[1.4.01 验证记录](docs/VALIDATION_1.4.01.md)。
+
+### 2026-12-12 / 四主题生图素材库操作栏
+
+1.4.01 源码实验版 `adb68407-af3a-4a99-93a1-6caa39078d05` 通过 [run-experimental.cmd](run-experimental.cmd) 启动。`image-studio.css` 让素材库网格按卡片内容确定行高，空间不足时纵向滚动。收起按钮的图标在高亮框中居中，窄栏用两行放下四个操作。`ImageStudioEffects.css` 保持操作区稳定，恢复选中描边。`ImageStudio.tsx` 接通每批 48 张的滚动加载，搜索和全选仍覆盖完整结果，保留已选素材。
+
+`scripts/v1401-image-library-smoke.mjs` 在隔离 Electron 中通过 65 项检查，覆盖四主题日夜、三档窗口、正负提示词回填、取消删除、入画布及 200 张合成素材。生图相关 Vitest 150/150、光轨材质脚本 10/10、类型、Lint 和实验入口检查通过。没有操作用户图库或重打安装器，原生保存对话框未实测。截图及范围见[1.4.01 验证记录](docs/VALIDATION_1.4.01.md)。
+
+### 2026-12-12 / 弹窗首帧补充
+
+设置抽屉改为先绘制外壳与导航、两帧后再挂载当前设置页；生图素材卡增加离屏跳过布局和绘制。构建仍为 `adb68407-af3a-4a99-93a1-6caa39078d05`。同版弹窗专项 166 项通过，首次打开设置从 96.9 ms 降至 44.3 ms，最大帧间隔从 349.9 ms 降至 183.3 ms，输出中无 50 ms 以上长任务；简约／光轨 6,000 条历史流式 P95 为 16.1／8.6 ms、帧间隔 P95 均 4.3 ms、长任务与连续阻塞均为 0。完整范围、收据和仍未关闭的现场边界见[1.4.01 验证记录](docs/VALIDATION_1.4.01.md)新增“弹窗首帧与长对话补充”节。该构建仍是源码实验版，不包含新的安装器、SQL 或发布。
+
+### 2026-12-13 / 1.4.01 公司内测安装包
+
+两次 `package-win.cmd` 均完成生产构建与预检，在暂存 `d3dcompiler_47.dll` 时遇到 `EPERM`，缓存为 `DbERAK` 和 `Kj1PcE`。使用 `D:\NodeJs\node.exe scripts/package-windows.cjs` 续跑成功，缓存为 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.4.01-EannTw`。独立 `package-win.cmd --check` 通过 13,895 项资源、依赖和版本预检，版本、安装器与运行时复制测试 45/45 通过。
+
+`apps/desktop/release-artifacts/MingshenHarness-1.4.01-x64.exe` 为 378,081,604 字节，SHA-256 `b8457195e06cdce4f83f7b3462d4621a68c9362f26eb6d60da77ef42e8015484`。应用版本为 `1.4.01`，Windows PE 版本为 `1.4.1`，未签名。打包前后 15,689 个输入文件一致。ASAR 中 150 个编译文件与生产构建相同，7-Zip 静态解包核对 1,013 个应用文件（含 941 个资源文件）和外置资源通过。更新 ZIP 仅含同名、同哈希安装器。审计收据为 `.impeccable/review/v1401-internal-20261213-artifacts.json`。本轮未运行安装器、验收安装后首次启动或覆盖升级，未写 Release 简介、上传或生成、执行 SQL。
+
+### 2026-12-14 / 1.4.01 实验版后续修复
+
+构建 `0725f00a-c35f-4141-bb25-de69797e8d93` 已接入停止后编辑重发的计划认领修复、审批通知合并与渲染保护、工作流文档大小及历史零行统计修复。12 月 13 日内测安装器未重打。定向测试 368/368 通过，隔离桌面复验了连续拒绝审批、独立会话写文件和重载后统计。普通 Windows 环境下另测 `allow_once` 回调和原生沙箱写入通过。独立桌面上沙箱进程退出码为 `0xC0000142`，点击允许至写入仍未在同一次桌面测试中通过。原机间歇白屏未复现。收据和验证范围见 `docs/VALIDATION_1.4.01.md` 末节。
+
+### 2026-12-14 / 完全访问与主子 Agent 审批
+
+1.4.01 实验构建 `7deed55b-190f-468b-bbde-d10804fd4fbd` 修复了完全访问下 Agent 配置仍强制询问 `run_command` 的问题。主 Agent、子 Agent 和团队成员统一按当前项目授权处理 Agent 配置及用户应用策略的 `ask`，含已挂起请求。切回请求批准后恢复询问。机器强制审批、插件动作 Hook、禁止项、只读和隔离边界继续生效。20 个文件的定向测试 470/470 通过。独立桌面确认切换权限后两条命令都执行成功，第二条无需审批。证据见 `docs/VALIDATION_1.4.01.md` 同名小节。12 月 13 日内测安装器未重打。
+
+### 2026-12-15 / 未开始的计划导致失败会话无法继续
+
+1.4.01 现在区分保存待办和实际认领。没有认领且冻结计划仅含待开始或终态步骤时，结算可正常完成。旧版误锁的失败会话在启动时按原始错误、运行身份、阶段、快照和全部副作用证据复核。真实未决操作仍阻止继续。编辑重发和分支遇到未结算记录时会指向恢复页面。定向回归 416/416 通过。交付 `package-win.cmd --dir` 免安装构建，未关闭安装版、改写日常库或重打 NSIS。详见 `docs/VALIDATION_1.4.01.md` 同名小节。
+
+### 2026-12-15 / 长回复与流式重连内测安装包
+
+`model-stream.ts` 收到非空正文、思考或工具参数时立即通知恢复。`chat-service.ts` 原位完成 `model_retry` 活动并清除旧详情，工作流和底部状态同步更新。连续失败只在输出超过同一模型请求此前相应通道的最高进度时清零。重放、心跳、空白及用量事件不会增加重试额度。`ChatView`、划词对话与 `MarkdownLite` 对长回复分块渲染并复用稳定前缀，历史记录优先挂载可见部分。超出历史读取上限的助手消息另有分段预览和原文切换。
+
+实验构建 `dde12cf6-47e3-477b-a6c1-2bf4baf48030` 经 541 项定向测试、两组隔离桌面流程及 45 项打包相关测试核验。三次独立断线均从 `1/2` 开始，103,475 字符的混排回复在保存及重新加载后逐字一致。`package-win.cmd` 已完成生产构建与预检，暂存 `d3dcompiler_47.dll` 时遇到 `EPERM`。用 `D:\NodeJs\node.exe scripts/package-windows.cjs` 续跑成功，缓存为 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.4.01-8TDeAQ`。安装器 SHA-256 为 `89b044db56a0594a704ebed88078ca81b3475e7a68ed1fa1ec30af1578f8611a`。静态解包校验通过，未执行安装或覆盖升级。审计收据见 `.impeccable/review/v1401-stream-20261215-artifacts.json`，实测指标和边界见 [验证记录](docs/VALIDATION_1.4.01.md) 同名小节。
+
+### 2026-12-19 / 运行中补充与后端稳定性内测安装包
+
+`RunSteeringService.get` 返回输入区的实时状态，结束时移除已接入提示，`getForRun` 保留精确运行历史。只能对当前运行中等待接入的手动补充做带版本校验的编辑或撤销。自动目标通知只读，停止、故障和重启后未接入的原文继续显示为“未应用”。`ChatService` 在上下文和附件准备后核对待发快照，首次送出后固定本批内容，重连不会重复入库。启动失败释放当前运行的占用，已接收队列项用运行 ID 核对结算。`providers/response-reader.ts` 集中处理取消和流读取锁释放。
+
+隔离实验构建 `09e364d7-3f5e-4378-b8c7-8ead42e152b7` 完成补充操作、流式重连、长回复保存与重载。`package-win.cmd` 一次成功，缓存为 `%LOCALAPPDATA%\MingshenHarness\BuildCache\windows-1.4.01-BtajoG`。安装器 SHA-256 为 `af41412cc57489a17c839f0e0383cb45a1944ff174fdec5573ba87b3df41c49a`。解包与源文件校验收据见 `.impeccable/review/v1401-steering-20261219-artifacts.json`。测试范围与限制见[验证记录](docs/VALIDATION_1.4.01.md)的 12 月 19 日小节。未改 Release、更新日志、SQL 或独立插件包。
+
+### 2026-12-26 / 1.4.01 GitHub Release 准备
+
+已整理[发布说明](docs/RELEASE_1.4.01.md)与[发布核对清单](docs/RELEASE_CHECKLIST_1.4.01.md)。本地忽略目录 `apps/desktop/release-artifacts/github-v1.4.01/` 含中文粘贴稿、SHA256SUMS.txt 及仅放 EXE、x64 更新 ZIP、Magpie ZIP 的 `upload/`。三份副本与 12 月 19 日构建收据一致，更新 ZIP 内唯一安装器与独立 EXE 相同，插件三项内容与源码相同。版本核对、45 项版本及打包测试、49 项更新测试通过。用 v1.4.00 的解析函数和模拟 GitHub 元数据确认能识别本次版本与 ZIP；不是线上升级验收。
+
+核对时 GitHub 最新稳定版为 v1.4.00，远程 main 仍为 12e849a7。创建 v1.4.01 标签前须先将对应完整源码提交并推送。仍需实测安装完成页启动及覆盖升级。未重打包、安装、提交、推送、创建标签、上传或发布，未生成或执行 SQL。

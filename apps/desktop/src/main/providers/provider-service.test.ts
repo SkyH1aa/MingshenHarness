@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManagedPolicyService } from "../policy/managed-policy-service";
 import {
   buildAuthHeaders,
@@ -8,6 +8,11 @@ import {
   ProviderService,
   parseModelIds,
 } from "./provider-service";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("normalizeBaseUrl", () => {
   it("accepts a v1 endpoint and removes trailing slashes", () => {
@@ -99,11 +104,84 @@ describe("managed policy model request hook", () => {
   });
 });
 
+describe("active provider credentials", () => {
+  it("reports the exact key id paired with the secret read", () => {
+    const reads: string[] = [];
+    const service = new ProviderService(
+      {
+        getProvider: () => ({ id: "provider" }),
+        getActiveKey: () => ({
+          id: "key-current",
+          secretRef: "secret-current",
+          label: "Current",
+        }),
+      } as never,
+      {
+        read: (secretRef: string) => {
+          reads.push(secretRef);
+          return "fixture-secret";
+        },
+      } as never,
+    );
+    let resolvedKeyId: string | null = null;
+
+    expect(
+      service.getActiveApiKey("provider", {
+        onKeyResolved: (keyId) => {
+          resolvedKeyId = keyId;
+        },
+      }),
+    ).toBe("fixture-secret");
+    expect(resolvedKeyId).toBe("key-current");
+    expect(reads).toEqual(["secret-current"]);
+  });
+});
+
 describe("remote model parsing", () => {
   it("accepts data, models and raw array shapes", () => {
     expect(parseModelIds({ data: [{ id: "b" }, { id: "a" }, { id: "a" }] })).toEqual(["a", "b"]);
     expect(parseModelIds({ models: [{ name: "model-a" }] })).toEqual(["model-a"]);
     expect(parseModelIds(["x", { model: "y" }])).toEqual(["x", "y"]);
+  });
+
+  it("caps oversized model discovery responses and cancels the stream", async () => {
+    const chunk = new TextEncoder().encode('{"data":[]}'.padEnd(64 * 1024, " "));
+    let canceled = false;
+    let chunksRead = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksRead += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const service = new ProviderService(
+      {
+        getProvider: () => ({
+          id: "provider",
+          name: "Fixture",
+          baseUrl: "https://fixture.invalid/v1",
+          protocol: "openai_chat_completions",
+          authMode: "bearer",
+          customHeaderName: null,
+          createdAt: "",
+          updatedAt: "",
+          keys: [],
+          models: [],
+        }),
+        getActiveKey: () => ({ id: "key", secretRef: "secret", label: "Key" }),
+      } as never,
+      { read: () => "fixture-secret" } as never,
+    );
+
+    await expect(service.fetchModels("provider")).rejects.toThrow("模型列表响应超过安全上限");
+    expect(canceled).toBe(true);
+    expect(chunksRead).toBeLessThanOrEqual(130);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
 

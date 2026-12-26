@@ -16,6 +16,8 @@ export type PromptCacheChange =
 
 export interface PromptCacheDiagnostic {
   change: PromptCacheChange;
+  /** All independently changed sections, while `change` remains the legacy primary reason. */
+  changedSections?: PromptCacheChange[];
   matchedBlocks: number;
   previousBlocks: number;
   currentBlocks: number;

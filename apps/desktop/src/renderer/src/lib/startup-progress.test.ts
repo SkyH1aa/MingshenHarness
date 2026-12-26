@@ -47,11 +47,9 @@ describe("startup progress", () => {
       onStep,
     );
     groups.resolve();
-    await Promise.resolve();
-    expect(onStep.mock.calls).toEqual([["groups", "complete"]]);
+    await vi.waitFor(() => expect(onStep.mock.calls).toEqual([["groups", "complete"]]));
     chats.resolve();
-    await Promise.resolve();
-    expect(onStep.mock.calls.at(-1)).toEqual(["chats", "complete"]);
+    await vi.waitFor(() => expect(onStep.mock.calls.at(-1)).toEqual(["chats", "complete"]));
     workspace.resolve();
     await load;
     expect(onStep.mock.calls.at(-1)).toEqual(["workspace", "complete"]);
@@ -119,5 +117,26 @@ describe("startup progress", () => {
     } finally {
       timer.mockRestore();
     }
+  });
+
+  it("turns a stalled task into a recoverable startup error and clears its timer", async () => {
+    vi.useFakeTimers();
+    const stalled = deferred();
+    const onStep = vi.fn();
+    const load = loadStartupTasks(
+      {
+        workspace: () => stalled.promise,
+        chats: async () => undefined,
+        groups: async () => undefined,
+      },
+      onStep,
+      25,
+    );
+    const rejected = expect(load).rejects.toThrow("Startup task timed out: workspace");
+    await vi.advanceTimersByTimeAsync(25);
+    await rejected;
+    expect(onStep).toHaveBeenCalledWith("workspace", "error");
+    expect(vi.getTimerCount()).toBe(0);
+    stalled.resolve();
   });
 });

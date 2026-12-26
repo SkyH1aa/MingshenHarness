@@ -11,6 +11,8 @@ import { recordRuntimeError } from "../diagnostics/runtime-log";
 import {
   estimateModelInputTokens,
   estimateTextTokens,
+  ModelWireContextLedger,
+  modelCredentialCacheId,
   streamModelTurn,
 } from "../providers/model-stream";
 import type { ProviderService } from "../providers/provider-service";
@@ -69,7 +71,17 @@ function fixture(protocol: ProviderProtocol = "openai_responses") {
     reasoningLevel: null,
   });
   const events: ChatStreamEvent[] = [];
-  const providers = { getActiveApiKey: () => "fixture-key" } as unknown as ProviderService;
+  const apiKey = "fixture-key";
+  const apiKeyId = "fixture-id";
+  const providers = {
+    getActiveApiKey: (
+      _providerId: string,
+      options?: { onKeyResolved?: (keyId: string) => void },
+    ) => {
+      options?.onKeyResolved?.(apiKeyId);
+      return apiKey;
+    },
+  } as unknown as ProviderService;
   const service = new ContextCompactionService(
     repository,
     providers,
@@ -83,7 +95,7 @@ function fixture(protocol: ProviderProtocol = "openai_responses") {
   append("user", "Continue CURRENT_USER_INSTRUCTION.");
   const input = {
     session,
-    provider,
+    provider: { ...provider, activeKeyId: modelCredentialCacheId(apiKeyId, apiKey) },
     model,
     systemPrompt: "Test system",
     tools: [],
@@ -99,6 +111,8 @@ function fixture(protocol: ProviderProtocol = "openai_responses") {
     sessionService,
     events,
     providers,
+    apiKey,
+    apiKeyId,
     service,
     append,
     input,
@@ -236,6 +250,64 @@ function serializedTextHistory(messages: SessionMessage[]): string {
 }
 
 describe("context compaction", () => {
+  it("invalidates cached request configuration when the resolved credential changes", () => {
+    const f = fixture();
+    try {
+      const configuration = (
+        f.service as unknown as {
+          requestConfiguration: (
+            session: typeof f.session,
+            provider: typeof f.provider,
+            model: typeof f.model,
+            credentialCacheId: string,
+          ) => string;
+        }
+      ).requestConfiguration.bind(f.service);
+
+      const first = configuration(f.session, f.provider, f.model, "key-a:sha256:first");
+      expect(configuration(f.session, f.provider, f.model, "key-a:sha256:first")).toBe(first);
+      expect(configuration(f.session, f.provider, f.model, "key-a:sha256:rotated")).not.toBe(first);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("changes checkpoint identity when the retained message anchor or summary changes", () => {
+    const f = fixture();
+    try {
+      const identity = (
+        f.service as unknown as { checkpointIdentity(sessionId: string): string | null }
+      ).checkpointIdentity.bind(f.service);
+      const key = `context.checkpoint.${f.session.id}`;
+      const checkpoint = {
+        id: "checkpoint-one",
+        throughSeq: 2,
+        throughId: "message-two",
+        summary: "Preserve this summary.",
+        createdAt: "2026-12-08T00:00:00.000Z",
+        segments: [
+          {
+            id: "segment-one",
+            summary: "Preserve this summary.",
+            createdAt: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+      };
+      f.repository.setSetting(key, checkpoint);
+      const original = identity(f.session.id);
+      expect(original).toMatch(/^checkpoint:/);
+
+      f.repository.setSetting(key, { ...checkpoint, throughId: "replacement-message-two" });
+      const changedAnchor = identity(f.session.id);
+      expect(changedAnchor).not.toBe(original);
+
+      f.repository.setSetting(key, { ...checkpoint, summary: "A replacement summary." });
+      expect(identity(f.session.id)).not.toBe(original);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it("rejects image-output compactors at configuration and falls back when a saved model changes", async () => {
     const f = fixture();
     const image = f.addModel("configured-summary");
@@ -949,6 +1021,76 @@ describe("context compaction", () => {
     }
   });
 
+  it("includes committed and speculative wire context in compaction budgets without committing previews", () => {
+    const f = fixture();
+    try {
+      const messages = f.repository.getMessages(f.session.id);
+      const ledger = new ModelWireContextLedger(f.session.id);
+      ledger.stage(messages, { userSuffix: "COMMITTED_WIRE_CONTEXT ".repeat(400) }).commit();
+      const requestContext = { userSuffix: "SPECULATIVE_WIRE_CONTEXT ".repeat(200) };
+      type EstimateInput = typeof f.input & {
+        requestContext: typeof requestContext;
+        wireContextLedger?: ModelWireContextLedger;
+      };
+      const input: EstimateInput = { ...f.input, requestContext, wireContextLedger: ledger };
+      const estimate = (
+        f.service as unknown as {
+          estimate(input: EstimateInput, messages: SessionMessage[]): number;
+        }
+      ).estimate.bind(f.service);
+
+      const withoutLedger = estimate({ ...f.input, requestContext }, messages);
+      const first = estimate(input, messages);
+      const second = estimate(input, messages);
+      expect(first).toBeGreaterThan(withoutLedger);
+      expect(second).toBe(first);
+
+      const preview = JSON.stringify(ledger.stage(messages, requestContext).messages);
+      expect(preview).toContain("COMMITTED_WIRE_CONTEXT");
+      expect(preview).toContain("SPECULATIVE_WIRE_CONTEXT");
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("changes checkpoint identity when summary content changes without changing its count", () => {
+    const f = fixture();
+    try {
+      const key = `context.checkpoint.${f.session.id}`;
+      const anchor = f.repository.getMessages(f.session.id)[1];
+      if (!anchor) throw new Error("Missing checkpoint anchor");
+      const checkpoint = {
+        id: "checkpoint-content-identity",
+        throughSeq: anchor.seq,
+        throughId: anchor.id,
+        summary: "Original segment",
+        createdAt: "2026-12-08T00:00:00.000Z",
+        omittedEarlierHistory: false,
+        segments: [
+          {
+            id: "segment-content-identity",
+            summary: "Original segment",
+            createdAt: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+      };
+      f.repository.setSetting(key, checkpoint);
+
+      const original = f.service.checkpointIdentity(f.session.id);
+      expect(original).toMatch(/^checkpoint:[a-f0-9]{64}$/);
+      expect(f.service.checkpointIdentity(f.session.id)).toBe(original);
+
+      f.repository.setSetting(key, {
+        ...checkpoint,
+        summary: "Changed segment",
+        segments: [{ ...checkpoint.segments[0], summary: "Changed segment" }],
+      });
+      expect(f.service.checkpointIdentity(f.session.id)).not.toBe(original);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it("appends with a backup compactor and preserves all segments when the next compaction is stopped", async () => {
     const f = fixture();
     const cheap = f.addModel("cheap-summary");
@@ -1116,6 +1258,251 @@ describe("context compaction", () => {
     },
   );
 
+  it("keeps the exact credential, prompt cache key and gateway affinity on cached compaction replay", async () => {
+    const f = fixture();
+    const provider = f.repository.updateProvider({
+      providerId: f.provider.id,
+      name: f.provider.name,
+      baseUrl: f.provider.baseUrl,
+      protocol: f.provider.protocol,
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    });
+    const input = {
+      ...f.input,
+      provider: {
+        ...provider,
+        activeKeyId: modelCredentialCacheId(f.apiKeyId, f.apiKey),
+      },
+    };
+    const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
+    const prepared = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push({
+          headers: new Headers(options.headers),
+          body: JSON.parse(String(options.body)) as Record<string, unknown>,
+        });
+        return response("openai_responses", "Verified cached-prefix summary.");
+      }),
+    );
+    try {
+      const source = f.service.messages(f.session.id);
+      for await (const _event of streamModelTurn({
+        ...input,
+        apiKey: f.apiKey,
+        messages: source,
+        reasoningLevel: null,
+        onRequestPrepared: (request) => {
+          prepared(request);
+          f.service.rememberRequest(f.session, request, source);
+        },
+      })) {
+        // Capture the real normal request before compacting its frozen prefix.
+      }
+      await f.service.prepare({ ...input, manual: true });
+      const [normal, replay] = requests;
+      if (!normal || !replay) throw new Error("Missing normal or compaction request");
+
+      expect(prepared).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cacheScope: "agent",
+          provider: expect.objectContaining({ activeKeyId: input.provider.activeKeyId }),
+        }),
+      );
+      expect(normal.headers.get("authorization")).toBe(`Bearer ${f.apiKey}`);
+      expect(replay.headers.get("authorization")).toBe(`Bearer ${f.apiKey}`);
+      expect(normal.body.prompt_cache_key).toMatch(/^msh:[a-f0-9]{60}$/u);
+      expect(replay.body.prompt_cache_key).toBe(normal.body.prompt_cache_key);
+      expect(normal.headers.get("session_id")).toMatch(/^msh-session:[a-f0-9]{40}$/u);
+      expect(replay.headers.get("session_id")).toBe(normal.headers.get("session_id"));
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("does not replay a cached prefix through a rotated secret under the same key id", async () => {
+    const f = fixture();
+    const provider = f.repository.updateProvider({
+      providerId: f.provider.id,
+      name: f.provider.name,
+      baseUrl: f.provider.baseUrl,
+      protocol: f.provider.protocol,
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    });
+    let credential = "{{SECRET_pe4tkj7o}}";
+    const firstCredential = credential;
+    vi.spyOn(f.providers, "getActiveApiKey").mockImplementation((_providerId, options) => {
+      options?.onKeyResolved?.(f.apiKeyId);
+      return credential;
+    });
+    const input = {
+      ...f.input,
+      provider: {
+        ...provider,
+        activeKeyId: modelCredentialCacheId(f.apiKeyId, credential),
+      },
+    };
+    const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push({
+          headers: new Headers(options.headers),
+          body: JSON.parse(String(options.body)) as Record<string, unknown>,
+        });
+        return response("openai_responses", "Verified summary with current credential.");
+      }),
+    );
+    try {
+      const source = f.service.messages(f.session.id);
+      for await (const _event of streamModelTurn({
+        ...input,
+        apiKey: credential,
+        messages: source,
+        reasoningLevel: null,
+        onRequestPrepared: (request) => f.service.rememberRequest(f.session, request, source),
+      })) {
+        // Capture the first credential's normal request.
+      }
+
+      credential = "{{SECRET_y3jnr8tb}}";
+      await f.service.prepare({ ...input, manual: true });
+      const [normal, compaction] = requests;
+      if (!normal || !compaction) throw new Error("Missing credential rotation request");
+
+      expect(normal.headers.get("authorization")).toBe(`Bearer ${firstCredential}`);
+      expect(compaction.headers.get("authorization")).toBe(`Bearer ${credential}`);
+      expect(normal.body.prompt_cache_key).not.toBe(compaction.body.prompt_cache_key);
+      expect(normal.headers.get("session_id")).not.toBe(compaction.headers.get("session_id"));
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("uses the resolved credential and opt-in affinity for recent imported history", async () => {
+    const f = fixture();
+    const provider = f.repository.updateProvider({
+      providerId: f.provider.id,
+      name: f.provider.name,
+      baseUrl: f.provider.baseUrl,
+      protocol: f.provider.protocol,
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    });
+    f.repository.setSetting("plugins.tokenSaver", { enabled: false });
+    f.repository.setSetting(`history.import.${f.session.id}`, true);
+    for (let index = 0; index < 120; index++) {
+      f.append("assistant", `Imported evidence ${index}. ${"bounded-".repeat(160)}`);
+      if (index < 119) f.append("user", `Continue imported review ${index}.`);
+    }
+    f.append("user", "Continue from the imported evidence.");
+    const model = { ...f.model, contextWindow: 10000, maxOutputTokens: 1024 };
+    const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        requests.push({
+          headers: new Headers(options.headers),
+          body: JSON.parse(String(options.body)) as Record<string, unknown>,
+        });
+        return response("openai_responses", "Imported history was summarized conservatively.");
+      }),
+    );
+    try {
+      await f.service.prepare({
+        ...f.input,
+        provider: {
+          ...provider,
+          activeKeyId: modelCredentialCacheId(f.apiKeyId, f.apiKey),
+        },
+        model,
+      });
+      const imported = requests.at(-1);
+      if (!imported) throw new Error("Missing recent imported summary request");
+
+      expect(imported.headers.get("authorization")).toBe(`Bearer ${f.apiKey}`);
+      expect(imported.body.prompt_cache_key).toMatch(/^msh:[a-f0-9]{60}$/u);
+      expect(imported.headers.get("session_id")).toMatch(/^msh-session:[a-f0-9]{40}$/u);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("resolves affinity and cache intent for both primary and backup compactors", async () => {
+    const f = fixture();
+    const provider = f.repository.updateProvider({
+      providerId: f.provider.id,
+      name: f.provider.name,
+      baseUrl: f.provider.baseUrl,
+      protocol: f.provider.protocol,
+      promptCaching: {
+        mode: "openai",
+        ttl: "5m",
+        modelFamily: "openai",
+        gatewaySessionAffinity: true,
+      },
+    });
+    const primary = f.addModel("primary-summary", 100000);
+    const backup = f.addModel("backup-summary", 100000);
+    f.repository.updateModel(primary.id, { ...primary, maxOutputTokens: 4096 });
+    f.repository.updateModel(backup.id, { ...backup, maxOutputTokens: 4096 });
+    f.service.setGlobalModel({ providerId: provider.id, modelId: primary.id });
+    f.service.setFallbackModel({ providerId: provider.id, modelId: backup.id });
+    const requests: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, options: RequestInit) => {
+        const body = JSON.parse(String(options.body)) as Record<string, unknown>;
+        requests.push({ headers: new Headers(options.headers), body });
+        return body.model === primary.modelId
+          ? new Response("primary unavailable", { status: 503 })
+          : response("openai_responses", "Backup compacted the original constraints.");
+      }),
+    );
+    try {
+      await f.service.prepare({
+        ...f.input,
+        provider: {
+          ...provider,
+          activeKeyId: modelCredentialCacheId(f.apiKeyId, f.apiKey),
+        },
+        model: { ...f.model, contextWindow: 100000 },
+        manual: true,
+      });
+      const [primaryRequest, backupRequest] = requests;
+      if (!primaryRequest || !backupRequest) throw new Error("Missing compactor request");
+
+      for (const request of [primaryRequest, backupRequest]) {
+        expect(request.headers.get("authorization")).toBe(`Bearer ${f.apiKey}`);
+        expect(request.body.prompt_cache_key).toMatch(/^msh:[a-f0-9]{60}$/u);
+        expect(request.headers.get("session_id")).toMatch(/^msh-session:[a-f0-9]{40}$/u);
+      }
+      expect(primaryRequest.body.model).toBe(primary.modelId);
+      expect(backupRequest.body.model).toBe(backup.modelId);
+      expect(primaryRequest.body.prompt_cache_key).not.toBe(backupRequest.body.prompt_cache_key);
+      expect(primaryRequest.headers.get("session_id")).not.toBe(
+        backupRequest.headers.get("session_id"),
+      );
+    } finally {
+      f.database.close();
+    }
+  });
+
   it.each([false, true])(
     "replaces a stale transient suffix with the current compaction suffix (manual=%s)",
     async (manual) => {
@@ -1270,7 +1657,10 @@ describe("context compaction", () => {
         expect.objectContaining({ id: targetProvider.id }),
         expect.objectContaining({ id: targetModel.id, modelId: "summary-model" }),
       );
-      expect(bodies[0]?.instructions).toContain(`TARGET=${targetProvider.id}/summary-model`);
+      expect(bodies[0]?.instructions).not.toContain(`TARGET=${targetProvider.id}/summary-model`);
+      expect(JSON.stringify(bodies[0]?.input)).toContain(
+        `TARGET=${targetProvider.id}/summary-model`,
+      );
     } finally {
       f.database.close();
     }
@@ -1297,7 +1687,7 @@ describe("context compaction", () => {
   });
 
   it("accounts for plain request suffixes in the compaction token budget", async () => {
-    const run = async (hookLength: number, placement: "system" | "suffix" = "system") => {
+    const run = async (hookLength: number, placement: "legacy" | "suffix" = "legacy") => {
       const f = fixture();
       f.repository.deleteMessagesFromSeq(f.session.id, 1);
       f.append("user", "Keep the current decision and verified outcome.");
@@ -1349,9 +1739,10 @@ describe("context compaction", () => {
 
     const withoutHook = await run(0);
     try {
-      const withHook = await run(8000, "system");
+      const withHook = await run(8000, "legacy");
       try {
-        expect(String(withHook.body.instructions)).toContain("BUDGET_HOOK");
+        expect(String(withHook.body.instructions)).not.toContain("BUDGET_HOOK");
+        expect(JSON.stringify(withHook.body.input)).toContain("BUDGET_HOOK");
         expect(withHook.outputTokens).toBeGreaterThanOrEqual(64);
         expect(withHook.outputTokens).toBeLessThan(withoutHook.outputTokens);
         expect(withHook.outputTokens).toBeLessThan(900);
@@ -1930,6 +2321,587 @@ describe("context compaction", () => {
     }
   });
 
+  it.each([false, true])(
+    "uses provider usage instead of a larger local full-context estimate (imported: %s)",
+    async (imported) => {
+      const f = fixture();
+      const wide = f.addModel("wide", 200000);
+      const session = f.repository.updateSession(f.session.id, { modelId: wide.id });
+      const input = { ...f.input, session, model: wide, runId: "provider-calibrated-window" };
+      const fetcher = vi.fn(async () =>
+        response("openai_responses", "Unexpected premature compaction."),
+      );
+      vi.stubGlobal("fetch", fetcher);
+      try {
+        if (imported) f.repository.setSetting(`history.import.${f.session.id}`, true);
+        f.append("assistant", "x".repeat(650_000));
+        const localEstimate = estimateModelInputTokens({
+          ...input,
+          messages: f.service.messages(f.session.id),
+        });
+        expect(localEstimate).toBeGreaterThan(wide.contextWindow * 0.85);
+
+        f.service.recordResponse(input, { inputTokens: 128_624, outputTokens: 0 });
+        expect(f.service.state(f.session.id)).toMatchObject({
+          usedTokens: 128_624,
+          source: "provider",
+          estimateScope: "request",
+        });
+
+        await f.service.prepare(input);
+        expect(fetcher).not.toHaveBeenCalled();
+
+        f.repository.removeSetting(`context.snapshot.${f.session.id}`);
+        const restarted = new ContextCompactionService(
+          f.repository,
+          f.providers,
+          `${process.cwd()}/resources/prompts`,
+          () => {},
+        );
+        expect(await restarted.restore(f.session.id)).toMatchObject({
+          usedTokens: 128_624,
+          source: "provider",
+          restored: true,
+        });
+      } finally {
+        f.database.close();
+      }
+    },
+  );
+
+  it("retains provider calibration after prepared-history eviction on a large checkpoint", async () => {
+    const f = fixture();
+    const wide = f.addModel("wide-large-checkpoint", 200_000);
+    const session = f.repository.updateSession(f.session.id, { modelId: wide.id });
+    const input = {
+      ...f.input,
+      session,
+      model: wide,
+      runId: "large-checkpoint-prepared-eviction",
+    };
+    try {
+      const oversized = f.append(
+        "assistant",
+        `Retained history must not be bulk-loaded again.\n${"x".repeat(2 * 1024 * 1024 + 1)}`,
+      );
+      f.repository.setSetting(`context.checkpoint.${f.session.id}`, {
+        id: "large-checkpoint",
+        throughSeq: oversized.seq,
+        throughId: oversized.id,
+        summary: "The earlier large history is already represented by this bounded checkpoint.",
+        createdAt: new Date().toISOString(),
+      });
+
+      await f.service.prepare(input);
+      const cache = f.service as unknown as {
+        preparedHistories: Map<string, unknown>;
+        preparedAnchors: Map<string, unknown>;
+      };
+      expect(cache.preparedHistories.has(f.session.id)).toBe(true);
+      expect(cache.preparedAnchors.has(f.session.id)).toBe(true);
+
+      // Simulate the bounded full-history cache losing this session while its request is active.
+      cache.preparedHistories.clear();
+      const getMessages = vi.spyOn(f.repository, "getMessages").mockImplementation(() => {
+        throw new Error("Large usage recording must not synchronously reload all messages.");
+      });
+      try {
+        f.service.recordResponse(input, {
+          inputTokens: 100_000,
+          outputTokens: 28_624,
+          totalTokens: 128_624,
+        });
+      } finally {
+        getMessages.mockRestore();
+      }
+
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: 128_624,
+        source: "provider",
+        estimateScope: "request",
+      });
+      expect(f.service.requestBudgetCalibration(input)).toMatchObject({
+        providerTokens: 128_624,
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("counts a persisted request-tail message once with and without the prepared-history cache", async () => {
+    const run = async (evictPreparedHistory: boolean) => {
+      const f = fixture();
+      const requestTail: SessionMessage = {
+        id: "pending-steering",
+        sessionId: f.session.id,
+        seq: f.repository.getLastMessageSeq(f.session.id) + 1,
+        role: "user",
+        parts: [
+          {
+            type: "text",
+            text: `Persisted steering guidance. ${"z".repeat(4_000)}`,
+          },
+        ],
+        createdAt: "2026-12-10T00:00:00.000Z",
+      };
+      const pendingAssistantParts: SessionMessage["parts"] = [
+        { type: "text", text: `Deferred final answer. ${"y".repeat(4_000)}` },
+      ];
+      const input = {
+        ...f.input,
+        runId: `request-tail-${evictPreparedHistory ? "evicted" : "cached"}`,
+        extraMessages: [requestTail],
+      };
+      try {
+        await f.service.prepare(input);
+        const caches = f.service as unknown as {
+          preparedHistories: Map<string, unknown>;
+          preparedAnchors: Map<string, unknown>;
+        };
+        expect(caches.preparedHistories.has(f.session.id)).toBe(true);
+        expect(caches.preparedAnchors.has(f.session.id)).toBe(true);
+        if (evictPreparedHistory) caches.preparedHistories.clear();
+
+        // This is the real ordering: onBeforeRequest persists the request tail
+        // before recordResponse runs, and recordResponse receives no extraMessages.
+        f.repository.appendMessage({
+          sessionId: f.session.id,
+          role: "user",
+          parts: requestTail.parts,
+        });
+        f.service.recordResponse(
+          { ...input, extraMessages: [] },
+          { inputTokens: 100_000, outputTokens: 28_624, totalTokens: 128_624 },
+          pendingAssistantParts,
+        );
+
+        const observation = f.repository.getSetting(`context.observation.${f.session.id}`) as {
+          baselineEstimate: number;
+          deferredAssistantEstimate?: number;
+          usedTokens: number;
+        } | null;
+        if (!observation) throw new Error("Missing request-tail context observation");
+        return observation;
+      } finally {
+        f.database.close();
+      }
+    };
+
+    const cached = await run(false);
+    const evicted = await run(true);
+    expect(cached.deferredAssistantEstimate).toBeGreaterThan(0);
+    expect(evicted.deferredAssistantEstimate).toBeGreaterThan(0);
+    expect(cached.usedTokens).toBe(128_624);
+    expect(evicted.usedTokens).toBe(128_624);
+    expect(Math.abs(evicted.baselineEstimate - cached.baselineEstimate)).toBeLessThan(64);
+  });
+
+  it("carries an anchor-only deferred assistant into the calibration baseline", async () => {
+    const f = fixture();
+    const pendingAssistantParts: SessionMessage["parts"] = [
+      { type: "text", text: `Deferred anchor response. ${"q".repeat(12_000)}` },
+    ];
+    try {
+      const input = { ...f.input, runId: "anchor-deferred-response" };
+      await f.service.prepare(input);
+      const cache = f.service as unknown as {
+        preparedHistories: Map<string, unknown>;
+      };
+      cache.preparedHistories.clear();
+      f.service.recordResponse(
+        input,
+        { inputTokens: 100_000, outputTokens: 28_624, totalTokens: 128_624 },
+        pendingAssistantParts,
+      );
+
+      const observation = f.repository.getSetting(`context.observation.${f.session.id}`) as {
+        baselineEstimate: number;
+        deferredAssistantEstimate?: number;
+      } | null;
+      if (!observation) throw new Error("Missing anchor-only context observation");
+      expect(observation.deferredAssistantEstimate).toBeGreaterThan(0);
+
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: pendingAssistantParts,
+      });
+      const nextInput = { ...f.input, runId: "anchor-deferred-persisted" };
+      const localEstimate = estimateModelInputTokens({
+        ...nextInput,
+        messages: f.service.messages(f.session.id),
+      });
+      expect(Math.abs(localEstimate - observation.baselineEstimate)).toBeLessThan(64);
+      expect(f.service.requestBudgetCalibration(nextInput)?.baselineEstimate).toBe(
+        observation.baselineEstimate,
+      );
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("rejects an anchor-only response after configuration or history identity changes", async () => {
+    const recordWithAnchorOnly = async (change: "configuration" | "history") => {
+      const f = fixture();
+      f.append("assistant", `Large retained history. ${"x".repeat(2 * 1024 * 1024 + 1)}`);
+      const anchor = f.repository.getLastMessageAnchor(f.session.id);
+      if (!anchor) throw new Error("Missing fixture anchor");
+      f.repository.setSetting(`context.checkpoint.${f.session.id}`, {
+        id: `anchor-guard-${change}`,
+        throughSeq: anchor.seq,
+        throughId: anchor.id,
+        summary: "The retained history is represented by this bounded checkpoint.",
+        createdAt: "2026-12-10T00:00:00.000Z",
+      });
+      const input = { ...f.input, runId: `anchor-guard-${change}` };
+      try {
+        await f.service.prepare(input);
+        const cache = f.service as unknown as {
+          preparedHistories: Map<string, unknown>;
+          preparedAnchors: Map<string, { lastAnchor: { id: string; seq: number } | null }>;
+        };
+        cache.preparedHistories.clear();
+        const prepared = cache.preparedAnchors.get(f.session.id);
+        if (!prepared) throw new Error("Missing prepared history anchor");
+
+        if (change === "configuration") {
+          f.repository.updateSession(f.session.id, {
+            systemPrompt: "Changed after request preparation.",
+          });
+        } else {
+          prepared.lastAnchor = { id: "missing-history-anchor", seq: 1 };
+        }
+        f.service.recordResponse(input, {
+          inputTokens: 100_000,
+          outputTokens: 28_624,
+          totalTokens: 128_624,
+        });
+        return f.repository.getSetting(`context.observation.${f.session.id}`);
+      } finally {
+        f.database.close();
+      }
+    };
+
+    expect(await recordWithAnchorOnly("configuration")).toBeNull();
+    expect(await recordWithAnchorOnly("history")).toBeNull();
+  });
+
+  it("prefers a complete provider total when it includes more context than input plus output", () => {
+    const f = fixture();
+    try {
+      const wide = { ...f.model, contextWindow: 200_000 };
+      f.repository.updateModel(wide.id, wide);
+      const input = { ...f.input, model: wide };
+      f.service.recordResponse(input, {
+        inputTokens: 100_000,
+        outputTokens: 28_624,
+        totalTokens: 135_000,
+      });
+
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: 135_000,
+        source: "provider",
+      });
+      expect(
+        (
+          f.repository.getSetting(`context.observation.${f.session.id}`) as {
+            usedTokens: number;
+          }
+        ).usedTokens,
+      ).toBe(135_000);
+      expect(f.service.requestBudgetCalibration(input)).toMatchObject({
+        providerTokens: 135_000,
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("retains a provider total-only context observation without accumulating prior requests", () => {
+    const f = fixture();
+    try {
+      const wide = { ...f.model, contextWindow: 200_000 };
+      f.repository.updateModel(wide.id, wide);
+      const input = { ...f.input, model: wide };
+      f.service.recordResponse(input, {
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: 128_624,
+      });
+      f.service.recordResponse(input, {
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: 130_000,
+      });
+
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: 130_000,
+        source: "provider",
+      });
+      expect(f.service.requestBudgetCalibration(input)).toMatchObject({
+        providerTokens: 130_000,
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("does not compact a 200K context at 85% when provider usage is 128,624 despite a higher local estimate", async () => {
+    const f = fixture();
+    const wide = { ...f.model, contextWindow: 200_000 };
+    f.repository.updateModel(wide.id, wide);
+    const input = { ...f.input, model: wide };
+    const oversizedEstimate = "Imported history with a different tokenizer. ".repeat(24_000);
+    f.append("assistant", oversizedEstimate);
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const localEstimate = estimateModelInputTokens({
+        ...input,
+        messages: f.service.messages(f.session.id),
+      });
+      expect(localEstimate).toBeGreaterThan(170_000);
+
+      f.service.recordResponse(input, {
+        inputTokens: 128_624,
+        outputTokens: 0,
+        totalTokens: 128_624,
+      });
+
+      const prepared = await f.service.prepare(input);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(prepared).toEqual(f.service.messages(f.session.id));
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: 128_624,
+        contextWindow: 200_000,
+        source: "provider",
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("uses a local context estimate only when the provider omits all context usage", () => {
+    const f = fixture();
+    try {
+      f.service.recordResponse(f.input, {
+        inputTokens: null,
+        outputTokens: null,
+        totalTokens: null,
+      });
+
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: estimateModelInputTokens({
+          ...f.input,
+          messages: f.service.messages(f.session.id),
+        }),
+        source: "estimate",
+      });
+      expect(f.repository.getSetting(`context.observation.${f.session.id}`)).toBeNull();
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("falls back to input plus output when a provider reports a zero total", () => {
+    const f = fixture();
+    try {
+      f.service.recordResponse(f.input, {
+        inputTokens: 128_624,
+        outputTokens: 2_048,
+        totalTokens: 0,
+      });
+
+      expect(f.service.state(f.session.id)).toMatchObject({
+        usedTokens: 130_672,
+        source: "provider",
+      });
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("includes a deferred assistant in the calibration baseline so persisting it does not add a second time", () => {
+    const f = fixture();
+    try {
+      const wide = { ...f.model, contextWindow: 200_000 };
+      f.repository.updateModel(wide.id, wide);
+      const pendingParts: SessionMessage["parts"] = [
+        { type: "text", text: `Deferred final response. ${"y".repeat(250_000)}` },
+      ];
+      f.service.recordResponse(
+        { ...f.input, model: wide },
+        { inputTokens: 120_000, outputTokens: 8_624, totalTokens: 128_624 },
+        pendingParts,
+      );
+      const observationKey = `context.observation.${f.session.id}`;
+      const baseline = (f.repository.getSetting(observationKey) as { baselineEstimate: number })
+        .baselineEstimate;
+      expect(f.service.state(f.session.id)?.usedTokens).toBe(128_624);
+
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: pendingParts,
+      });
+      const nextInput = {
+        ...f.input,
+        model: wide,
+        runId: "after-deferred-assistant",
+      };
+      const localEstimate = estimateModelInputTokens({
+        ...nextInput,
+        messages: f.service.messages(f.session.id),
+      });
+      const calibration = f.service.requestBudgetCalibration(nextInput);
+      expect(calibration).toMatchObject({
+        providerTokens: 128_624,
+        baselineEstimate: baseline,
+      });
+      expect(Math.max(0, localEstimate - (calibration?.baselineEstimate ?? 0))).toBeLessThan(10);
+      expect(JSON.stringify(f.repository.getSetting(observationKey))).not.toContain(
+        "Deferred final response.",
+      );
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("does not count a persisted deferred assistant again after snapshot invalidation and restart", async () => {
+    const f = fixture();
+    try {
+      const wide = { ...f.model, contextWindow: 200_000 };
+      f.repository.updateModel(wide.id, wide);
+      const pendingParts: SessionMessage["parts"] = [
+        { type: "text", text: `Persisted deferred final. ${"z".repeat(250_000)}` },
+      ];
+      const input = { ...f.input, model: wide, runId: "deferred-restart" };
+      f.service.recordResponse(
+        input,
+        { inputTokens: 120_000, outputTokens: 8_624, totalTokens: 128_624 },
+        pendingParts,
+      );
+      f.repository.appendMessage({
+        sessionId: f.session.id,
+        role: "assistant",
+        parts: pendingParts,
+      });
+
+      const afterPersist = new ContextCompactionService(
+        f.repository,
+        f.providers,
+        `${process.cwd()}/resources/prompts`,
+        () => {},
+      );
+      expect(await afterPersist.restore(f.session.id)).toMatchObject({
+        usedTokens: 128_624,
+        source: "provider",
+      });
+
+      f.append("user", "Continue after the deferred response.");
+      const afterUser = new ContextCompactionService(
+        f.repository,
+        f.providers,
+        `${process.cwd()}/resources/prompts`,
+        () => {},
+      );
+      const restored = await afterUser.restore(f.session.id);
+      expect(restored?.source).toBe("provider");
+      expect(restored?.usedTokens).toBeGreaterThanOrEqual(128_624);
+      expect(restored?.usedTokens).toBeLessThan(128_700);
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("reuses the request budget anchor only while provider, credential, prompt, tools, checkpoint and history match", () => {
+    const cases: Array<{
+      name: string;
+      change: (
+        fixtureValue: ReturnType<typeof fixture>,
+        input: ReturnType<typeof fixture>["input"],
+      ) => unknown;
+    }> = [
+      {
+        name: "provider",
+        change: (_f, input) => ({
+          ...input,
+          provider: { ...input.provider, baseUrl: "https://changed.invalid/v1" },
+        }),
+      },
+      {
+        name: "model",
+        change: (f) => ({ ...f.input, model: { ...f.model, id: "other-model" } }),
+      },
+      {
+        name: "credential",
+        change: (_f, input) => ({
+          ...input,
+          provider: { ...input.provider, activeKeyId: "different-key" },
+        }),
+      },
+      {
+        name: "system prompt",
+        change: (f) => ({ ...f.input, systemPrompt: "Changed system prompt" }),
+      },
+      {
+        name: "tools",
+        change: (f) => ({
+          ...f.input,
+          tools: [
+            {
+              name: "changed_tool",
+              description: "Changed tool definition",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+        }),
+      },
+      {
+        name: "checkpoint",
+        change: (f, input) => {
+          const anchor = f.repository.getLastMessageAnchor(f.session.id);
+          if (!anchor) throw new Error("Missing fixture anchor");
+          f.repository.setSetting(`context.checkpoint.${f.session.id}`, {
+            id: "changed-checkpoint",
+            throughSeq: anchor.seq,
+            throughId: anchor.id,
+            summary: "Changed checkpoint",
+            createdAt: new Date().toISOString(),
+          });
+          return input;
+        },
+      },
+      {
+        name: "history rewrite",
+        change: (f, input) => {
+          f.repository.deleteMessagesFromSeq(f.session.id, 2);
+          return input;
+        },
+      },
+    ];
+    for (const testCase of cases) {
+      const f = fixture();
+      try {
+        const wide = { ...f.model, contextWindow: 200_000 };
+        f.repository.updateModel(wide.id, wide);
+        f.service.recordResponse(
+          { ...f.input, model: wide },
+          { inputTokens: 100_000, outputTokens: 28_624, totalTokens: 128_624 },
+        );
+        const matchingInput = {
+          ...f.input,
+          model: wide,
+        };
+        expect(f.service.requestBudgetCalibration(matchingInput), testCase.name).not.toBeNull();
+        const changed = testCase.change(f, matchingInput) as typeof matchingInput;
+        expect(f.service.requestBudgetCalibration(changed), testCase.name).toBeNull();
+      } finally {
+        f.database.close();
+      }
+    }
+  });
+
   it("does not let a legacy pre-summary observation restore the full old token count", async () => {
     const f = fixture();
     vi.stubGlobal(
@@ -2116,6 +3088,7 @@ describe("context compaction", () => {
       expect(key).toHaveBeenCalledWith(separate.id, {
         approved: true,
         modelConfigId: summaryModel.id,
+        onKeyResolved: expect.any(Function),
       });
       expect(fetcher.mock.calls[0]?.[0]).toBe("https://summary.invalid/v1/messages");
       expect(fetcher.mock.calls[0]?.[1].headers).toMatchObject({

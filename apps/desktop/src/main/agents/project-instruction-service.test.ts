@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectConfigService } from "./project-config-service";
 import { ProjectInstructionService } from "./project-instruction-service";
 
@@ -64,5 +64,37 @@ describe("ProjectInstructionService", () => {
       "文档规则",
     ]);
     expect(service.render(instructions)).toContain("不能覆盖安全规则");
+  });
+
+  it("only enumerates files for local wildcards, sharing one scan across patterns", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-instructions-bounded-"));
+    temporaryDirectories.push(root);
+    const userDirectory = join(root, "user");
+    const workspace = join(root, "repo");
+    await mkdir(userDirectory, { recursive: true });
+    await mkdir(join(workspace, ".mingshen"), { recursive: true });
+    await mkdir(join(workspace, "docs"), { recursive: true });
+    await mkdir(join(workspace, "dist"), { recursive: true });
+    await writeFile(join(workspace, "docs", "guide.md"), "文档规则", "utf8");
+    await writeFile(join(workspace, "dist", "generated.md"), "构建产物", "utf8");
+    const config = join(workspace, ".mingshen", "config.json");
+    await writeFile(config, JSON.stringify({ instructions: ["docs/guide.md"] }));
+
+    const service = new ProjectInstructionService(
+      userDirectory,
+      new ProjectConfigService(userDirectory),
+    );
+    const scan = vi.spyOn(
+      service as unknown as { workspaceFileNames: (path: string) => Promise<string[]> },
+      "workspaceFileNames",
+    );
+    expect((await service.discover(workspace)).map((item) => item.content)).toEqual(["文档规则"]);
+    expect(scan).not.toHaveBeenCalled();
+    await writeFile(config, JSON.stringify({ instructions: ["docs/*.md", "dist/*.md"] }));
+    expect((await service.discover(workspace)).map((item) => item.content)).toEqual([
+      "文档规则",
+      "构建产物",
+    ]);
+    expect(scan).toHaveBeenCalledTimes(1);
   });
 });

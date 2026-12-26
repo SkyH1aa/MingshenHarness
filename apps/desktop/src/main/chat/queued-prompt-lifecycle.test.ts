@@ -157,6 +157,15 @@ function createMentionDispatchChat(options: Record<string, unknown> = {}) {
 describe("queued prompt run lifecycle", () => {
   it.each([
     {
+      name: "fork",
+      run: async (chat: ChatService) => chat.forkSession("session"),
+    },
+    {
+      name: "rewrite",
+      run: async (chat: ChatService) =>
+        chat.rewriteAndSend({ sessionId: "session", messageId: "message", text: "edit" }),
+    },
+    {
       name: "new run",
       run: async (chat: ChatService) => await chat.send({ sessionId: "session", text: "blocked" }),
     },
@@ -176,6 +185,7 @@ describe("queued prompt run lifecycle", () => {
     },
   ])("blocks $name admission while settlement is incomplete", async ({ run }) => {
     const chat = createChat({
+      repository: { getSession: () => ({ id: "session" }) },
       runSettlementService: {
         listIncomplete: vi.fn(() => [
           {
@@ -187,7 +197,59 @@ describe("queued prompt run lifecycle", () => {
       },
     });
 
-    await expect(run(chat)).rejects.toThrow("RUN_SETTLEMENT_INCOMPLETE");
+    await expect(run(chat)).rejects.toThrow(
+      /RUN_SETTLEMENT_INCOMPLETE.*中断结算与恢复.*unfinished-run/,
+    );
+  });
+
+  it("points resume without a checkpoint to incomplete-settlement recovery", () => {
+    const chat = createChat({
+      repository: {
+        getSession: () => ({ id: "session", archived: false }) as SessionView,
+      },
+      runSettlementService: {
+        listIncomplete: vi.fn(() => [
+          {
+            runId: "unfinished-run",
+            sessionId: "session",
+            reconciliationState: "needs_reconciliation",
+          },
+        ]),
+      },
+    });
+
+    expect(() => chat.resumeSession("session")).toThrow(
+      /RUN_SETTLEMENT_INCOMPLETE.*中断结算与恢复/,
+    );
+  });
+
+  it("ignores only the settlement currently being recovered when checking session work", () => {
+    const listIncomplete = vi.fn(() => [
+      {
+        runId: "run-a",
+        sessionId: "session",
+        reconciliationState: "needs_reconciliation",
+      },
+      {
+        runId: "run-b",
+        sessionId: "session",
+        reconciliationState: "needs_reconciliation",
+      },
+    ]);
+    const chat = createChat({
+      runSettlementService: { listIncomplete },
+    });
+
+    expect(chat.isSessionBusy("session", true, "run-a")).toBe(true);
+    listIncomplete.mockReturnValue([
+      {
+        runId: "run-a",
+        sessionId: "session",
+        reconciliationState: "needs_reconciliation",
+      },
+    ]);
+    expect(chat.isSessionBusy("session", true, "run-a")).toBe(false);
+    expect(chat.isSessionBusy("session", true, "run-b")).toBe(true);
   });
 
   it("holds an ultra-short settlement until preparingSends has been cleared", async () => {
@@ -995,6 +1057,7 @@ describe("queued prompt run lifecycle", () => {
       }),
       hasAtLeastMessages: () => true,
       getAgentProfile: () => null,
+      getSetting: () => null,
       updateSession: (_sessionId: string, patch: Record<string, unknown>) => ({
         ...session,
         ...patch,
@@ -1056,6 +1119,7 @@ describe("queued prompt run lifecycle", () => {
         }),
         hasAtLeastMessages: () => true,
         getAgentProfile: () => null,
+        getSetting: () => null,
         updateSession: (_sessionId: string, patch: Record<string, unknown>) => ({
           ...session,
           ...patch,

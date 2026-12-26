@@ -50,6 +50,7 @@ import { useProviderOrderDrag } from "../lib/use-provider-order-drag";
 import { useDialog } from "./DialogProvider";
 import { LocalModelImport } from "./LocalModelImport";
 import { ModelCatalogFeedback, useModelCatalog } from "./ModelCatalogPreferences";
+import { ModelCatalogRows } from "./ModelCatalogRows";
 import { ModelCatalogSearch } from "./ModelCatalogSearch";
 import { ProviderCacheFields, ProviderCacheSettings } from "./ProviderCacheSettings";
 
@@ -279,6 +280,7 @@ export function ProviderSetup({ providers, onChanged, compact = false }: Provide
               <div key={provider.id} hidden={currentId !== provider.id}>
                 <ProviderSection
                   provider={provider}
+                  active={provider.id === currentId}
                   discovered={discovered.get(provider.id) ?? []}
                   onDiscovered={(ids) =>
                     setDiscovered((previous) => new Map(previous).set(provider.id, ids))
@@ -515,6 +517,7 @@ function ProviderForm({
 
 function ProviderSection({
   provider,
+  active,
   discovered,
   onDiscovered,
   visibleModels,
@@ -523,6 +526,7 @@ function ProviderSection({
   defaultExpanded,
 }: {
   provider: ProviderView;
+  active: boolean;
   discovered: string[];
   onDiscovered: (modelIds: string[]) => void;
   visibleModels: ModelConfig[];
@@ -570,6 +574,11 @@ function ProviderSection({
     () => filterDiscoveredModels(discovered, provider.name, searchQuery),
     [discovered, provider.name, searchQuery],
   );
+  const configuredIds = useMemo(
+    () => new Set(provider.models.map((model) => model.modelId)),
+    [provider.models],
+  );
+  const showModels = active && expanded && tab === "models";
   const [modelDraft, setModelDraft] = useState<ModelDraft | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResult>>({});
 
@@ -1024,129 +1033,137 @@ function ProviderSection({
             </div>
           </div>
 
-          {visibleDiscovered.length > 0 ? (
+          {showModels && visibleDiscovered.length > 0 ? (
             <fieldset
               className="discovered-models"
               aria-label={tr("\u5DF2\u53D1\u73B0\u6A21\u578B")}
             >
               <legend className="visually-hidden">{tr("\u5DF2\u53D1\u73B0\u6A21\u578B")}</legend>
-              {visibleDiscovered.map((modelId) => {
-                const configured = provider.models.some((model) => model.modelId === modelId);
-                return (
-                  <button
-                    className="model-chip"
-                    type="button"
-                    key={modelId}
-                    disabled={configured}
-                    onClick={() => setModelDraft(defaultModelDraft(modelId, provider.protocol))}
-                  >
-                    {configured ? (
-                      <Check aria-hidden="true" size={13} />
-                    ) : (
-                      <Plus aria-hidden="true" size={13} />
-                    )}
-                    {modelId}
-                  </button>
-                );
-              })}
+              <ModelCatalogRows
+                key={searchQuery}
+                items={visibleDiscovered}
+                render={(modelId) => {
+                  const configured = configuredIds.has(modelId);
+                  return (
+                    <button
+                      className="model-chip"
+                      type="button"
+                      key={modelId}
+                      disabled={configured}
+                      onClick={() => setModelDraft(defaultModelDraft(modelId, provider.protocol))}
+                    >
+                      {configured ? (
+                        <Check aria-hidden="true" size={13} />
+                      ) : (
+                        <Plus aria-hidden="true" size={13} />
+                      )}
+                      {modelId}
+                    </button>
+                  );
+                }}
+              />
             </fieldset>
           ) : null}
 
-          {visibleModels.length > 0 ? (
+          {!showModels ? null : visibleModels.length > 0 ? (
             <div className="model-table">
-              {visibleModels.map((model) => {
-                const starred = catalog.preferences.starredModelIds.includes(model.id);
-                const starLabel = en
-                  ? `${starred ? "Unstar" : "Star"} model ${model.modelId}`
-                  : `${starred ? "取消星标" : "星标收藏"}模型 ${model.modelId}`;
-                return (
-                  <div className="model-row" key={model.id}>
-                    <div className="model-row__identity">
-                      <strong>{model.displayName}</strong>
-                      <code>{model.modelId}</code>
-                    </div>
-                    <span className="model-row__limits">
-                      {isImageOutputModel(model)
-                        ? tr("仅图片生成")
-                        : `${(model.contextWindow / 1000).toLocaleString("zh-CN")}K / ${(
-                            model.maxOutputTokens / 1000
-                          ).toLocaleString("zh-CN")}K`}
-                    </span>
-                    <span className="model-row__modalities">
-                      {isImageOutputModel(model)
-                        ? `${model.inputModalities.join(" · ")} → image`
-                        : `${model.inputModalities.join(" · ")} → ${model.outputModalities.join(" · ")}`}
-                    </span>
-                    <div className="model-row__actions">
-                      <button
-                        className="icon-button model-star-button"
-                        type="button"
-                        aria-label={starLabel}
-                        title={starLabel}
-                        aria-pressed={starred}
-                        data-starred={starred}
-                        data-star-model-id={model.id}
-                        onClick={() => {
-                          if (!catalog.ready || catalog.saving || busy) return;
-                          void catalog.setStar(model.id, !starred).catch(() => undefined);
-                        }}
-                        disabled={!catalog.ready || busy}
-                        aria-disabled={!catalog.ready || catalog.saving || busy}
-                      >
-                        <Star
-                          aria-hidden="true"
-                          size={15}
-                          fill={starred ? "currentColor" : "none"}
-                        />
-                      </button>
-                      <button
-                        className="icon-button"
-                        type="button"
-                        aria-label={tr("\u6D4B\u8BD5 {0}", [model.displayName])}
-                        title={tr("\u6D4B\u8BD5\u8FDE\u63A5")}
-                        onClick={() => testModel(model)}
-                        disabled={busy}
-                      >
-                        <RefreshCw aria-hidden="true" size={15} />
-                      </button>
-                      <button
-                        className="icon-button"
-                        type="button"
-                        aria-label={tr("\u7F16\u8F91 {0}", [model.displayName])}
-                        title={tr("\u7F16\u8F91\u6A21\u578B")}
-                        onClick={() => setModelDraft(modelToDraft(model))}
-                      >
-                        <Pencil aria-hidden="true" size={15} />
-                      </button>
-                      <button
-                        className="icon-button icon-button--danger"
-                        type="button"
-                        aria-label={tr("\u5220\u9664 {0}", [model.displayName])}
-                        title={tr("\u5220\u9664\u6A21\u578B")}
-                        onClick={() => removeModel(model)}
-                        disabled={busy || catalog.saving}
-                      >
-                        <Trash2 aria-hidden="true" size={15} />
-                      </button>
-                    </div>
-                    {(() => {
-                      const result = testResults[model.id];
-                      return result ? (
-                        <ConnectionResult
-                          result={result}
-                          onClose={() => {
-                            setTestResults((current) => {
-                              const next = { ...current };
-                              delete next[model.id];
-                              return next;
-                            });
+              <ModelCatalogRows
+                key={searchQuery}
+                items={visibleModels}
+                render={(model) => {
+                  const starred = catalog.preferences.starredModelIds.includes(model.id);
+                  const starLabel = en
+                    ? `${starred ? "Unstar" : "Star"} model ${model.modelId}`
+                    : `${starred ? "取消星标" : "星标收藏"}模型 ${model.modelId}`;
+                  return (
+                    <div className="model-row" key={model.id}>
+                      <div className="model-row__identity">
+                        <strong>{model.displayName}</strong>
+                        <code>{model.modelId}</code>
+                      </div>
+                      <span className="model-row__limits">
+                        {isImageOutputModel(model)
+                          ? tr("仅图片生成")
+                          : `${(model.contextWindow / 1000).toLocaleString("zh-CN")}K / ${(
+                              model.maxOutputTokens / 1000
+                            ).toLocaleString("zh-CN")}K`}
+                      </span>
+                      <span className="model-row__modalities">
+                        {isImageOutputModel(model)
+                          ? `${model.inputModalities.join(" · ")} → image`
+                          : `${model.inputModalities.join(" · ")} → ${model.outputModalities.join(" · ")}`}
+                      </span>
+                      <div className="model-row__actions">
+                        <button
+                          className="icon-button model-star-button"
+                          type="button"
+                          aria-label={starLabel}
+                          title={starLabel}
+                          aria-pressed={starred}
+                          data-starred={starred}
+                          data-star-model-id={model.id}
+                          onClick={() => {
+                            if (!catalog.ready || catalog.saving || busy) return;
+                            void catalog.setStar(model.id, !starred).catch(() => undefined);
                           }}
-                        />
-                      ) : null;
-                    })()}
-                  </div>
-                );
-              })}
+                          disabled={!catalog.ready || busy}
+                          aria-disabled={!catalog.ready || catalog.saving || busy}
+                        >
+                          <Star
+                            aria-hidden="true"
+                            size={15}
+                            fill={starred ? "currentColor" : "none"}
+                          />
+                        </button>
+                        <button
+                          className="icon-button"
+                          type="button"
+                          aria-label={tr("\u6D4B\u8BD5 {0}", [model.displayName])}
+                          title={tr("\u6D4B\u8BD5\u8FDE\u63A5")}
+                          onClick={() => testModel(model)}
+                          disabled={busy}
+                        >
+                          <RefreshCw aria-hidden="true" size={15} />
+                        </button>
+                        <button
+                          className="icon-button"
+                          type="button"
+                          aria-label={tr("\u7F16\u8F91 {0}", [model.displayName])}
+                          title={tr("\u7F16\u8F91\u6A21\u578B")}
+                          onClick={() => setModelDraft(modelToDraft(model))}
+                        >
+                          <Pencil aria-hidden="true" size={15} />
+                        </button>
+                        <button
+                          className="icon-button icon-button--danger"
+                          type="button"
+                          aria-label={tr("\u5220\u9664 {0}", [model.displayName])}
+                          title={tr("\u5220\u9664\u6A21\u578B")}
+                          onClick={() => removeModel(model)}
+                          disabled={busy || catalog.saving}
+                        >
+                          <Trash2 aria-hidden="true" size={15} />
+                        </button>
+                      </div>
+                      {(() => {
+                        const result = testResults[model.id];
+                        return result ? (
+                          <ConnectionResult
+                            result={result}
+                            onClose={() => {
+                              setTestResults((current) => {
+                                const next = { ...current };
+                                delete next[model.id];
+                                return next;
+                              });
+                            }}
+                          />
+                        ) : null;
+                      })()}
+                    </div>
+                  );
+                }}
+              />
             </div>
           ) : visibleDiscovered.length && searchQuery ? null : (
             <p className="quiet-copy">

@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent, SessionView } from "../../shared/domain";
 import { AgentProfileService } from "../agents/agent-profile-service";
@@ -6,6 +9,13 @@ import { PermissionStore } from "../permissions/permission-store";
 import { QuestionBroker } from "../permissions/question-broker";
 import type { StreamTurnInput } from "../providers/model-stream";
 import { RuntimeService } from "../runtime/runtime-service";
+import { ProductionRunSettlementEffectObserver } from "../settlement/production-run-settlement-effect-observer";
+import {
+  completeRunSettlementBeforeQueue,
+  type SettledRunCompletion,
+} from "../settlement/run-settlement-completion";
+import { RunSettlementService } from "../settlement/run-settlement-service";
+import { SqliteRunSettlementStore } from "../settlement/sqlite-run-settlement-store";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { PlanClaimService } from "../workbench/plan-claim-service";
@@ -25,8 +35,14 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-function fixture(options: { persistentPlanClaims?: boolean } = {}) {
-  const database = openDatabase(":memory:");
+interface FixtureOptions {
+  databasePath?: string;
+  persistentPlanClaims?: boolean;
+  productionSettlement?: boolean;
+}
+
+function fixture(options: FixtureOptions = {}) {
+  const database = openDatabase(options.databasePath ?? ":memory:");
   const repository = new Repository(database);
   new AgentProfileService(repository);
   const provider = repository.insertProvider({
@@ -67,6 +83,15 @@ function fixture(options: { persistentPlanClaims?: boolean } = {}) {
   const planClaims = options.persistentPlanClaims
     ? new PlanClaimService(database, repository)
     : undefined;
+  const runSettlements = options.productionSettlement
+    ? new RunSettlementService(
+        new SqliteRunSettlementStore(database),
+        () => new Date(),
+        new ProductionRunSettlementEffectObserver(database, {
+          runCleanupState: () => "clear",
+        }),
+      )
+    : undefined;
   const executionEvidenceStore = new SqliteExecutionEvidenceStore(database);
   const events: ChatStreamEvent[] = [];
   const emit = vi.fn((event: ChatStreamEvent) => {
@@ -78,6 +103,16 @@ function fixture(options: { persistentPlanClaims?: boolean } = {}) {
     repository,
     runtimeService: runtime,
     ...(planClaims ? { planClaims } : {}),
+    ...(runSettlements
+      ? {
+          runSettlementService: runSettlements,
+          onRunSettled: (settled: SettledRunCompletion) =>
+            completeRunSettlementBeforeQueue(settled, {
+              settlements: runSettlements,
+              advanceQueue: () => undefined,
+            }),
+        }
+      : {}),
     executionEvidenceStore,
     providerService: { getActiveApiKey: () => "fixture" },
     agentProfileService: { syncWorkspace: async () => undefined },
@@ -112,6 +147,7 @@ function fixture(options: { persistentPlanClaims?: boolean } = {}) {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     executeToolCall(input: {
       session: SessionView;
       runId: string;
@@ -134,6 +170,7 @@ function fixture(options: { persistentPlanClaims?: boolean } = {}) {
     },
   ]);
   internal.buildSystemPrompt = vi.fn(async () => "Plan history fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
   cleanups.push(async () => {
     await chat.shutdown();
@@ -146,6 +183,7 @@ function fixture(options: { persistentPlanClaims?: boolean } = {}) {
     executionEvidenceStore,
     internal,
     repository,
+    runSettlements,
     runtime,
     session,
   };
@@ -158,6 +196,78 @@ async function awaitRun(f: ReturnType<typeof fixture>, runId: string): Promise<u
 }
 
 describe("run plan history", () => {
+  it("reclaims the reviewed step after stop, edit and resend", async () => {
+    const f = fixture({ persistentPlanClaims: true });
+    f.internal.availableTools.mockResolvedValue(
+      ["update_todos", "begin_plan_step", "review_plan"].map((name) => ({
+        name,
+        description: name,
+        parameters: { type: "object", properties: {} },
+      })),
+    );
+    const step = { id: "assessment", content: "Inspect the report", priority: "medium" };
+    const plan = () => f.chat.workbench.state(f.session.id).plan;
+    let round = 0;
+    let resumedOwner: string | undefined;
+    modelStream.mockImplementation(async function* (request: StreamTurnInput) {
+      round++;
+      if (round === 3) {
+        if (!request.signal.aborted)
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        return;
+      }
+      if (round > 6) {
+        yield { type: "text_delta", text: "Done." };
+        return;
+      }
+      if (round === 6) resumedOwner = plan().activeClaims?.[0]?.ownerRunId;
+      const name = round === 2 ? "begin_plan_step" : round === 4 ? "review_plan" : "update_todos";
+      const args =
+        round === 2
+          ? { step_id: step.id }
+          : round === 4
+            ? { action: "keep", reason: "Still relevant after the edit" }
+            : {
+                todos: [
+                  {
+                    ...step,
+                    status: round === 1 ? "pending" : round === 5 ? "in_progress" : "completed",
+                  },
+                ],
+              };
+      yield { type: "tool_call_started", index: 0, name, callId: `rewrite-${round}` };
+      yield {
+        type: "tool_call_arguments_delta",
+        index: 0,
+        delta: JSON.stringify({ ...args, revision: plan().revision }),
+      };
+    });
+    const sessionId = f.session.id;
+    const first = await f.chat.send({ sessionId, text: "Check my report" });
+    const stopped = awaitRun(f, first.runId);
+    await vi.waitFor(() => expect(round).toBe(3));
+    expect(plan().activeClaims?.[0]?.ownerRunId).toBe(first.runId);
+    f.chat.stop(sessionId);
+    await stopped;
+    expect(plan().steps[0]?.status).toBe("pending");
+    const original = f.repository.getMessages(sessionId).find((item) => item.role === "user");
+    if (!original) throw new Error("Original turn is missing");
+    const next = await f.chat.rewriteAndSend({
+      sessionId,
+      messageId: original.id,
+      text: "Check my updated report",
+    });
+    await awaitRun(f, next.runId);
+    expect(f.runtime.getRun(next.runId).status).toBe("completed");
+    expect(resumedOwner).toBe(next.runId);
+    expect(plan().steps[0]?.status).toBe("completed");
+    const history = f.repository.getMessages(sessionId);
+    expect(history.filter((item) => item.role === "user")).toHaveLength(1);
+    expect(JSON.stringify(history)).not.toContain("PlanClaimError");
+  });
+
   it.each([
     {
       state: "legacy",
@@ -422,6 +532,105 @@ describe("run plan history", () => {
     ]);
     expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
   });
+
+  it.each(["pending", "in_progress"] as const)(
+    "releases a failed run after saving two steps with the first %s",
+    async (firstStatus) => {
+      const root = await mkdtemp(join(tmpdir(), "mingshen-plan-history-settlement-"));
+      const f = fixture({
+        databasePath: join(root, "mingshen.db"),
+        persistentPlanClaims: true,
+        productionSettlement: true,
+      });
+      cleanups.push(async () => rm(root, { recursive: true, force: true }));
+
+      let round = 0;
+      modelStream.mockImplementation(async function* (_request: StreamTurnInput) {
+        round += 1;
+        if (round === 1) {
+          yield {
+            type: "tool_call_started",
+            index: 0,
+            name: "update_todos",
+            callId: "pending-plan-before-failure",
+          };
+          yield {
+            type: "tool_call_arguments_delta",
+            index: 0,
+            delta: JSON.stringify({
+              revision: 0,
+              todos: [
+                {
+                  id: "review-original",
+                  content: "Review the original answer",
+                  status: firstStatus,
+                  priority: "high",
+                  dependsOn: [],
+                },
+                {
+                  id: "build-exercises",
+                  content: "Build personalized exercises",
+                  status: "pending",
+                  priority: "medium",
+                  dependsOn: ["review-original"],
+                },
+              ],
+            }),
+          };
+          return;
+        }
+        if (round === 2) throw new Error("Fixture task failed after the plan was saved.");
+        yield { type: "text_delta", text: `Continued after failure (${round}).` };
+      });
+
+      const first = await f.chat.send({
+        sessionId: f.session.id,
+        text: "Plan the assessment before continuing.",
+        idempotencyKey: "pending-plan-failed-run",
+      });
+      await expect(awaitRun(f, first.runId)).resolves.toBe("failed");
+
+      const plan = f.chat.workbench.state(f.session.id).plan;
+      expect(plan.steps.map((step) => step.status)).toEqual(["pending", "pending"]);
+      expect(
+        f.database
+          .prepare("select status, step_id from plan_step_claims where owner_run_id = ?")
+          .all(first.runId),
+      ).toEqual(
+        firstStatus === "pending" ? [] : [{ status: "released", step_id: "review-original" }],
+      );
+      const bindings = f.executionEvidenceStore.listRunPlanBindings(first.runId);
+      expect(bindings.map((item) => item.reason)).toEqual(["run_admission", "agent_update_todos"]);
+
+      const settlements = f.runSettlements;
+      if (!settlements) throw new Error("Production settlement fixture is missing.");
+      expect(settlements.get(first.runId)).toMatchObject({
+        phase: "queue_settled",
+        reconciliationState: "settled",
+        intendedTerminalStatus: "failed",
+      });
+      expect(settlements.listIncomplete({ sessionId: f.session.id })).toEqual([]);
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+
+      expect(() => f.chat.forkSession(f.session.id)).not.toThrow();
+      const original = f.repository.getMessages(f.session.id).find((item) => item.role === "user");
+      if (!original) throw new Error("Original user message is missing.");
+      const edited = await f.chat.rewriteAndSend({
+        sessionId: f.session.id,
+        messageId: original.id,
+        text: "Rephrase the failed assessment request.",
+      });
+      await expect(awaitRun(f, edited.runId)).resolves.toBe("completed");
+      const next = await f.chat.send({
+        sessionId: f.session.id,
+        text: "Send a new message after editing.",
+        idempotencyKey: "pending-plan-new-send",
+      });
+      await expect(awaitRun(f, next.runId)).resolves.toBe("completed");
+      expect(settlements.listIncomplete({ sessionId: f.session.id })).toEqual([]);
+      expect(f.chat.isSessionBusy(f.session.id)).toBe(false);
+    },
+  );
 
   it("binds a child run to its own plan instead of inheriting the parent plan", async () => {
     const f = fixture({ persistentPlanClaims: true });

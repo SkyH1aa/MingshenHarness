@@ -55,6 +55,7 @@ import {
   useState,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { acceptsFullAccess } from "../../../shared/approval-policy";
 import { canExtractAttachment, validateChatAttachmentBatch } from "../../../shared/attachments";
 import type {
   ActivityEvent,
@@ -94,6 +95,7 @@ import {
   type RunSteeringMessage,
 } from "../../../shared/run-steering";
 import type { SessionMessagePage, SessionQuestionMarker } from "../../../shared/session-catalog";
+import { streamedTextContent } from "../../../shared/streamed-text";
 import { isSolidInterfaceStyle } from "../../../shared/ui-preferences";
 import type { VerificationActivityView } from "../../../shared/verification-activity";
 import { getLocale, tr, useLocale } from "../i18n/index";
@@ -107,6 +109,13 @@ import {
 } from "../lib/activity-details";
 import { agentLabel } from "../lib/agent-labels";
 import { isAllowedChatAttachment, profileSupportsAgentMode } from "../lib/agent-mode-ui";
+import {
+  APPROVAL_FEEDBACK_MAX_LENGTH,
+  approvalDetailText,
+  approvalDisplayText,
+  approvalReviewReason,
+  approvalToolName,
+} from "../lib/approval-panel";
 import { waitingForPendingRequest } from "../lib/approval-state";
 import type { LiveRun, SessionUsage } from "../lib/chat-types";
 import { clipboardImages, namedClipboardImage } from "../lib/clipboard-images";
@@ -191,6 +200,7 @@ import { MarkdownLite } from "./MarkdownLite";
 import { ModelPicker } from "./ModelPicker";
 import { OrbitComposerEffects } from "./OrbitComposerEffects";
 import { OrbitScene } from "./OrbitScene";
+import { PanelErrorBoundary } from "./PanelErrorBoundary";
 import { QuestionNavigator } from "./QuestionNavigator";
 import { QueuedPromptTray } from "./QueuedPromptTray";
 import { ReasoningOptionWheel } from "./ReasoningOptionWheel";
@@ -513,6 +523,7 @@ const StreamingTail = memo(function StreamingTail({
   useLocale();
   const live = useLivePreview(store, session.id);
   if (!live || (!live.text && !live.reasoning)) return null;
+  const markdownText = streamedTextContent(live.text, live.textChunks);
   return (
     <article className="message message--assistant message--streaming">
       {orbit ? (
@@ -527,11 +538,6 @@ const StreamingTail = memo(function StreamingTail({
           <span>{tr("生成中")}</span>
         </div>
       )}
-      {live.textChunks || live.reasoningChunks ? (
-        <p className="conversation-history-note">
-          {tr("超长输出继续按原文显示，所有内容均可滚动查看；完成后恢复完整记录格式。")}
-        </p>
-      ) : null}
       {live.reasoning ? (
         <Reasoning className="reasoning-block" isStreaming={!live.text}>
           <ReasoningHeader>
@@ -551,15 +557,13 @@ const StreamingTail = memo(function StreamingTail({
         <div className="message__content">
           <MarkdownLite
             streaming
-            text={live.text}
+            text={markdownText}
+            streamingTail={live.textTail}
             workspacePath={session.workspacePath}
             onOpenError={onOpenError}
             onOpenFile={onOpenFile}
             allowLocalFiles={!chatMode}
           />
-          {live.textChunks ? (
-            <LiveStreamOverflow chunks={live.textChunks} tail={live.textTail} />
-          ) : null}
           <span className="stream-caret" aria-hidden="true" />
         </div>
       ) : null}
@@ -848,6 +852,11 @@ export function ChatView({
   const approvalId = approval?.id ?? null;
   const approvalIdRef = useRef(approvalId);
   approvalIdRef.current = approvalId;
+  const approvalDetailView = useMemo(
+    () => approvalDetailText(approval?.detail),
+    [approval?.detail],
+  );
+  const approvalTool = approvalToolName(approval?.toolName);
   const runtimeStatus = runState?.status ?? null;
   const waitingForRequest = waitingForPendingRequest(
     runtimeStatus,
@@ -1185,9 +1194,19 @@ export function ChatView({
       touchY = null;
     };
     // Observe actual layout growth, including streaming, tool records and loaded images.
+    // Follow already coalesces to one scroll frame; paused reads also coalesce so a
+    // streamed layout cannot synchronously clone the same follow state each resize.
+    let resizeStateFrame: number | null = null;
     const observer = new ResizeObserver(() => {
-      if (followOutputRef.current) follow();
-      else updatePosition();
+      if (followOutputRef.current) {
+        follow();
+        return;
+      }
+      if (resizeStateFrame !== null) return;
+      resizeStateFrame = requestAnimationFrame(() => {
+        resizeStateFrame = null;
+        if (!followOutputRef.current) updatePosition();
+      });
     });
     observer.observe(content);
     observer.observe(element);
@@ -1206,6 +1225,7 @@ export function ChatView({
       scrollActionsRef.current = null;
       cancelScroll();
       if (edgeFrame !== null) cancelAnimationFrame(edgeFrame);
+      if (resizeStateFrame !== null) cancelAnimationFrame(resizeStateFrame);
       observer.disconnect();
       element.removeEventListener("scroll", onScroll);
       element.removeEventListener("wheel", onWheel);
@@ -2157,7 +2177,7 @@ export function ChatView({
       !(await confirm({
         title: tr("将此项目切换为完全访问？"),
         description: tr(
-          "当前任务和同一工作目录内的会话将立即使用完全访问，后续新会话也会继承。Agent 可直接读写文件和执行命令；致命命令保护仍然生效。",
+          "主 Agent、子 Agent 和团队成员将直接执行允许的命令和文件操作，包括正在等待你批准的操作。同一工作目录内的现有和新会话都会继承。机器策略、禁用规则和致命命令保护仍然生效。",
         ),
         confirmLabel: tr("切换为完全访问"),
         tone: "danger",
@@ -2176,7 +2196,9 @@ export function ChatView({
         approvalId: approval.id,
         decision,
         ...(decision === "deny" && approvalFeedback.trim()
-          ? { feedback: approvalFeedback.trim() }
+          ? {
+              feedback: approvalFeedback.trim().slice(0, APPROVAL_FEEDBACK_MAX_LENGTH),
+            }
           : {}),
         ...(rememberForMs ? { rememberForMs } : {}),
       });
@@ -2915,118 +2937,166 @@ export function ChatView({
           />
         ) : null}
         {approval && approval.id !== dismissedApprovalId ? (
-          <section className="approval-panel" aria-label={tr("\u64CD\u4F5C\u5BA1\u6279")}>
-            <div className="approval-panel__heading">
-              <ShieldAlert aria-hidden="true" size={16} />
-              <div>
-                <strong>{runtimeText(approval.summary)}</strong>
-                <span>{approval.toolName}</span>
-              </div>
-            </div>
-            <pre className="approval-panel__detail">{approval.detail}</pre>
-            {approval.review ? (
-              <p className="approval-review-status" role="status">
-                {approval.review.state === "reviewing" ? (
-                  <>
-                    <LoaderCircle size={14} className="spin" />
-                    {runtimeText(
-                      approval.review.reason ?? tr("审批模型正在审核，可随时手动处理。"),
-                    )}
-                  </>
-                ) : (
-                  runtimeText(approval.review.reason ?? tr("自动审批未完成，请手动处理。"))
-                )}
-              </p>
-            ) : null}
-            <input
-              className="approval-panel__feedback"
-              value={approvalFeedback}
-              onChange={(event) => setApprovalFeedback(event.target.value)}
-              placeholder={tr("\u62D2\u7EDD\u539F\u56E0\uFF08\u53EF\u9009\uFF09")}
-              disabled={approvalBusy}
-            />
-
-            {approvalError ? <p className="form-error">{approvalError}</p> : null}
-            <div className="approval-panel__actions">
-              <button
-                className="btn btn--primary"
-                type="button"
-                onClick={() => void decideApproval("allow_once")}
-                disabled={approvalBusy}
-              >
-                {approvalBusy ? (
-                  <LoaderCircle className="spin" aria-hidden="true" size={15} />
-                ) : null}
-                {tr("\u4EC5\u672C\u6B21")}
-              </button>
-              <button
-                className="btn btn--danger"
-                type="button"
-                onClick={() => void decideApproval("deny")}
-                disabled={approvalBusy}
-              >
-                {tr("拒绝")}
-              </button>
-              <details className="approval-advanced">
-                <summary>
-                  {tr("更多授权选项")}
-                  <ChevronDown size={13} />
-                </summary>
-                <div>
+          <PanelErrorBoundary
+            resetKey={approval.id}
+            fallback={
+              <section className="approval-panel" role="alert">
+                <div className="approval-panel__heading">
+                  <ShieldAlert aria-hidden="true" size={16} />
+                  <div>
+                    <strong>{tr("审批请求无法完整显示")}</strong>
+                    <span>{tr("请求内容可能过长或已损坏，可刷新或直接拒绝。")}</span>
+                  </div>
+                </div>
+                <div className="approval-panel__actions">
                   <button
                     className="btn btn--secondary"
                     type="button"
-                    onClick={() => void decideApproval("allow_session", 300_000)}
-                    disabled={approvalBusy || approval.manualOnly}
+                    onClick={() => void onSyncPending().catch(() => undefined)}
                   >
-                    {tr("5 \u5206\u949F\u5185\u5141\u8BB8")}
+                    {tr("刷新请求")}
                   </button>
                   <button
-                    className="btn btn--ghost"
+                    className="btn btn--danger"
                     type="button"
-                    onClick={() => void decideApproval("allow_session")}
-                    disabled={approvalBusy || approval.manualOnly}
+                    disabled={approvalBusy}
+                    onClick={() => void decideApproval("deny")}
                   >
-                    {tr("\u672C\u4F1A\u8BDD\u5141\u8BB8")}
-                  </button>
-                  {approval.similarScope ? (
-                    <button
-                      type="button"
-                      className="btn btn--secondary"
-                      disabled={approvalBusy}
-                      title={approval.similarScope}
-                      onClick={() => void decideApproval("allow_similar")}
-                    >
-                      {tr("本会话同类批量批准")}
-                    </button>
-                  ) : null}
-                  <button
-                    className="btn btn--secondary"
-                    type="button"
-                    onClick={() => void automaticApproval()}
-                    disabled={
-                      approvalBusy ||
-                      approval.manualOnly ||
-                      approval.toolName.startsWith("hook:") ||
-                      approval.review?.state === "reviewing"
-                    }
-                  >
-                    {tr("自动审批")}
-                  </button>
-                  <button
-                    className="btn btn--secondary"
-                    type="button"
-                    onClick={() => void decideApproval("full_access")}
-                    disabled={
-                      approvalBusy || approval.manualOnly || approval.toolName.startsWith("hook:")
-                    }
-                  >
-                    {tr("此项目完全访问")}
+                    {tr("拒绝")}
                   </button>
                 </div>
-              </details>
-            </div>
-          </section>
+              </section>
+            }
+          >
+            <section className="approval-panel" aria-label={tr("\u64CD\u4F5C\u5BA1\u6279")}>
+              <div className="approval-panel__heading">
+                <ShieldAlert aria-hidden="true" size={16} />
+                <div>
+                  <strong>
+                    {runtimeText(approvalDisplayText(approval.summary, tr("操作审批")))}
+                  </strong>
+                  <span>{approvalTool}</span>
+                </div>
+              </div>
+              {approvalDetailView.text ? (
+                <ExpandableText
+                  className="approval-panel__expandable"
+                  label={tr("操作详情")}
+                  text={approvalDetailView.text}
+                  preview={approvalDetailView.preview}
+                />
+              ) : null}
+              {approval.review ? (
+                <p className="approval-review-status" role="status">
+                  {approval.review.state === "reviewing" ? (
+                    <>
+                      <LoaderCircle size={14} className="spin" />
+                      {runtimeText(
+                        approvalReviewReason(
+                          approval.review.reason,
+                          tr("审批模型正在审核，可随时手动处理。"),
+                        ),
+                      )}
+                    </>
+                  ) : (
+                    runtimeText(
+                      approvalReviewReason(
+                        approval.review.reason,
+                        tr("自动审批未完成，请手动处理。"),
+                      ),
+                    )
+                  )}
+                </p>
+              ) : null}
+              <input
+                className="approval-panel__feedback"
+                value={approvalFeedback}
+                onChange={(event) => setApprovalFeedback(event.target.value)}
+                placeholder={tr("\u62D2\u7EDD\u539F\u56E0\uFF08\u53EF\u9009\uFF09")}
+                maxLength={APPROVAL_FEEDBACK_MAX_LENGTH}
+                disabled={approvalBusy}
+              />
+
+              {approvalError ? <p className="form-error">{approvalError}</p> : null}
+              <div className="approval-panel__actions">
+                <button
+                  className="btn btn--primary"
+                  type="button"
+                  onClick={() => void decideApproval("allow_once")}
+                  disabled={approvalBusy}
+                >
+                  {approvalBusy ? (
+                    <LoaderCircle className="spin" aria-hidden="true" size={15} />
+                  ) : null}
+                  {tr("\u4EC5\u672C\u6B21")}
+                </button>
+                <button
+                  className="btn btn--danger"
+                  type="button"
+                  onClick={() => void decideApproval("deny")}
+                  disabled={approvalBusy}
+                >
+                  {tr("拒绝")}
+                </button>
+                <details className="approval-advanced">
+                  <summary>
+                    {tr("更多授权选项")}
+                    <ChevronDown size={13} />
+                  </summary>
+                  <div>
+                    <button
+                      className="btn btn--secondary"
+                      type="button"
+                      onClick={() => void decideApproval("allow_session", 300_000)}
+                      disabled={approvalBusy || approval.manualOnly}
+                    >
+                      {tr("5 \u5206\u949F\u5185\u5141\u8BB8")}
+                    </button>
+                    <button
+                      className="btn btn--ghost"
+                      type="button"
+                      onClick={() => void decideApproval("allow_session")}
+                      disabled={approvalBusy || approval.manualOnly}
+                    >
+                      {tr("\u672C\u4F1A\u8BDD\u5141\u8BB8")}
+                    </button>
+                    {approval.similarScope ? (
+                      <button
+                        type="button"
+                        className="btn btn--secondary"
+                        disabled={approvalBusy}
+                        title={approvalDisplayText(approval.similarScope).slice(0, 4_000)}
+                        onClick={() => void decideApproval("allow_similar")}
+                      >
+                        {tr("本会话同类批量批准")}
+                      </button>
+                    ) : null}
+                    <button
+                      className="btn btn--secondary"
+                      type="button"
+                      onClick={() => void automaticApproval()}
+                      disabled={
+                        approvalBusy ||
+                        approval.manualOnly ||
+                        approvalTool.startsWith("hook:") ||
+                        approval.review?.state === "reviewing"
+                      }
+                    >
+                      {tr("自动审批")}
+                    </button>
+                    <button
+                      className="btn btn--secondary"
+                      type="button"
+                      onClick={() => void decideApproval("full_access")}
+                      disabled={approvalBusy || !acceptsFullAccess(approval)}
+                    >
+                      {tr("此项目完全访问")}
+                    </button>
+                  </div>
+                </details>
+              </div>
+            </section>
+          </PanelErrorBoundary>
         ) : null}
         <div
           className={`composer${orbit ? " composer--orbit" : ""}`}
@@ -3240,7 +3310,7 @@ export function ChatView({
             />
           ) : null}
 
-          <RunSteeringTray state={steeringState} />
+          <RunSteeringTray key={steeringState?.runId} state={steeringState} />
 
           {attachments.length > 0 ? (
             <fieldset
@@ -4994,7 +5064,7 @@ const MessageRow = memo(function MessageRow({
       {truncated ? (
         <>
           <p className="conversation-history-note">{tr("这条消息仅显示部分内容。")}</p>
-          <LargeMessageSource sessionId={message.sessionId} messageId={message.id} />
+          <LargeMessageSource sessionId={message.sessionId} messageId={message.id} markdown />
         </>
       ) : null}
       <WorkflowRecords

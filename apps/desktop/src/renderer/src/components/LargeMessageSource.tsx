@@ -1,16 +1,21 @@
 import { useState } from "react";
 import type { SessionMessageTextPage } from "../../../shared/session-catalog";
-import { tr } from "../i18n/index";
+import { tr, useLocale } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
+import { MarkdownLite } from "./MarkdownLite";
 
 /** Displays message text in bounded, read-only pages without attachment payloads. */
 export function LargeMessageSource({
   sessionId,
   messageId,
+  markdown = false,
 }: {
   sessionId: string;
   messageId: string;
+  markdown?: boolean;
 }) {
+  const english = useLocale() === "en";
+  const [showSource, setShowSource] = useState(false);
   const [page, setPage] = useState<SessionMessageTextPage | null>(null);
   const [offsets, setOffsets] = useState<number[]>([0]);
   const [loading, setLoading] = useState(false);
@@ -49,9 +54,27 @@ export function LargeMessageSource({
               page.totalCharacters,
             ])}
           </p>
-          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable source can be read with a keyboard. */}
-          <pre tabIndex={0}>{page.text}</pre>
+          {markdown && !showSource ? (
+            <div key={page.offset} className="large-message-source__preview">
+              <MarkdownLite text={page.text} allowLocalFiles={false} onOpenError={setError} />
+            </div>
+          ) : (
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: The scrollable source can be read with a keyboard.
+            <pre key={page.offset} tabIndex={0}>
+              {page.text}
+            </pre>
+          )}
           <div className="large-message-source__controls">
+            {markdown ? (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showSource}
+                  onChange={(event) => setShowSource(event.target.checked)}
+                />
+                {english ? "Source" : "原文"}
+              </label>
+            ) : null}
             <button
               className="btn btn--secondary"
               type="button"

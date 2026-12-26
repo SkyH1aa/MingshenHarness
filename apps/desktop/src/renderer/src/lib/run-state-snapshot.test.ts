@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionRunState } from "../../../shared/domain";
 import {
   hasBusyWorkbenchSession,
+  isSessionRunActive,
   mergeRunStateReceipt,
   mergeSelectedSessionRunReceipt,
 } from "./run-state-snapshot";
@@ -18,6 +19,53 @@ function run(
 }
 
 describe("run snapshot receipts", () => {
+  it("hides a stale running session after Runtime reaches a terminal state", () => {
+    const failed = {
+      ...run("stale", "failed-run", "failed"),
+      completedAt: "2026-12-05T01:02:03.000Z",
+    };
+    expect(
+      isSessionRunActive({ status: "running", updatedAt: "2026-12-05T01:02:02.000Z" }, failed),
+    ).toBe(false);
+  });
+
+  it("keeps a newly admitted run visible until its Runtime receipt arrives", () => {
+    const settled = {
+      ...run("admitted", "settled-run", "failed"),
+      completedAt: "2026-12-05T01:02:03.000Z",
+    };
+    expect(
+      isSessionRunActive({ status: "running", updatedAt: "2026-12-05T01:02:04.000Z" }, settled),
+    ).toBe(true);
+  });
+
+  it("prefers active Runtime state and preserves pending questions", () => {
+    expect(
+      isSessionRunActive(
+        { status: "idle", updatedAt: "2026-12-05T01:02:00.000Z" },
+        run("active", "active-run", "preparing"),
+      ),
+    ).toBe(true);
+    expect(
+      isSessionRunActive({ status: "running", updatedAt: "2026-12-05T01:02:00.000Z" }, null, true),
+    ).toBe(true);
+  });
+
+  it("falls back to session state only without a Runtime receipt", () => {
+    expect(
+      isSessionRunActive(
+        { status: "waiting_approval", updatedAt: "2026-12-05T01:02:00.000Z" },
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      isSessionRunActive(
+        { status: "interrupted", updatedAt: "2026-12-05T01:02:00.000Z" },
+        undefined,
+      ),
+    ).toBe(false);
+  });
+
   it("hydrates the terminal run when reopening a paginated conversation", () => {
     const reopened = {
       ...run("old-session", "receipt-run", "completed"),

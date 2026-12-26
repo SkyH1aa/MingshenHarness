@@ -114,10 +114,29 @@ export function ProviderCacheFields({
           </label>
         ) : null}
       </div>
+      <label className="check-row">
+        <input
+          type="checkbox"
+          name="gatewaySessionAffinity"
+          checked={draft.gatewaySessionAffinity === true}
+          disabled={disabled || draft.mode === "off"}
+          onChange={(event) => onChange({ gatewaySessionAffinity: event.target.checked })}
+        />
+        <span>
+          {en
+            ? "Send stable session_id for gateway affinity"
+            : "向网关发送稳定 session_id 以启用会话粘性"}
+        </span>
+      </label>
       <p className="form-note" id={noteId}>
         {en
           ? "Choose the family used by every model on this provider. Official endpoints are detected automatically; gateways need an explicit family and must preserve its native fields. OpenAI and Claude use compatible cache hints; Gemini and DeepSeek use automatic prefix caching. The family does not change the API protocol. Use separate providers or Other for mixed models."
           : "选择该供应商全部模型实际使用的体系。官方端点会自动识别，网关需手动选择并支持原生字段透传。OpenAI、Claude 使用对应缓存参数；Gemini、DeepSeek 使用自动前缀缓存。模型体系不会更改 API 协议；混合模型建议拆分供应商或选择“其他”。"}
+      </p>
+      <p className="form-note">
+        {en
+          ? "Enable gateway affinity only when the gateway documents session_id stickiness. The client uses an opaque per-conversation value and does not fabricate x-codex-turn-state."
+          : "仅在网关文档明确支持 session_id 粘性时启用。客户端会发送每会话稳定的不透明标识，不会伪造 x-codex-turn-state。"}
       </p>
       {(gemini || deepseek) && draft.mode === "auto" ? (
         <p className="form-note">

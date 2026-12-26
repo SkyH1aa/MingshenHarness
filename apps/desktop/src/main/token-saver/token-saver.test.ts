@@ -5,7 +5,11 @@ import {
   normalizeTokenSaverSettings,
   tokenSaverSettingsSchema,
 } from "../../shared/token-saver";
-import { streamModelTurn } from "../providers/model-stream";
+import {
+  estimateModelInputTokens,
+  ModelWireContextLedger,
+  streamModelTurn,
+} from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import {
@@ -359,6 +363,49 @@ describe("Token Saver persistence, recall and accounting", () => {
     expect(f.service.snapshot(f.session.id).report).toEqual(result.report);
     f.repository.deleteMessagesFromSeq(f.session.id, 10);
     expect(f.service.snapshot(f.session.id).report).toBeNull();
+  });
+  it("includes committed wire context in accounting without committing pending context", () => {
+    const f = fixture();
+    const messages = history();
+    const ledger = new ModelWireContextLedger("test");
+    ledger.stage(messages, { userSuffix: "COMMITTED_WIRE_CONTEXT ".repeat(200) }).commit();
+    const requestContext = { userSuffix: "PENDING_WIRE_CONTEXT ".repeat(100) };
+    const projectionBefore = JSON.stringify(ledger.stage(messages, {}).messages);
+
+    const result = f.service.prepare({
+      ...f,
+      sessionId: f.session.id,
+      runId: "run-ledger",
+      systemPrompt: "Keep safety.",
+      tools: [RECALL_CONTEXT_TOOL],
+      messages,
+      requestContext,
+      wireContextLedger: ledger,
+    });
+
+    expect(result.report.beforeTokens).toBe(
+      estimateModelInputTokens({
+        ...f,
+        systemPrompt: "Keep safety.",
+        tools: [RECALL_CONTEXT_TOOL],
+        messages,
+        requestContext,
+        wireContextLedger: ledger,
+      }),
+    );
+    expect(result.report.afterTokens).toBe(
+      estimateModelInputTokens({
+        ...f,
+        systemPrompt: "Keep safety.",
+        tools: [RECALL_CONTEXT_TOOL],
+        messages: result.messages,
+        requestContext,
+        wireContextLedger: ledger,
+      }),
+    );
+    expect(JSON.stringify(ledger.stage(messages, {}).messages)).toBe(projectionBefore);
+    expect(projectionBefore).toContain("COMMITTED_WIRE_CONTEXT");
+    expect(projectionBefore).not.toContain("PENDING_WIRE_CONTEXT");
   });
   it("paginates long single-line originals completely and rejects cross-session access", () => {
     const f = fixture();

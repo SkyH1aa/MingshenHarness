@@ -6,6 +6,7 @@ export const promptCachingSettingsSchema = z
     mode: z.enum(["auto", "off", "openai", "anthropic_auto", "anthropic_breakpoints"]),
     ttl: z.enum(["5m", "1h"]),
     modelFamily: z.enum(["auto", "openai", "claude", "gemini", "deepseek", "other"]).optional(),
+    gatewaySessionAffinity: z.boolean().optional(),
   })
   .strict();
 

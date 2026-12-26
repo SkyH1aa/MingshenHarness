@@ -4,6 +4,7 @@ import {
   LIVE_PREVIEW_MARKDOWN_UNITS,
   LIVE_TEXT_CHUNK_UNITS,
   type StreamedText,
+  streamedTextContent,
 } from "../../../shared/streamed-text";
 
 const content = (value: StreamedText) =>
@@ -52,5 +53,22 @@ describe("complete chunked live text", () => {
     expect(content(state)).toBe(prefix + "x".repeat(1000));
     expect(state.text.length).toBeLessThanOrEqual(LIVE_PREVIEW_MARKDOWN_UNITS);
     expect(state.tail?.length).toBeLessThan(LIVE_TEXT_CHUNK_UNITS);
+  });
+
+  it("materializes every immutable chunk as one Markdown source for rich rendering", () => {
+    let state: StreamedText = {
+      text: "intro\n\n",
+      chunks: ["\\[\na+b\n\\]\n\n", "## Heading\n\n"],
+      tail: "final **paragraph**",
+    };
+    expect(streamedTextContent(state.text, state.chunks, state.tail)).toBe(
+      "intro\n\n\\[\na+b\n\\]\n\n## Heading\n\nfinal **paragraph**",
+    );
+    const chunks = state.chunks;
+    state = appendStreamText(state.text, chunks, " grows", state.tail);
+    expect(state.chunks).toBe(chunks);
+    expect(streamedTextContent(state.text, state.chunks, state.tail)).toBe(
+      "intro\n\n\\[\na+b\n\\]\n\n## Heading\n\nfinal **paragraph** grows",
+    );
   });
 });

@@ -196,6 +196,7 @@ async function fixture() {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     runPostEditChecks: ReturnType<typeof vi.fn>;
     runVerification: ReturnType<typeof vi.fn>;
     runPromises: Map<string, Promise<unknown>>;
@@ -229,6 +230,7 @@ async function fixture() {
   internal.buildSystemPrompt = vi.fn(
     async (owner: SessionView) => `FIXTURE:${owner.id}:${owner.agentProfileId}`,
   );
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   internal.runPostEditChecks = vi.fn(async () => "");
   internal.runVerification = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });

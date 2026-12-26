@@ -63,4 +63,38 @@ describe("CustomCommandService managed policy", () => {
     expect(evaluated).toEqual(["file.read", "command.execute"]);
     expect(asserted).toEqual([]);
   });
+
+  it("shares only concurrent menu reads for the same workspace and rereads edited commands", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mingshen-custom-command-cache-"));
+    temporaryDirectories.push(root);
+    const commands = join(root, ".mingshen", "commands");
+    await mkdir(commands, { recursive: true });
+    const commandPath = join(commands, "cached.md");
+    await writeFile(
+      commandPath,
+      ["---", "description: first version", "---", "First body"].join("\n"),
+      "utf8",
+    );
+    const service = new CustomCommandService();
+
+    const request = service.list(root);
+    expect(service.list(root)).toBe(request);
+    const other = service.list(null);
+    expect(other).not.toBe(request);
+    const [first] = await Promise.all([request, other]);
+    expect(first.find((command) => command.name === "cached")?.description).toBe("first version");
+
+    await writeFile(
+      commandPath,
+      ["---", "description: second version with a changed size", "---", "Second body"].join("\n"),
+      "utf8",
+    );
+    const nextRequest = service.list(root);
+    expect(nextRequest).not.toBe(request);
+    const updated = await nextRequest;
+    expect((await service.prepare(root, "/cached"))?.prompt).toBe("Second body");
+    expect(updated.find((command) => command.name === "cached")?.description).toBe(
+      "second version with a changed size",
+    );
+  });
 });

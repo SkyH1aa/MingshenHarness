@@ -10,9 +10,11 @@ export interface ApprovalDecisionContext {
   requestedDecision?: ApprovalDecision["decision"];
 }
 
+export type ResolvedApproval = ApprovalDecision & { viaFullAccess?: true };
+
 interface PendingApproval {
   request: ApprovalRequest;
-  resolve: (decision: ApprovalDecision) => void;
+  resolve: (decision: ResolvedApproval) => void;
   reject: (error: Error) => void;
   signal: AbortSignal;
   abortHandler: () => void;
@@ -72,7 +74,7 @@ export class ApprovalBroker {
     return cause instanceof Error ? cause : new Error(fallback, { cause });
   }
 
-  request(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+  request(request: ApprovalRequest, signal: AbortSignal): Promise<ResolvedApproval> {
     if (signal.aborted) {
       return Promise.reject(new Error("操作已取消。"));
     }
@@ -167,7 +169,9 @@ export class ApprovalBroker {
     });
     try {
       this.changed();
-      pending.resolve(input);
+      pending.resolve(
+        context.source === "permission_change" ? { ...input, viaFullAccess: true } : input,
+      );
     } catch (cause) {
       pending.reject(this.callbackFailure(cause, "审批决定状态通知失败。"));
     }

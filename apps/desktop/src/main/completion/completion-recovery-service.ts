@@ -93,6 +93,15 @@ export class CompletionRecoveryService {
   ) {}
 
   recover(): CompletionRecoverySummary {
+    return this.recoverCandidates();
+  }
+
+  recoverRun(runId: string): CompletionRecoverySummary {
+    if (!runId.trim()) throw new Error("A Runtime run ID is required for completion recovery.");
+    return this.recoverCandidates(runId);
+  }
+
+  private recoverCandidates(runtimeRunId?: string): CompletionRecoverySummary {
     const summary: CompletionRecoverySummary = {
       candidates: 0,
       decisionsCreated: 0,
@@ -102,20 +111,24 @@ export class CompletionRecoveryService {
       goalsProjected: 0,
       failures: [],
     };
-    const candidates = this.database
-      .prepare(
-        `select links.runtime_run_id, links.goal_id, runs.session_id,
-                settlements.phase, settlements.reconciliation_state
-         from goal_run_links links
-         join runtime_runs runs on runs.id = links.runtime_run_id
-         left join run_settlements settlements on settlements.run_id = runs.id
-         left join completion_decisions decisions
-           on decisions.runtime_run_id = links.runtime_run_id
-         where runs.status in ('completed','failed','interrupted','blocked_policy')
-           and decisions.id is null
-         order by links.created_at, links.runtime_run_id`,
-      )
-      .all() as Row[];
+    const candidateSql = `select links.runtime_run_id, links.goal_id, runs.session_id,
+              runs.status as runtime_status,
+              settlements.phase, settlements.reconciliation_state
+       from goal_run_links links
+       join runtime_runs runs on runs.id = links.runtime_run_id
+       left join run_settlements settlements on settlements.run_id = runs.id
+       left join completion_decisions decisions
+         on decisions.runtime_run_id = links.runtime_run_id
+       where runs.status in ('completed','failed','interrupted','blocked_policy')
+         and links.relation in ('primary','resume')
+         and decisions.id is null
+         ${runtimeRunId ? "and links.runtime_run_id = ?" : ""}
+       order by links.created_at, links.runtime_run_id`;
+    const candidates = (
+      runtimeRunId
+        ? this.database.prepare(candidateSql).all(runtimeRunId)
+        : this.database.prepare(candidateSql).all()
+    ) as Row[];
     summary.candidates = candidates.length;
 
     for (const row of candidates) {
@@ -132,8 +145,24 @@ export class CompletionRecoveryService {
         continue;
       }
       try {
-        if (this.manualEvidence.hasOutstandingMandatoryCriteria({ sessionId, runId })) {
-          summary.skippedOutstandingEvidence += 1;
+        if (row.runtime_status === "completed") {
+          this.manualEvidence.recordLatestResponseOnlyFromRun({ sessionId, runId });
+        }
+        if (
+          row.runtime_status === "completed" &&
+          this.manualEvidence.hasOutstandingMandatoryManualCriteria({ sessionId, runId })
+        ) {
+          try {
+            this.decisions.deferForManualEvidence(runId);
+            summary.skippedOutstandingEvidence += 1;
+          } catch (error) {
+            summary.failures.push({
+              scope: "decision",
+              goalId,
+              runId,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
           continue;
         }
         this.decisions.decide({
@@ -151,15 +180,18 @@ export class CompletionRecoveryService {
       }
     }
 
-    const goalRows = this.database
-      .prepare(
-        `select distinct links.goal_id
-         from goal_run_links links
-         join completion_decisions decisions
-           on decisions.runtime_run_id = links.runtime_run_id
-         order by links.goal_id`,
-      )
-      .all() as Row[];
+    const goalSql = `select distinct links.goal_id
+       from goal_run_links links
+       join completion_decisions decisions
+         on decisions.runtime_run_id = links.runtime_run_id
+       where links.relation in ('primary','resume')
+       ${runtimeRunId ? "and links.runtime_run_id = ?" : ""}
+       order by links.goal_id`;
+    const goalRows = (
+      runtimeRunId
+        ? this.database.prepare(goalSql).all(runtimeRunId)
+        : this.database.prepare(goalSql).all()
+    ) as Row[];
     for (const row of goalRows) {
       const goalId = stringValue(row.goal_id);
       if (!goalId) continue;

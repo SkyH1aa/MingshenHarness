@@ -644,11 +644,13 @@ describe("subagent task controls", () => {
     const internal = chat as unknown as Controls & {
       availableTools: ReturnType<typeof vi.fn>;
       buildSystemPrompt: ReturnType<typeof vi.fn>;
+      buildRuntimePromptContext: ReturnType<typeof vi.fn>;
       executeToolCall: ReturnType<typeof vi.fn>;
       executeRun(input: object): Promise<void>;
     };
     internal.availableTools = vi.fn(async () => []);
     internal.buildSystemPrompt = vi.fn(async () => "Fixture");
+    internal.buildRuntimePromptContext = vi.fn(async () => "");
     internal.finishRunningCommands = vi.fn(async () => undefined);
     internal.hasPendingCommandWork = vi.fn(() => false);
     let persistedAtVerification: Array<{ role: string; parts: unknown[] }> = [];

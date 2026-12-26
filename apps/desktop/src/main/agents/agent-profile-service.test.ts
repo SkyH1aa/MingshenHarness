@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { LEGACY_OPERATIONS_TEXT } from "../../shared/builtin-agents";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { readGuardedFile, stopGuardedWorkspaceIo } from "../workspace/guarded-workspace-io";
@@ -50,6 +51,39 @@ afterAll(async () => {
 });
 
 describe("AgentProfileService", () => {
+  it("updates only the bundled Operations approval text and keeps custom profile fields", () => {
+    const database = openDatabase(":memory:");
+    try {
+      const repository = new Repository(database);
+      const service = new AgentProfileService(repository);
+      const profile = service.list().find((item) => item.id === "operations");
+      if (!profile) throw new Error("Missing Operations profile");
+      repository.saveAgentProfile({
+        ...profile,
+        ...LEGACY_OPERATIONS_TEXT,
+        enabled: false,
+        permissions: { run_command: "deny" },
+      });
+      const updated = new AgentProfileService(repository)
+        .list()
+        .find((item) => item.id === profile.id);
+      expect(updated).toMatchObject({
+        instructions: profile.instructions,
+        description: profile.description,
+        enabled: false,
+        permissions: { run_command: "deny" },
+      });
+      const custom = repository.saveAgentProfile({
+        ...profile,
+        description: "Custom description",
+        instructions: "User instructions",
+      });
+      expect(new AgentProfileService(repository).list()).toContainEqual(custom);
+    } finally {
+      database.close();
+    }
+  });
+
   it("loads user agents and prompt files only from the isolated home fixture", async () => {
     const root = await mkdtemp(join(tmpdir(), "mingshen-agent-user-sources-"));
     temporaryDirectories.push(root);

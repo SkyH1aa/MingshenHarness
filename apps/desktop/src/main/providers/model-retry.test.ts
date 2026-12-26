@@ -163,15 +163,17 @@ describe("automatic model request retries", () => {
     );
     expect(beforeEachRequest).toHaveBeenCalledTimes(2);
     expect(requestBodies).toHaveLength(1);
-    expect(JSON.parse(requestBodies[0] ?? "{}").instructions).toContain(
-      "plugin marker: attempt one",
-    );
+    const body = JSON.parse(requestBodies[0] ?? "{}");
+    expect(JSON.stringify(body.instructions ?? "")).not.toContain("plugin marker: attempt one");
+    expect(JSON.stringify(body.input ?? "")).toContain("plugin marker: attempt one");
   });
   it("clamps output using the fully injected prompt and snapshots its stable base", async () => {
     const value = input();
     const context = `PLUGIN_NEAR_WINDOW ${"x".repeat(2400)}`;
-    const effectivePrompt = `${value.systemPrompt}\n\n${context}`;
-    const estimate = estimateModelInputTokens({ ...value, systemPrompt: effectivePrompt });
+    const estimate = estimateModelInputTokens({
+      ...value,
+      requestContext: { userSuffix: context },
+    });
     value.model.contextWindow = estimate + 256 + 37;
     value.maxOutputTokens = 100;
     value.firstRequestContext = context;
@@ -192,7 +194,7 @@ describe("automatic model request retries", () => {
     expect(body.max_output_tokens).toBe(37);
     expect(prepared).toHaveBeenCalledWith(
       expect.objectContaining({
-        systemPrompt: effectivePrompt,
+        systemPrompt: value.systemPrompt,
         baseSystemPrompt: "Test",
       }),
     );
@@ -214,7 +216,7 @@ describe("automatic model request retries", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
   it.each(["openai_responses", "openai_chat_completions", "anthropic_messages"] as const)(
-    "keeps one total retry budget when truncated %s attempts emit partial progress",
+    "does not renew retries for equal-length partial %s output replayed on retry",
     async (protocol) => {
       vi.useFakeTimers();
       const value = input(protocol);
@@ -244,11 +246,12 @@ describe("automatic model request retries", () => {
         { attempt: 1, delayMs: 1000 },
         { attempt: 2, delayMs: 2000 },
       ]);
-      expect(value.retry.onRecovered).not.toHaveBeenCalled();
+      // Output restarts the reconnect notice on every retry without renewing the budget.
+      expect(value.retry.onRecovered).toHaveBeenCalledTimes(2);
     },
   );
   it.each(["reasoning", "tool arguments"])(
-    "does not renew retries for forward %s progress after reconnection",
+    "renews the retry allowance after forward %s progress surpasses the disconnected attempt",
     async (kind) => {
       vi.useFakeTimers();
       const value = input();
@@ -265,19 +268,20 @@ describe("automatic model request retries", () => {
       const fetcher = vi
         .fn()
         .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }))
-        .mockResolvedValueOnce(sse(progress));
+        .mockResolvedValueOnce(sse(progress))
+        .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }));
       vi.stubGlobal("fetch", fetcher);
-      const pending = expect(collect(value)).rejects.toThrow("incomplete");
+      const pending = expect(collect(value)).rejects.toThrow("HTTP 503");
       await vi.runAllTimersAsync();
       await pending;
+      expect(fetcher).toHaveBeenCalledTimes(3);
       expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
-        1,
+        1, 1,
       ]);
-      expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(value.retry.onRecovered).not.toHaveBeenCalled();
+      expect(value.retry.onRecovered).toHaveBeenCalledTimes(1);
     },
   );
-  it("does not renew retries for empty, usage-only or replayed incomplete output", async () => {
+  it("clears recovery on replayed output while empty, usage-only and replayed prefixes keep the retry count", async () => {
     vi.useFakeTimers();
     const value = input();
     value.retry.maxRetries = 3;
@@ -301,28 +305,84 @@ describe("automatic model request retries", () => {
     expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
       1, 2, 3,
     ]);
-    expect(value.retry.onRecovered).not.toHaveBeenCalled();
+    // Replayed text clears the UI reconnect notice but never renews the budget.
+    expect(value.retry.onRecovered).toHaveBeenCalledTimes(1);
   });
-  it("keeps the total allowance exhausted after an attempt makes partial progress", async () => {
+  it("does not clear recovery or renew retries for whitespace-only or usage-only output", async () => {
     vi.useFakeTimers();
     const value = input();
     value.retry.maxRetries = 2;
-    const unavailable = () => new Response("Unavailable", { status: 503 });
+    value.retry.onRecovered = vi.fn();
     const fetcher = vi
       .fn()
-      .mockResolvedValueOnce(unavailable())
-      .mockResolvedValueOnce(sse({ type: "response.output_text.delta", delta: "New progress" }))
-      .mockImplementation(async () => sse({ type: "response.output_text.delta", delta: "More" }));
+      .mockResolvedValueOnce(new Response("Unavailable", { status: 503 }))
+      .mockResolvedValueOnce(sse({ type: "response.output_text.delta", delta: " \n\t " }))
+      .mockResolvedValueOnce(sse({ usage: { input_tokens: 50, output_tokens: 0 } }));
     vi.stubGlobal("fetch", fetcher);
-    const pending = expect(collect(value)).rejects.toThrow("incomplete");
+    const pending = expect(collect(value)).rejects.toThrow("stream ended before");
     await vi.runAllTimersAsync();
     await pending;
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
       1, 2,
     ]);
+    expect(value.retry.onRecovered).not.toHaveBeenCalled();
   });
-  it("does not treat different shorter output as recovery", async () => {
+  it("exhausts a fresh allowance after recovery is followed by persistent failure", async () => {
+    vi.useFakeTimers();
+    const value = input();
+    value.retry.maxRetries = 2;
+    value.retry.onRecovered = vi.fn();
+    const unavailable = () => new Response("Unavailable", { status: 503 });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(sse({ type: "response.output_text.delta", delta: "New progress" }))
+      .mockImplementation(async () => unavailable());
+    vi.stubGlobal("fetch", fetcher);
+    const pending = expect(collect(value)).rejects.toThrow("HTTP 503");
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
+      1, 2, 1, 2,
+    ]);
+    expect(value.retry.onRecovered).toHaveBeenCalledTimes(1);
+  });
+  it("renews the allowance only after cumulative output exceeds the previous high-water mark", async () => {
+    vi.useFakeTimers();
+    const value = input();
+    value.retry.maxRetries = 2;
+    value.retry.onRecovered = vi.fn();
+    const unavailable = () => new Response("Unavailable", { status: 503 });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(sse({ type: "response.output_text.delta", delta: "abcdefghij" }))
+      .mockResolvedValueOnce(
+        sse(
+          { type: "response.output_text.delta", delta: "abcde" },
+          { type: "response.output_text.delta", delta: "fghij" },
+        ),
+      )
+      .mockResolvedValueOnce(
+        sse(
+          { type: "response.output_text.delta", delta: "abcdefghij" },
+          { type: "response.output_text.delta", delta: "k" },
+        ),
+      )
+      .mockImplementation(async () => unavailable());
+    vi.stubGlobal("fetch", fetcher);
+    const pending = expect(collect(value)).rejects.toThrow("HTTP 503");
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
+      1, 2, 1, 2,
+    ]);
+    expect(value.retry.onRecovered).toHaveBeenCalledTimes(2);
+  });
+  it("clears recovery for different shorter output without renewing retries", async () => {
     vi.useFakeTimers();
     const value = input();
     value.retry.maxRetries = 1;
@@ -339,7 +399,7 @@ describe("automatic model request retries", () => {
     await pending;
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([1]);
-    expect(value.retry.onRecovered).not.toHaveBeenCalled();
+    expect(value.retry.onRecovered).toHaveBeenCalledTimes(1);
   });
   it.each(["openai_responses", "openai_chat_completions", "anthropic_messages"] as const)(
     "discards failed partial output and recovers a truncated %s stream",
@@ -495,7 +555,7 @@ describe("automatic model request retries", () => {
     await pending;
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(vi.mocked(value.retry.onRetry).mock.calls.map(([state]) => state.attempt)).toEqual([
-      1, 2,
+      1, 1,
     ]);
 
     fetcher.mockClear();

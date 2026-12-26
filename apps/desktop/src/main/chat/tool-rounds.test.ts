@@ -94,6 +94,7 @@ describe("tool round limits", () => {
       const internal = chat as unknown as {
         availableTools: ReturnType<typeof vi.fn>;
         buildSystemPrompt: ReturnType<typeof vi.fn>;
+        buildRuntimePromptContext: ReturnType<typeof vi.fn>;
         executeToolCall: ReturnType<typeof vi.fn>;
         executeRun: (input: {
           session: SessionView;
@@ -106,6 +107,7 @@ describe("tool round limits", () => {
       };
       internal.availableTools = vi.fn(async () => []);
       internal.buildSystemPrompt = vi.fn(async () => "Fixture");
+      internal.buildRuntimePromptContext = vi.fn(async () => "");
       internal.executeToolCall = vi.fn(async () => ({ output: "done", isError: false }));
       let rounds = 0;
       let summaryRequests = 0;

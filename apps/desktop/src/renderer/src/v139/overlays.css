@@ -35,6 +35,24 @@
   background: var(--v9-scrim);
 }
 
+/* Full-screen backdrops sit above continuously animated canvases. Isolate
+   their paint work so opening a dialog or fading a scrim does not invalidate
+   the shell layer, and keep wheel/touch scrolling inside the overlay. */
+:root[data-interface-style]
+  :is(
+    .mingshen-dialog-backdrop,
+    .dialog-backdrop,
+    .settings-layer,
+    .drawer-layer,
+    .autodrive-layer,
+    .draft-polish-layer,
+    .command-palette__backdrop
+  ) {
+  isolation: isolate;
+  contain: layout paint;
+  overscroll-behavior: contain;
+}
+
 /* ---------- Floating surfaces ---------- */
 :root[data-interface-style] .mingshen-dialog,
 :root[data-interface-style] .dialog,
@@ -644,6 +662,13 @@
   }
 }
 
+@keyframes v9-overlay-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
 @keyframes v9-overlay-rise {
   from {
     opacity: 0;
@@ -665,8 +690,7 @@
   :root:not([data-motion="off"]) .autodrive-dialog,
   :root:not([data-motion="off"]) .draft-polish-dialog,
   :root:not([data-motion="off"]) .command-palette {
-    transform-origin: 50% 40%;
-    animation: v9-overlay-pop var(--v9-base) var(--v9-ease-out) backwards;
+    animation: v9-overlay-dialog-in var(--v9-base) var(--v9-ease-out) backwards;
   }
 
   :root:not([data-motion="off"]) .session-menu {

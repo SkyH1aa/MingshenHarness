@@ -1400,6 +1400,14 @@ try {
       globalThis.fetch=(input,options)=>{
         if(allowed(input))return globalThis.__streamOriginalFetch(input,options);
         const url=urlOf(input);
+        if(url.href==='https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest'&&
+          (options?.method??(input instanceof Request?input.method:'GET')).toUpperCase()==='GET'){
+          const version=${quote(version)},name='MingshenHarness-'+version+'-x64.zip';
+          return Promise.resolve(Response.json({tag_name:'v'+version,draft:false,prerelease:false,
+            published_at:'2026-12-10T00:00:00.000Z',body:'Isolated update metadata; no download.',
+            assets:[{name,size:1024,state:'uploaded',digest:'sha256:'+'a'.repeat(64),
+              browser_download_url:'https://github.com/SkyH1aa/MingshenHarness/releases/download/v'+version+'/'+name}]}));
+        }
         if(url.pathname.includes('/rest/v1/rpc/'))return Promise.resolve(Response.json([]));
         globalThis.__streamBlockedFetches++;return Promise.reject(new Error('Fixture blocked non-loopback fetch'));
       };

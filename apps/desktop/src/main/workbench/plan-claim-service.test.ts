@@ -298,6 +298,291 @@ describe("persistent plan claims", () => {
     }
   });
 
+  it("advances an active claim revision when unrelated plan work changes", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const snapshotBefore = f.claims.getClaimSnapshot(claimed.id);
+      const claimedPlan = f.claims.plan(f.session.id);
+      const updated = f.service.update({
+        sessionId: f.session.id,
+        revision: plan.revision,
+        steps: claimedPlan.steps.map((item) =>
+          item.id === "b" ? { ...item, content: "Unrelated work changed" } : item,
+        ),
+      });
+      const current = f.claims.getClaim(claimed.id);
+      expect(updated.revision).toBe(plan.revision + 1);
+      expect(current).toMatchObject({
+        id: claimed.id,
+        status: "active",
+        revision: updated.revision,
+        planRevision: plan.revision,
+        claimVersion: claimed.claimVersion + 1,
+        planSnapshotId: claimed.planSnapshotId,
+      });
+      expect(f.claims.getClaimSnapshot(claimed.id)).toEqual(snapshotBefore);
+
+      const completed = f.service.updateWithOwner(
+        {
+          sessionId: f.session.id,
+          revision: updated.revision,
+          steps: updated.steps.map((item) =>
+            item.id === "a" ? { ...item, status: "completed" as const } : item,
+          ),
+        },
+        "run",
+      );
+      expect(completed.activeClaims).toEqual([]);
+      expect(completed.steps.find((item) => item.id === "a")?.status).toBe("completed");
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("keeps ownership when another run advances unrelated plan work", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "owner-run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const claimedPlan = f.claims.plan(f.session.id);
+      const updated = f.service.updateWithOwner(
+        {
+          sessionId: f.session.id,
+          revision: plan.revision,
+          steps: claimedPlan.steps.map((item) =>
+            item.id === "b" ? { ...item, content: "Another run updated this step" } : item,
+          ),
+        },
+        "other-run",
+      );
+      expect(f.claims.getClaim(claimed.id)).toMatchObject({
+        ownerRunId: "owner-run",
+        status: "active",
+        revision: updated.revision,
+      });
+      expect(() =>
+        f.service.updateWithOwner(
+          {
+            sessionId: f.session.id,
+            revision: updated.revision,
+            steps: updated.steps.map((item) =>
+              item.id === "a" ? { ...item, status: "completed" as const } : item,
+            ),
+          },
+          "other-run",
+        ),
+      ).toThrowError(/active owner|claim|active/i);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("does not refresh stale or cancel-requested claims during plan updates", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("stale"), step("cancelled"), step("free")],
+      });
+      const stale = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "stale-run",
+        ownerSessionId: f.session.id,
+        stepId: "stale",
+        revision: plan.revision,
+      }).claim;
+      const cancelled = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "cancelled-run",
+        ownerSessionId: f.session.id,
+        stepId: "cancelled",
+        revision: plan.revision,
+      }).claim;
+      f.db.prepare("update plan_step_claims set status = 'stale' where id = ?").run(stale.id);
+      f.db
+        .prepare("update plan_step_claims set status = 'cancel_requested' where id = ?")
+        .run(cancelled.id);
+      const staleBefore = f.claims.getClaim(stale.id);
+      const cancelledBefore = f.claims.getClaim(cancelled.id);
+      const claimedPlan = f.claims.plan(f.session.id);
+
+      f.service.update({
+        sessionId: f.session.id,
+        revision: plan.revision,
+        steps: claimedPlan.steps.map((item) =>
+          item.id === "free" ? { ...item, content: "Unrelated work changed" } : item,
+        ),
+      });
+
+      expect(f.claims.getClaim(stale.id)).toEqual(staleBefore);
+      expect(f.claims.getClaim(cancelled.id)).toEqual(cancelledBefore);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("resumes historical revision drift only for the same live owner and unchanged step", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const claimedPlan = f.claims.plan(f.session.id);
+      const updated = f.service.update({
+        sessionId: f.session.id,
+        revision: plan.revision,
+        steps: claimedPlan.steps.map((item) =>
+          item.id === "b" ? { ...item, content: "Unrelated work changed" } : item,
+        ),
+      });
+      f.db
+        .prepare("update plan_step_claims set revision = ? where id = ?")
+        .run(plan.revision, claimed.id);
+      const drifted = f.claims.getClaim(claimed.id);
+      if (!drifted) throw new Error("Expected the drifted claim to remain readable.");
+
+      const resumed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: updated.revision,
+      }).claim;
+
+      expect(resumed).toMatchObject({
+        id: claimed.id,
+        status: "active",
+        revision: updated.revision,
+        claimVersion: drifted.claimVersion + 1,
+      });
+      expect(resumed.planRevision).toBe(plan.revision);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rejects historical drift when the claimed step definition no longer matches its snapshot", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const metadataKey = `workbench.plan.${f.session.id}`;
+      const metadata = f.repository.getSetting(metadataKey) as Record<string, unknown>;
+      f.repository.setSetting(metadataKey, { ...metadata, revision: plan.revision + 1 });
+      f.db
+        .prepare("update session_todos set content = ? where session_id = ? and id = ?")
+        .run("Changed outside the claim guard", f.session.id, "a");
+      const before = f.claims.getClaim(claimed.id);
+      const planBefore = f.claims.plan(f.session.id);
+
+      expect(() =>
+        f.claims.begin({
+          sessionId: f.session.id,
+          runId: "run",
+          ownerSessionId: f.session.id,
+          stepId: "a",
+          revision: planBefore.revision,
+        }),
+      ).toThrowError(expect.objectContaining({ code: "claim_snapshot_invalid" }));
+      expect(f.claims.getClaim(claimed.id)).toEqual(before);
+      expect(f.claims.plan(f.session.id)).toEqual(planBefore);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("does not resume revision drift without an immutable snapshot", () => {
+    const f = fixture();
+    try {
+      const plan = f.service.update({
+        sessionId: f.session.id,
+        revision: 0,
+        steps: [step("a"), step("b")],
+      });
+      const claimed = f.claims.begin({
+        sessionId: f.session.id,
+        runId: "run",
+        ownerSessionId: f.session.id,
+        stepId: "a",
+        revision: plan.revision,
+      }).claim;
+      const claimedPlan = f.claims.plan(f.session.id);
+      const updated = f.service.update({
+        sessionId: f.session.id,
+        revision: plan.revision,
+        steps: claimedPlan.steps.map((item) =>
+          item.id === "b" ? { ...item, content: "Unrelated work changed" } : item,
+        ),
+      });
+      f.db.prepare("delete from plan_claim_snapshots where claim_id = ?").run(claimed.id);
+      f.db
+        .prepare(
+          `insert into plan_claim_snapshot_exemptions(claim_id, reason, created_at)
+           values (?, 'legacy fixture', ?)`,
+        )
+        .run(claimed.id, new Date().toISOString());
+      f.db
+        .prepare("update plan_step_claims set revision = ? where id = ?")
+        .run(plan.revision, claimed.id);
+      const before = f.claims.getClaim(claimed.id);
+
+      expect(() =>
+        f.claims.begin({
+          sessionId: f.session.id,
+          runId: "run",
+          ownerSessionId: f.session.id,
+          stepId: "a",
+          revision: updated.revision,
+        }),
+      ).toThrowError(expect.objectContaining({ code: "claim_snapshot_invalid" }));
+      expect(f.claims.getClaim(claimed.id)).toEqual(before);
+    } finally {
+      f.db.close();
+    }
+  });
+
   it("preserves live parent and child claims when coordinated steps are appended", () => {
     const f = fixture();
     try {

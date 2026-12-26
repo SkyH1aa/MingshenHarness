@@ -1067,19 +1067,25 @@ pre {
   color: var(--text);
 }
 
-.large-message-source pre {
+.large-message-source > pre,
+.large-message-source__preview {
   max-height: 300px;
   padding: 12px;
   overflow: auto;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--surface-raised);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.large-message-source > pre {
+  white-space: pre-wrap;
 }
 
 .large-message-source__controls {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1526,6 +1532,36 @@ pre {
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
+}
+
+.approval-panel__expandable {
+  margin: 9px 0;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.approval-panel__expandable > summary {
+  min-height: 28px;
+}
+
+.approval-panel__expandable .expandable-text__preview {
+  max-height: 4.8em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-panel__expandable .expandable-text__body {
+  margin-left: 0;
+  border-top: 0;
+}
+
+.approval-panel__expandable .expandable-text__body pre {
+  overflow: auto;
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .approval-panel__feedback {
@@ -7551,7 +7587,7 @@ button.message-attachment:hover {
 @keyframes dialog-surface-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.985);
+    transform: translateY(8px);
   }
 }
 
@@ -8156,8 +8192,7 @@ button.message-attachment:hover {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--surface);
 }
 
 .session-todos > header {
@@ -8494,13 +8529,50 @@ button.message-attachment:hover {
   overflow-wrap: anywhere;
 }
 .run-steering__copy small { display: block; margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.run-steering__copy .run-steering__error { color: var(--danger); }
 .run-steering__status { color: var(--muted); font-weight: 600; }
 .run-steering__status--delivered { color: var(--success); }
 .run-steering__status--unapplied { color: var(--danger); }
+.run-steering__editor-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+}
+.run-steering__editor {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 54px;
+  max-height: 132px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.run-steering__editor:focus {
+  border-color: var(--brand);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.run-steering__editor[readonly] { opacity: .72; }
+.run-steering__actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.run-steering__actions--message { margin-top: -2px; }
 .run-steering__blocker { margin: 2px 8px 6px; color: var(--muted); font-size: 12px; }
 .steering-send-button { flex: 0 0 auto; }
 .chat-view--quick .run-steering__header span { flex-basis: 100%; }
 .chat-view--quick .run-steering__items { max-height: 74px; }
+.chat-view--quick .run-steering__items:has(.run-steering__item--editing) { max-height: 168px; }
 
 .question-panel textarea {
   width: 100%;

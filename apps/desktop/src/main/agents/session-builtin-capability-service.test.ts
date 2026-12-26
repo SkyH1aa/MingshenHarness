@@ -5,6 +5,7 @@ import type { AgentProfileView, ModelConfig, SessionView } from "../../shared/do
 import { sessionBuiltinCapabilitiesSettingKey } from "../../shared/session-builtin-capabilities";
 import { ChatService } from "../chat/chat-service";
 import type { ExtensionService } from "../extensions/extension-service";
+import { streamModelTurn } from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { ToolRegistry } from "../tools/tool-registry";
@@ -55,7 +56,10 @@ describe("session built-in capability selection", () => {
     modelId = repository.getProvider(providerId)?.models[0]?.id ?? "";
   });
 
-  afterEach(() => database.close());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    database.close();
+  });
 
   function createSession(agentMode: "code" | "work" | "chat", parentSessionId?: string) {
     return repository.insertSession({
@@ -213,7 +217,7 @@ describe("session built-in capability selection", () => {
     }
   });
 
-  it("assembles selected Work-source text into the real system prompt and isolates Code and Chat", async () => {
+  it("keeps selected capabilities in the runtime wire context and isolates Code and Chat", async () => {
     const work = createSession("work");
     const catalog = JSON.parse(
       await readFile(resolve(promptDirectory, "skills/work-sources/catalog.json"), "utf8"),
@@ -279,6 +283,12 @@ describe("session built-in capability selection", () => {
         runId: string,
         tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
       ) => Promise<string>;
+      buildRuntimePromptContext: (
+        session: SessionView,
+        model: ModelConfig,
+        runId: string,
+        tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+      ) => Promise<string>;
     };
     const tools = [
       {
@@ -293,46 +303,128 @@ describe("session built-in capability selection", () => {
       },
     ];
 
-    const workPrompt = await internal.buildSystemPrompt(
+    const workStablePrompt = await internal.buildSystemPrompt(
       work,
       model,
       "00000000-0000-4000-8000-000000000001",
       tools,
     );
-    expect(workPrompt).toContain(`Pinned skill id: ${source?.id}`);
-    expect(workPrompt).toContain(`BEGIN PINNED SKILL ${source?.id}`);
-    expect(workPrompt).toContain(`Source path: ${source?.sourcePath}`);
-    expect(workPrompt).toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
-    expect(workPrompt).toContain('"id":"builtin:plugin-github"');
-    expect(workPrompt).toContain('"id":"builtin:plugin-browser"');
-    expect(workPrompt).toContain("github_search_repositories");
-    expect(workPrompt).toContain("browser_open");
-    expect(workPrompt).toContain("Never call use_skill with a plugin id");
-    expect(workPrompt).not.toContain("Pinned skill id: builtin:plugin-github");
+    const workRuntimePrompt = await internal.buildRuntimePromptContext(
+      work,
+      model,
+      "00000000-0000-4000-8000-000000000001",
+      tools,
+    );
+    expect(workStablePrompt).toContain("# 不可违反的安全边界");
+    expect(workStablePrompt).toContain("# WorkAgent");
+    expect(workStablePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
+    expect(workStablePrompt).not.toContain(`BEGIN PINNED SKILL ${source?.id}`);
+    expect(workStablePrompt).not.toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
+    expect(workStablePrompt).not.toContain("builtin:plugin-github");
+    expect(workRuntimePrompt).toContain("[HOST_CONTEXT runtime]");
+    expect(workRuntimePrompt).toContain(`Pinned skill id: ${source?.id}`);
+    expect(workRuntimePrompt).toContain(`BEGIN PINNED SKILL ${source?.id}`);
+    expect(workRuntimePrompt).toContain(`Source path: ${source?.sourcePath}`);
+    expect(workRuntimePrompt).toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
+    expect(workRuntimePrompt).toContain('"id":"builtin:plugin-github"');
+    expect(workRuntimePrompt).toContain('"id":"builtin:plugin-browser"');
+    expect(workRuntimePrompt).toContain("github_search_repositories");
+    expect(workRuntimePrompt).toContain("browser_open");
+    expect(workRuntimePrompt).toContain("Never call use_skill with a plugin id");
+    expect(workRuntimePrompt).not.toContain("Pinned skill id: builtin:plugin-github");
 
     const code = repository.updateSession(work.id, { agentMode: "code" });
-    const codePrompt = await internal.buildSystemPrompt(
+    const codeStablePrompt = await internal.buildSystemPrompt(
       code,
       model,
       "00000000-0000-4000-8000-000000000002",
       tools,
     );
-    expect(codePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
-    expect(codePrompt).not.toContain(`BEGIN PINNED SKILL ${source?.id}`);
-    expect(codePrompt).toContain('"id":"builtin:plugin-github"');
-    expect(codePrompt).toContain('"id":"builtin:plugin-browser"');
+    const codeRuntimePrompt = await internal.buildRuntimePromptContext(
+      code,
+      model,
+      "00000000-0000-4000-8000-000000000002",
+      tools,
+    );
+    expect(codeStablePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
+    expect(codeStablePrompt).not.toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
+    expect(codeRuntimePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
+    expect(codeRuntimePrompt).not.toContain(`BEGIN PINNED SKILL ${source?.id}`);
+    expect(codeRuntimePrompt).toContain('"id":"builtin:plugin-github"');
+    expect(codeRuntimePrompt).toContain('"id":"builtin:plugin-browser"');
 
     const chatSession = createSession("chat");
-    const chatPrompt = await internal.buildSystemPrompt(
+    const chatStablePrompt = await internal.buildSystemPrompt(
       chatSession,
       model,
       "00000000-0000-4000-8000-000000000003",
       tools,
     );
-    expect(chatPrompt).not.toContain(`Pinned skill id: ${source?.id}`);
-    expect(chatPrompt).not.toContain(`BEGIN PINNED SKILL ${source?.id}`);
-    expect(chatPrompt).not.toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
-    expect(chatPrompt).not.toContain("builtin:plugin-github");
+    const chatRuntimePrompt = await internal.buildRuntimePromptContext(
+      chatSession,
+      model,
+      "00000000-0000-4000-8000-000000000003",
+      tools,
+    );
+    expect(chatStablePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
+    expect(chatStablePrompt).not.toContain(`BEGIN PINNED SKILL ${source?.id}`);
+    expect(chatStablePrompt).not.toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
+    expect(chatStablePrompt).not.toContain("builtin:plugin-github");
+    expect(chatRuntimePrompt).toContain("[HOST_CONTEXT runtime]");
+    expect(chatRuntimePrompt).toContain("ChatAgent request state");
+    expect(chatRuntimePrompt).not.toContain(`Pinned skill id: ${source?.id}`);
+    expect(chatRuntimePrompt).not.toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
+    expect(chatRuntimePrompt).not.toContain("builtin:plugin-github");
+
+    const provider = repository.getProvider(providerId);
+    if (!provider) throw new Error("Fixture provider missing");
+    let wireBody: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init: RequestInit) => {
+        wireBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return new Response(
+          [
+            `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Done" })}`,
+            `data: ${JSON.stringify({ type: "response.completed", response: { output: [] } })}`,
+            "",
+          ].join("\n\n"),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }),
+    );
+    for await (const _event of streamModelTurn({
+      provider,
+      model,
+      apiKey: "fixture-key",
+      signal: new AbortController().signal,
+      systemPrompt: workStablePrompt,
+      baseSystemPrompt: workStablePrompt,
+      requestContext: { userPrefix: workRuntimePrompt },
+      messages: [
+        {
+          id: "00000000-0000-4000-8000-000000000004",
+          sessionId: work.id,
+          seq: 1,
+          role: "user",
+          parts: [{ type: "text", text: "Use the selected capability." }],
+          createdAt: "2026-12-10T00:00:00.000Z",
+        },
+      ],
+      tools,
+      maxOutputTokens: 128,
+      reasoningLevel: null,
+    })) {
+      // Consume the actual SSE stream so the request and transport path both execute.
+    }
+    const capturedWire = wireBody as Record<string, unknown> | null;
+    if (!capturedWire) throw new Error("Fixture request was not captured");
+    expect(capturedWire.instructions).toBe(workStablePrompt);
+    expect(String(capturedWire.instructions)).not.toContain(`Pinned skill id: ${source?.id}`);
+    const capturedInput = JSON.stringify(capturedWire.input);
+    expect(capturedInput).toContain("[HOST_CONTEXT runtime]");
+    expect(capturedInput).toContain(`Pinned skill id: ${source?.id}`);
+    expect(capturedInput).toContain("MANUALLY PREFERRED BUILTIN PLUGINS");
   });
 
   it("lists exact builtin plugins and never presents tools denied by the active Profile", async () => {

@@ -183,25 +183,59 @@ export class SqliteRunSettlementStore implements RunSettlementStore {
       Number.isSafeInteger(input.limit) && Number(input.limit) > 0
         ? Math.min(Number(input.limit), 1_000)
         : 100;
+    const offset =
+      Number.isSafeInteger(input.offset) && Number(input.offset) >= 0
+        ? Math.min(Number(input.offset), 1_000_000_000)
+        : 0;
     const rows = (
       input.sessionId
         ? this.database
             .prepare(
-              `select * from run_settlements
-               where reconciliation_state <> 'settled' and session_id = ?
-               order by updated_at, run_id
-               limit ?`,
+              `select settlements.* from run_settlements settlements
+               left join runtime_runs runs on runs.id = settlements.run_id
+               where settlements.reconciliation_state <> 'settled'
+                 and settlements.session_id = ?
+               order by case
+                 when settlements.reconciliation_state = 'needs_reconciliation' then 0
+                 when runs.status in ('completed','failed','interrupted','blocked_policy') then 1
+                 else 2 end,
+                 settlements.updated_at, settlements.run_id
+               limit ? offset ?`,
             )
-            .all(input.sessionId, limit)
+            .all(input.sessionId, limit, offset)
         : this.database
             .prepare(
-              `select * from run_settlements
-               where reconciliation_state <> 'settled'
-               order by updated_at, run_id
-               limit ?`,
+              `select settlements.* from run_settlements settlements
+               left join runtime_runs runs on runs.id = settlements.run_id
+               where settlements.reconciliation_state <> 'settled'
+               order by case
+                 when settlements.reconciliation_state = 'needs_reconciliation' then 0
+                 when runs.status in ('completed','failed','interrupted','blocked_policy') then 1
+                 else 2 end,
+                 settlements.updated_at, settlements.run_id
+               limit ? offset ?`,
             )
-            .all(limit)
+            .all(limit, offset)
     ) as Row[];
     return rows.map(mapRow);
+  }
+
+  countIncomplete(input: Pick<ListIncompleteRunSettlementsInput, "sessionId"> = {}): number {
+    const row = input.sessionId
+      ? (this.database
+          .prepare(
+            `select count(*) as count from run_settlements
+             where reconciliation_state <> 'settled' and session_id = ?`,
+          )
+          .get(input.sessionId) as Row | undefined)
+      : (this.database
+          .prepare(
+            "select count(*) as count from run_settlements where reconciliation_state <> 'settled'",
+          )
+          .get() as Row | undefined);
+    const count = Number(row?.count ?? 0);
+    if (!Number.isSafeInteger(count) || count < 0)
+      throw new Error("Incomplete settlement count is invalid.");
+    return count;
   }
 }

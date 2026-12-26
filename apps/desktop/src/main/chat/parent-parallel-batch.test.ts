@@ -20,6 +20,7 @@ interface ParentControls {
   delegatedTasks: Map<string, DelegatedTaskRegistry<ChildResult>>;
   availableTools: ReturnType<typeof vi.fn>;
   buildSystemPrompt: ReturnType<typeof vi.fn>;
+  buildRuntimePromptContext: ReturnType<typeof vi.fn>;
   hasPendingCommandWork: ReturnType<typeof vi.fn>;
   executeToolCall: ReturnType<typeof vi.fn>;
   executeRun(input: object): Promise<void>;
@@ -106,6 +107,7 @@ describe("parent and child work in the same model batch", () => {
       const internal = chat as unknown as ParentControls;
       internal.availableTools = vi.fn(async () => []);
       internal.buildSystemPrompt = vi.fn(async () => "Fixture");
+      internal.buildRuntimePromptContext = vi.fn(async () => "");
       internal.hasPendingCommandWork = vi.fn(() => false);
       const tasks = new DelegatedTaskRegistry<ChildResult>();
       let resolveChild!: (result: ChildResult) => void;

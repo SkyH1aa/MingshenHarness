@@ -66,7 +66,7 @@ interface StoredQueuedPromptQueue {
 }
 
 export interface QueuedPromptRuntime {
-  isSessionBusy(sessionId: string): boolean;
+  isSessionBusy(sessionId: string, ignoredSettlementRunId?: string): boolean;
   send(input: ChatSendInput): Promise<{ runId: string }>;
   changed?(sessionId: string): void;
   hasRunSince?(sessionId: string, createdAt: string): boolean;
@@ -76,6 +76,7 @@ export interface ConfirmUnsentQueueDispatchInput {
   sessionId: string;
   itemId: string;
   requestId: string;
+  ignoredSettlementRunId?: string;
   reason: string;
   confirmed: true;
 }
@@ -402,19 +403,23 @@ export class QueuedPromptService {
   inspectHeadDispatch(sessionId: string): RunSettlementQueueEvidence {
     validateSessionId(sessionId);
     const head = this.readQueue(sessionId).items[0];
+    const inMemoryRunId =
+      head?.dispatch?.state === "sending"
+        ? this.acceptedDispatchRuns.get(this.continuingKey(sessionId, head.id))
+        : undefined;
     return {
       state: !head
         ? "none"
         : !head.dispatch
           ? "ready"
-          : head.dispatch.state === "accepted"
+          : head.dispatch.state === "accepted" || inMemoryRunId
             ? "dispatch_accepted"
             : "dispatch_unknown",
       itemId: head?.id ?? null,
       requestId: head?.dispatch?.requestId ?? null,
       startedAt: head?.dispatch?.startedAt ?? null,
       acceptedAt: head?.dispatch?.acceptedAt ?? null,
-      runId: head?.dispatch?.runId ?? null,
+      runId: head?.dispatch?.runId ?? inMemoryRunId ?? null,
     };
   }
 
@@ -435,6 +440,7 @@ export class QueuedPromptService {
     const key = this.continuingKey(input.sessionId, input.itemId);
     if (this.continuingSessions.has(input.sessionId) || this.continuing.has(key))
       return "unresolved";
+    if (this.acceptedDispatchRuns.has(key)) return "unresolved";
 
     const queue = this.readQueue(input.sessionId);
     const head = queue.items[0];
@@ -444,7 +450,8 @@ export class QueuedPromptService {
       head.dispatch.requestId !== input.requestId
     )
       return "unresolved";
-    if (this.runtime.isSessionBusy(input.sessionId)) return "unresolved";
+    if (this.runtime.isSessionBusy(input.sessionId, input.ignoredSettlementRunId))
+      return "unresolved";
     if (!this.runtime.hasRunSince) return "unresolved";
     try {
       if (this.runtime.hasRunSince(input.sessionId, head.dispatch.startedAt) !== false)
@@ -464,7 +471,7 @@ export class QueuedPromptService {
     automatic.pauseReason = "stopped";
     automatic.error = "已确认该队列派发未发送。消息正文和附件已保留，自动发送将保持暂停。";
     automatic.generation += 1;
-    this.dispatchedItems.delete(key);
+    this.acceptedDispatchRuns.delete(key);
     return "released";
   }
 
@@ -651,7 +658,7 @@ export class QueuedPromptService {
         }
         throw sendError;
       }
-      this.dispatchedItems.add(key);
+      this.acceptedDispatchRuns.set(key, accepted.runId);
       const acceptedAt = new Date().toISOString();
       let cleanupWarning: string | undefined;
       try {
@@ -674,7 +681,7 @@ export class QueuedPromptService {
           this.removeAcceptedHeadDispatch(sessionId, accepted.runId);
         }
       } catch (cause) {
-        cleanupWarning = `任务已启动（${accepted.runId}），但持久派发凭据未能立即写入。该项已锁定，不能再次发送；重启恢复会先核对运行结算。${cause instanceof Error ? cause.message : String(cause)}`;
+        cleanupWarning = `任务已启动（${accepted.runId}），但持久派发凭据未能立即写入。该项在运行结算核对完成前保持锁定，不能再次发送；结算确认后会清理，重启恢复也会先核对运行结算。${cause instanceof Error ? cause.message : String(cause)}`;
         automatic.error = cleanupWarning;
       }
       return {
@@ -720,8 +727,15 @@ export class QueuedPromptService {
     if (this.closed) return { acceptedRun: false, removedItemId: null };
     const queue = this.readQueue(input.sessionId);
     const acceptedHead = queue.items[0];
-    const acceptedRunId =
-      acceptedHead?.dispatch?.state === "accepted" ? acceptedHead.dispatch.runId : null;
+    let acceptedRunId: string | null = null;
+    if (acceptedHead?.dispatch?.state === "accepted") {
+      acceptedRunId = acceptedHead.dispatch.runId ?? null;
+    } else if (acceptedHead?.dispatch?.state === "sending") {
+      const inMemoryRunId = this.acceptedDispatchRuns.get(
+        this.continuingKey(input.sessionId, acceptedHead.id),
+      );
+      if (inMemoryRunId === input.runId) acceptedRunId = inMemoryRunId;
+    }
     const acceptedRun = acceptedRunId === input.runId;
     if (acceptedRun && acceptedHead) {
       this.writeQueue(input.sessionId, { ...queue, items: queue.items.slice(1) }, false);
@@ -742,7 +756,7 @@ export class QueuedPromptService {
   ): void {
     if (this.closed) return;
     if (receipt.removedItemId)
-      this.dispatchedItems.delete(this.continuingKey(input.sessionId, receipt.removedItemId));
+      this.acceptedDispatchRuns.delete(this.continuingKey(input.sessionId, receipt.removedItemId));
     const state = this.automaticState(input.sessionId);
     if ((state.runId !== input.runId && !receipt.acceptedRun) || state.settledRunId === input.runId)
       return;
@@ -858,17 +872,23 @@ export class QueuedPromptService {
     this.automatic.delete(sessionId);
     for (const [editId, hold] of this.editHolds)
       if (hold.sessionId === sessionId) this.editHolds.delete(editId);
+    const prefix = `${sessionId}\u0000`;
+    for (const key of this.acceptedDispatchRuns.keys())
+      if (key.startsWith(prefix)) this.acceptedDispatchRuns.delete(key);
   }
 
   dispose(): void {
     this.closed = true;
     this.editHolds.clear();
     this.automatic.clear();
+    this.acceptedDispatchRuns.clear();
   }
 
   private readonly continuing = new Set<string>();
   private readonly continuingSessions = new Set<string>();
-  private readonly dispatchedItems = new Set<string>();
+  // Preserve the dispatch/run association until durable settlement, even if
+  // writing the acceptance receipt failed after the runtime accepted the task.
+  private readonly acceptedDispatchRuns = new Map<string, string>();
   private readonly automatic = new Map<string, AutomaticQueueState>();
   private readonly editHolds = new Map<string, QueueEditHold>();
   private readonly scheduled = new Set<string>();
@@ -902,8 +922,19 @@ export class QueuedPromptService {
 
   private async dispatchNext(sessionId: string): Promise<void> {
     const state = this.automatic.get(sessionId);
+    if (this.closed) return;
+    try {
+      this.reconcileSettledHead(sessionId, state);
+    } catch (cause) {
+      if (!this.closed && state) {
+        state.ready = false;
+        state.pauseReason ??= "send_failed";
+        state.error = cause instanceof Error ? cause.message : String(cause);
+        this.notify(sessionId);
+      }
+      return;
+    }
     if (
-      this.closed ||
       !state?.ready ||
       this.continuingSessions.has(sessionId) ||
       this.hasEditHold(sessionId) ||
@@ -929,6 +960,17 @@ export class QueuedPromptService {
     return `${sessionId}\u0000${itemId}`;
   }
 
+  private reconcileSettledHead(sessionId: string, state: AutomaticQueueState | undefined): void {
+    if (!state?.settledRunId) return;
+    const head = this.readQueue(sessionId).items[0];
+    if (!head?.dispatch) return;
+    const key = this.continuingKey(sessionId, head.id);
+    const acceptedRunId =
+      head.dispatch.state === "accepted" ? head.dispatch.runId : this.acceptedDispatchRuns.get(key);
+    if (!acceptedRunId || acceptedRunId !== state.settledRunId) return;
+    this.removeAcceptedHeadDispatch(sessionId, acceptedRunId);
+  }
+
   private removeAcceptedHeadDispatch(
     sessionId: string,
     expectedRunId: string,
@@ -936,10 +978,15 @@ export class QueuedPromptService {
     const queue = this.readQueue(sessionId);
     const head = queue.items[0];
     if (!head?.dispatch) return "none";
-    if (head.dispatch.state !== "accepted" || !head.dispatch.runId) return "unresolved";
-    if (head.dispatch.runId !== expectedRunId) return "unresolved";
-    this.writeQueue(sessionId, { ...queue, items: queue.items.slice(1) });
-    this.dispatchedItems.delete(this.continuingKey(sessionId, head.id));
+    const key = this.continuingKey(sessionId, head.id);
+    const persistedAccepted = head.dispatch.state === "accepted";
+    const inMemoryAccepted =
+      head.dispatch.state === "sending" && this.acceptedDispatchRuns.get(key) === expectedRunId;
+    if (!persistedAccepted && !inMemoryAccepted) return "unresolved";
+    if (persistedAccepted && head.dispatch.runId !== expectedRunId) return "unresolved";
+    this.writeQueue(sessionId, { ...queue, items: queue.items.slice(1) }, false);
+    this.acceptedDispatchRuns.delete(key);
+    this.notify(sessionId);
     return "removed";
   }
 
@@ -949,7 +996,7 @@ export class QueuedPromptService {
   }
 
   private assertNotDispatched(sessionId: string, item: StoredQueuedPromptItem): void {
-    if (item.dispatch || this.dispatchedItems.has(this.continuingKey(sessionId, item.id)))
+    if (item.dispatch || this.acceptedDispatchRuns.has(this.continuingKey(sessionId, item.id)))
       throw new Error(
         `${QUEUED_PROMPT_DISPATCH_PENDING}: 该队列项已开始派发或派发结果尚未确认，不能编辑或再次发送。`,
       );
@@ -1018,7 +1065,7 @@ export class QueuedPromptService {
   ): QueuedPromptView {
     const changed = current ? changedConfigurationFields(item.snapshot, current) : [];
     const continuationBlocker =
-      item.dispatch || this.dispatchedItems.has(this.continuingKey(sessionId, item.id))
+      item.dispatch || this.acceptedDispatchRuns.has(this.continuingKey(sessionId, item.id))
         ? "dispatch_pending"
         : !session
           ? "session_missing"

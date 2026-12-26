@@ -43,6 +43,9 @@ import type {
   SessionTodo,
   SessionView,
   TrajectoryEvent,
+  TrajectoryHeaderCursor,
+  TrajectoryHeaderPage,
+  TrajectoryPayloadPage,
 } from "../../shared/domain";
 import {
   MODEL_CATALOG_PREFERENCES_KEY,
@@ -316,6 +319,14 @@ function asNumber(value: unknown): number {
 
 function asBoolean(value: unknown): boolean {
   return asNumber(value) === 1;
+}
+
+function parseTrajectoryPayload(value: unknown): unknown {
+  try {
+    return JSON.parse(asString(value));
+  } catch {
+    return null;
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -4911,12 +4922,6 @@ export class Repository {
             .all(sessionId)
     ) as Row[];
     return rows.map((row) => {
-      let payload: unknown = null;
-      try {
-        payload = JSON.parse(asString(row.payload_json));
-      } catch {
-        payload = null;
-      }
       return {
         id: asString(row.id),
         runId: asString(row.run_id),
@@ -4924,10 +4929,115 @@ export class Repository {
         sequence: asNumber(row.sequence),
         type: asString(row.type),
         summary: asString(row.summary),
-        payload,
+        payload: parseTrajectoryPayload(row.payload_json),
         createdAt: asString(row.created_at),
       };
     });
+  }
+
+  listTrajectoryHeaderPage(
+    sessionId: string,
+    cursor: TrajectoryHeaderCursor | null,
+    limit: number,
+  ): TrajectoryHeaderPage {
+    const pageLimit = Math.max(1, Math.min(2_000, Math.trunc(limit) || 512));
+    // Bound a paged read even when more events arrive during playback or streaming.
+    const snapshotRowId =
+      cursor?.snapshotRowId ??
+      asNumber(
+        (this.database.prepare("select max(rowid) as last_id from trajectories").get() as Row)
+          .last_id,
+      );
+    const columns =
+      "rowid as trajectory_rowid, id, session_id, run_id, sequence, type, summary, created_at";
+    const rows = (
+      cursor
+        ? this.database
+            .prepare(
+              `select ${columns}
+               from trajectories
+               where session_id = ?
+                 and rowid <= ?
+                 and created_at >= ?
+                 and (
+                   created_at > ?
+                   or (created_at = ? and sequence > ?)
+                   or (created_at = ? and sequence = ? and rowid > ?)
+                 )
+               order by created_at asc, sequence asc, rowid asc
+               limit ?`,
+            )
+            .all(
+              sessionId,
+              snapshotRowId,
+              cursor.createdAt,
+              cursor.createdAt,
+              cursor.createdAt,
+              cursor.sequence,
+              cursor.createdAt,
+              cursor.sequence,
+              cursor.rowId,
+              pageLimit + 1,
+            )
+        : this.database
+            .prepare(
+              `select ${columns}
+               from trajectories
+               where session_id = ? and rowid <= ?
+               order by created_at asc, sequence asc, rowid asc
+               limit ?`,
+            )
+            .all(sessionId, snapshotRowId, pageLimit + 1)
+    ) as Row[];
+    const hasNext = rows.length > pageLimit;
+    const pageRows = hasNext ? rows.slice(0, pageLimit) : rows;
+    const lastRow = pageRows.at(-1);
+    return {
+      events: pageRows.map((row) => ({
+        id: asString(row.id),
+        runId: asString(row.run_id),
+        sessionId: asString(row.session_id),
+        sequence: asNumber(row.sequence),
+        type: asString(row.type),
+        summary: asString(row.summary),
+        payload: null,
+        createdAt: asString(row.created_at),
+      })),
+      nextCursor:
+        hasNext && lastRow
+          ? {
+              createdAt: asString(lastRow.created_at),
+              sequence: asNumber(lastRow.sequence),
+              rowId: asNumber(lastRow.trajectory_rowid),
+              snapshotRowId,
+            }
+          : null,
+    };
+  }
+
+  getTrajectoryPayload(
+    sessionId: string,
+    runId: string,
+    eventId: string,
+    page: number,
+  ): TrajectoryPayloadPage {
+    const size = 32 * 1024;
+    if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(page * size + 1))
+      throw new Error("轨迹详情页码无效。");
+    const row = this.database
+      .prepare(
+        `select substr(payload_json, ?, ?) as chunk
+         from trajectories
+         where session_id = ? and run_id = ? and id = ?
+         limit 1`,
+      )
+      .get(page * size + 1, size + 1, sessionId, runId, eventId) as Row | undefined;
+    if (!row) throw new Error("轨迹事件不存在，或不属于指定会话和运行。");
+    const chunk = asString(row.chunk);
+    // SQLite substr counts code points. Remove the lookahead without splitting a surrogate pair.
+    const chars = chunk.length > size ? Array.from(chunk) : null;
+    if (chars && chars.length > size) return { text: chars.slice(0, size).join(""), hasMore: true };
+    return { text: chunk, hasMore: false };
   }
 
   private mapMcpServer(row: Row): McpServerView {

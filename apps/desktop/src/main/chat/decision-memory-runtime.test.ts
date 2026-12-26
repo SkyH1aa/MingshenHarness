@@ -246,6 +246,7 @@ async function fixture(backend: MemoryBackend = "native", options: FixtureProvid
   const internal = chat as unknown as {
     availableTools: () => Promise<StreamToolDefinition[]>;
     buildSystemPrompt: () => Promise<string>;
+    buildRuntimePromptContext: () => Promise<string>;
     runPluginHooks: () => Promise<void>;
     runVerification: () => Promise<string>;
     runPostEditChecks: () => Promise<string>;
@@ -260,6 +261,7 @@ async function fixture(backend: MemoryBackend = "native", options: FixtureProvid
     ...MEMORY_TOOL_DESCRIPTORS,
   ];
   internal.buildSystemPrompt = async () => "Local fixture";
+  internal.buildRuntimePromptContext = async () => "";
   internal.runPluginHooks = async () => undefined;
   internal.runVerification = async () => "";
   internal.runPostEditChecks = async () => "";
@@ -798,8 +800,21 @@ describe("memory runtime", () => {
     await f.run();
     expect(requests.map(memoryStage)).toEqual(["chat", "extract"]);
     expect(f.getActiveApiKey.mock.calls).toEqual([
-      [f.provider.id, { approved: true, modelConfigId: f.model.id }],
-      [f.provider.id, { approved: true, modelConfigId: f.model.id }],
+      [
+        f.provider.id,
+        {
+          approved: true,
+          modelConfigId: f.model.id,
+          onKeyResolved: expect.any(Function),
+        },
+      ],
+      [
+        f.provider.id,
+        {
+          approved: true,
+          modelConfigId: f.model.id,
+        },
+      ],
     ]);
     expect(requests[1]?.model).toBe(f.model.modelId);
     expect(requests[1]?.tools ?? []).toEqual([]);
@@ -893,8 +908,21 @@ describe("memory runtime", () => {
       expect(requests.map(memoryStage)).toEqual(["chat", "extract"]);
       expect(requests.map((body) => body.model)).toEqual([f.model.modelId, f.model.modelId]);
       expect(f.getActiveApiKey.mock.calls).toEqual([
-        [f.provider.id, { approved: true, modelConfigId: f.model.id }],
-        [f.provider.id, { approved: true, modelConfigId: f.model.id }],
+        [
+          f.provider.id,
+          {
+            approved: true,
+            modelConfigId: f.model.id,
+            onKeyResolved: expect.any(Function),
+          },
+        ],
+        [
+          f.provider.id,
+          {
+            approved: true,
+            modelConfigId: f.model.id,
+          },
+        ],
       ]);
       expect((await f.chat.getProjectMemory(f.session.id)).memories).toBe(0);
       expect(
@@ -1027,8 +1055,21 @@ describe("memory runtime", () => {
     expect(requests[1]?.key).toBe(`Bearer fixture-${primary.providerId}`);
     expect(requests[1]?.body.tools ?? []).toEqual([]);
     expect(f.getActiveApiKey.mock.calls).toEqual([
-      [f.provider.id, { approved: true, modelConfigId: f.model.id }],
-      [primary.providerId, { approved: true, modelConfigId: primary.modelId }],
+      [
+        f.provider.id,
+        {
+          approved: true,
+          modelConfigId: f.model.id,
+          onKeyResolved: expect.any(Function),
+        },
+      ],
+      [
+        primary.providerId,
+        {
+          approved: true,
+          modelConfigId: primary.modelId,
+        },
+      ],
     ]);
     expect((await f.chat.getProjectMemory(f.session.id)).memories).toBe(1);
     expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
@@ -1132,9 +1173,28 @@ describe("memory runtime", () => {
       );
       expect(requests[2]?.instructions).toBe(requests[1]?.instructions);
       expect(f.getActiveApiKey.mock.calls).toEqual([
-        [f.provider.id, { approved: true, modelConfigId: f.model.id }],
-        [primary.providerId, { approved: true, modelConfigId: primary.modelId }],
-        [backup.providerId, { approved: true, modelConfigId: backup.modelId }],
+        [
+          f.provider.id,
+          {
+            approved: true,
+            modelConfigId: f.model.id,
+            onKeyResolved: expect.any(Function),
+          },
+        ],
+        [
+          primary.providerId,
+          {
+            approved: true,
+            modelConfigId: primary.modelId,
+          },
+        ],
+        [
+          backup.providerId,
+          {
+            approved: true,
+            modelConfigId: backup.modelId,
+          },
+        ],
       ]);
       expect(recordError).toHaveBeenCalledWith("memory.analysis", expect.any(Error), {
         sessionId: f.session.id,

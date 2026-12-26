@@ -2,9 +2,10 @@ import { IPC_CHANNELS } from "../../shared/ipc";
 import {
   isRunSettlementRecoveryPhase,
   type RunSettlementRecoveryListInput,
+  type RunSettlementRecoveryPage,
   type RunSettlementRecoveryResolveInput,
   type RunSettlementRecoveryResult,
-  type RunSettlementRecoveryView,
+  type RunSettlementRecoveryRetryInput,
 } from "../../shared/run-settlement-recovery";
 
 type IpcHandle = (
@@ -14,8 +15,9 @@ type IpcHandle = (
 
 interface RunSettlementRecoveryIpcServices {
   runSettlementReconciliationService: {
-    list(input?: RunSettlementRecoveryListInput): RunSettlementRecoveryView[];
+    list(input?: RunSettlementRecoveryListInput): RunSettlementRecoveryPage;
     resolve(input: RunSettlementRecoveryResolveInput): RunSettlementRecoveryResult;
+    retry(input: RunSettlementRecoveryRetryInput): RunSettlementRecoveryResult;
   };
 }
 
@@ -45,7 +47,7 @@ export function normalizeRunSettlementRecoveryListInput(
 ): RunSettlementRecoveryListInput {
   if (value === undefined) return {};
   const input = recoveryRecord(value, "Run settlement list input");
-  assertRecoveryKeys(input, ["sessionId", "limit"], "Run settlement list input");
+  assertRecoveryKeys(input, ["sessionId", "limit", "offset"], "Run settlement list input");
   const result: RunSettlementRecoveryListInput = {};
   if (input.sessionId !== undefined)
     result.sessionId = recoveryString(input.sessionId, "sessionId");
@@ -58,6 +60,16 @@ export function normalizeRunSettlementRecoveryListInput(
     )
       throw new Error("limit must be a whole number from 1 to 100.");
     result.limit = input.limit;
+  }
+  if (input.offset !== undefined) {
+    if (
+      typeof input.offset !== "number" ||
+      !Number.isSafeInteger(input.offset) ||
+      input.offset < 0 ||
+      input.offset > 1_000_000_000
+    )
+      throw new Error("offset must be a whole number from 0 to 1000000000.");
+    result.offset = input.offset;
   }
   return result;
 }
@@ -119,6 +131,27 @@ export function normalizeRunSettlementRecoveryResolveInput(
   };
 }
 
+export function normalizeRunSettlementRecoveryRetryInput(
+  value: unknown,
+): RunSettlementRecoveryRetryInput {
+  const input = recoveryRecord(value, "Run settlement automatic recovery input");
+  assertRecoveryKeys(
+    input,
+    ["runId", "expectedRevision"],
+    "Run settlement automatic recovery input",
+  );
+  if (
+    typeof input.expectedRevision !== "number" ||
+    !Number.isSafeInteger(input.expectedRevision) ||
+    input.expectedRevision <= 0
+  )
+    throw new Error("expectedRevision must be a positive whole number.");
+  return {
+    runId: recoveryString(input.runId, "runId"),
+    expectedRevision: input.expectedRevision,
+  };
+}
+
 export function registerRunSettlementRecoveryIpc(
   handle: IpcHandle,
   requireServices: () => RunSettlementRecoveryIpcServices,
@@ -131,6 +164,11 @@ export function registerRunSettlementRecoveryIpc(
   handle(IPC_CHANNELS.runSettlementRecoveryResolve, (_event, input) =>
     requireServices().runSettlementReconciliationService.resolve(
       normalizeRunSettlementRecoveryResolveInput(input),
+    ),
+  );
+  handle(IPC_CHANNELS.runSettlementRecoveryRetry, (_event, input) =>
+    requireServices().runSettlementReconciliationService.retry(
+      normalizeRunSettlementRecoveryRetryInput(input),
     ),
   );
 }

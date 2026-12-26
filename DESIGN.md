@@ -1,6 +1,6 @@
 ---
 name: Mingshen Harness
-version: 1.4.00
+version: 1.4.01
 system: Lattice Signal
 description: Paper-and-ink Simple, reflective Orbit, pure white/black Liangyi and solid pink/violet Meizi workbenches.
 colors:
@@ -81,7 +81,7 @@ palette-overrides:
   - apps/desktop/src/renderer/src/v139/solid-themes.css
 ---
 
-# Mingshen Harness 设计规则 1.4.00 正式版 · Lattice Signal
+# Mingshen Harness 设计规则 1.4.01 源码实验候选 · Lattice Signal
 
 本文件是 1.3.9 起唯一有效的界面规则。1.3.8 及以前的 "Quiet Orbit" 规则完整保留在
 [docs/design-history/DESIGN-1.3.8.md](docs/design-history/DESIGN-1.3.8.md)，只作历史参考，

@@ -391,9 +391,11 @@ export class RunSettlementService {
    * reconciliation call this even when the persisted phase is already beyond
    * the effects so a phase label cannot substitute for current evidence.
    */
-  verifyEffectDomains(runId: string): RunSettlement {
+  verifyEffectDomains(runId: string, requiredHostReceipts: readonly string[] = []): RunSettlement {
     const current = this.require(runId);
-    for (const domain of RUN_SETTLEMENT_EFFECT_DOMAINS) this.assertEffectEvidence(current, domain);
+    for (const domain of RUN_SETTLEMENT_EFFECT_DOMAINS) {
+      this.assertEffectEvidence(current, domain, domain === "tools" ? requiredHostReceipts : []);
+    }
     return current;
   }
 
@@ -486,6 +488,10 @@ export class RunSettlementService {
     return this.store.listIncomplete(input);
   }
 
+  countIncomplete(input: Pick<ListIncompleteRunSettlementsInput, "sessionId"> = {}): number {
+    return this.store.countIncomplete(input);
+  }
+
   private require(runId: string): RunSettlement {
     const record = this.store.get(runId);
     if (!record)
@@ -496,15 +502,38 @@ export class RunSettlementService {
     return record;
   }
 
-  private assertEffectEvidence(current: RunSettlement, domain: RunSettlementEffectDomain): void {
+  private assertEffectEvidence(
+    current: RunSettlement,
+    domain: RunSettlementEffectDomain,
+    requiredHostReceipts: readonly string[] = [],
+  ): void {
     let blocker: string;
     if (!this.effectObserver) {
       blocker = `No durable ${domain} effect observer is available.`;
     } else {
       try {
-        blocker =
-          effectObservationBlocker(domain, this.effectObserver.observe(current.runId, domain)) ??
-          "";
+        const observation = this.effectObserver.observe(current.runId, domain);
+        blocker = effectObservationBlocker(domain, observation) ?? "";
+        if (
+          !blocker &&
+          domain === "claims" &&
+          current.reconciliationReason === legacyUnclaimedPlanReason(current.runId) &&
+          (observation.state !== "unused" ||
+            !observation.refs.includes(`unstarted-plan:${current.runId}`))
+        )
+          blocker = "The original unstarted plan could not be verified.";
+        // A legacy orphan-activity error is only explained by a matching durable
+        // host receipt. An empty event history cannot clear it on restart.
+        if (
+          !blocker &&
+          requiredHostReceipts.length > 0 &&
+          (observation.state !== "unused" ||
+            !requiredHostReceipts.every((name) =>
+              observation.refs.some((ref) => ref.endsWith(`:activity:${name}`)),
+            ))
+        ) {
+          blocker = "The original host activity receipts could not be verified.";
+        }
       } catch (error) {
         blocker = error instanceof Error ? error.message : String(error);
       }
@@ -521,4 +550,8 @@ export class RunSettlementService {
     }
     throw new RunSettlementError("SETTLEMENT_NEEDS_RECONCILIATION", reason);
   }
+}
+
+export function legacyUnclaimedPlanReason(runId: string): string {
+  return `Settlement cannot advance past claims: Run ${runId} is plan-bound but has no terminal claims.`;
 }

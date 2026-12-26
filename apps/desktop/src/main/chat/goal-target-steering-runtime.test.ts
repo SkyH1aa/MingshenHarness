@@ -113,6 +113,7 @@ function fixture() {
     availableTools: ReturnType<typeof vi.fn>;
     beforeModelRequestHook: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     options: { emit: (event: ChatStreamEvent) => void };
     runPromises: Map<string, Promise<unknown>>;
     runSteering: RunSteeringService;
@@ -120,6 +121,7 @@ function fixture() {
   };
   internal.availableTools = vi.fn(async () => []);
   internal.buildSystemPrompt = vi.fn(async () => "Target steering runtime fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
   const goal = goalService.createUserGoal({
     sessionId: session.id,
@@ -205,8 +207,13 @@ describe("live Goal target steering", () => {
       await expect(completion).resolves.toBe("completed");
 
       expect(requests).toHaveLength(1);
-      expect(requests[0]?.systemPrompt).toContain("Deliver the revised target.");
-      expect(requests[0]?.systemPrompt).toContain("Honor the revised constraint.");
+      expect(JSON.stringify(requests[0]?.firstRequestContext)).toContain(
+        "Deliver the revised target.",
+      );
+      expect(JSON.stringify(requests[0]?.firstRequestContext)).toContain(
+        "Honor the revised constraint.",
+      );
+      expect(requests[0]?.systemPrompt).not.toContain("Deliver the revised target.");
       expect(JSON.stringify(requests[0]?.messages)).toContain("[交付目标已调整]");
       expect(beforeDelivery).toEqual(["pending"]);
       expect(afterDelivery).toEqual(["delivered"]);
@@ -253,11 +260,21 @@ describe("live Goal target steering", () => {
       await expect(completion).resolves.toBe("completed");
 
       expect(requests).toHaveLength(2);
-      expect(requests[0]?.systemPrompt).toContain("Deliver the original target.");
-      expect(requests[0]?.systemPrompt).not.toContain("Deliver the later target.");
+      expect(JSON.stringify(requests[0]?.firstRequestContext)).toContain(
+        "Deliver the original target.",
+      );
+      expect(JSON.stringify(requests[0]?.firstRequestContext)).not.toContain(
+        "Deliver the later target.",
+      );
       expect(JSON.stringify(requests[0]?.messages)).not.toContain("[交付目标已调整]");
-      expect(requests[1]?.systemPrompt).toContain("Deliver the later target.");
-      expect(requests[1]?.systemPrompt).toContain("Honor the later constraint.");
+      expect(JSON.stringify(requests[1]?.firstRequestContext)).toContain(
+        "Deliver the later target.",
+      );
+      expect(JSON.stringify(requests[1]?.firstRequestContext)).toContain(
+        "Honor the later constraint.",
+      );
+      expect(requests[0]?.systemPrompt).not.toContain("Deliver the original target.");
+      expect(requests[1]?.systemPrompt).not.toContain("Deliver the later target.");
       expect(JSON.stringify(requests[1]?.messages)).toContain("[交付目标已调整]");
       expect(statusesBeforeDelivery).toEqual([["pending"], ["pending"]]);
       expect(statusesAfterDelivery).toEqual([["pending"], ["delivered"]]);

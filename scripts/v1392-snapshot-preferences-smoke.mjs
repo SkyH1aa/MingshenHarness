@@ -227,12 +227,12 @@ try {
     }
   }
   const setup = await fixture.renderer.evaluate(`(async()=>{
-    const provider=await window.mingshen.createProvider({name:'1.4.00 snapshot local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic snapshot fixture',neverReveal:true});
-    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.00 snapshot fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
+    const provider=await window.mingshen.createProvider({name:'1.4.01 snapshot local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic snapshot fixture',neverReveal:true});
+    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.01 snapshot fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
     const base={providerId:provider.id,modelId:catalog.models[0].id,permissionMode:'full_access',executionMode:'host',agentMode:'code',reasoningLevel:'low'};
     await window.mingshen.setModelRetrySettings({maxRetries:0});
     for(const server of await window.mingshen.listMcpServers())if(server.enabled)await window.mingshen.setMcpServerEnabled(server.id,false);
-    const sessions={};for(const [name,path]of Object.entries(${q(workspaces)})){await window.mingshen.setProjectTrust(path,true);sessions[name]=await window.mingshen.createSession({...base,workspacePath:path,title:'1.4.00 snapshot '+name});await window.mingshen.setProjectMemoryEnabled(sessions[name].id,false)};
+    const sessions={};for(const [name,path]of Object.entries(${q(workspaces)})){await window.mingshen.setProjectTrust(path,true);sessions[name]=await window.mingshen.createSession({...base,workspacePath:path,title:'1.4.01 snapshot '+name});await window.mingshen.setProjectMemoryEnabled(sessions[name].id,false)};
     return{providerId:provider.id,sessions};})()`);
   sessions = setup.sessions; providerId = setup.providerId;
   await fixture.reload("simple");

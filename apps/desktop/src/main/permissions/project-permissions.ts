@@ -22,16 +22,16 @@ export function setProjectPermission(
   session: SessionView,
   mode: PermissionMode,
 ): SessionView[] {
-  if (!session.workspacePath)
-    return [repository.updateSession(session.id, { permissionMode: mode })];
-  const key = projectKey(session.workspacePath);
-  repository.setSetting(key, mode);
+  const key = session.workspacePath ? projectKey(session.workspacePath) : null;
+  if (key) repository.setSetting(key, mode);
   const sessions = repository.listSessions();
-  const ids = new Set(
-    sessions
-      .filter((candidate) => candidate.workspacePath && projectKey(candidate.workspacePath) === key)
-      .map((candidate) => candidate.id),
-  );
+  const ids = new Set([session.id]);
+  if (key) {
+    for (const candidate of sessions) {
+      if (candidate.workspacePath && projectKey(candidate.workspacePath) === key)
+        ids.add(candidate.id);
+    }
+  }
   // Worktree children can store their isolated checkout path; they still inherit this project grant.
   let changed = true;
   while (changed) {

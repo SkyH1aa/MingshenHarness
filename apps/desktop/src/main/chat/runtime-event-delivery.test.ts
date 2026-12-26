@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent } from "../../shared/domain";
 import {
+  canQueueRuntimeEvent,
   RUNTIME_EVENT_BATCH_MAX,
   RUNTIME_EVENT_BATCH_MAX_MS,
   RUNTIME_EVENT_BATCH_MIN_MS,
@@ -72,6 +73,27 @@ function harness() {
 }
 
 describe("RuntimeEventDelivery", () => {
+  it("queues stream deltas without allowing them to flush activity persistence", () => {
+    expect(
+      canQueueRuntimeEvent({
+        type: "assistant_delta",
+        sessionId: "session-1",
+        runId: "run-1",
+        text: "chunk",
+      }),
+    ).toBe(true);
+    expect(
+      canQueueRuntimeEvent({
+        type: "reasoning_delta",
+        sessionId: "session-1",
+        runId: "run-1",
+        text: "thought",
+      }),
+    ).toBe(true);
+    expect(canQueueRuntimeEvent(activity("a"))).toBe(true);
+    expect(canQueueRuntimeEvent(terminal())).toBe(false);
+  });
+
   it("coalesces a burst until the bounded batch window", () => {
     const h = harness();
     h.delivery.enqueue(activity("a"));
@@ -82,6 +104,58 @@ describe("RuntimeEventDelivery", () => {
       "a",
       "b",
     ]);
+    expect(h.persisted).toEqual(h.emitted);
+  });
+
+  it("replaces a coalesced activity in its first-seen slot", () => {
+    const h = harness();
+    h.delivery.enqueue(activity("a"));
+    h.delivery.enqueue(activity("b"));
+    h.delivery.enqueue(activity("a", "completed"));
+
+    h.delivery.flush();
+
+    expect(
+      h.emitted.map((event) =>
+        event.type === "activity" ? `${event.activity.id}:${event.activity.status}` : event.type,
+      ),
+    ).toEqual(["a:completed", "b:running"]);
+    expect(h.persisted).toEqual(h.emitted);
+  });
+
+  it("does not drop or reorder non-activity events across coalescing", () => {
+    const h = harness();
+    const firstDelta: ChatStreamEvent = {
+      type: "assistant_delta",
+      sessionId: "session-1",
+      runId: "run-1",
+      text: "first",
+    };
+    const secondDelta: ChatStreamEvent = {
+      type: "reasoning_delta",
+      sessionId: "session-1",
+      runId: "run-1",
+      text: "second",
+    };
+    h.delivery.enqueue(activity("a"));
+    h.delivery.enqueue(firstDelta);
+    h.delivery.enqueue(activity("b"));
+    h.delivery.enqueue(secondDelta);
+    h.delivery.enqueue(activity("a", "completed"));
+
+    h.delivery.flush();
+
+    expect(
+      h.emitted.map((event) =>
+        event.type === "activity"
+          ? `${event.activity.id}:${event.activity.status}`
+          : event.type === "assistant_delta"
+            ? `assistant:${event.text}`
+            : event.type === "reasoning_delta"
+              ? `reasoning:${event.text}`
+              : event.type,
+      ),
+    ).toEqual(["a:completed", "assistant:first", "b:running", "reasoning:second"]);
     expect(h.persisted).toEqual(h.emitted);
   });
 
@@ -110,8 +184,8 @@ describe("RuntimeEventDelivery", () => {
     h.delivery.enqueue(completed);
 
     h.delivery.flush();
-    expect(h.persisted).toEqual([other, completed]);
-    expect(h.emitted).toEqual([other, completed]);
+    expect(h.persisted).toEqual([completed, other]);
+    expect(h.emitted).toEqual([completed, other]);
   });
 
   it("flushes on capacity and preserves exact FIFO order", () => {

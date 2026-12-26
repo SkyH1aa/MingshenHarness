@@ -27,11 +27,13 @@ function service(repository: Repository, events: ChatStreamEvent[]) {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     executeToolCall: ReturnType<typeof vi.fn>;
     executeRun(input: object): Promise<void>;
   };
   internal.availableTools = vi.fn(async () => []);
   internal.buildSystemPrompt = vi.fn(async () => "Stable fixture prompt");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   internal.executeToolCall = vi.fn(async () => ({ output: "File contents", isError: false }));
   return { chat, internal };
 }

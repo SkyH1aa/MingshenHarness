@@ -285,7 +285,7 @@ function completedArtifact({ goalRan = true } = {}) {
   const matrixCoverage = assertAcceptanceMatrixCoverage(matrix);
   return {
     schemaVersion: 1,
-    version: "1.4.00",
+    version: "1.4.01",
     success: true,
     status: "completed",
     startedAt: "2026-12-06T00:00:00.000Z",

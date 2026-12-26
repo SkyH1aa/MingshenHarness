@@ -45,6 +45,7 @@ export function parseBeforeModelRequestPrompts(value: unknown): {
         });
         valid = false;
       }
+      // Keep the original before/context default for manifest compatibility.
       const position = record.position === undefined ? "before" : record.position;
       if (position !== "before" && position !== "after") {
         errors.push({

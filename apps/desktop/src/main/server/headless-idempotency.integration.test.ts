@@ -142,9 +142,11 @@ function fixture() {
   const internal = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
   };
   internal.availableTools = vi.fn(async () => []);
   internal.buildSystemPrompt = vi.fn(async () => "Idempotency fixture");
+  internal.buildRuntimePromptContext = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
 
   const headless = new HeadlessServerService(

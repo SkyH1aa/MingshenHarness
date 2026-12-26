@@ -517,8 +517,8 @@ a side door around command execution.
   worktree sessions must use the UI. `inspect` and `validate` inherit `read_file`
   Profile rules, require an absolute real directory inside the workspace and reject
   link, traversal, protected Git and unsafe Windows path escapes. Request Approval
-  additionally uses a path-scoped read decision after those checks; Full Access does
-  not override a Profile deny or ask rule. `list_markets` only returns registered
+  additionally uses a path-scoped read decision after those checks. Full Access
+  satisfies a Profile `ask` while retaining `deny`. `list_markets` only returns registered
   market metadata and does not scan a market directory. Inspecting or validating a
   plugin never installs it.
 - `skill-creator`, `plugin-creator` and `harness-plugin-api` can generate and check
@@ -645,11 +645,15 @@ a side door around command execution.
   Invalid verdicts, timeout, provider errors or oversized arguments leave manual
   approval pending. Manual decisions/cancellation abort the reviewer; late verdicts
   cannot authorize a resolved operation. Model judgments are fallible. Sandboxing,
-  Plan restrictions and catastrophic-command checks remain independent; shell hooks
-  and explicit manual-only profile rules are not automatically approved.
+  Plan restrictions and catastrophic-command checks remain independent. The model
+  reviewer cannot approve shell hooks or manual-only profile rules.
 - Explicit project Full Access is persisted by normalized workspace path and applies
-  to ongoing, existing and future project conversations. No-workspace conversations
-  change individually. This is deliberate user authorization, never a model tool.
+  to ongoing, existing and future project conversations, including subagents and
+  team members. With no workspace, it applies only to the selected conversation
+  and its descendants. The user grant covers pending and subsequent Agent profile
+  and user-only application policy prompts for Agent calls. It does not create a
+  reusable policy approval after a downgrade. Machine or unknown policy sources,
+  plugin action hooks, explicit denials and execution isolation remain independent.
 - Protected file tools and commands default to Windows MXC through a pinned,
   hash-verified upstream Codex executor with a separate credential-free CODEX_HOME.
   Minimal system reads and workspace-only access are configured, command children

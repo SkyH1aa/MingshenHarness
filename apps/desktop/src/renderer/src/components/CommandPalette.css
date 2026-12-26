@@ -13,7 +13,6 @@
   overflow: hidden;
   padding: max(72px, 10dvh) 20px 24px;
   background: color-mix(in srgb, #071013 42%, transparent);
-  backdrop-filter: blur(3px);
   box-sizing: border-box;
 }
 

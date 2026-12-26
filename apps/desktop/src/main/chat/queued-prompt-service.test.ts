@@ -687,10 +687,12 @@ describe("queued prompts", () => {
         sessionId: session.id,
         itemId: queued.id,
         requestId: evidence.requestId ?? "",
+        ignoredSettlementRunId: "run-recovered",
         confirmed: true,
         reason: "Checked provider logs and no request was accepted.",
       }),
     ).toBe("unresolved");
+    expect(active.isSessionBusy).toHaveBeenLastCalledWith(session.id, "run-recovered");
     expect(active.hasRunSince).not.toHaveBeenCalled();
     active.setBusy(false);
     active.hasRunSince.mockReturnValueOnce(true);
@@ -824,6 +826,96 @@ describe("queued prompts", () => {
       disk.close();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("reconciles a settled dispatch after the accepted receipt write failed", async () => {
+    const session = createSession(repository);
+    const active = runtime(true);
+    const service = new QueuedPromptService(repository, active);
+    service.runStarted(session.id, "initial-run");
+    const queued = service.add({ sessionId: session.id, text: "Settled after receipt failure" });
+    active.setBusy(false);
+    active.send.mockImplementationOnce(async () => {
+      active.setBusy(true);
+      service.runStarted(session.id, "accepted-run");
+      return { runId: "accepted-run" };
+    });
+    const originalSetSetting = repository.setSetting.bind(repository);
+    let writes = 0;
+    vi.spyOn(repository, "setSetting").mockImplementation((key, value) => {
+      writes += 1;
+      if (writes === 2) throw new Error("accepted receipt failed");
+      originalSetSetting(key, value);
+    });
+
+    const accepted = await service.continue(session.id, queued.id);
+    expect(accepted.cleanupWarning).toContain("任务已启动");
+    expect(service.list(session.id)[0]).toMatchObject({
+      id: queued.id,
+      dispatchState: "sending",
+      continuationBlocker: "dispatch_pending",
+    });
+    active.setBusy(false);
+    const evidence = service.inspectHeadDispatch(session.id);
+    expect(evidence).toMatchObject({
+      state: "dispatch_accepted",
+      itemId: queued.id,
+      runId: "accepted-run",
+    });
+    expect(
+      service.confirmHeadDispatchNotSent({
+        sessionId: session.id,
+        itemId: queued.id,
+        requestId: evidence.requestId ?? "",
+        confirmed: true,
+        reason: "Checked provider logs and no request was accepted.",
+      }),
+    ).toBe("unresolved");
+
+    service.runSettled({ sessionId: session.id, runId: "accepted-run", outcome: "completed" });
+    await vi.waitFor(() => expect(service.list(session.id)).toEqual([]));
+    expect(service.inspectHeadDispatch(session.id).state).toBe("none");
+    expect(active.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("cleans an ultra-short settled dispatch whose accepted receipt write failed", async () => {
+    const session = createSession(repository);
+    const active = runtime(true);
+    const service = new QueuedPromptService(repository, active);
+    const first = service.add({ sessionId: session.id, text: "Short after receipt failure" });
+    service.add({ sessionId: session.id, text: "Next after short run" });
+    active.setBusy(false);
+    let call = 0;
+    active.send.mockImplementation(async () => {
+      call += 1;
+      const runId = call === 1 ? "short-run" : "next-run";
+      active.setBusy(true);
+      service.runStarted(session.id, runId);
+      if (call === 1) {
+        active.setBusy(false);
+        service.runSettled({ sessionId: session.id, runId, outcome: "completed" });
+      }
+      return { runId };
+    });
+    const originalSetSetting = repository.setSetting.bind(repository);
+    let writes = 0;
+    vi.spyOn(repository, "setSetting").mockImplementation((key, value) => {
+      writes += 1;
+      if (writes === 2) throw new Error("accepted receipt failed");
+      originalSetSetting(key, value);
+    });
+
+    await service.continue(session.id, first.id);
+    await waitForSendCount(active, 2);
+
+    expect(active.send.mock.calls.map(([input]) => (input as ChatSendInput).text)).toEqual([
+      "Short after receipt failure",
+      "Next after short run",
+    ]);
+    expect(service.inspectHeadDispatch(session.id)).toMatchObject({
+      state: "dispatch_accepted",
+      runId: "next-run",
+    });
   });
 
   it("blocks changed configuration snapshots and rejects direct continuation", async () => {

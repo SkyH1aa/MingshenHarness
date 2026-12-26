@@ -24,6 +24,12 @@ export interface PromptBundle {
   runtime: string;
 }
 
+export interface StablePromptBundle {
+  system: string;
+  safety: string;
+  core: string;
+}
+
 function normalizePrompt(value: string, filename: string): string {
   const normalized = value.trim();
 
@@ -60,6 +66,44 @@ function optionalSection(title: string, body: string | undefined): string | null
   }
 
   return `# ${title}\n\n${body.trim()}`;
+}
+
+export async function assembleStableSystemPrompt(input: {
+  promptDirectory: string;
+  agentDepth: 0 | 1;
+  includeCoding?: boolean;
+}): Promise<StablePromptBundle> {
+  const [safety, core, tools, coding] = await Promise.all([
+    readPromptFile(input.promptDirectory, "safety"),
+    readPromptFile(input.promptDirectory, "core"),
+    readPromptFile(input.promptDirectory, "tools"),
+    input.includeCoding === false
+      ? Promise.resolve("")
+      : readPromptFile(input.promptDirectory, "coding"),
+  ]);
+  const rolePrompt =
+    input.agentDepth === 1 ? await readPromptFile(input.promptDirectory, "subagent") : null;
+  return {
+    system: [safety, core, tools, coding, rolePrompt]
+      .filter((section): section is string => Boolean(section))
+      .join("\n\n---\n\n"),
+    safety,
+    core,
+  };
+}
+
+/**
+ * Renders the dynamic host snapshot for an append-only user wire context.
+ * It intentionally excludes tracing IDs so identical runtime facts stay
+ * byte-stable across turns.
+ */
+export async function assembleRuntimePrompt(input: {
+  promptDirectory: string;
+  runtime: RuntimeContext;
+}): Promise<string> {
+  const runtime = runtimeContextSchema.parse(input.runtime);
+  const template = await readPromptFile(input.promptDirectory, "runtime");
+  return renderRuntimePrompt(template, runtime);
 }
 
 export async function assembleSystemPrompt(input: PromptAssemblyInput): Promise<PromptBundle> {

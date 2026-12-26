@@ -59,12 +59,21 @@ export interface RunSettlementRecoveryView {
   queue: RunSettlementQueueEvidence;
   requiresNotSentConfirmation: boolean;
   canResume: boolean;
+  canRetryAutomaticRecovery: boolean;
   blocker: string | null;
 }
 
 export interface RunSettlementRecoveryListInput {
   sessionId?: string;
   limit?: number;
+  offset?: number;
+}
+
+export interface RunSettlementRecoveryPage {
+  items: RunSettlementRecoveryView[];
+  offset: number;
+  limit: number;
+  total: number;
 }
 
 export interface RunSettlementRecoveryResolveInput {
@@ -78,6 +87,11 @@ export interface RunSettlementRecoveryResolveInput {
     requestId: string;
     confirmed: true;
   };
+}
+
+export interface RunSettlementRecoveryRetryInput {
+  runId: string;
+  expectedRevision: number;
 }
 
 export interface RunSettlementRecoverySummaryView {

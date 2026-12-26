@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -21,10 +22,10 @@ interface ConfirmOptions {
 
 interface DialogContextValue {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
-  isOpen: boolean;
 }
 
 const DialogContext = createContext<DialogContextValue | null>(null);
+const DialogOpenContext = createContext(false);
 
 export function DialogProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<ConfirmOptions | null>(null);
@@ -44,25 +45,36 @@ export function DialogProvider({ children }: { children: ReactNode }) {
       setDialog(options);
     });
   }, []);
+  const commands = useMemo(() => ({ confirm }), [confirm]);
 
   useEffect(() => {
     if (!dialog) {
       return;
     }
-    cancelRef.current?.focus();
+    const previous = document.activeElement;
+    cancelRef.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         settle(false);
       }
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (
+        document.activeElement === document.body &&
+        previous instanceof HTMLElement &&
+        previous.isConnected
+      )
+        previous.focus({ preventScroll: true });
+    };
   }, [dialog, settle]);
 
   return (
-    <DialogContext.Provider value={{ confirm, isOpen: dialog !== null }}>
-      {children}
+    <DialogContext.Provider value={commands}>
+      <DialogOpenContext.Provider value={dialog !== null}>{children}</DialogOpenContext.Provider>
       {dialog
         ? createPortal(
             <div className="mingshen-dialog-backdrop">
@@ -138,4 +150,8 @@ export function useDialog(): DialogContextValue {
     throw new Error("useDialog must be used inside DialogProvider.");
   }
   return value;
+}
+
+export function useDialogOpen() {
+  return useContext(DialogOpenContext);
 }

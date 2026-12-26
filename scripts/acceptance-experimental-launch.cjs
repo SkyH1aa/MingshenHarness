@@ -7,7 +7,7 @@ const { verifyPreparedExperimentalRuntime } = require('./prepare-experimental-ru
 
 const SOURCE = 'run-experimental-acceptance';
 const SCHEMA_VERSION = 1;
-const VERSION = '1.4.00';
+const VERSION = '1.4.01';
 const ENVIRONMENT_NAMES = new Set([
   'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ALLUSERSPROFILE',
   'TEMP', 'TMP', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'WORKBUDDY_CONFIG_DIR', 'ZCODE_HOME',

@@ -3,20 +3,25 @@ import { isActiveRuntimeRunStatus } from "./format";
 
 type RunsBySession = Readonly<Record<string, SessionRunState>>;
 
+export function isSessionRunActive(
+  session: Pick<SessionView, "status" | "updatedAt">,
+  run: SessionRunState | null | undefined,
+  pendingQuestion = false,
+): boolean {
+  if (pendingQuestion || isActiveRuntimeRunStatus(run?.status)) return true;
+  if (session.status !== "running" && session.status !== "waiting_approval") return false;
+  return (
+    !run ||
+    (run.completedAt !== null && Date.parse(session.updatedAt) > Date.parse(run.completedAt))
+  );
+}
+
 export function hasBusyWorkbenchSession(
   sessions: readonly Pick<SessionView, "id" | "status" | "updatedAt">[],
   runs: RunsBySession,
 ): boolean {
   if (Object.values(runs).some((run) => isActiveRuntimeRunStatus(run.status))) return true;
-  return sessions.some((session) => {
-    if (session.status !== "running" && session.status !== "waiting_approval") return false;
-    const receipt = runs[session.id];
-    return (
-      !receipt ||
-      (receipt.completedAt !== null &&
-        Date.parse(session.updatedAt) > Date.parse(receipt.completedAt))
-    );
-  });
+  return sessions.some((session) => isSessionRunActive(session, runs[session.id]));
 }
 
 /** Apply a catalog receipt only where no runtime event has changed the entry meanwhile. */

@@ -4,12 +4,19 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   ChatStreamEvent,
+  ModelConfig,
   ProviderProtocol,
   SessionView,
 } from "../../shared/domain";
 import { ApprovalBroker } from "../permissions/approval-broker";
 import { PermissionStore } from "../permissions/permission-store";
 import { QuestionBroker } from "../permissions/question-broker";
+import {
+  type ModelWireContextLedger,
+  type ModelWireContextScope,
+  modelCredentialCacheId,
+  modelWireContextScopeKey,
+} from "../providers/model-stream";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import type { ToolExecutionContext, ToolExecutionResult } from "../tools/tool-registry";
@@ -239,6 +246,12 @@ function fixture(protocol: ProviderProtocol) {
   const events: ChatStreamEvent[] = [];
   const onApproval = { current: (_request: ApprovalRequest): void => undefined };
   const registry = { descriptors, execute: vi.fn() };
+  const providerService = {
+    getActiveApiKey: vi.fn(
+      (_providerId: string, _options?: { onKeyResolved?: (keyId: string) => void }) =>
+        "local-fixture",
+    ),
+  };
   const chat = new ChatService({
     appVersion: "1.2.9",
     promptDirectory: `${process.cwd()}/resources/prompts`,
@@ -247,13 +260,16 @@ function fixture(protocol: ProviderProtocol) {
     permissions: new PermissionStore(),
     approvalBroker: broker,
     questionBroker: new QuestionBroker(),
-    providerService: { getActiveApiKey: () => "local-fixture" },
+    providerService,
     extensionService: {
       buildSessionContext: async () => ({
         skills: names(["skill-z", "skill-a"]),
         mcpServers: names(["server-z", "server-a"]),
         text: "Stable selected extension instructions.",
       }),
+    },
+    agentProfileService: {
+      syncWorkspace: async () => undefined,
     },
     projectInstructionService: { discover: async () => [] },
     mcpService: {
@@ -270,6 +286,15 @@ function fixture(protocol: ProviderProtocol) {
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
   const internal = chat as unknown as {
     executeRun(input: object): Promise<void>;
+    buildRuntimePromptContext(
+      session: SessionView,
+      model: ModelConfig,
+      runId: string,
+      tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+    ): Promise<string>;
+    modelWireContextLedger(scope: ModelWireContextScope): ModelWireContextLedger;
+    modelWireContexts: Map<string, { scopeKey: string; ledger: ModelWireContextLedger }>;
+    runPromises: Map<string, Promise<unknown>>;
     executeToolCall(input: {
       session: SessionView;
       runId: string;
@@ -300,10 +325,25 @@ function fixture(protocol: ProviderProtocol) {
     broker,
     onApproval,
     append,
-    run: () =>
+    provider,
+    model,
+    providerService,
+    wireScope: (overrides: Partial<ModelWireContextScope> = {}): ModelWireContextScope => ({
+      sessionId: session.id,
+      providerId: provider.id,
+      baseUrl: provider.baseUrl,
+      protocol: provider.protocol,
+      apiKeyId: provider.activeKeyId ?? "active",
+      modelConfigId: model.id,
+      modelId: model.modelId,
+      cacheScope: "agent",
+      promptCaching: provider.promptCaching,
+      ...overrides,
+    }),
+    run: (providerOverride = provider) =>
       internal.executeRun({
         session: repository.getSession(session.id),
-        provider,
+        provider: providerOverride,
         model,
         runId: randomUUID(),
         signal: new AbortController().signal,
@@ -313,6 +353,28 @@ function fixture(protocol: ProviderProtocol) {
 }
 
 describe("ChatService cache-prefix integration", () => {
+  it("keeps ChatAgent runtime context limited to its existing request surface", async () => {
+    const f = fixture("openai_responses");
+    const chatSession = {
+      ...f.session,
+      agentMode: "chat",
+      chatNetworkEnabled: false,
+    } as SessionView;
+
+    const context = await f.internal.buildRuntimePromptContext(
+      chatSession,
+      f.model,
+      randomUUID(),
+      [],
+    );
+
+    expect(context).toContain("ChatAgent request state");
+    expect(context).toContain("Internet access is disabled");
+    expect(context).toContain("Available network tools: (none)");
+    expect(context).not.toContain("Stable selected extension instructions.");
+    expect(context).not.toContain("Project instructions");
+  });
+
   it("runs independent read calls together and waits before writes and following reads", async () => {
     const f = fixture("openai_responses");
     f.append("Inspect both files, make the edit and check it.");
@@ -578,20 +640,40 @@ describe("ChatService cache-prefix integration", () => {
     expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
   });
 
-  it("defers stdin approval to the registry so empty polls do not prompt and input is approved once", async () => {
+  it("defers stdin approval to the registry in request approval and skips the profile ask in full access", async () => {
     const f = fixture("openai_responses");
     const profile = f.repository.getAgentProfile(f.session.agentProfileId);
     if (!profile) throw new Error("Fixture profile missing.");
     f.repository.saveAgentProfile({ ...profile, permissions: { bash: "ask" } });
+    const descriptors = f.registry.descriptors;
+    f.registry.descriptors = () => [
+      ...descriptors(),
+      {
+        name: "write_stdin",
+        description: "Fixture stdin",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string", description: "Unused fixture field" } },
+          required: ["path"],
+        },
+      },
+    ];
     Object.assign(f.registry, {
       commandSessions: () => [
         { id: "process", sessionId: f.session.id, command: "node interactive.js" },
       ],
     });
+    const executions: Array<{ permissionMode: string; forceApproval: boolean | undefined }> = [];
     f.registry.execute.mockImplementation(
       async (_name: string, args: Record<string, unknown>, context: ToolExecutionContext) => {
-        expect(context.forceApproval).toBe(true);
-        if (args.chars || args.close_stdin)
+        executions.push({
+          permissionMode: context.session.permissionMode,
+          forceApproval: context.forceApproval,
+        });
+        if (
+          (args.chars || args.close_stdin) &&
+          (context.session.permissionMode === "request_approval" || context.forceApproval)
+        )
           await context.requestApproval(
             {
               id: randomUUID(),
@@ -604,7 +686,7 @@ describe("ChatService cache-prefix integration", () => {
               pathScope: null,
               commandPrefix: null,
               risk: "normal",
-              manualOnly: true,
+              manualOnly: Boolean(context.forceApproval),
               createdAt: new Date().toISOString(),
             },
             context.signal,
@@ -617,15 +699,10 @@ describe("ChatService cache-prefix integration", () => {
       approved.push(request);
       f.broker.decide({ approvalId: request.id, decision: "allow_once" });
     };
-    for (const args of [
-      { session_id: "process" },
-      { session_id: "process", terminate: true },
-      { session_id: "process", chars: "yes\n" },
-      { session_id: "process", close_stdin: true },
-    ]) {
+    const execute = async (args: Record<string, unknown>, runId: string) => {
       const result = await f.internal.executeToolCall({
         session: f.session,
-        runId: "stdin-policy",
+        runId,
         signal: new AbortController().signal,
         toolCall: {
           index: 0,
@@ -634,13 +711,197 @@ describe("ChatService cache-prefix integration", () => {
           arguments: JSON.stringify(args),
         },
       });
-      expect(result.isError).toBe(false);
-    }
-    expect(f.registry.execute).toHaveBeenCalledTimes(4);
-    expect(approved).toHaveLength(2);
-    expect(approved.every((request) => request.manualOnly && request.commandPrefix === null)).toBe(
-      true,
+      expect(result.isError, `${runId}: ${result.output}`).toBe(false);
+    };
+
+    f.repository.updateSession(f.session.id, { permissionMode: "request_approval" });
+    await execute({ session_id: "process" }, "stdin-poll");
+    await execute({ session_id: "process", terminate: true }, "stdin-terminate");
+    await execute({ session_id: "process", chars: "yes\n" }, "stdin-request-approval");
+    expect(approved).toHaveLength(1);
+    expect(approved[0]).toMatchObject({
+      toolName: "write_stdin",
+      manualOnly: true,
+      commandPrefix: null,
+    });
+    expect(executions[2]).toEqual({
+      permissionMode: "request_approval",
+      forceApproval: true,
+    });
+
+    f.repository.updateSession(f.session.id, { permissionMode: "full_access" });
+    await execute({ session_id: "process", close_stdin: true }, "stdin-full-access");
+    expect(approved).toHaveLength(1);
+    expect(executions[3]).toMatchObject({ permissionMode: "full_access" });
+    expect(executions[3]?.forceApproval).not.toBe(true);
+    expect(
+      f.events.filter(
+        (event) => event.type === "approval_required" && event.approval.toolName === "write_stdin",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("releases a command already waiting on an Agent profile ask when full access is enabled", async () => {
+    const f = fixture("openai_responses");
+    const profile = f.repository.getAgentProfile(f.session.agentProfileId);
+    if (!profile) throw new Error("Fixture profile missing.");
+    f.repository.saveAgentProfile({ ...profile, permissions: { bash: "ask" } });
+    f.repository.updateSession(f.session.id, { permissionMode: "request_approval" });
+    const descriptors = f.registry.descriptors;
+    f.registry.descriptors = () => [
+      ...descriptors(),
+      {
+        name: "run_command",
+        description: "Fixture command",
+        parameters: {
+          type: "object",
+          properties: { path: { type: "string", description: "Unused fixture field" } },
+          required: ["path"],
+        },
+      },
+    ];
+    const requests: ApprovalRequest[] = [];
+    f.onApproval.current = (request) => {
+      requests.push(request);
+      f.chat.setSessionPermission(f.session.id, "full_access");
+    };
+    f.registry.execute.mockImplementation(
+      async (_name: string, _args: Record<string, unknown>, context: ToolExecutionContext) => {
+        if (context.session.permissionMode === "request_approval" || context.forceApproval) {
+          const decision = await context.requestApproval(
+            {
+              id: randomUUID(),
+              sessionId: f.session.id,
+              runId: context.runId,
+              toolCallId: context.toolCallId,
+              toolName: "run_command",
+              summary: "Fixture command",
+              detail: "node check.js",
+              pathScope: null,
+              commandPrefix: "node check.js",
+              risk: "elevated",
+              manualOnly: true,
+              approvalSource: "agent_profile",
+              createdAt: new Date().toISOString(),
+            },
+            context.signal,
+          );
+          expect(decision.decision).toBe("allow_once");
+        }
+        return { output: "Command completed.", isError: false };
+      },
     );
+
+    const result = await f.internal.executeToolCall({
+      session: f.session,
+      runId: "pending-profile-approval",
+      signal: new AbortController().signal,
+      toolCall: {
+        index: 0,
+        callId: randomUUID(),
+        name: "run_command",
+        arguments: JSON.stringify({ command: "node check.js" }),
+      },
+    });
+    expect(result.isError).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      toolName: "run_command",
+      manualOnly: true,
+      approvalSource: "agent_profile",
+    });
+    expect(f.broker.state().requests).toEqual([]);
+    expect(f.repository.getSession(f.session.id)?.permissionMode).toBe("full_access");
+  });
+
+  it("does not ask a primary or child Agent whose command permission is ask under full access", async () => {
+    const f = fixture("openai_responses");
+    const profile = f.repository.getAgentProfile(f.session.agentProfileId);
+    if (!profile) throw new Error("Fixture profile missing.");
+    f.repository.saveAgentProfile({ ...profile, permissions: { bash: "ask" } });
+    f.repository.saveAgentProfile({
+      id: "command-worker",
+      name: "Command worker",
+      description: "",
+      role: "subagent",
+      instructions: "",
+      enabled: true,
+      readOnly: false,
+      modelId: null,
+      toolAllowlist: ["run_command"],
+      permissions: { bash: "ask" },
+    });
+    const child = f.repository.insertSession({
+      ...f.session,
+      title: "Command child",
+      parentSessionId: f.session.id,
+      agentProfileId: "command-worker",
+      permissionMode: "full_access",
+    });
+    const approvals: ApprovalRequest[] = [];
+    f.onApproval.current = (request) => {
+      approvals.push(request);
+      f.broker.decide({ approvalId: request.id, decision: "allow_once" });
+    };
+    const contexts: Array<{ sessionId: string; forceApproval: boolean | undefined }> = [];
+    f.registry.execute.mockImplementation(
+      async (_name: string, _args: Record<string, unknown>, context: ToolExecutionContext) => {
+        contexts.push({
+          sessionId: context.session.id,
+          forceApproval: context.forceApproval,
+        });
+        return { output: "Command evidence.", isError: false };
+      },
+    );
+    const execute = async (session: SessionView, name: string, runId: string) =>
+      await f.internal.executeToolCall({
+        session,
+        runId,
+        signal: new AbortController().signal,
+        toolCall: {
+          index: 0,
+          callId: randomUUID(),
+          name,
+          arguments: JSON.stringify({ command: "node check.js" }),
+        },
+      });
+
+    expect((await execute(f.session, "run_command", "primary-command")).isError).toBe(false);
+    expect((await execute(child, "exec_command", "child-command")).isError).toBe(false);
+    expect(approvals).toEqual([]);
+    expect(contexts).toHaveLength(2);
+    expect(contexts.every((context) => context.forceApproval !== true)).toBe(true);
+  });
+
+  it("keeps a denied Agent command denied under full access", async () => {
+    const f = fixture("openai_responses");
+    const profile = f.repository.getAgentProfile(f.session.agentProfileId);
+    if (!profile) throw new Error("Fixture profile missing.");
+    f.repository.saveAgentProfile({ ...profile, permissions: { bash: "deny" } });
+    const approvals: ApprovalRequest[] = [];
+    f.onApproval.current = (request) => {
+      approvals.push(request);
+      f.broker.decide({ approvalId: request.id, decision: "allow_once" });
+    };
+    f.registry.execute.mockResolvedValue({ output: "Must not run.", isError: false });
+
+    const result = await f.internal.executeToolCall({
+      session: f.session,
+      runId: "denied-command",
+      signal: new AbortController().signal,
+      toolCall: {
+        index: 0,
+        callId: randomUUID(),
+        name: "run_command",
+        arguments: JSON.stringify({ command: "node check.js" }),
+      },
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining("禁止"),
+    });
+    expect(approvals).toEqual([]);
+    expect(f.registry.execute).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -795,6 +1056,45 @@ describe("ChatService cache-prefix integration", () => {
   );
 
   it.each(["openai_responses", "openai_chat_completions", "anthropic_messages"] as const)(
+    "keeps %s ephemeral request context append-only across ChatService tool rounds",
+    async (protocol) => {
+      const f = fixture(protocol);
+      const bodies: WireBody[] = [];
+      f.append("Inspect the source and explain the result.");
+      f.registry.execute.mockResolvedValue({ output: "SOURCE_CONTENT", isError: false });
+      let contextRound = 0;
+      Object.defineProperty(f.chat, "beforeModelRequestHook", {
+        configurable: true,
+        value: () => async () => ({ userSuffix: `EPHEMERAL_CONTEXT_${++contextRound}` }),
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: unknown, init: RequestInit) => {
+          bodies.push(JSON.parse(String(init.body)) as WireBody);
+          return bodies.length === 1
+            ? reply(protocol, [{ id: "read", name: "read_file", arguments: { path: "source.ts" } }])
+            : reply(protocol, [], "The source was inspected.");
+        }),
+      );
+
+      await f.run();
+
+      expect(bodies).toHaveLength(2);
+      const first = history(bodyAt(bodies, 0), protocol);
+      const second = history(bodyAt(bodies, 1), protocol);
+      expect(second.slice(0, first.length)).toEqual(first);
+      expect(JSON.stringify(second)).toContain("EPHEMERAL_CONTEXT_1");
+      expect(JSON.stringify(second)).toContain("EPHEMERAL_CONTEXT_2");
+      expect(JSON.stringify(second)).toContain("SOURCE_CONTENT");
+      expect(JSON.stringify(f.repository.getMessages(f.session.id))).not.toContain(
+        "EPHEMERAL_CONTEXT_",
+      );
+      expect(f.events.filter((event) => event.type === "run_failed")).toEqual([]);
+      expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
+    },
+  );
+
+  it.each(["openai_responses", "openai_chat_completions", "anthropic_messages"] as const)(
     "keeps %s request prefixes across tools, changing plan/diagnostics and the next user turn",
     async (protocol) => {
       const f = fixture(protocol);
@@ -882,6 +1182,313 @@ describe("ChatService cache-prefix integration", () => {
       expect(f.events.filter((event) => event.type === "run_completed")).toHaveLength(2);
     },
   );
+
+  it("replaces the wire-context ledger when the provider, model, key or cache scope changes", () => {
+    const f = fixture("openai_responses");
+    f.append("Keep this request context in its exact cache scope.");
+    const original = f.internal.modelWireContextLedger(f.wireScope());
+    original
+      .stage(f.repository.getMessages(f.session.id), {
+        userSuffix: "SCOPED_CONTEXT",
+      })
+      .commit();
+
+    expect(f.internal.modelWireContextLedger(f.wireScope())).toBe(original);
+    for (const changed of [
+      f.wireScope({ providerId: "other-provider" }),
+      f.wireScope({ baseUrl: "https://fixture.invalid/v2" }),
+      f.wireScope({ protocol: "anthropic_messages" }),
+      f.wireScope({ apiKeyId: "other-key" }),
+      f.wireScope({ modelConfigId: "other-model-config" }),
+      f.wireScope({ modelId: "other-model" }),
+      f.wireScope({ cacheScope: "title" }),
+    ]) {
+      const replacement = f.internal.modelWireContextLedger(changed);
+      expect(replacement).not.toBe(original);
+      expect(
+        JSON.stringify(replacement.stage(f.repository.getMessages(f.session.id), {}).messages),
+      ).not.toContain("SCOPED_CONTEXT");
+    }
+    const afterRevert = f.internal.modelWireContextLedger(f.wireScope());
+    expect(afterRevert).not.toBe(original);
+    expect(
+      JSON.stringify(afterRevert.stage(f.repository.getMessages(f.session.id), {}).messages),
+    ).not.toContain("SCOPED_CONTEXT");
+  });
+
+  it("binds the wire-cache domain to the key resolved with the request secret", async () => {
+    const f = fixture("openai_responses");
+    f.append("Use the credential that was actually resolved for this request.");
+    const staleProvider = { ...f.provider, activeKeyId: "key-before-switch" };
+    f.providerService.getActiveApiKey.mockImplementation(
+      (_providerId: string, options?: { onKeyResolved?: (keyId: string) => void }) => {
+        options?.onKeyResolved?.("key-used-by-auth");
+        return "fixture-secret-used-by-auth";
+      },
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("openai_responses", [], "Credential binding verified.")),
+    );
+
+    await f.run(staleProvider);
+
+    expect(f.internal.modelWireContexts.get(f.session.id)?.scopeKey).toBe(
+      modelWireContextScopeKey(
+        f.wireScope({
+          apiKeyId: modelCredentialCacheId("key-used-by-auth", "fixture-secret-used-by-auth"),
+        }),
+      ),
+    );
+  });
+
+  it("rotates the cache and affinity scope when a secret is replaced under the same key id", async () => {
+    const f = fixture("openai_responses");
+    f.append("A rotated secret must not reuse the previous credential cache domain.");
+    let credential = ["fixture", "credential", "one"].join("-");
+    f.providerService.getActiveApiKey.mockImplementation(
+      (_providerId: string, options?: { onKeyResolved?: (keyId: string) => void }) => {
+        options?.onKeyResolved?.("stable-key-id");
+        return credential;
+      },
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("openai_responses", [], "Credential rotation verified.")),
+    );
+
+    await f.run();
+    const first = f.internal.modelWireContexts.get(f.session.id);
+    expect(first).toBeDefined();
+    first?.ledger
+      .stage(f.repository.getMessages(f.session.id), {
+        userSuffix: "OLD_CREDENTIAL_CONTEXT",
+      })
+      .commit();
+
+    credential = ["fixture", "credential", "two"].join("-");
+    await f.run();
+
+    const second = f.internal.modelWireContexts.get(f.session.id);
+    expect(second?.ledger).not.toBe(first?.ledger);
+    expect(second?.scopeKey).not.toBe(first?.scopeKey);
+    expect(
+      JSON.stringify(
+        second?.ledger.stage(f.repository.getMessages(f.session.id), {}).messages ?? [],
+      ),
+    ).not.toContain("OLD_CREDENTIAL_CONTEXT");
+  });
+
+  it("clears wire context after successful compaction and keeps it after a failed one", async () => {
+    const f = fixture("openai_responses");
+    f.append("First retained turn.");
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "First retained response." }],
+    });
+    const prepare = vi
+      .spyOn(f.chat.contextCompaction, "prepare")
+      .mockResolvedValue(f.repository.getMessages(f.session.id));
+    const installLedger = () => {
+      const ledger = f.internal.modelWireContextLedger(f.wireScope());
+      ledger
+        .stage(f.repository.getMessages(f.session.id), {
+          userSuffix: "OLD_OVERLAY",
+        })
+        .commit();
+      return ledger;
+    };
+
+    const failedLedger = installLedger();
+    prepare.mockRejectedValueOnce(new Error("fixture compaction failure"));
+    const failed = f.chat.compactSession(f.session.id);
+    await f.internal.runPromises.get(failed.runId);
+    expect(f.internal.modelWireContexts.get(f.session.id)?.ledger).toBe(failedLedger);
+
+    const successfulLedger = installLedger();
+    expect(successfulLedger).toBe(failedLedger);
+    prepare.mockResolvedValueOnce(f.repository.getMessages(f.session.id));
+    const successful = f.chat.compactSession(f.session.id);
+    await f.internal.runPromises.get(successful.runId);
+    expect(f.internal.modelWireContexts.has(f.session.id)).toBe(false);
+    prepare.mockRestore();
+  });
+
+  it("passes the live wire ledger into automatic compaction and resets it only after a checkpoint change", async () => {
+    const f = fixture("openai_responses");
+    f.append("Keep automatic compaction budget accounting exact.");
+    const messages = f.repository.getMessages(f.session.id);
+    const ledger = f.internal.modelWireContextLedger(
+      f.wireScope({
+        apiKeyId: modelCredentialCacheId(f.provider.activeKeyId, "local-fixture"),
+      }),
+    );
+    ledger.stage(messages, { userSuffix: "AUTOMATIC_COMPACTION_OVERLAY" }).commit();
+    const prepare = vi
+      .spyOn(f.chat.contextCompaction, "prepare")
+      .mockImplementation(async (input) => {
+        expect(
+          (input as typeof input & { wireContextLedger?: ModelWireContextLedger })
+            .wireContextLedger,
+        ).toBe(ledger);
+        return messages;
+      });
+    const checkpointIdentity = vi
+      .spyOn(f.chat.contextCompaction, "checkpointIdentity")
+      .mockReturnValueOnce("checkpoint-before")
+      .mockReturnValueOnce("checkpoint-after");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("openai_responses", [], "Automatic compaction completed.")),
+    );
+
+    await f.run();
+
+    expect(f.internal.modelWireContexts.get(f.session.id)?.ledger).toBe(ledger);
+    expect(JSON.stringify(ledger.stage(messages, {}).messages)).not.toContain(
+      "AUTOMATIC_COMPACTION_OVERLAY",
+    );
+    prepare.mockRestore();
+    checkpointIdentity.mockRestore();
+  });
+
+  it("keeps the live wire ledger when automatic compaction does not advance a checkpoint", async () => {
+    const f = fixture("openai_responses");
+    f.append("Do not clear cache context without a durable checkpoint change.");
+    const messages = f.repository.getMessages(f.session.id);
+    const ledger = f.internal.modelWireContextLedger(
+      f.wireScope({
+        apiKeyId: modelCredentialCacheId(f.provider.activeKeyId, "local-fixture"),
+      }),
+    );
+    ledger.stage(messages, { userSuffix: "UNCHANGED_OVERLAY" }).commit();
+    const prepare = vi.spyOn(f.chat.contextCompaction, "prepare").mockResolvedValue(messages);
+    const checkpointIdentity = vi
+      .spyOn(f.chat.contextCompaction, "checkpointIdentity")
+      .mockReturnValue("checkpoint-unchanged");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("openai_responses", [], "No compaction was needed.")),
+    );
+
+    await f.run();
+
+    expect(f.internal.modelWireContexts.get(f.session.id)?.ledger).toBe(ledger);
+    expect(JSON.stringify(ledger.stage(messages, {}).messages)).toContain("UNCHANGED_OVERLAY");
+    prepare.mockRestore();
+    checkpointIdentity.mockRestore();
+  });
+
+  it("resets the live wire ledger when compaction commits and the run then fails", async () => {
+    const f = fixture("openai_responses");
+    f.append("A committed compaction prefix must invalidate old wire anchors.");
+    const messages = f.repository.getMessages(f.session.id);
+    const ledger = f.internal.modelWireContextLedger(
+      f.wireScope({
+        apiKeyId: modelCredentialCacheId(f.provider.activeKeyId, "local-fixture"),
+      }),
+    );
+    ledger.stage(messages, { userSuffix: "PARTIAL_COMPACTION_OVERLAY" }).commit();
+    const prepare = vi
+      .spyOn(f.chat.contextCompaction, "prepare")
+      .mockRejectedValue(new Error("later compaction stage failed"));
+    const checkpointIdentity = vi
+      .spyOn(f.chat.contextCompaction, "checkpointIdentity")
+      .mockReturnValueOnce("checkpoint-before")
+      .mockReturnValueOnce("checkpoint-after-partial");
+
+    await expect(f.run()).resolves.toBe("failed");
+
+    expect(f.internal.modelWireContexts.get(f.session.id)?.ledger).toBe(ledger);
+    expect(JSON.stringify(ledger.stage(messages, {}).messages)).not.toContain(
+      "PARTIAL_COMPACTION_OVERLAY",
+    );
+    prepare.mockRestore();
+    checkpointIdentity.mockRestore();
+  });
+
+  it("clears manual compaction wire context after a partial checkpoint commit failure", async () => {
+    const f = fixture("openai_responses");
+    f.append("Manual compaction can commit a prefix before a later stage fails.");
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "Confirmed manual compaction evidence." }],
+    });
+    const ledger = f.internal.modelWireContextLedger(f.wireScope());
+    ledger
+      .stage(f.repository.getMessages(f.session.id), {
+        userSuffix: "MANUAL_PARTIAL_OVERLAY",
+      })
+      .commit();
+    const prepare = vi
+      .spyOn(f.chat.contextCompaction, "prepare")
+      .mockRejectedValue(new Error("fixture partial compaction failure"));
+    const checkpointIdentity = vi
+      .spyOn(f.chat.contextCompaction, "checkpointIdentity")
+      .mockReturnValueOnce("checkpoint-before")
+      .mockReturnValueOnce("checkpoint-after-partial");
+
+    const compacting = f.chat.compactSession(f.session.id);
+    await f.internal.runPromises.get(compacting.runId);
+
+    expect(f.internal.modelWireContexts.has(f.session.id)).toBe(false);
+    prepare.mockRestore();
+    checkpointIdentity.mockRestore();
+  });
+
+  it("discards wire context when editing rewrites durable message anchors", async () => {
+    const f = fixture("openai_responses");
+    f.append("Original first turn.");
+    f.repository.appendMessage({
+      sessionId: f.session.id,
+      role: "assistant",
+      parts: [{ type: "text", text: "Original first response." }],
+    });
+    const target = f.append("Original editable turn.");
+    const original = f.internal.modelWireContextLedger(f.wireScope());
+    original
+      .stage(f.repository.getMessages(f.session.id), {
+        userSuffix: "REMOVED_ANCHOR_CONTEXT",
+      })
+      .commit();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("openai_responses", [], "Edited response.")),
+    );
+
+    const { runId } = await f.chat.rewriteAndSend({
+      sessionId: f.session.id,
+      messageId: target.id,
+      text: "Edited turn.",
+    });
+    await f.internal.runPromises.get(runId);
+
+    const replacement = f.internal.modelWireContexts.get(f.session.id)?.ledger;
+    expect(replacement).toBeDefined();
+    expect(replacement).not.toBe(original);
+    expect(
+      JSON.stringify(replacement?.stage(f.repository.getMessages(f.session.id), {}).messages),
+    ).not.toContain("REMOVED_ANCHOR_CONTEXT");
+  });
+
+  it("drops wire context when a session is deleted", async () => {
+    const f = fixture("openai_responses");
+    f.append("Delete this session.");
+    const ledger = f.internal.modelWireContextLedger(f.wireScope());
+    ledger
+      .stage(f.repository.getMessages(f.session.id), {
+        userSuffix: "DELETE_ME",
+      })
+      .commit();
+    expect(f.internal.modelWireContexts.has(f.session.id)).toBe(true);
+
+    await f.chat.removeSession(f.session.id);
+
+    expect(f.internal.modelWireContexts.has(f.session.id)).toBe(false);
+    expect(f.repository.getSession(f.session.id)).toBeNull();
+  });
 
   it("uses current permissions at every tool boundary despite an older stable runtime snapshot", async () => {
     const f = fixture("openai_responses");

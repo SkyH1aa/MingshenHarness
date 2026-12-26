@@ -157,6 +157,7 @@ async function fixture(options: {
   const controls = chat as unknown as {
     availableTools: ReturnType<typeof vi.fn>;
     buildSystemPrompt: ReturnType<typeof vi.fn>;
+    buildRuntimePromptContext: ReturnType<typeof vi.fn>;
     prepareProjectMemory: ReturnType<typeof vi.fn>;
     runPostEditChecks: ReturnType<typeof vi.fn>;
     runSteering: { register(sessionId: string, runId: string, signal: AbortSignal): void };
@@ -167,6 +168,7 @@ async function fixture(options: {
   };
   controls.availableTools = vi.fn(async () => []);
   controls.buildSystemPrompt = vi.fn(async () => "Fixture");
+  controls.buildRuntimePromptContext = vi.fn(async () => "");
   controls.prepareProjectMemory = vi.fn(async () => {});
   controls.runPostEditChecks = vi.fn(async () => "");
   const controller = new AbortController();

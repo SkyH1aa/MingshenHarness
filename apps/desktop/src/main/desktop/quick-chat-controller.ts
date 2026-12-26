@@ -233,7 +233,11 @@ export class QuickChatController {
     if (channel === IPC_CHANNELS.chatSend || channel === IPC_CHANNELS.chatRewrite) {
       return this.acceptsSession(this.inputSessionId(args[0]));
     }
-    if (channel === IPC_CHANNELS.runSteeringSend) {
+    if (
+      channel === IPC_CHANNELS.runSteeringSend ||
+      channel === IPC_CHANNELS.runSteeringUpdate ||
+      channel === IPC_CHANNELS.runSteeringWithdraw
+    ) {
       return args.length === 1 && this.acceptsSession(this.inputSessionId(args[0]));
     }
     if (channel === IPC_CHANNELS.sessionMessagePage || channel === IPC_CHANNELS.sessionMessageText)

@@ -2,13 +2,17 @@
 
 # Mingshen Harness
 
-**1.4.00 正式版 / Stable release · Windows 10/11 x64 · 简体中文 / English**
+**1.4.01 源码实验候选 / Source experimental candidate · Windows 10/11 x64 · 简体中文 / English**
 
 **[历史稳定版下载 / Stable release downloads](https://github.com/SkyH1aa/MingshenHarness/releases)** · [从源码启动 / Run from source](run-experimental.cmd)
 
-1.4.00 正式版新增目标与验收标准、证据关联、完成判定、持久验证记录和 schema 13 持久结算账本，并保留智能体团队、调度面板、四种主题与长会话预算。从 1.4.00 起，自动更新直接读取 GitHub Releases；更早版本仍通过发布 SQL 桥接到 1.4.00。当前构建、更新分流与验证范围见[发布说明](docs/RELEASE_1.4.00.md)。
+1.4.01 源码实验候选修复了模型请求失败后会话仍被结算账本锁住的问题，并保留目标与验收标准、证据关联、完成判定、持久验证记录和 schema 13 持久结算账本。失败请求产生的 `model_retry` 现在属于内部非工具活动，不再被误判为孤立工具副作用；真实孤立工具仍会阻断结算。当前状态与验收边界见[发布说明](docs/RELEASE_1.4.01.md)。
 
-Version 1.4.00 adds goals and acceptance criteria, evidence links, completion decisions, durable verification records and the schema 13 settlement ledger, while retaining Agent Teams, the scheduler, four interface styles and long-conversation budgets. Starting with 1.4.00, automatic update checks read GitHub Releases directly; earlier clients use the SQL bridge to reach 1.4.00. See the [release notes](docs/RELEASE_1.4.00.md) for package and validation details.
+Version 1.4.01 is a source experimental candidate that fixes conversations remaining locked after a failed model request while retaining goals and acceptance criteria, evidence links, completion decisions, durable verification records and the schema 13 settlement ledger. A failed request's `model_retry` activity is internal non-tool activity and is no longer mistaken for an orphan tool effect; genuinely orphaned tools still block settlement. See the [release notes](docs/RELEASE_1.4.01.md) for current scope and evidence boundaries.
+
+**1.4.01 已生成本地试用安装器、更新 ZIP 和独立 Magpie 连接插件 ZIP，供实验验收；尚未上传、发布或执行 SQL。**
+
+**1.4.01 has local trial installer, update ZIP and standalone Magpie connector ZIP artifacts for evaluation; nothing is uploaded or published and no release SQL is generated or executed.**
 
 Mingshen Harness 是本地优先的 AI 编程、办公和对话工作台。连接自己的模型供应商，就能在一个工作区中修改代码、审阅变更、制作 Office 文档，或与模型单独对话。由新哲文院算法社维护，发布者为 Ming。
 
@@ -33,25 +37,20 @@ These are actual 1.3.91 screenshots, not acceptance screenshots of the new 1.4.0
 
 ### 安装与更新 / Install and update
 
-本地 1.4.00 交付包含 Windows 安装器、安装器更新 ZIP 和 Magpie 连接插件 ZIP。GitHub Release 附件需在正式发布时上传；尚未上传前，公开下载入口仍显示仓库已有附件。
+当前 1.4.01 可通过根目录 `run-experimental.cmd` 从源码构建和启动，也已生成本地试用安装器、更新 ZIP 与独立 Magpie 连接插件 ZIP。它们仅供本机实验验收，尚未上传或发布；本版不生成、不执行发布 SQL。此前已存在的历史制品保持原字节和原版本身份，不会因为当前源码候选改标。
 
-The 1.4.00 installer, update ZIP and Magpie connector ZIP are packaged locally; publication is tracked separately.
-
-| 本地制品 / Local artifact | 用途 / Purpose |
-| --- | --- |
-| `MingshenHarness-1.4.00-x64.exe` | Windows x64 安装器 / Windows x64 installer |
-| `MingshenHarness-1.4.00-x64.zip` | 自动更新使用的同版安装器 ZIP，不是便携版 / Installer ZIP for automatic updates, not a portable app |
-| `MingshenHarness-Magpie-Agent-1.4.00.zip` | 配套 Magpie 连接插件 / Matching Magpie connector |
-
-Starting with 1.4.00, automatic update checks read the public GitHub stable Release API. The transition from the preceding stable version remains bridged through `supabase/publish-release-1.4.00.sql`; clients on 1.4.00 and later do not need new SQL release rows.
+Version 1.4.01 is built and launched from source with the root `run-experimental.cmd`, and local trial installer, update ZIP and standalone Magpie connector ZIP artifacts are available. Nothing has been uploaded or published and no release SQL is generated or executed. Existing historical artifacts keep their original bytes and version identities and are never relabeled for this source candidate.
 
 <!-- stable-downloads:start -->
-以下是保留的 **1.3.92 上一正式版资产**，与本次 1.4.00 本地制品分开保存。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 查看已上传附件；安装版已包含桌面运行时，日常使用不需要安装 Node.js 或 pnpm。
+以下是保留的历史资产，不是 1.4.01 源码候选的制品。1.4.00 的本地安装器、更新 ZIP、Magpie ZIP 与 SQL 保持原有字节数、哈希、URL 和版本身份；1.4.00 版 SQL 未执行。客户端 1.4.00 及更高版本从 GitHub Releases 检查永久更新路径，1.3.92 及更早版本仍依赖旧 SQL 桥。1.4.01 没有新 SQL。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对实际已上传附件；安装版已包含桌面运行时，日常使用不需要安装 Node.js 或 pnpm。
 
-The **1.3.92 previous stable release assets** remain listed below, separate from the locally packaged 1.4.00 artifacts. Check [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) for uploaded attachments. The installer includes the desktop runtime; normal use needs neither Node.js nor pnpm.
+The historical assets below are not outputs of the 1.4.01 source candidate. The local 1.4.00 installer, update ZIP, Magpie ZIP, hashes and SQL retain their original bytes, URLs and version identities; the 1.4.00 SQL remains unexecuted. Clients on 1.4.00 and later use GitHub Releases for the permanent update path, while 1.3.92 and earlier still depend on the legacy SQL bridge. There is no 1.4.01 SQL. Check actual uploaded assets on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases). The installer includes the desktop runtime; normal use needs neither Node.js nor pnpm.
 
 | 附件 / Asset | 用途 / Purpose |
 | --- | --- |
+| `MingshenHarness-1.4.00-x64.exe` | 1.4.00 历史本地安装器，保持原字节 / Historical local 1.4.00 installer, unchanged |
+| `MingshenHarness-1.4.00-x64.zip` | 1.4.00 历史更新 ZIP 与 SQL 桥记录，保持原字节 / Historical 1.4.00 update ZIP and SQL bridge record, unchanged |
+| `MingshenHarness-Magpie-Agent-1.4.00.zip` | 1.4.00 历史 Magpie 连接插件，保持原字节 / Historical 1.4.00 Magpie connector, unchanged |
 | `MingshenHarness-1.3.92-x64.exe` | Windows 当前用户安装器，首次安装或手动升级时运行。 / Per-user Windows installer for first installation or manual upgrades. |
 | `MingshenHarness-1.3.92-x64.zip` | 更新服务使用的安装器 ZIP，不是便携版；校验值与字节数见配套 `.zip.sha256` 和 `.zip.json`。 / Installer ZIP for the update service, not a portable app; matching `.zip.sha256` and `.zip.json` record its hash and byte size. |
 | `MingshenHarness-Magpie-Agent-1.3.92.zip` | 可独立安装到 Magpie 的配套连接插件；不使用 Magpie 时无需下载。 / Matching connector for Magpie; unnecessary when using other providers. |
@@ -134,19 +133,23 @@ The app appends the endpoint to the base URL and supplies the authentication pre
 
 ## 使用 Magpie 模型 / Use Magpie models
 
-1.4.00 安装包与独立 Magpie 连接插件 ZIP 均已本地打包，安装包内插件与独立 ZIP 同版。以下标记块保留上一正式版身份；安装步骤和连接协议适用于当前版本。
+当前 1.4.01 已生成独立 Magpie ZIP 与安装器内副本，均为本地试用制品，尚未上传或发布。验收时也可直接选择 [插件源码目录](integrations/magpie-agent-mingshen-harness/)；其当前源码身份为 1.4.01。以下标记块只记录历史正式版 ZIP，不会把历史文件改标到当前版本。
 
-The 1.4.00 installer and standalone Magpie connector ZIP are packaged locally; both contain the matching connector version. The marked block below retains the previous stable identity. The installation steps and connection protocol apply to the current release.
+The 1.4.01 source candidate also has a standalone Magpie ZIP and bundled installer copy for local evaluation only; neither has been uploaded or published. Point Magpie at the [connector source directory](integrations/magpie-agent-mingshen-harness/), whose current source identity is 1.4.01. The marked block below records historical release ZIPs only and never relabels them for the current candidate.
 
 <!-- stable-magpie:start -->
+1.4.00 历史连接插件为 `MingshenHarness-Magpie-Agent-1.4.00.zip`，保持原有制品身份；它不是 1.4.01 输出。
+
+The historical 1.4.00 connector is `MingshenHarness-Magpie-Agent-1.4.00.zip` and retains its original artifact identity; it is not a 1.4.01 output.
+
 配套连接插件为 `1.3.92`，独立文件名为 `MingshenHarness-Magpie-Agent-1.3.92.zip`；安装器也附带同版副本。在 [Releases](https://github.com/SkyH1aa/MingshenHarness/releases) 核对实际附件版本。
 
 The matching connector is `1.3.92`, distributed as `MingshenHarness-Magpie-Agent-1.3.92.zip` and bundled with the installer. Check actual asset versions on [Releases](https://github.com/SkyH1aa/MingshenHarness/releases).
 <!-- stable-magpie:end -->
 
-**1. 准备连接。** 在 Magpie 配置上游模型，启动本机网关并保持运行。可安装当前插件 ZIP，或选择包含 `package.json` 和 `agent.js` 的 [插件源码目录](integrations/magpie-agent-mingshen-harness/)；使用历史正式版 ZIP 时，按对应版本文档解压后选择目录。
+**1. 准备连接。** 在 Magpie 配置上游模型，启动本机网关并保持运行。当前版本请选择包含 `package.json` 和 `agent.js` 的 [插件源码目录](integrations/magpie-agent-mingshen-harness/)；使用历史正式版 ZIP 时，按对应版本文档解压后选择目录。
 
-**1. Prepare the connection.** Configure upstream models in Magpie and start its local gateway. Keep the gateway running while using its models. Install the current connector ZIP or select the [connector source directory](integrations/magpie-agent-mingshen-harness/) containing `package.json` and `agent.js`.
+**1. Prepare the connection.** Configure upstream models in Magpie and start its local gateway. Keep the gateway running while using its models. For the current version, select the [connector source directory](integrations/magpie-agent-mingshen-harness/) containing `package.json` and `agent.js`.
 
 **2. 在 Magpie 中安装。** 打开 **Plugins** 安装该本地目录，然后在 **Agents → Mingshen Harness** 启用连接。也可以使用以下 PowerShell 命令，将引号内的路径替换为实际解压目录。升级插件可使用同一组命令。
 
@@ -188,9 +191,9 @@ magpie mingshen-harness provider magpie
 
 **Keyboard and display preferences.** Use Tab, the arrow keys, Home and End to move through the dock. Starter tasks, file previews and input controls support keyboard operation. Local feedback, titles and separate 3D scenes retain their own motion, preference and visibility gates. Orbit's persistent 2D layer uses an economy budget for reduced motion/transparency, contrast, forced colors or a hidden window; explicit motion-off or static-background stops its loop. Simple Cubes reduces its budget for reduced motion or hidden state and stays static for reduced transparency, high contrast or forced colors; motion-off also stops it. Chromium may further throttle or suspend display-frame callbacks in hidden windows. Reading surfaces and controls retain solid/system colors and focus rings.
 
-**背景。** 光轨在应用外壳独立挂载一次 Web Threads、Ghost Fibers 或 Aero Shards，叠加稀疏粒子；会话键稳定选择场景，工作区无会话时使用工作台键，快捷 Chat 选择光轨时也独立挂载一层。切换工作面、繁忙、长历史、输入、滚动或打开浮层不会暂停该层，也不随流式消息重挂。场景普通／精简预算分别以 60／30Hz 为目标，粒子分别以 30／24Hz 为目标，共用显示帧时钟。几何与色板缓存，运动按真实间隔推进；持续受压先减少线段或粒子，不追补迟到帧。简约使用同一时钟绘制响应鼠标的灰阶 Cubes，完整预算且确认接电时目标 60Hz，受限时目标 30Hz并减少活动格数；两档方块间距均固定为 62 个 CSS 像素，窗口缩放或预算切换不放大方块。空工作区和空对话首页显示全幅 Cubes；当前对话从第一条消息出现起，中间始终使用日间纯白或夜间纯黑阅读底色，两边保留小方块动效。两翼以静态渐隐衔接阅读面，仅边缘过渡，中央文字区域保持完全不透明，不增加新的动画循环。已有内容的对话在运行、等待确认、完成、中断和重新打开历史时均保留阅读面；切到空会话恢复无此遮罩的全幅，不取决于后台其他会话是否运行。Quick Chat 不变。目标调度不等于实际帧率或零掉帧保证；本版性能数据必须在最终冻结实验构建上重新取证，见[实验版检查清单](docs/RELEASE_CHECKLIST_1.4.00.md)。
+**背景。** 光轨在应用外壳独立挂载一次 Web Threads、Ghost Fibers 或 Aero Shards，叠加稀疏粒子；会话键稳定选择场景，工作区无会话时使用工作台键，快捷 Chat 选择光轨时也独立挂载一层。切换工作面、繁忙、长历史、输入、滚动或打开浮层不会暂停该层，也不随流式消息重挂。场景普通／精简预算分别以 60／30Hz 为目标，粒子分别以 30／24Hz 为目标，共用显示帧时钟。几何与色板缓存，运动按真实间隔推进；持续受压先减少线段或粒子，不追补迟到帧。简约使用同一时钟绘制响应鼠标的灰阶 Cubes，完整预算且确认接电时目标 60Hz，受限时目标 30Hz并减少活动格数；两档方块间距均固定为 62 个 CSS 像素，窗口缩放或预算切换不放大方块。空工作区和空对话首页显示全幅 Cubes；当前对话从第一条消息出现起，中间始终使用日间纯白或夜间纯黑阅读底色，两边保留小方块动效。两翼以静态渐隐衔接阅读面，仅边缘过渡，中央文字区域保持完全不透明，不增加新的动画循环。已有内容的对话在运行、等待确认、完成、中断和重新打开历史时均保留阅读面；切到空会话恢复无此遮罩的全幅，不取决于后台其他会话是否运行。Quick Chat 不变。目标调度不等于实际帧率或零掉帧保证；本版性能数据必须在最终冻结实验构建上重新取证，见[实验版检查清单](docs/RELEASE_CHECKLIST_1.4.01.md)。
 
-**Backgrounds.** Orbit mounts one independent shell backdrop: Web Threads, Ghost Fibers or Aero Shards with sparse particles. Conversation keys select a stable scene; the no-session workspace uses a workbench key, and Quick Chat mounts its own single layer when Orbit is selected. Workspace switches, busy states, long history, typing, scrolling and overlays do not pause it, and token updates do not remount it. Normal/economy scenes target 60/30 Hz and particles target 30/24 Hz on one shared display-frame clock. Geometry and palettes are cached, motion uses real elapsed time, and sustained pressure reduces segments or particles before cadence without replaying late frames. Simple uses the same clock for pointer-responsive grayscale Cubes, targeting 60 Hz with a full budget and confirmed AC, or 30 Hz with fewer active cells when constrained. Both budgets retain 62 CSS pixel spacing, so window resizing and budget changes do not enlarge the cubes. The no-session workspace and empty-conversation home use the full field. From the first message onward, a conversation keeps a pure-white day or pure-black night reading center with animated small cubes on both sides. Static fades connect the side fields to the reading surface only at its edges; the central text area stays fully opaque, with no additional animation loop. Running, pending confirmation, completion, interruption and reopening history all retain that reading surface. Selecting an empty conversation restores the unmasked full field regardless of background activity in other sessions. Quick Chat is unchanged. Scheduling targets are not measured frame rates or a zero-drop guarantee. Version 1.4.00 performance measurements are tied to the exact build in the [validation record](docs/VALIDATION_1.4.00.md).
+**Backgrounds.** Orbit mounts one independent shell backdrop: Web Threads, Ghost Fibers or Aero Shards with sparse particles. Conversation keys select a stable scene; the no-session workspace uses a workbench key, and Quick Chat mounts its own single layer when Orbit is selected. Workspace switches, busy states, long history, typing, scrolling and overlays do not pause it, and token updates do not remount it. Normal/economy scenes target 60/30 Hz and particles target 30/24 Hz on one shared display-frame clock. Geometry and palettes are cached, motion uses real elapsed time, and sustained pressure reduces segments or particles before cadence without replaying late frames. Simple uses the same clock for pointer-responsive grayscale Cubes, targeting 60 Hz with a full budget and confirmed AC, or 30 Hz with fewer active cells when constrained. Both budgets retain 62 CSS pixel spacing, so window resizing and budget changes do not enlarge the cubes. The no-session workspace and empty-conversation home use the full field. From the first message onward, a conversation keeps a pure-white day or pure-black night reading center with animated small cubes on both sides. Static fades connect the side fields to the reading surface only at its edges; the central text area stays fully opaque, with no additional animation loop. Running, pending confirmation, completion, interruption and reopening history all retain that reading surface. Selecting an empty conversation restores the unmasked full field regardless of background activity in other sessions. Quick Chat is unchanged. Scheduling targets are not measured frame rates or a zero-drop guarantee. Version 1.4.01 performance measurements must be tied to the exact build in the [validation record](docs/VALIDATION_1.4.01.md).
 
 **可读的标题动效。** 从首句起循环十一对短语，每次新效果开始推进一句，不等待整袋结束。H1保留当句全文且不使用`aria-live`播报，隐藏占位为全部句子预留尺寸；真实会话名不被替换。简约Video Text只播首句一次，之后从React Bits Tech／Blur随机袋轮换；光轨从Inspira打字机和React Bits Stroke／Particle随机袋轮换，每段完成后停留650ms，不连播同种。两仪／魅紫只有标题使用折叠、分片、模糊、打字、乱序和解密六种有界DOM／CSS效果，保留纯色无动态背景，不加载视频或粒子。局部字效不是完整上游演示；选区、IME、草稿、当前会话运行、隐藏及适用显示门暂停不推进，纯色标题不因其他会话运行而暂停。
 
@@ -304,8 +307,8 @@ pnpm build
 | [工作站模板 / Templates](docs/WORKSTATION_TEMPLATES.md) · [办公交付 / Office delivery](docs/OFFICE_DELIVERY.md) | 选择模板、检查交付物 / Choose a workflow and check its deliverables |
 | 协议 / Terms · [中文](docs/TERMS_OF_SERVICE.md) · [English](docs/TERMS_OF_SERVICE.en.md) | 隐私 / Privacy · [中文](docs/PRIVACY_POLICY.md) · [English](docs/PRIVACY_POLICY.en.md) |
 | [项目交接 / Contributor guide](AGENT.md) · [界面设计 / Design](DESIGN.md) | 代码结构、设计约定与构建说明 / Project layout, design and build conventions |
-| [1.4.00 发布说明 / 1.4.00 release notes](docs/RELEASE_1.4.00.md) | 本版功能、制品与更新边界 / Release scope, artifacts and update boundary |
-| [1.4.00 发布核对 / 1.4.00 release verification](docs/RELEASE_CHECKLIST_1.4.00.md) | 源码、迁移、性能、动效与桌面检查 / Source, migration, performance, motion and desktop checks |
+| [1.4.01 发布说明 / 1.4.01 release notes](docs/RELEASE_1.4.01.md) | 本版修复、源码候选与更新边界 / Fix scope, source candidate and update boundary |
+| [1.4.01 发布核对 / 1.4.01 release verification](docs/RELEASE_CHECKLIST_1.4.01.md) | 修复证据、迁移、性能、动效与桌面检查 / Fix evidence, migration, performance, motion and desktop checks |
 <!-- stable-architecture:start -->
 | [1.3.92 团队与调度架构 / 1.3.92 teams and scheduler architecture](docs/AGENT_TEAMS_ARCHITECTURE_1.3.92.md) | T3 Code、WorkBuddy和组件来源核对及历史架构 / Historical architecture and source boundaries |
 <!-- stable-architecture:end -->

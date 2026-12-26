@@ -12,6 +12,10 @@ const errors: Record<string, string> = {
   "Gemini 模型列表分页标识无效。": "Invalid Gemini model-list page token.",
   "Gemini 模型列表分页重复。": "Repeated Gemini model-list page token.",
   "模型列表超过读取上限。": "The model list exceeds the read limit.",
+  "模型流事件超过安全上限，已中止读取。":
+    "A model stream event exceeded the size limit. Reading stopped.",
+  "模型列表响应超过安全上限。": "The model list response exceeded the size limit.",
+  "供应商连接测试响应超过安全上限。": "The provider test response exceeded the size limit.",
   "Base URL 必须以 /v1 结尾，或使用 Gemini /v1beta/openai、DeepSeek 官方 API 地址。":
     "Base URL must end in /v1, or use the official Gemini /v1beta/openai or DeepSeek API address.",
   "应用正在退出或安装更新，请稍后重载界面。":
@@ -139,6 +143,11 @@ const errors: Record<string, string> = {
   "该会话已有运行中引导状态。": "This conversation already has an active guidance state.",
   "运行标识已存在。": "This run identifier already exists.",
   "运行中引导格式无效。": "Invalid run guidance input.",
+  "运行中引导文本格式无效或过长。": "Invalid or excessively long guidance text.",
+  "只能修改或撤销等待接入的补充内容。": "You can only edit or withdraw pending guidance.",
+  "补充内容已在其他窗口更新，请重新打开后再编辑。":
+    "Another window updated this guidance. Reopen it before editing.",
+  "这条补充已撤销，请重新提交。": "This guidance was withdrawn. Submit it again to send it.",
   "运行中引导仅支持文字，不支持附件或临时指令。":
     "Run guidance supports text only, without attachments or a temporary instruction.",
   "运行中引导文本格式无效。": "Invalid run guidance text.",

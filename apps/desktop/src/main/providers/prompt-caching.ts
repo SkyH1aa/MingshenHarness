@@ -29,11 +29,18 @@ export function stableToolDefinitions<
 }
 
 interface PromptCachingInput {
-  provider: Pick<ProviderView, "id" | "protocol" | "baseUrl" | "promptCaching">;
+  provider: Pick<ProviderView, "id" | "protocol" | "baseUrl" | "promptCaching"> & {
+    activeKeyId?: string | null;
+  };
   model: Pick<ModelConfig, "modelId">;
+  cacheScope?: string;
   messages: readonly (Pick<SessionMessage, "sessionId"> &
     Partial<Pick<SessionMessage, "seq" | "parts">>)[];
 }
+
+type PromptCachingProvider = Omit<PromptCachingInput["provider"], "activeKeyId"> & {
+  activeKeyId?: string | null;
+};
 
 function officialApi(baseUrl: string, origin: string, path = /^\/v1\/?$/): boolean {
   try {
@@ -51,9 +58,7 @@ function officialApi(baseUrl: string, origin: string, path = /^\/v1\/?$/): boole
   }
 }
 
-export function resolveProviderModelFamily(
-  provider: PromptCachingInput["provider"],
-): ProviderModelFamily {
+export function resolveProviderModelFamily(provider: PromptCachingProvider): ProviderModelFamily {
   if (provider.protocol === "gemini_generate_content") return "gemini";
   const family = normalizePromptCachingSettings(provider.promptCaching).modelFamily;
   if (family && family !== "auto") return family;
@@ -92,7 +97,7 @@ export function resolveProviderModelFamily(
 }
 
 export function promptCachingPolicy(
-  provider: PromptCachingInput["provider"],
+  provider: PromptCachingProvider,
 ): "off" | "implicit" | "openai" | "anthropic_auto" | "anthropic_breakpoints" {
   const settings = normalizePromptCachingSettings(provider.promptCaching);
   if (settings.mode === "off") return "off";
@@ -108,6 +113,63 @@ export function promptCachingPolicy(
   if (settings.mode === "openai")
     return provider.protocol === "anthropic_messages" ? "implicit" : "openai";
   return provider.protocol === "anthropic_messages" ? settings.mode : "implicit";
+}
+
+function canonicalPromptCachingEndpoint(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return baseUrl.trim().replace(/\/+$/, "");
+  }
+}
+
+function sharedSessionId(messages: PromptCachingInput["messages"]): string | null {
+  const sessionId = messages[0]?.sessionId;
+  if (!sessionId || messages.some((message) => message.sessionId !== sessionId)) return null;
+  return sessionId;
+}
+
+export function promptCacheKey(input: PromptCachingInput): string | null {
+  const sessionId = sharedSessionId(input.messages);
+  if (!sessionId) return null;
+  const settings = normalizePromptCachingSettings(input.provider.promptCaching);
+  const scope = JSON.stringify([
+    "mingshen-harness",
+    2,
+    input.provider.id,
+    canonicalPromptCachingEndpoint(input.provider.baseUrl),
+    input.provider.protocol,
+    input.provider.activeKeyId ?? "active",
+    input.model.modelId,
+    settings.mode,
+    settings.ttl,
+    settings.modelFamily ?? "auto",
+    input.cacheScope ?? "agent",
+    sessionId,
+  ]);
+  return `msh:${createHash("sha256").update(scope).digest("hex").slice(0, 60)}`;
+}
+
+export function promptSessionAffinityKey(
+  input: Pick<PromptCachingInput, "provider" | "model" | "cacheScope" | "messages">,
+): string | null {
+  const settings = normalizePromptCachingSettings(input.provider.promptCaching);
+  if (settings.mode === "off" || !settings.gatewaySessionAffinity) return null;
+  const sessionId = sharedSessionId(input.messages);
+  if (!sessionId) return null;
+  const scope = JSON.stringify([
+    "mingshen-harness-gateway-session",
+    2,
+    input.provider.id,
+    canonicalPromptCachingEndpoint(input.provider.baseUrl),
+    input.provider.protocol,
+    input.provider.activeKeyId ?? "active",
+    input.model.modelId,
+    input.cacheScope ?? "agent",
+    sessionId,
+  ]);
+  return `msh-session:${createHash("sha256").update(scope).digest("hex").slice(0, 40)}`;
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -230,19 +292,11 @@ export function withPromptCachingHints(
   }
 
   if (policy === "openai" && body.prompt_cache_key === undefined) {
-    const sessionId = input.messages[0]?.sessionId;
-    if (!sessionId || input.messages.some((message) => message.sessionId !== sessionId))
-      return body;
-    const scope = JSON.stringify([
-      "mingshen-harness",
-      input.provider.id,
-      input.provider.protocol,
-      input.model.modelId,
-      sessionId,
-    ]);
+    const promptCacheKeyValue = promptCacheKey(input);
+    if (!promptCacheKeyValue) return body;
     return {
       ...body,
-      prompt_cache_key: `msh:${createHash("sha256").update(scope).digest("hex").slice(0, 60)}`,
+      prompt_cache_key: promptCacheKeyValue,
     };
   }
 

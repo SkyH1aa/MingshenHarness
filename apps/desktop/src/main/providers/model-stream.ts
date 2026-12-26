@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   ModelConfig,
   ProviderNativeState,
@@ -25,6 +25,7 @@ import {
 import { redactSecrets } from "../security/redact";
 import type { RequestUsage } from "../token-saver/usage";
 import { createWireCacheFingerprint, type WireCacheFingerprint } from "./cache-diagnostics";
+import { GATEWAY_TURN_STATE_HEADER, GatewayTurnState } from "./gateway-turn-state";
 import { geminiModelPath, geminiThinkingConfig } from "./gemini-format";
 import { decodeGemini } from "./gemini-stream";
 import {
@@ -38,6 +39,7 @@ import {
   waitForRetry,
 } from "./model-request-error";
 import {
+  promptSessionAffinityKey,
   resolveProviderModelFamily,
   stableToolDefinitions,
   withPromptCachingHints,
@@ -48,6 +50,7 @@ import {
   replayProviderState,
 } from "./provider-native-state";
 import { buildAuthHeaders, extractUsage } from "./provider-service";
+import { readResponseChunks } from "./response-reader";
 import {
   hasEncryptedResponsesState,
   replayResponsesState,
@@ -57,6 +60,8 @@ import {
   safeResponsesItems,
 } from "./responses-state";
 import { parseServerSentEvents } from "./sse";
+
+export { GatewayTurnState, type GatewayTurnStateScope } from "./gateway-turn-state";
 
 export interface StreamToolDefinition {
   name: string;
@@ -112,18 +117,40 @@ export interface StreamTurnInput {
   temperature?: number;
   topP?: number;
   toolChoice?: "none";
+  /** Stable cache-domain purpose such as agent, title, compaction or batch_visual. */
+  cacheScope?: string;
   signal: AbortSignal;
   /** A context already loaded for budget preparation; undefined means load it inside the stream. */
   firstRequestContext?: ModelRequestContext;
   /** Ephemeral ordinary-user context, applied only to this request's wire payload. */
   requestContext?: RequestUserContext;
+  /**
+   * Session-scoped overlay that replays previously sent ephemeral user
+   * context at its durable-message anchor so tool rounds and compatible
+   * follow-up turns remain append-only on the wire. It is never persisted
+   * into the durable conversation history.
+   */
+  wireContextLedger?: ModelWireContextLedger;
+  /**
+   * Opaque upstream turn state captured for this user turn. A new object must
+   * be created for each user turn so state is never replayed across turns.
+   */
+  gatewayTurnState?: GatewayTurnState;
   /** Stable prompt before per-request plugin context is appended. */
   baseSystemPrompt?: string;
   onRequestUsage?: (usage: RequestUsage) => void;
+  /** Recheck a mutable batch after attachment preparation, before any wire side effects. */
+  isRequestCurrent?: () => boolean;
   onRequestPrepared?: (request: PreparedModelRequest) => void;
   onBeforeRequest?: () => void;
   beforeEachRequest?: BeforeModelRequestHook;
-  /** Fixed retry budget for this streamModelTurn call; progress events never replenish it. */
+  /**
+   * Provider-calibrated input budget for an append-only request history.
+   * The local tokenizer contributes only the delta since the observation that
+   * produced providerTokens, matching Codex's last-usage + unreported-tail rule.
+   */
+  inputBudgetCalibration?: ModelInputBudgetCalibration;
+  /** Limit consecutive retries without forward progress in this model turn. */
   retry?: {
     maxRetries: number;
     onRetry: (state: {
@@ -140,12 +167,325 @@ export interface StreamTurnInput {
   onWireRequestStarted?: () => void;
 }
 
+export interface ModelInputBudgetCalibration {
+  providerTokens: number;
+  baselineEstimate: number;
+  providerId: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  modelId: string;
+  modelConfigId: string;
+  credential: string | null;
+  systemPrompt: string;
+  tools: string;
+  anchor: { id: string; seq: number };
+}
+
 export interface RequestUserContext {
   userPrefix?: string;
   userSuffix?: string;
 }
 
+export interface ModelWireContextScope {
+  sessionId: string;
+  providerId: string;
+  baseUrl: string;
+  protocol: ProviderProtocol;
+  apiKeyId: string;
+  modelConfigId: string;
+  modelId: string;
+  cacheScope: string;
+  promptCaching?: ProviderView["promptCaching"];
+}
+
+export function modelWireContextScopeKey(scope: ModelWireContextScope): string {
+  let endpoint = scope.baseUrl.trim();
+  try {
+    const url = new URL(endpoint);
+    url.hash = "";
+    url.search = "";
+    endpoint = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    endpoint = endpoint.replace(/\/+$/, "");
+  }
+  return JSON.stringify([
+    scope.sessionId.trim(),
+    scope.providerId.trim(),
+    endpoint,
+    scope.protocol,
+    scope.apiKeyId.trim(),
+    scope.modelConfigId.trim(),
+    scope.modelId.trim(),
+    scope.cacheScope.trim(),
+    scope.promptCaching ?? null,
+  ]);
+}
+
+export function modelCredentialCacheId(keyId: string | null | undefined, apiKey: string): string {
+  const fingerprint = createHash("sha256")
+    .update("mingshen-harness-model-credential\0")
+    .update(apiKey)
+    .digest("hex")
+    .slice(0, 32);
+  const providedId = keyId?.trim() || "active";
+  const wrapped = /^(.*):sha256:([a-f0-9]{32})$/u.exec(providedId);
+  if (wrapped?.[2] === fingerprint) return providedId;
+  const stableId = wrapped?.[1] || providedId;
+  return `${stableId}:sha256:${fingerprint}`;
+}
+
 export type ModelRequestContext = string | (RequestUserContext & { systemContext?: string });
+
+function normalizeModelRequestContext(
+  context: ModelRequestContext | null | undefined,
+): RequestUserContext | null {
+  if (typeof context === "string") {
+    const userSuffix = context.trim();
+    return userSuffix ? { userSuffix } : null;
+  }
+  if (!context) return null;
+  const userPrefix = context.userPrefix?.trim();
+  const userSuffix = [context.systemContext?.trim(), context.userSuffix?.trim()]
+    .filter((part): part is string => Boolean(part))
+    .join("\n\n");
+  if (!userPrefix && !userSuffix) return null;
+  return {
+    ...(userPrefix ? { userPrefix } : {}),
+    ...(userSuffix ? { userSuffix } : {}),
+  };
+}
+
+interface WireContextEntry {
+  id: string;
+  kind: "before" | "after";
+  anchorMessageId: string | null;
+  text: string;
+}
+
+interface PendingWireContextEntry {
+  kind: "before" | "after";
+  anchorMessageId: string | null;
+  text: string;
+}
+
+interface StagedWireContext {
+  messages: SessionMessage[];
+  commit: () => void;
+}
+
+const WIRE_CONTEXT_MESSAGE_PREFIX = "__mingshen_wire_context_";
+const WIRE_CONTEXT_PREFIX_PART_COUNT = Symbol("mingshenWireContextPrefixPartCount");
+
+type WireContextSessionMessage = SessionMessage & {
+  [WIRE_CONTEXT_PREFIX_PART_COUNT]?: number;
+};
+
+function requestContextSuffix(context: RequestUserContext | null | undefined): string {
+  return context?.userSuffix?.trim() ?? "";
+}
+
+function novelRequestContextText(text: string, previous: string): string {
+  if (!text || !previous) return text;
+  if (previous === text) return "";
+  // Context is a state snapshot, not necessarily an append-only fragment. Keep
+  // headings and labels intact when goals or plugin state change by only a few
+  // characters; the ledger appends the complete changed snapshot after the
+  // already-sent anchor.
+  return text;
+}
+
+/**
+ * Keeps ephemeral user context append-only across requests in one stable model
+ * cache scope. ChatService discards the ledger when durable history is
+ * rewritten or compacted, or when the provider/model/Key scope changes.
+ * Entries are never persisted in session history; they exist only in the wire
+ * projection prepared for the provider.
+ */
+export class ModelWireContextLedger {
+  private entries: WireContextEntry[] = [];
+  private nextEntryId = 1;
+  private sessionId: string | null = null;
+  private lastPrefixText = "";
+  private lastSuffixText = "";
+  private readonly sentMessageIds = new Set<string>();
+
+  constructor(sessionId?: string) {
+    this.sessionId = sessionId?.trim() || null;
+  }
+
+  reset(sessionId?: string): void {
+    this.entries = [];
+    this.nextEntryId = 1;
+    this.sessionId = sessionId?.trim() || null;
+    this.lastPrefixText = "";
+    this.lastSuffixText = "";
+    this.sentMessageIds.clear();
+  }
+
+  hasSuffixContext(fragment: string): boolean {
+    const needle = fragment.trim();
+    return Boolean(
+      needle && this.entries.some((entry) => entry.kind === "after" && entry.text.includes(needle)),
+    );
+  }
+
+  stage(
+    messages: SessionMessage[],
+    context: RequestUserContext | null | undefined,
+  ): StagedWireContext {
+    const messageSessionId = this.validateSession(messages);
+    const messageIds = new Set(messages.map((message) => message.id));
+    const retainedEntries = this.entries.filter(
+      (entry) => entry.anchorMessageId === null || messageIds.has(entry.anchorMessageId),
+    );
+    const pending: PendingWireContextEntry[] = [];
+    const trailingUserStart = trailingUserMessageStart(messages);
+    const prefix = context?.userPrefix?.trim();
+    if (prefix) {
+      const text = novelRequestContextText(prefix, this.lastPrefixText);
+      if (text) {
+        const trailingUserId =
+          trailingUserStart >= 0 ? (messages[trailingUserStart]?.id ?? null) : null;
+        const canInsertBeforeUser =
+          trailingUserId !== null && !this.sentMessageIds.has(trailingUserId);
+        pending.push({
+          kind: canInsertBeforeUser ? "before" : "after",
+          anchorMessageId: canInsertBeforeUser ? trailingUserId : wireContextSuffixAnchor(messages),
+          text,
+        });
+      }
+    }
+    const suffix = requestContextSuffix(context);
+    if (suffix) {
+      const anchorMessageId = wireContextSuffixAnchor(messages);
+      const text = novelRequestContextText(suffix, this.lastSuffixText);
+      if (text)
+        pending.push({
+          kind: "after",
+          anchorMessageId,
+          text,
+        });
+    }
+    let temporaryEntryId = this.nextEntryId;
+    const projectedEntries = [
+      ...retainedEntries,
+      ...pending.map(
+        (entry): WireContextEntry => ({
+          ...entry,
+          id: `${WIRE_CONTEXT_MESSAGE_PREFIX}${temporaryEntryId++}`,
+        }),
+      ),
+    ];
+    const projected = this.render(messages, projectedEntries);
+    let committed = false;
+    return {
+      messages: projected,
+      commit: () => {
+        if (committed) return;
+        if (messageSessionId && this.sessionId && this.sessionId !== messageSessionId)
+          throw new Error(
+            "Model wire context ledger session scope changed; reset the ledger first.",
+          );
+        committed = true;
+        if (!this.sessionId) this.sessionId = messageSessionId;
+        for (const message of messages) this.sentMessageIds.add(message.id);
+        this.entries.push(
+          ...pending.map((entry) => ({
+            ...entry,
+            id: `${WIRE_CONTEXT_MESSAGE_PREFIX}${this.nextEntryId++}`,
+          })),
+        );
+        if (prefix) this.lastPrefixText = prefix;
+        if (suffix) {
+          this.lastSuffixText = suffix;
+        }
+      },
+    };
+  }
+
+  private render(messages: SessionMessage[], entries: WireContextEntry[]): SessionMessage[] {
+    const atStart = entries.filter((entry) => entry.anchorMessageId === null);
+    const beforeMessage = new Map<string, WireContextEntry[]>();
+    const afterMessage = new Map<string, WireContextEntry[]>();
+    for (const entry of entries) {
+      if (entry.anchorMessageId === null) continue;
+      const target = entry.kind === "before" ? beforeMessage : afterMessage;
+      const bucket = target.get(entry.anchorMessageId) ?? [];
+      bucket.push(entry);
+      target.set(entry.anchorMessageId, bucket);
+    }
+    const synthetic = (entry: WireContextEntry): SessionMessage => ({
+      id: entry.id,
+      sessionId: messages[0]?.sessionId ?? "wire-context",
+      seq: 0,
+      role: "user",
+      parts: [{ type: "text", text: entry.text }],
+      createdAt: messages[0]?.createdAt ?? "",
+    });
+    const result: SessionMessage[] = atStart
+      .filter((entry) => entry.kind === "before")
+      .map(synthetic);
+    for (const message of messages) {
+      const before = beforeMessage.get(message.id) ?? [];
+      if (before.length) {
+        const wrapped: WireContextSessionMessage = {
+          ...message,
+          parts: [
+            ...before.map((entry): SessionMessage["parts"][number] => ({
+              type: "text",
+              text: entry.text,
+            })),
+            ...message.parts,
+          ],
+          [WIRE_CONTEXT_PREFIX_PART_COUNT]: before.length,
+        };
+        result.push(wrapped);
+      } else {
+        result.push(message);
+      }
+      for (const entry of afterMessage.get(message.id) ?? []) result.push(synthetic(entry));
+    }
+    for (const entry of atStart.filter((item) => item.kind === "after"))
+      result.push(synthetic(entry));
+    return result;
+  }
+
+  private validateSession(messages: SessionMessage[]): string | null {
+    const sessionIds = new Set(
+      messages.map((message) => message.sessionId.trim()).filter((sessionId) => Boolean(sessionId)),
+    );
+    if (sessionIds.size > 1) throw new Error("Model wire context cannot span multiple sessions.");
+    const messageSessionId = sessionIds.values().next().value as string | undefined;
+    if (!messageSessionId || !this.sessionId) return messageSessionId ?? null;
+    if (this.sessionId !== messageSessionId)
+      throw new Error("Model wire context ledger session scope changed; reset the ledger first.");
+    return messageSessionId;
+  }
+}
+
+function withoutWireContextPrefix(message: SessionMessage): SessionMessage {
+  const prefixPartCount =
+    (message as WireContextSessionMessage)[WIRE_CONTEXT_PREFIX_PART_COUNT] ?? 0;
+  if (!prefixPartCount) return message;
+  return { ...message, parts: message.parts.slice(prefixPartCount) };
+}
+
+export function mergeModelRequestContexts(
+  ...contexts: Array<ModelRequestContext | null | undefined>
+): ModelRequestContext | null {
+  const userPrefixes: string[] = [];
+  const userSuffixes: string[] = [];
+  for (const rawContext of contexts) {
+    const context = normalizeModelRequestContext(rawContext);
+    if (context?.userPrefix) userPrefixes.push(context.userPrefix);
+    if (context?.userSuffix) userSuffixes.push(context.userSuffix);
+  }
+  if (!userPrefixes.length && !userSuffixes.length) return null;
+  return {
+    ...(userPrefixes.length ? { userPrefix: userPrefixes.join("\n\n") } : {}),
+    ...(userSuffixes.length ? { userSuffix: userSuffixes.join("\n\n") } : {}),
+  };
+}
 
 export type BeforeModelRequestHook = (
   provider: ProviderView,
@@ -163,14 +503,14 @@ export type PreparedModelRequest = Pick<
   | "temperature"
   | "topP"
   | "requestContext"
+  | "cacheScope"
 > & { baseSystemPrompt?: string };
 
 export function withBeforeModelRequestContext(
   systemPrompt: string,
-  context?: ModelRequestContext | null,
+  _context?: ModelRequestContext | null,
 ): string {
-  const normalized = (typeof context === "string" ? context : context?.systemContext)?.trim();
-  return normalized ? `${systemPrompt}\n\n${normalized}` : systemPrompt;
+  return systemPrompt;
 }
 
 export function withModelRequestContext<
@@ -179,17 +519,15 @@ export function withModelRequestContext<
   input: T,
   context?: ModelRequestContext | null,
 ): Omit<T, "requestContext"> & { requestContext?: RequestUserContext } {
-  const userPrefix = typeof context === "object" ? context?.userPrefix?.trim() : undefined;
-  const userSuffix = typeof context === "object" ? context?.userSuffix?.trim() : undefined;
+  const normalized = normalizeModelRequestContext(context);
   const result: Omit<T, "requestContext"> & { requestContext?: RequestUserContext } = {
     ...input,
     systemPrompt: withBeforeModelRequestContext(input.systemPrompt, context),
   };
   delete result.requestContext;
-  if (userPrefix || userSuffix)
+  if (normalized)
     result.requestContext = {
-      ...(userPrefix ? { userPrefix } : {}),
-      ...(userSuffix ? { userSuffix } : {}),
+      ...normalized,
     };
   return result;
 }
@@ -624,6 +962,10 @@ function trailingUserMessageStart(messages: SessionMessage[]): number {
   let index = messages.length;
   while (index > 0 && messages[index - 1]?.role === "user") index--;
   return index < messages.length ? index : -1;
+}
+
+function wireContextSuffixAnchor(messages: SessionMessage[]): string | null {
+  return messages.at(-1)?.id ?? null;
 }
 
 function buildChatMessages(
@@ -1141,66 +1483,16 @@ function buildBaseWireRequest(input: StreamTurnInput, forEstimation: boolean): W
   }
 }
 
-function decorateUserContent(
-  content: unknown,
-  context: RequestUserContext,
-  textType: "text" | "input_text" | null,
-  hasToolResults = false,
-): string | Array<Record<string, unknown>> {
-  const prefix = context.userPrefix?.trim();
-  const suffix = context.userSuffix?.trim();
-  const join = (text: string) => [prefix, text, suffix].filter(Boolean).join("\n");
-  if (typeof content === "string") return join(content);
-  const blocks = Array.isArray(content) ? [...content] : [];
-  const textBlock = (text: string): Record<string, unknown> =>
-    textType ? { type: textType, text } : { text };
-  const onlyBlock = blocks.length === 1 ? blocks[0] : null;
-  if (
-    !hasToolResults &&
-    onlyBlock &&
-    typeof onlyBlock.text === "string" &&
-    Object.keys(onlyBlock).every((key) => key === "type" || key === "text") &&
-    (textType === null ? onlyBlock.type === undefined : onlyBlock.type === textType)
-  )
-    return [{ ...onlyBlock, text: join(onlyBlock.text) }];
-  // Tool results must stay adjacent to their calls. Dynamic text also stays
-  // outside existing cache-marked blocks and after all attachment content.
-  if (prefix) {
-    if (hasToolResults) blocks.push(textBlock(prefix));
-    else blocks.unshift(textBlock(prefix));
-  }
-  if (suffix) blocks.push(textBlock(suffix));
-  return blocks;
-}
-
 function buildWireRequest(input: StreamTurnInput, forEstimation = false): WireRequest {
-  const request = buildBaseWireRequest(input, forEstimation);
-  const context = input.requestContext;
-  if (!context?.userPrefix?.trim() && !context?.userSuffix?.trim()) return request;
-  const gemini = input.provider.protocol === "gemini_generate_content";
-  const responses = input.provider.protocol === "openai_responses";
-  const key = gemini ? "contents" : responses ? "input" : "messages";
-  const items = [...(request.body[key] as Array<Record<string, unknown>>)];
-  const last = items.at(-1);
-  const ordinaryUser =
-    last?.role === "user" && (!responses || last.type === undefined || last.type === "message");
-  const contentKey = gemini ? "parts" : "content";
-  const content = ordinaryUser ? last[contentKey] : undefined;
-  const hasToolResults =
-    Array.isArray(content) &&
-    content.some((block) => block?.type === "tool_result" || block?.functionResponse);
-  const prefixAlreadyPlaced =
-    Boolean(context.userPrefix?.trim()) && trailingUserMessageStart(input.messages) >= 0;
-  const decorated = decorateUserContent(
-    content ?? (gemini || input.provider.protocol === "anthropic_messages" ? [] : ""),
-    prefixAlreadyPlaced ? { ...context, userPrefix: "" } : context,
-    gemini ? null : responses ? "input_text" : "text",
-    hasToolResults,
-  );
-  const user = { ...(ordinaryUser ? last : { role: "user" }), [contentKey]: decorated };
-  if (ordinaryUser) items[items.length - 1] = user;
-  else items.push(user);
-  return { ...request, body: { ...request.body, [key]: items } };
+  // Both prefix and suffix context are materialized by
+  // ModelWireContextLedger at their first durable-message anchors. Keeping the
+  // metadata on the input for diagnostics must not insert it a second time.
+  const {
+    requestContext: _requestContext,
+    wireContextLedger: _wireContextLedger,
+    ...stableInput
+  } = input;
+  return buildBaseWireRequest(stableInput, forEstimation);
 }
 
 // Provider tokenizers differ. Estimate only the actual wire payload, never UI-only reasoning/diffs.
@@ -1214,12 +1506,35 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(ascii / 3.5 + other);
 }
 
-export function estimateModelInputTokens(
-  input: Pick<
-    StreamTurnInput,
-    "provider" | "model" | "systemPrompt" | "messages" | "tools" | "requestContext"
-  >,
-): number {
+type ModelInputEstimateInput = Pick<
+  StreamTurnInput,
+  | "provider"
+  | "model"
+  | "systemPrompt"
+  | "messages"
+  | "tools"
+  | "requestContext"
+  | "wireContextLedger"
+>;
+
+type MaterializedModelInputEstimateInput = Pick<
+  StreamTurnInput,
+  "provider" | "model" | "systemPrompt" | "messages" | "tools"
+>;
+
+export function estimateModelInputTokens(input: ModelInputEstimateInput): number {
+  const { requestContext, wireContextLedger, ...estimateInput } = input;
+  const staged = (wireContextLedger ?? new ModelWireContextLedger()).stage(
+    input.messages,
+    requestContext,
+  );
+  return estimateMaterializedModelInputTokens({
+    ...estimateInput,
+    messages: staged.messages,
+  });
+}
+
+function estimateMaterializedModelInputTokens(input: MaterializedModelInputEstimateInput): number {
   // Response accounting runs before tools finish; only estimation accepts pending calls.
   const body = buildWireRequest(
     {
@@ -1527,7 +1842,7 @@ async function* decodeAnthropic(
       if (value !== null && value !== undefined) cumulativeUsage[key] = value;
     return yieldUsage({ usage: cumulativeUsage }, "anthropic_messages");
   };
-  for await (const event of parseServerSentEvents(body)) {
+  for await (const event of parseServerSentEvents(body, { signal: scope.signal })) {
     const payload = parseJson(event.data);
     if (!payload) {
       continue;
@@ -1723,7 +2038,7 @@ async function* decodeOpenAiResponses(
     yield* flushArguments(item.id, resolved);
     if (!initial) yield* toolCalls.snapshot(resolved, item.arguments, false, true);
   }
-  for await (const event of parseServerSentEvents(body)) {
+  for await (const event of parseServerSentEvents(body, { signal: scope.signal })) {
     const payload = parseJson(event.data);
     if (!payload) {
       continue;
@@ -1885,7 +2200,7 @@ async function* decodeOpenAiChat(
       : null;
   };
 
-  for await (const event of parseServerSentEvents(body)) {
+  for await (const event of parseServerSentEvents(body, { signal: scope.signal })) {
     if (event.data === "[DONE]") {
       done = true;
       break;
@@ -2079,10 +2394,59 @@ async function* decodeOpenAiChat(
   }
 }
 
+// Retried requests start from the beginning. Track sizes, not model content,
+// so replaying a partial response in different chunks cannot renew retries.
+class ModelAttemptProgress {
+  private readonly toolLengths = new Map<number, number>();
+  private readonly lengths = { text_delta: 0, reasoning_delta: 0, tools: 0 };
+
+  constructor(
+    private readonly furthest: { text_delta: number; reasoning_delta: number; tools: number },
+  ) {}
+
+  observe(event: ModelStreamEvent): "empty" | "replay" | "advanced" {
+    let channel: keyof typeof this.lengths;
+    if (event.type === "text_delta" || event.type === "reasoning_delta") {
+      channel = event.type;
+      const added = event.text.replace(/\s+/g, "").length;
+      if (!added) return "empty";
+      this.lengths[channel] += added;
+    } else if (event.type === "tool_call_arguments_delta" || event.type === "tool_call_arguments") {
+      channel = "tools";
+      const previous = this.toolLengths.get(event.index) ?? 0;
+      // Gateways can finish a series of deltas with the complete argument snapshot.
+      const size =
+        event.type === "tool_call_arguments_delta"
+          ? previous + event.delta.replace(/\s+/g, "").length
+          : event.arguments.replace(/\s+/g, "").length;
+      if (size === previous) return "empty";
+      this.toolLengths.set(event.index, size);
+      this.lengths.tools += size - previous;
+      if (!size) return "empty";
+    } else return "empty";
+    if (this.lengths[channel] <= this.furthest[channel]) return "replay";
+    this.furthest[channel] = this.lengths[channel];
+    return "advanced";
+  }
+}
+
 export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<ModelStreamEvent> {
   assertTextRequestProtocol(input.provider.protocol);
+  // Resolve the cache domain from the same secret used by Authorization, even
+  // for auxiliary callers that do not have the provider service's resolved Key ID.
+  // Main chat and compaction may already provide this wrapper; it is idempotent.
+  input = {
+    ...input,
+    provider: {
+      ...input.provider,
+      activeKeyId: modelCredentialCacheId(input.provider.activeKeyId, input.apiKey),
+    },
+  };
   const maxRetries = input.retry ? normalizeModelRetrySettings(input.retry).maxRetries : 0;
   const watchdogSettings = normalizeModelWatchdogSettings(input.watchdog);
+  const wireContextLedger = input.wireContextLedger ?? new ModelWireContextLedger();
+  const gatewayTurnState = input.gatewayTurnState ?? new GatewayTurnState();
+  const furthest = { text_delta: 0, reasoning_delta: 0, tools: 0 };
   let consecutiveRetries = 0;
   let recovering = false;
   const recovered = () => {
@@ -2092,6 +2456,7 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
   };
   for (let request = 1; ; request++) {
     input.signal.throwIfAborted();
+    const progress = maxRetries > 0 ? new ModelAttemptProgress(furthest) : null;
     const attempt = linkedAbortController(input.signal);
     const watchdog = new ModelRequestWatchdog(watchdogSettings, (error) => {
       attempt.controller.abort(error);
@@ -2106,6 +2471,7 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
       cacheCreationInputTokens: null,
       completed: false,
     };
+    let superseded = false;
     try {
       let context: ModelRequestContext | null | undefined = input.requestContext;
       if ((request === 1 || !input.beforeEachRequest) && input.firstRequestContext !== undefined) {
@@ -2127,9 +2493,50 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
         }
       }
       const effectiveInput = withModelRequestContext(input, context);
-      const estimatedInputTokens = estimateModelInputTokens(effectiveInput);
+      const stagedContext = wireContextLedger.stage(
+        effectiveInput.messages,
+        effectiveInput.requestContext,
+      );
+      const localInputEstimate = estimateMaterializedModelInputTokens({
+        provider: effectiveInput.provider,
+        model: effectiveInput.model,
+        systemPrompt: effectiveInput.systemPrompt,
+        messages: stagedContext.messages,
+        tools: effectiveInput.tools,
+      });
+      const calibration = effectiveInput.inputBudgetCalibration;
+      const calibrationMatches =
+        calibration &&
+        Number.isFinite(calibration.providerTokens) &&
+        calibration.providerTokens >= 0 &&
+        Number.isFinite(calibration.baselineEstimate) &&
+        calibration.baselineEstimate >= 0 &&
+        calibration.providerId === effectiveInput.provider.id &&
+        calibration.protocol === effectiveInput.provider.protocol &&
+        calibration.baseUrl === effectiveInput.provider.baseUrl &&
+        calibration.modelId === effectiveInput.model.modelId &&
+        calibration.modelConfigId === effectiveInput.model.id &&
+        calibration.credential === (effectiveInput.provider.activeKeyId ?? null) &&
+        calibration.systemPrompt ===
+          createHash("sha256").update(effectiveInput.systemPrompt).digest("hex") &&
+        calibration.tools ===
+          createHash("sha256").update(JSON.stringify(effectiveInput.tools)).digest("hex") &&
+        effectiveInput.messages.some(
+          (message) =>
+            message.id === calibration.anchor.id && message.seq === calibration.anchor.seq,
+        );
+      const estimatedInputTokens = calibrationMatches
+        ? calibration.providerTokens +
+          Math.max(0, localInputEstimate - calibration.baselineEstimate)
+        : localInputEstimate;
       const requestInput = {
         ...effectiveInput,
+        isRequestCurrent: () => {
+          superseded = input.isRequestCurrent?.() === false;
+          return !superseded;
+        },
+        gatewayTurnState,
+        messages: stagedContext.messages,
         signal: attempt.controller.signal,
         baseSystemPrompt: input.baseSystemPrompt ?? input.systemPrompt,
         maxOutputTokens: Math.min(
@@ -2137,6 +2544,7 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
           input.model.contextWindow - estimatedInputTokens - 256,
         ),
         onWireRequestStarted: () => {
+          stagedContext.commit();
           measured.wireStarted = true;
           measured.startedAt ??= new Date().toISOString();
           watchdog.start();
@@ -2158,9 +2566,19 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
           ] as const)
             if (typeof event[key] === "number") measured[key] = event[key];
         }
-        if (isMeaningfulModelStreamProgress(event)) watchdog.progress();
+        if (isMeaningfulModelStreamProgress(event)) {
+          watchdog.progress();
+          if (progress) {
+            const state = progress.observe(event);
+            if (state === "advanced") consecutiveRetries = 0;
+            // A live stream can be replaying its prefix. Clear the connection
+            // notice immediately, independently of the consecutive failure count.
+            if (state !== "empty") recovered();
+          }
+        }
         yield event;
       }
+      if (superseded) return;
       measured.completed = true;
       recovered();
       return;
@@ -2209,7 +2627,7 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
       watchdog.stop();
       attempt.dispose();
       try {
-        input.onRequestUsage?.(measured);
+        if (!superseded) input.onRequestUsage?.(measured);
       } catch (cause) {
         recordRuntimeError("tokenSaver.accounting", cause, {
           providerId: input.provider.id,
@@ -2234,6 +2652,32 @@ function linkedAbortController(parent: AbortSignal): {
   };
 }
 
+const MAX_ERROR_RESPONSE_BYTES = 512 * 1024;
+const MAX_ERROR_RESPONSE_CHARS = 100_000;
+
+async function readBoundedErrorResponse(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!response.body) return { text: "", truncated: false };
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  let truncated = false;
+  for await (const value of readResponseChunks(response.body, signal)) {
+    const remaining = MAX_ERROR_RESPONSE_BYTES - bytes;
+    if (value.byteLength > remaining) {
+      if (remaining) text += decoder.decode(value.subarray(0, remaining), { stream: true });
+      truncated = true;
+      break;
+    }
+    bytes += value.byteLength;
+    text += decoder.decode(value, { stream: true });
+  }
+  text += decoder.decode();
+  return { text, truncated };
+}
+
 async function* streamModelTurnInternal(
   input: StreamTurnInput,
   recordRequest: (fingerprint: WireCacheFingerprint) => void,
@@ -2246,6 +2690,8 @@ async function* streamModelTurnInternal(
       pdfReadMode(input.provider.protocol, input.model),
     ),
   };
+  input.signal.throwIfAborted();
+  if (input.isRequestCurrent?.() === false) return;
   const request = buildWireRequest(input);
   const headers = buildAuthHeaders({
     baseUrl: input.provider.baseUrl,
@@ -2255,6 +2701,30 @@ async function* streamModelTurnInternal(
     apiKey: input.apiKey,
   });
   headers.accept = "text/event-stream";
+  const gatewaySessionId = promptSessionAffinityKey({
+    provider: input.provider,
+    model: input.model,
+    cacheScope: input.cacheScope ?? "agent",
+    messages: input.messages,
+  });
+  if (gatewaySessionId) headers.session_id = gatewaySessionId;
+  const turnStateScope = gatewaySessionId
+    ? {
+        providerId: input.provider.id,
+        protocol: input.provider.protocol,
+        baseUrl: input.provider.baseUrl,
+        modelConfigId: input.model.id,
+        modelId: input.model.modelId,
+        authMode: input.provider.authMode,
+        customHeaderName: input.provider.customHeaderName,
+        apiKey: input.apiKey,
+        sessionId: input.messages[0]?.sessionId ?? "",
+        cacheScope: input.cacheScope ?? "agent",
+      }
+    : null;
+  const gatewayTurnState = turnStateScope ? input.gatewayTurnState?.read(turnStateScope) : null;
+  if (!turnStateScope) input.gatewayTurnState?.clear();
+  if (gatewayTurnState) headers[GATEWAY_TURN_STATE_HEADER] = gatewayTurnState;
   const body = JSON.stringify(request.body);
 
   input.signal.throwIfAborted();
@@ -2279,8 +2749,11 @@ async function* streamModelTurnInternal(
       model: input.model,
       systemPrompt: input.systemPrompt,
       baseSystemPrompt: input.baseSystemPrompt ?? input.systemPrompt,
-      messages: input.messages,
+      messages: input.messages
+        .filter((message) => !message.id.startsWith(WIRE_CONTEXT_MESSAGE_PREFIX))
+        .map(withoutWireContextPrefix),
       tools: input.tools,
+      cacheScope: input.cacheScope ?? "agent",
       reasoningLevel: input.reasoningLevel,
       ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
       ...(input.topP !== undefined ? { topP: input.topP } : {}),
@@ -2309,6 +2782,11 @@ async function* streamModelTurnInternal(
       signal: input.signal,
       redirect: "error",
     });
+    if (turnStateScope)
+      input.gatewayTurnState?.observe(
+        turnStateScope,
+        response.headers.get(GATEWAY_TURN_STATE_HEADER),
+      );
   } catch (error) {
     if (isModelWatchdogTimeout(input.signal.reason))
       throw new ModelRequestError(input.signal.reason.message, true, null, {
@@ -2334,7 +2812,11 @@ async function* streamModelTurnInternal(
   }
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "[Failed to read error response body]");
+    const errorBody = await readBoundedErrorResponse(response, input.signal).catch(() => ({
+      text: "[Failed to read error response body]",
+      truncated: false,
+    }));
+    const body = errorBody.text;
     if (isModelWatchdogTimeout(input.signal.reason))
       throw new ModelRequestError(input.signal.reason.message, true, null, {
         cause: input.signal.reason,
@@ -2343,7 +2825,7 @@ async function* streamModelTurnInternal(
     if (usage) yield usage;
     throw new ModelRequestError(
       redactSecrets(
-        `HTTP ${response.status} ${response.statusText}\nProvider: ${input.provider.name}\nEndpoint: ${input.provider.baseUrl}${request.path}\nRequest ID: ${response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? response.headers.get("cf-ray") ?? "(none)"}\n${body.slice(0, 100_000)}${body.length > 100_000 ? "\n[Response truncated at 100,000 characters]" : ""}`.trim(),
+        `HTTP ${response.status} ${response.statusText}\nProvider: ${input.provider.name}\nEndpoint: ${input.provider.baseUrl}${request.path}\nRequest ID: ${response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? response.headers.get("cf-ray") ?? "(none)"}\n${body.slice(0, MAX_ERROR_RESPONSE_CHARS)}${body.length > MAX_ERROR_RESPONSE_CHARS ? `\n[Response truncated at ${MAX_ERROR_RESPONSE_CHARS.toLocaleString("en-US")} characters]` : ""}${errorBody.truncated ? `\n[Response body exceeded ${MAX_ERROR_RESPONSE_BYTES / 1024} KiB; remaining bytes were not read]` : ""}`.trim(),
         [input.apiKey],
       ),
       retryableStatus(response.status),

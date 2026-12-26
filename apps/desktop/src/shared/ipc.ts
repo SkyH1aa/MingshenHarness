@@ -70,6 +70,9 @@ import type {
   SnapshotRestoreResult,
   SnapshotView,
   ToolingServerStatus,
+  TrajectoryHeaderCursor,
+  TrajectoryHeaderPage,
+  TrajectoryPayloadPage,
   TrajectoryView,
   UserCommandResult,
   WorkspaceDirectoryPage,
@@ -185,11 +188,18 @@ import type {
 } from "./quick-chat";
 import type {
   RunSettlementRecoveryListInput,
+  RunSettlementRecoveryPage,
   RunSettlementRecoveryResolveInput,
   RunSettlementRecoveryResult,
-  RunSettlementRecoveryView,
+  RunSettlementRecoveryRetryInput,
 } from "./run-settlement-recovery";
-import type { RunSteeringInput, RunSteeringReceipt, RunSteeringState } from "./run-steering";
+import type {
+  RunSteeringInput,
+  RunSteeringReceipt,
+  RunSteeringState,
+  RunSteeringTarget,
+  RunSteeringUpdate,
+} from "./run-steering";
 import type { RendererErrorReport, RuntimeLogStatus } from "./runtime-log";
 import type { ScenePowerState } from "./scene-power";
 import type { SessionBatchTarget } from "./session-catalog";
@@ -360,8 +370,11 @@ export const IPC_CHANNELS = {
   goalSetStatus: "goals:set-status",
   runSettlementRecoveryList: "run-settlement-recovery:list",
   runSettlementRecoveryResolve: "run-settlement-recovery:resolve",
+  runSettlementRecoveryRetry: "run-settlement-recovery:retry",
   runSteeringGet: "chat:steering-get",
   runSteeringSend: "chat:steering-send",
+  runSteeringUpdate: "chat:steering-update",
+  runSteeringWithdraw: "chat:steering-withdraw",
   autoDriveSuggest: "chat:autodrive-suggest",
   autoDriveCancel: "chat:autodrive-cancel",
   agentCoordinationGet: "chat:coordination-get",
@@ -465,6 +478,7 @@ export const IPC_CHANNELS = {
   mcpTest: "mcp:test",
   mcpOAuthStart: "mcp:oauth-start",
   agentProfilesList: "agents:profiles-list",
+  agentProfilesSync: "agents:profiles-sync",
   agentProfileSave: "agents:profile-save",
   agentProfileRemove: "agents:profile-remove",
   subagentModelOverrideGet: "agents:subagent-model-override-get",
@@ -484,6 +498,8 @@ export const IPC_CHANNELS = {
   snapshotRetentionSet: "workspace:snapshot-retention-set",
   snapshotRestore: "workspace:snapshot-restore",
   trajectoriesList: "trajectories:list",
+  trajectoryHeaders: "trajectories:headers",
+  trajectoryPayload: "trajectories:payload",
   trajectoryExport: "trajectories:export",
   customCommandsList: "commands:list",
   sessionTodos: "session-todos:list",
@@ -638,6 +654,7 @@ export interface MingshenDesktopApi {
   setDesktopShortcutRecording(recording: boolean): Promise<void>;
   getStartupAnimationEnabled(): Promise<boolean>;
   setStartupAnimationEnabled(enabled: boolean): Promise<boolean>;
+  reportStartupPainted(): void;
   getCompanionState(): Promise<CompanionState>;
   getCompanionPreferences(): Promise<CompanionPreferences>;
   setCompanionPreferences(patch: Partial<CompanionPreferences>): Promise<CompanionPreferences>;
@@ -812,12 +829,17 @@ export interface MingshenDesktopApi {
   setGoalStatus(input: GoalStatusIpcInput): Promise<GoalAggregate>;
   listRunSettlementRecoveries(
     input?: RunSettlementRecoveryListInput,
-  ): Promise<RunSettlementRecoveryView[]>;
+  ): Promise<RunSettlementRecoveryPage>;
   resolveRunSettlementRecovery(
     input: RunSettlementRecoveryResolveInput,
   ): Promise<RunSettlementRecoveryResult>;
+  retryRunSettlementRecovery(
+    input: RunSettlementRecoveryRetryInput,
+  ): Promise<RunSettlementRecoveryResult>;
   getRunSteering(sessionId: string): Promise<RunSteeringState | null>;
   steerRun(input: RunSteeringInput): Promise<RunSteeringReceipt>;
+  updateRunSteering(input: RunSteeringUpdate): Promise<void>;
+  withdrawRunSteering(input: RunSteeringTarget): Promise<void>;
   getAutoDriveSuggestions(sessionId: string): Promise<AutoDriveResult>;
   cancelAutoDrive(sessionId: string): Promise<void>;
   getAgentCoordination(sessionId: string): Promise<CoordinationStateView | null>;
@@ -945,6 +967,7 @@ export interface MingshenDesktopApi {
   testMcpServer(id: string): Promise<McpServerTestResult>;
   startMcpOAuth(id: string): Promise<McpOAuthStartResult>;
   listAgentProfiles(): Promise<AgentProfileView[]>;
+  syncAgentProfiles(sessionId: string): Promise<AgentProfileView[]>;
   saveAgentProfile(input: AgentProfileSaveInput): Promise<AgentProfileView>;
   removeAgentProfile(id: string): Promise<void>;
   getSubagentModelOverride(): Promise<import("./agent-profile-model").SubagentModelOverride>;
@@ -970,6 +993,16 @@ export interface MingshenDesktopApi {
   ): Promise<import("./domain").SnapshotRetention>;
   restoreSnapshot(snapshotId: string, workspacePath: string): Promise<SnapshotRestoreResult>;
   listTrajectories(sessionId: string, runId?: string): Promise<TrajectoryView[]>;
+  listTrajectoryHeaders(
+    sessionId: string,
+    cursor: TrajectoryHeaderCursor | null,
+  ): Promise<TrajectoryHeaderPage>;
+  getTrajectoryPayload(
+    sessionId: string,
+    runId: string,
+    eventId: string,
+    page: number,
+  ): Promise<TrajectoryPayloadPage>;
   exportTrajectory(
     sessionId: string,
     runId: string,

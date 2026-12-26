@@ -13,9 +13,12 @@ let locale: StartupPresentationLocale = "zh-CN";
 const listeners = new Set<Parameters<StartupPresentationApi["onStage"]>[0]>();
 let power: ScenePowerState | null = null;
 const powerListeners = new Set<(state: ScenePowerState) => void>();
+const powerWaiters = new Set<(state: ScenePowerState) => void>();
 const acceptPower = (value: unknown) => {
   if (!isScenePowerState(value) || (power && value.revision <= power.revision)) return;
   power = value;
+  for (const resolve of powerWaiters) resolve(value);
+  powerWaiters.clear();
   for (const listener of powerListeners) listener(value);
 };
 ipcRenderer.on(IPC_CHANNELS.scenePowerEvent, (_event, value: unknown) => acceptPower(value));
@@ -39,7 +42,8 @@ ipcRenderer.on(
 
 const api: StartupPresentationApi = {
   getScenePowerState() {
-    return power ? Promise.resolve(power) : ipcRenderer.invoke(IPC_CHANNELS.scenePowerGet);
+    if (power) return Promise.resolve(power);
+    return new Promise((resolve) => powerWaiters.add(resolve));
   },
   onScenePowerState(listener) {
     powerListeners.add(listener);
@@ -53,6 +57,9 @@ const api: StartupPresentationApi = {
   },
   skip() {
     ipcRenderer.send(STARTUP_PRESENTATION_CHANNELS.skip);
+  },
+  reportPainted() {
+    ipcRenderer.send(STARTUP_PRESENTATION_CHANNELS.startupPainted);
   },
 };
 

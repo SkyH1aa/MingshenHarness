@@ -8,6 +8,9 @@ import { ApprovalBroker } from "../permissions/approval-broker";
 import { PermissionStore } from "../permissions/permission-store";
 import { QuestionBroker } from "../permissions/question-broker";
 import { RuntimeService } from "../runtime/runtime-service";
+import { ProductionRunSettlementEffectObserver } from "../settlement/production-run-settlement-effect-observer";
+import { RunSettlementService } from "../settlement/run-settlement-service";
+import { SqliteRunSettlementStore } from "../settlement/sqlite-run-settlement-store";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import { type ToolExecutionResult, ToolRegistry } from "../tools/tool-registry";
@@ -23,6 +26,142 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
   vi.restoreAllMocks();
 });
+
+function insertUncertainCommandExchange(input: {
+  database: ReturnType<typeof openDatabase>;
+  sessionId: string;
+  runId: string;
+  callId: string;
+}): void {
+  const createdAt = new Date().toISOString();
+  const append = (type: string, payload: unknown) => {
+    const json = JSON.stringify(payload);
+    const sequence = Number(
+      (
+        input.database
+          .prepare("select coalesce(max(seq), 0) + 1 as seq from runtime_events where run_id = ?")
+          .get(input.runId) as { seq: number }
+      ).seq,
+    );
+    input.database
+      .prepare(
+        `insert into runtime_events(
+          session_id, run_id, seq, type, payload_json, byte_size, created_at
+        ) values(?,?,?,?,?,?,?)`,
+      )
+      .run(input.sessionId, input.runId, sequence, type, json, Buffer.byteLength(json), createdAt);
+  };
+  const message = (role: "assistant" | "tool", parts: unknown[]) => ({
+    type: "assistant_message",
+    sessionId: input.sessionId,
+    runId: input.runId,
+    message: {
+      id: crypto.randomUUID(),
+      sessionId: input.sessionId,
+      seq: 1,
+      role,
+      parts,
+      createdAt,
+    },
+  });
+  append(
+    "assistant_message",
+    message("assistant", [
+      {
+        type: "tool_call",
+        callId: input.callId,
+        name: "run_command",
+        arguments: JSON.stringify({ command: "npm test" }),
+        status: "pending",
+      },
+    ]),
+  );
+  append(
+    "assistant_message",
+    message("tool", [
+      {
+        type: "tool_result",
+        callId: input.callId,
+        output: "The command result could not be confirmed.",
+        isError: true,
+        outcome: {
+          status: "unverified",
+          effect: "uncertain",
+          retryable: false,
+          codes: ["SIDE_EFFECT_UNCERTAIN", "CLEANUP_UNCONFIRMED"],
+          validation: { status: "unverified", source: "builtin" },
+          evidence: [],
+        },
+      },
+    ]),
+  );
+}
+
+function insertCompletedToolExchange(input: {
+  database: ReturnType<typeof openDatabase>;
+  sessionId: string;
+  runId: string;
+  callId: string;
+  name: string;
+  argumentsText: string;
+  result: ToolExecutionResult;
+}): void {
+  const createdAt = new Date().toISOString();
+  const append = (type: string, payload: unknown) => {
+    const json = JSON.stringify(payload);
+    const sequence = Number(
+      (
+        input.database
+          .prepare("select coalesce(max(seq), 0) + 1 as seq from runtime_events where run_id = ?")
+          .get(input.runId) as { seq: number }
+      ).seq,
+    );
+    input.database
+      .prepare(
+        `insert into runtime_events(
+          session_id, run_id, seq, type, payload_json, byte_size, created_at
+        ) values(?,?,?,?,?,?,?)`,
+      )
+      .run(input.sessionId, input.runId, sequence, type, json, Buffer.byteLength(json), createdAt);
+  };
+  const message = (role: "assistant" | "tool", parts: unknown[]) => ({
+    type: "assistant_message",
+    sessionId: input.sessionId,
+    runId: input.runId,
+    message: {
+      id: crypto.randomUUID(),
+      sessionId: input.sessionId,
+      seq: 1,
+      role,
+      parts,
+      createdAt,
+    },
+  });
+  append(
+    "assistant_message",
+    message("assistant", [
+      {
+        type: "tool_call",
+        callId: input.callId,
+        name: input.name,
+        arguments: input.argumentsText,
+        status: "completed",
+      },
+    ]),
+  );
+  append(
+    "assistant_message",
+    message("tool", [
+      {
+        type: "tool_result",
+        callId: input.callId,
+        output: input.result.output,
+        isError: input.result.isError,
+        outcome: input.result.outcome,
+      },
+    ]),
+  );
+}
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "mingshen-claim-recovery-"));
@@ -81,9 +220,18 @@ async function fixture() {
     shutdown: async () => undefined,
     runCleanupState,
   } as unknown as NativeSandboxService);
+  const settlementObserver = new ProductionRunSettlementEffectObserver(database, {
+    runCleanupState,
+  });
+  const settlements = new RunSettlementService(
+    new SqliteRunSettlementStore(database),
+    () => new Date(),
+    settlementObserver,
+  );
   const chat = new ChatService({
     repository,
     runtimeService: runtime,
+    runSettlementService: settlements,
     planClaims,
     permissions: new PermissionStore(),
     approvalBroker: new ApprovalBroker(),
@@ -119,8 +267,13 @@ async function fixture() {
     ): boolean;
     workspaceBarrierKey(session: SessionView): string | null;
     executionSafety: ExecutionSafetyService;
+    trackPlanStepClaim(
+      runId: string,
+      claim: { id: string; sessionId: string; claimVersion: number },
+    ): void;
     acceptedRunIds: Map<string, string>;
     activeRuns: Map<string, AbortController>;
+    activeToolCalls: Map<string, number>;
     runPromises: Map<string, Promise<unknown>>;
     activePlanStepClaims: Map<string, Map<string, { heartbeat: ReturnType<typeof setInterval> }>>;
     pendingPlanStepClaims: Map<
@@ -177,7 +330,13 @@ async function fixture() {
     expect(planClaims.getClaim(claimId)?.status).toBe("stale");
   };
   let sequence = 0;
-  const call = (owner: SessionView, runId: string, name: string, args: Record<string, unknown>) =>
+  const call = (
+    owner: SessionView,
+    runId: string,
+    name: string,
+    args: Record<string, unknown>,
+    callId = `fixture-call-${++sequence}`,
+  ) =>
     internal.executeToolCall({
       session: owner,
       runId,
@@ -185,7 +344,7 @@ async function fixture() {
       toolCall: {
         name,
         arguments: JSON.stringify(args),
-        callId: `fixture-call-${++sequence}`,
+        callId,
         index: 0,
       },
     });
@@ -223,6 +382,8 @@ async function fixture() {
     confirmRunStopped,
     runCleanupState,
     registry,
+    settlementObserver,
+    settlements,
     chat,
     internal,
     session,
@@ -241,6 +402,67 @@ async function fixture() {
 }
 
 describe("plan claim recovery through the chat runtime", () => {
+  it("preserves dependencies when a legacy start identifies a step by title", async () => {
+    const f = await fixture();
+    const run = f.admit(f.session, "legacy-dependency");
+    f.activate(f.session, run);
+    const next = { ...f.todo, id: "next", content: "Publish", dependsOn: [f.todo.id] };
+    const plan = f.chat.workbench.update({
+      sessionId: f.session.id,
+      revision: f.initialPlan.revision,
+      steps: [f.todo, next],
+    });
+    const result = await f.call(f.session, run, "update_todos", {
+      revision: plan.revision,
+      todos: [f.todo, { content: next.content, status: "in_progress" }],
+    });
+    expect(result.output).toContain("PLAN_DEPENDENCY_INCOMPLETE");
+    expect(f.chat.workbench.state(f.session.id).plan).toEqual(plan);
+    expect(f.planClaims.listClaims(f.session.id)).toHaveLength(0);
+  });
+
+  it("supports legacy in_progress updates, a real file write and completion under the same claim", async () => {
+    const f = await fixture();
+    const run = f.admit(f.session, "legacy-start");
+    f.activate(f.session, run);
+    const update = (status: string) =>
+      f.call(f.session, run, "update_todos", {
+        revision: f.chat.workbench.state(f.session.id).plan.revision,
+        todos: [{ ...f.todo, status }],
+      });
+    const start = await update("in_progress");
+    expect(start.isError, start.output).toBe(false);
+    expect((await update("in_progress")).isError).toBe(false);
+    expect(f.planClaims.listClaims(f.session.id)).toHaveLength(1);
+    const write = await f.call(f.session, run, "write_file", {
+      path: "check.txt",
+      content: "checked",
+    });
+    expect(write.isError, write.output).toBe(false);
+    expect(await readFile(join(f.root, "check.txt"), "utf8")).toBe("checked");
+    expect((await update("completed")).isError).toBe(false);
+    expect((await update("in_progress")).output).toContain("PLAN_STEP_TERMINAL");
+  });
+
+  it("rolls back a legacy start at a breakpoint without taking a claim", async () => {
+    const f = await fixture();
+    const run = f.admit(f.session, "legacy-breakpoint");
+    f.activate(f.session, run);
+    const plan = f.chat.workbench.update({
+      sessionId: f.session.id,
+      revision: f.initialPlan.revision,
+      breakpoints: [f.todo.id],
+    });
+    const result = await f.call(f.session, run, "update_todos", {
+      revision: plan.revision,
+      todos: [{ ...f.todo, status: "in_progress" }],
+    });
+    expect(result.isError).toBe(true);
+    expect(result.output).toMatch(/breakpoint/i);
+    expect(f.chat.workbench.state(f.session.id).plan).toEqual(plan);
+    expect(f.planClaims.listClaims(f.session.id)).toHaveLength(0);
+  });
+
   it.each(["completed", "failed", "interrupted"] as const)(
     "returns an unfinished active step to pending after a safely settled %s run",
     async (outcome) => {
@@ -726,6 +948,335 @@ describe("plan claim recovery through the chat runtime", () => {
     await expect(readFile(join(f.root, "blocked.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("does not offer recovery confirmation while another owner is still active", async () => {
+    const f = await fixture();
+    const oldRun = f.admit(f.child, "still-active-recovery-owner");
+    const oldClaim = f.createOldClaim(f.child, oldRun);
+    f.activate(f.child, oldRun);
+    f.expire(oldClaim.id);
+    const newRun = f.admit(f.session, "active-owner-resolver");
+    f.activate(f.session, newRun);
+
+    const inspected = await f.call(f.session, newRun, "read_file", { path: "state.txt" });
+    expect(inspected.isError, inspected.output).toBe(false);
+    const inspectedAgain = await f.call(f.session, newRun, "read_file", { path: "state.txt" });
+    expect(inspectedAgain.isError, inspectedAgain.output).toBe(false);
+    const recovery = await f.call(f.session, newRun, "resolve_interrupted", {
+      summary: "Inspected the workspace while the previous owner was still active.",
+    });
+
+    expect(recovery.isError).toBe(true);
+    expect(recovery.output).toContain("RECOVERY_INSPECTION_REQUIRED");
+    expect(f.questions.list()).toHaveLength(0);
+    expect(f.planClaims.getClaim(oldClaim.id)?.status).toBe("stale");
+    expect(f.confirmRunStopped).not.toHaveBeenCalledWith(oldRun);
+  });
+
+  it("records an expired heartbeat only once and keeps the claim blocked", async () => {
+    const f = await fixture();
+    const runId = f.admit(f.session, "expired-heartbeat-run");
+    f.activate(f.session, runId);
+    const claim = f.createOldClaim(f.session, runId);
+    f.expire(claim.id);
+    const staleClaim = f.planClaims.getClaim(claim.id);
+    if (!staleClaim) throw new Error("Fixture stale claim missing");
+    const heartbeat = vi.spyOn(f.chat.workbench, "heartbeatClaim").mockImplementation(() => {
+      throw new Error("Fixture heartbeat failure");
+    });
+
+    const callbacks: Array<() => void> = [];
+    const interval = setInterval(() => undefined, 60_000);
+    interval.unref();
+    const fakeSetInterval = ((callback: () => void) => {
+      callbacks.push(callback);
+      return interval;
+    }) as typeof setInterval;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation(fakeSetInterval);
+    try {
+      f.internal.trackPlanStepClaim(runId, claim);
+      expect(callbacks).toHaveLength(1);
+      callbacks[0]?.();
+      callbacks[0]?.();
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearInterval(interval);
+    }
+
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    const uncertaintyId = `plan-claim:${claim.id}:${staleClaim.claimVersion}`;
+    expect(
+      f.internal.executionSafety
+        .inspect(runId)
+        ?.uncertain.filter((callId) => callId === uncertaintyId),
+    ).toEqual([uncertaintyId]);
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+    expect(f.internal.activePlanStepClaims.has(runId)).toBe(false);
+  });
+
+  it("recovers a stale claim owned by the current run after inspection and confirmation", async () => {
+    const f = await fixture();
+    const runId = f.admit(f.session, "current-stale-claim-run");
+    f.activate(f.session, runId);
+    const claim = f.createOldClaim(f.session, runId);
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId,
+      state: "running",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [],
+    });
+    f.expire(claim.id);
+
+    const beginBeforeRecovery = await f.call(f.session, runId, "begin_plan_step", {
+      revision: f.initialPlan.revision,
+      step_id: f.todo.id,
+    });
+    expect(beginBeforeRecovery.isError).toBe(true);
+    expect(beginBeforeRecovery.output).toContain("PLAN_CLAIM_RECOVERY_REQUIRED");
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+
+    const withoutInspection = await f.call(f.session, runId, "resolve_interrupted", {
+      summary: "The command timed out.",
+    });
+    expect(withoutInspection.isError).toBe(true);
+    expect(withoutInspection.output).toContain("RECOVERY_INSPECTION_REQUIRED");
+    expect(f.questions.list()).toHaveLength(0);
+
+    const inspected = await f.call(f.session, runId, "read_file", { path: "state.txt" });
+    expect(inspected.isError, inspected.output).toBe(false);
+    expect(inspected.output).toContain("RECOVERY_INSPECTION_EVIDENCE");
+
+    const pending = f.call(f.session, runId, "resolve_interrupted", {
+      summary: "Read the current workspace state after the plan claim expired.",
+    });
+    const paused = await f.answer(pending, "保持暂停");
+    expect(paused.isError).toBe(true);
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+
+    const retryRecovery = f.call(f.session, runId, "resolve_interrupted", {
+      summary:
+        "The inspected workspace state is unchanged; keep the step pending for a fresh claim.",
+    });
+    const recovered = await f.answer(retryRecovery, "继续执行");
+    expect(recovered.isError, recovered.output).toBe(false);
+    expect(recovered.output).toContain("1 old plan claim(s) released");
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("released");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
+    const duplicateRecovery = await f.call(f.session, runId, "resolve_interrupted", {
+      summary: "This recovery was already confirmed.",
+    });
+    expect(duplicateRecovery.isError).toBe(true);
+    expect(duplicateRecovery.output).toContain("RUN_SETTLEMENT_INCOMPLETE");
+    expect(duplicateRecovery.output).toContain(runId);
+    expect(duplicateRecovery.output).not.toContain("No unresolved side effect");
+    expect(f.questions.list()).toHaveLength(0);
+    expect(f.confirmRunStopped).toHaveBeenCalledTimes(1);
+
+    const beginAfterRecovery = await f.call(f.session, runId, "begin_plan_step", {
+      revision: f.chat.workbench.state(f.session.id).plan.revision,
+      step_id: f.todo.id,
+    });
+    expect(beginAfterRecovery.isError, beginAfterRecovery.output).toBe(false);
+    const write = await f.call(f.session, runId, "write_file", {
+      path: "after-recovery.txt",
+      content: "The confirmed run resumed with a fresh claim.",
+    });
+    expect(write.isError, write.output).toBe(false);
+    expect(await readFile(join(f.root, "after-recovery.txt"), "utf8")).toBe(
+      "The confirmed run resumed with a fresh claim.",
+    );
+  });
+
+  it("settles an uncertain command and releases the same run's expired claim after confirmation", async () => {
+    const f = await fixture();
+    const runId = f.admit(f.session, "same-run-claim-and-command-recovery");
+    f.activate(f.session, runId);
+    const claim = f.createOldClaim(f.session, runId);
+    const uncertainCallId = "same-run-uncertain-command";
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId,
+      state: "running",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: uncertainCallId, name: "run_command", state: "executing" }],
+    });
+    f.internal.executionSafety.markUncertain(runId, uncertainCallId);
+    f.expire(claim.id);
+    insertUncertainCommandExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId,
+      callId: uncertainCallId,
+    });
+
+    const beginBeforeRecovery = await f.call(f.session, runId, "begin_plan_step", {
+      revision: f.initialPlan.revision,
+      step_id: f.todo.id,
+    });
+    expect(beginBeforeRecovery.isError).toBe(true);
+    expect(beginBeforeRecovery.output).toMatch(/PLAN_CLAIM_(?:RECOVERY_REQUIRED|CONFLICT)/);
+
+    f.settlements.begin({
+      runId,
+      sessionId: f.session.id,
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(() => f.settlements.advanceThroughEffectDomains(runId)).toThrowError(
+      /effect is uncertain/i,
+    );
+    const pendingSettlement = f.settlements.get(runId);
+    if (!pendingSettlement) throw new Error("Expected the run settlement to be present.");
+    // The first failed effect-domain advance durably marks the run as needing
+    // reconciliation. Do not attempt to overwrite that reason in the fixture:
+    // the production CAS intentionally rejects a second, different blocker.
+    expect(pendingSettlement.reconciliationState).toBe("needs_reconciliation");
+    expect(pendingSettlement.reconciliationReason).toMatch(/effect is uncertain/i);
+
+    const inspectionCallId = "same-run-recovery-inspection";
+    const inspectionArguments = { path: "state.txt" };
+    const inspection = await f.call(
+      f.session,
+      runId,
+      "read_file",
+      inspectionArguments,
+      inspectionCallId,
+    );
+    expect(inspection.isError, inspection.output).toBe(false);
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId,
+      callId: inspectionCallId,
+      name: "read_file",
+      argumentsText: JSON.stringify(inspectionArguments),
+      result: inspection,
+    });
+
+    const resolverCallId = "same-run-resolve-interrupted";
+    const resolverArguments = {
+      summary: "Inspected the command result and current workspace before releasing the claim.",
+    };
+    const pendingRecovery = f.call(
+      f.session,
+      runId,
+      "resolve_interrupted",
+      resolverArguments,
+      resolverCallId,
+    );
+    const recovered = await f.answer(pendingRecovery, "继续执行");
+    expect(recovered.isError, recovered.output).toBe(false);
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("released");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId,
+      callId: resolverCallId,
+      name: "resolve_interrupted",
+      argumentsText: JSON.stringify(resolverArguments),
+      result: recovered,
+    });
+
+    expect(() => f.settlements.verifyEffectDomains(runId)).not.toThrow();
+    expect(f.settlementObserver.observe(runId, "tools")).toMatchObject({ state: "settled" });
+    const settlement = f.settlements.get(runId);
+    if (!settlement) throw new Error("Expected the recovered settlement to be present.");
+    f.runtime.transitionRun(runId, "interrupted", "The task stopped after recovery.");
+    f.settlements.resumeAfterReconciliation({
+      runId,
+      expectedRevision: settlement.revision,
+      observedPhase: settlement.phase,
+      reason: "The uncertain command was inspected and the expired claim was released.",
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(f.settlements.advanceThroughEffectDomains(runId).phase).toBe("claims_settled");
+    expect(
+      f.settlements.advanceThrough(runId, "queue_settled", {
+        intendedTerminalStatus: "interrupted",
+        terminalReason: "The task stopped after recovery.",
+      }),
+    ).toMatchObject({ reconciliationState: "settled" });
+    expect(f.settlements.listIncomplete({ sessionId: f.session.id })).toEqual([]);
+    f.internal.activeRuns.delete(f.session.id);
+    f.internal.acceptedRunIds.delete(f.session.id);
+    expect(() =>
+      (
+        f.chat as unknown as {
+          assertRunSettlementAdmission: (sessionId: string, operation: string) => void;
+        }
+      ).assertRunSettlementAdmission(f.session.id, "chat:send"),
+    ).not.toThrow();
+
+    const beginAfterRecovery = await f.call(f.session, runId, "begin_plan_step", {
+      revision: f.chat.workbench.state(f.session.id).plan.revision,
+      step_id: f.todo.id,
+    });
+    expect(beginAfterRecovery.isError, beginAfterRecovery.output).toBe(false);
+  }, 20_000);
+
+  it("keeps a current-run stale claim blocked while its command is active", async () => {
+    const f = await fixture();
+    const runId = f.admit(f.session, "current-active-command-claim");
+    f.activate(f.session, runId);
+    const claim = f.createOldClaim(f.session, runId);
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId,
+      state: "running",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [],
+    });
+    f.expire(claim.id);
+    f.runCleanupState.mockReturnValue("active");
+
+    const inspected = await f.call(f.session, runId, "read_file", { path: "state.txt" });
+    expect(inspected.isError, inspected.output).toBe(false);
+    const recovery = await f.call(f.session, runId, "resolve_interrupted", {
+      summary: "Inspect the command's current effect.",
+    });
+    expect(recovery.isError).toBe(true);
+    expect(recovery.output).toContain("RECOVERY_WRITER_ACTIVE");
+    expect(f.questions.list()).toHaveLength(0);
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("in_progress");
+    expect(f.confirmRunStopped).not.toHaveBeenCalledWith(runId);
+  });
+
+  it("rechecks concurrent current-run tool activity when stale-claim recovery is confirmed", async () => {
+    const f = await fixture();
+    const runId = f.admit(f.session, "current-concurrent-claim-tools");
+    f.activate(f.session, runId);
+    const claim = f.createOldClaim(f.session, runId);
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId,
+      state: "running",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [],
+    });
+    f.expire(claim.id);
+    const inspected = await f.call(f.session, runId, "read_file", { path: "state.txt" });
+    expect(inspected.isError, inspected.output).toBe(false);
+    const pending = f.call(f.session, runId, "resolve_interrupted", {
+      summary: "Inspect the workspace before accepting the expired claim recovery.",
+    });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    f.internal.activeToolCalls.set(runId, 2);
+    const blocked = await f.answer(pending, "继续执行");
+    expect(blocked.isError).toBe(true);
+    expect(blocked.output).toContain("RECOVERY_WRITER_ACTIVE");
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+    expect(f.confirmRunStopped).not.toHaveBeenCalledWith(runId);
+  });
+
   it("keeps a stale claim protected while another session holds a workspace write lease", async () => {
     const f = await fixture();
     const oldRun = f.admit(f.child, "prior-clean-child-run");
@@ -951,6 +1502,8 @@ describe("plan claim recovery through the chat runtime", () => {
       step_id: f.todo.id,
     });
     expect(begin.isError, begin.output).toBe(false);
+    const claim = f.planClaims.listClaims(f.session.id)[0];
+    if (!claim) throw new Error("Expected run_command to own the current plan step.");
     const realExecute = f.registry.execute.bind(f.registry);
     let commandCallId = "";
     vi.spyOn(f.registry, "execute").mockImplementation(async (name, args, context) => {
@@ -976,6 +1529,7 @@ describe("plan claim recovery through the chat runtime", () => {
     expect(await readFile(join(f.root, "command-effect.txt"), "utf8")).toBe(
       "Uncertain fixture effect",
     );
+    f.expire(claim.id);
     const inspected = await f.call(f.session, runId, "read_file", { path: "command-effect.txt" });
     expect(inspected.isError, inspected.output).toBe(false);
     expect(inspected.output).toContain("RECOVERY_INSPECTION_EVIDENCE");
@@ -994,6 +1548,21 @@ describe("plan claim recovery through the chat runtime", () => {
     expect(f.confirmRunStopped).toHaveBeenCalledWith(runId);
     expect(f.internal.fileLocks.hasRun(runId)).toBe(false);
     expect(f.internal.executionSafety.inspect(runId)?.resolved).toBe(true);
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("released");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
+    const reclaimed = await f.call(f.session, runId, "begin_plan_step", {
+      revision: f.chat.workbench.state(f.session.id).plan.revision,
+      step_id: f.todo.id,
+    });
+    expect(reclaimed.isError, reclaimed.output).toBe(false);
+    const write = await f.call(f.session, runId, "write_file", {
+      path: "after-command-recovery.txt",
+      content: "The expired claim was released after confirmed recovery.",
+    });
+    expect(write.isError, write.output).toBe(false);
+    expect(await readFile(join(f.root, "after-command-recovery.txt"), "utf8")).toBe(
+      "The expired claim was released after confirmed recovery.",
+    );
   });
 
   it.each(["same session", "child session"] as const)(
@@ -1050,6 +1619,16 @@ describe("plan claim recovery through the chat runtime", () => {
       expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("pending");
       expect(f.repository.getSetting(barrierKey)).toBeNull();
       expect(f.confirmRunStopped).toHaveBeenCalledWith(oldRun);
+      const recoveryRecord = f.database
+        .prepare(
+          `select payload_json from trajectories
+           where session_id = ? and run_id = ? and type = 'recovery_decision'
+           order by sequence desc limit 1`,
+        )
+        .get(owner.id, oldRun) as { payload_json?: string } | undefined;
+      expect(
+        recoveryRecord?.payload_json ? JSON.parse(recoveryRecord.payload_json).affectedCalls : null,
+      ).toContainEqual({ runId: oldRun, callId: "unknown-write" });
       const begin = await f.call(f.session, newRun, "begin_plan_step", {
         revision: f.chat.workbench.state(f.session.id).plan.revision,
         step_id: f.todo.id,
@@ -1065,6 +1644,409 @@ describe("plan claim recovery through the chat runtime", () => {
       );
     },
   );
+
+  it("unlocks the stale-claim and uncertain-command settlement deadlock end to end", async () => {
+    const f = await fixture();
+    const oldRun = f.admit(f.session, "deadlocked-command-owner");
+    const oldClaim = f.createOldClaim(f.session, oldRun);
+    const uncertainCallId = "uncertain-command-from-exported-log";
+    f.runtime.transitionRun(oldRun, "interrupted", "The command result was not confirmed.");
+    f.chat.workbench.checkpoint(f.session.id, {
+      runId: oldRun,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: uncertainCallId, name: "run_command", state: "executing" }],
+    });
+    f.repository.setSetting(`workbench.recovery.${f.session.id}`, {
+      uncertain: [uncertainCallId],
+    });
+    const barrierKey = f.internal.workspaceBarrierKey(f.session);
+    if (!barrierKey) throw new Error("Fixture workspace barrier key missing");
+    f.repository.setSetting(barrierKey, {
+      sessionId: f.session.id,
+      runId: oldRun,
+      owners: [{ sessionId: f.session.id, runId: oldRun }],
+      updatedAt: new Date().toISOString(),
+    });
+    f.expire(oldClaim.id);
+    insertUncertainCommandExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId: oldRun,
+      callId: uncertainCallId,
+    });
+
+    f.settlements.begin({
+      runId: oldRun,
+      sessionId: f.session.id,
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(() => f.settlements.advanceThroughEffectDomains(oldRun)).toThrowError(
+      /effect is uncertain/i,
+    );
+    expect(f.settlements.get(oldRun)).toMatchObject({
+      phase: "pending_effects",
+      reconciliationState: "needs_reconciliation",
+    });
+
+    const resolverRun = f.admit(f.session, "deadlocked-command-resolver");
+    f.activate(f.session, resolverRun);
+    const inspectionCallId = "deadlocked-command-inspection";
+    const inspectionArguments = { path: "state.txt" };
+    const inspection = await f.call(
+      f.session,
+      resolverRun,
+      "read_file",
+      inspectionArguments,
+      inspectionCallId,
+    );
+    expect(inspection.isError, inspection.output).toBe(false);
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId: resolverRun,
+      callId: inspectionCallId,
+      name: "read_file",
+      argumentsText: JSON.stringify(inspectionArguments),
+      result: inspection,
+    });
+    const resolverCallId = "deadlocked-command-resolver-call";
+    const resolverArguments = {
+      summary: "Inspected the workspace after the uncertain command and stopped its resources.",
+    };
+    const pending = f.call(
+      f.session,
+      resolverRun,
+      "resolve_interrupted",
+      resolverArguments,
+      resolverCallId,
+    );
+    const recovered = await f.answer(pending, "继续执行");
+    expect(recovered.isError, recovered.output).toBe(false);
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId: resolverRun,
+      callId: resolverCallId,
+      name: "resolve_interrupted",
+      argumentsText: JSON.stringify(resolverArguments),
+      result: recovered,
+    });
+    expect(f.planClaims.getClaim(oldClaim.id)?.status).toBe("released");
+    expect(f.repository.getSetting(barrierKey)).toBeNull();
+    expect(f.confirmRunStopped).toHaveBeenCalledWith(oldRun);
+
+    const recoveryRecord = f.database
+      .prepare(
+        `select payload_json from trajectories
+         where session_id = ? and run_id = ? and type = 'recovery_decision'
+         order by sequence desc limit 1`,
+      )
+      .get(f.session.id, oldRun) as { payload_json?: string } | undefined;
+    expect(
+      recoveryRecord?.payload_json ? JSON.parse(recoveryRecord.payload_json).affectedCalls : null,
+    ).toContainEqual({ runId: oldRun, callId: uncertainCallId });
+    expect(f.settlements.get(oldRun)).toMatchObject({
+      reconciliationState: "needs_reconciliation",
+    });
+
+    const settlement = f.settlements.get(oldRun);
+    if (!settlement) throw new Error("Expected the deadlocked settlement record.");
+    expect(
+      f.settlements.resumeAfterReconciliation({
+        runId: oldRun,
+        expectedRevision: settlement.revision,
+        observedPhase: settlement.phase,
+        reason: "The uncertain command was inspected and explicitly released.",
+        intendedTerminalStatus: "interrupted",
+      }),
+    ).toMatchObject({ reconciliationState: "active" });
+    expect(f.settlements.advanceThroughEffectDomains(oldRun).phase).toBe("claims_settled");
+    expect(
+      f.settlements.advanceThrough(oldRun, "queue_settled", {
+        intendedTerminalStatus: "interrupted",
+        terminalReason: "Recovered after an uncertain command.",
+      }),
+    ).toMatchObject({
+      phase: "queue_settled",
+      reconciliationState: "settled",
+    });
+    expect(
+      f.settlements
+        .listIncomplete({ sessionId: f.session.id })
+        .some((item) => item.runId === oldRun),
+    ).toBe(false);
+
+    f.internal.activeRuns.delete(f.session.id);
+    f.internal.acceptedRunIds.delete(f.session.id);
+    expect(f.chat.isSessionBusy(f.session.id, true, resolverRun)).toBe(false);
+    const admission = (
+      f.chat as unknown as {
+        assertRunSettlementAdmission: (
+          sessionId: string,
+          operation: string,
+          acceptedRunId?: string,
+        ) => void;
+      }
+    ).assertRunSettlementAdmission.bind(f.chat);
+    expect(() => admission(f.session.id, "chat:send", resolverRun)).not.toThrow();
+  }, 20_000);
+
+  it("does not treat an incomplete terminal owner as active, while still guarding live recovery effects", async () => {
+    const f = await fixture();
+    const oldRun = f.admit(f.child, "settlement-owned-child");
+    const oldClaim = f.createOldClaim(f.child, oldRun);
+    const uncertainCallId = "settlement-owned-command";
+    f.runtime.transitionRun(oldRun, "interrupted", "The command result was not confirmed.");
+    f.chat.workbench.checkpoint(f.child.id, {
+      runId: oldRun,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: uncertainCallId, name: "run_command", state: "executing" }],
+    });
+    f.repository.setSetting(`workbench.recovery.${f.child.id}`, {
+      uncertain: [uncertainCallId],
+    });
+    const barrierKey = f.internal.workspaceBarrierKey(f.child);
+    if (!barrierKey) throw new Error("Fixture workspace barrier key missing");
+    f.repository.setSetting(barrierKey, {
+      sessionId: f.child.id,
+      runId: oldRun,
+      owners: [{ sessionId: f.child.id, runId: oldRun }],
+      updatedAt: new Date().toISOString(),
+    });
+    f.expire(oldClaim.id);
+    insertUncertainCommandExchange({
+      database: f.database,
+      sessionId: f.child.id,
+      runId: oldRun,
+      callId: uncertainCallId,
+    });
+    f.settlements.begin({
+      runId: oldRun,
+      sessionId: f.child.id,
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(() => f.settlements.advanceThroughEffectDomains(oldRun)).toThrowError(
+      /effect is uncertain/i,
+    );
+    expect(f.chat.isSessionBusy(f.child.id)).toBe(true);
+
+    const resolverRun = f.admit(f.session, "settlement-child-resolver");
+    f.activate(f.session, resolverRun);
+    expect((await f.call(f.session, resolverRun, "read_file", { path: "state.txt" })).isError).toBe(
+      false,
+    );
+    f.runCleanupState.mockReturnValue("clear");
+    const pending = f.call(f.session, resolverRun, "resolve_interrupted", {
+      summary: "Inspected the terminal child command and its workspace state.",
+    });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+    const paused = await f.answer(pending, "保持暂停");
+    expect(paused.isError).toBe(true);
+
+    f.internal.activeToolCalls.set(oldRun, 1);
+    const activeTool = await f.call(f.session, resolverRun, "resolve_interrupted", {
+      summary: "Attempt recovery while the child still owns a tool call.",
+    });
+    expect(activeTool.isError).toBe(true);
+    expect(activeTool.output).toContain("RECOVERY_WRITER_ACTIVE");
+    f.internal.activeToolCalls.delete(oldRun);
+
+    f.runCleanupState.mockReturnValue("active");
+    const activeCleanup = await f.call(f.session, resolverRun, "resolve_interrupted", {
+      summary: "Attempt recovery while the child command cleanup is still active.",
+    });
+    expect(activeCleanup.isError).toBe(true);
+    expect(activeCleanup.output).toContain("RECOVERY_WRITER_ACTIVE");
+  }, 20_000);
+
+  it("requires exact child call evidence before settling a 1.4.00 cross-session recovery", async () => {
+    const f = await fixture();
+    const oldRun = f.admit(f.child, "legacy-cross-session-owner");
+    const oldClaim = f.createOldClaim(f.child, oldRun);
+    const uncertainCallId = "legacy-child-command";
+    f.runtime.transitionRun(oldRun, "interrupted", "The command result was not confirmed.");
+    f.chat.workbench.checkpoint(f.child.id, {
+      runId: oldRun,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: uncertainCallId, name: "run_command", state: "executing" }],
+    });
+    f.repository.setSetting(`workbench.recovery.${f.child.id}`, {
+      uncertain: [uncertainCallId],
+    });
+    const barrierKey = f.internal.workspaceBarrierKey(f.child);
+    if (!barrierKey) throw new Error("Fixture workspace barrier key missing");
+    f.repository.setSetting(barrierKey, {
+      sessionId: f.child.id,
+      runId: oldRun,
+      owners: [{ sessionId: f.child.id, runId: oldRun }],
+      updatedAt: new Date().toISOString(),
+    });
+    f.expire(oldClaim.id);
+    insertUncertainCommandExchange({
+      database: f.database,
+      sessionId: f.child.id,
+      runId: oldRun,
+      callId: uncertainCallId,
+    });
+
+    f.settlements.begin({
+      runId: oldRun,
+      sessionId: f.child.id,
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(() => f.settlements.advanceThroughEffectDomains(oldRun)).toThrowError(
+      /effect is uncertain/i,
+    );
+
+    const resolverRun = f.admit(f.session, "legacy-cross-session-resolver");
+    f.activate(f.session, resolverRun);
+    const inspectionCallId = "legacy-parent-inspection";
+    const inspectionArguments = { path: "state.txt" };
+    const inspection = await f.call(
+      f.session,
+      resolverRun,
+      "read_file",
+      inspectionArguments,
+      inspectionCallId,
+    );
+    expect(inspection.isError, inspection.output).toBe(false);
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId: resolverRun,
+      callId: inspectionCallId,
+      name: "read_file",
+      argumentsText: JSON.stringify(inspectionArguments),
+      result: inspection,
+    });
+    const resolverCallId = "legacy-parent-recovery";
+    const resolverArguments = { summary: "Inspected the child command's workspace state." };
+    const pending = f.call(
+      f.session,
+      resolverRun,
+      "resolve_interrupted",
+      resolverArguments,
+      resolverCallId,
+    );
+    const recovered = await f.answer(pending, "继续执行");
+    expect(recovered.isError, recovered.output).toBe(false);
+    insertCompletedToolExchange({
+      database: f.database,
+      sessionId: f.session.id,
+      runId: resolverRun,
+      callId: resolverCallId,
+      name: "resolve_interrupted",
+      argumentsText: JSON.stringify(resolverArguments),
+      result: recovered,
+    });
+    expect(f.planClaims.getClaim(oldClaim.id)?.status).toBe("released");
+    expect(f.repository.getSetting(barrierKey)).toBeNull();
+
+    const ownerRecord = f.database
+      .prepare(
+        `select id from trajectories
+         where session_id = ? and run_id = ? and type = 'recovery_decision'
+         order by sequence desc limit 1`,
+      )
+      .get(f.child.id, oldRun) as { id: string } | undefined;
+    if (!ownerRecord) throw new Error("Expected owner recovery record.");
+    expect(f.settlementObserver.observe(oldRun, "tools")).toMatchObject({
+      state: "settled",
+      refs: expect.arrayContaining([`trajectory-recovery:${ownerRecord.id}:${uncertainCallId}`]),
+    });
+
+    const resolverRecord = f.database
+      .prepare(
+        `select id, payload_json from trajectories
+         where session_id = ? and run_id = ? and type = 'recovery_decision'
+         order by sequence desc limit 1`,
+      )
+      .get(f.session.id, resolverRun) as { id: string; payload_json: string } | undefined;
+    if (!resolverRecord) throw new Error("Expected resolver recovery record.");
+    const legacyPayload = JSON.parse(resolverRecord.payload_json) as Record<string, unknown>;
+    expect(legacyPayload.affectedRunIds).toEqual(expect.arrayContaining([oldRun, resolverRun]));
+    expect(legacyPayload.affectedCallIds).not.toEqual(expect.arrayContaining([uncertainCallId]));
+    delete legacyPayload.resolverRunId;
+    delete legacyPayload.resolverSessionId;
+    delete legacyPayload.affectedCalls;
+    f.database
+      .prepare("update trajectories set payload_json = ? where id = ?")
+      .run(JSON.stringify(legacyPayload), resolverRecord.id);
+    expect(
+      f.database
+        .prepare(
+          "delete from trajectories where session_id = ? and run_id = ? and type = 'recovery_decision'",
+        )
+        .run(f.child.id, oldRun).changes,
+    ).toBe(1);
+
+    expect(f.settlementObserver.observe(oldRun, "tools")).toMatchObject({
+      state: "blocked",
+      blocker: expect.stringContaining(uncertainCallId),
+    });
+    const blockedSettlement = f.settlements.get(oldRun);
+    if (!blockedSettlement) throw new Error("Expected the child settlement record.");
+    expect(blockedSettlement.reconciliationState).toBe("needs_reconciliation");
+    expect(() =>
+      f.settlements.resumeAfterReconciliation({
+        runId: oldRun,
+        expectedRevision: blockedSettlement.revision,
+        observedPhase: blockedSettlement.phase,
+        reason: "Attempted reconciliation without the child call binding.",
+        intendedTerminalStatus: "interrupted",
+      }),
+    ).toThrowError(/effect is uncertain/i);
+
+    // A genuine 1.4.00 receipt can settle only when its flat call list names the
+    // child call and durable evidence proves that call has one owning run.
+    const exactLegacyPayload = {
+      ...legacyPayload,
+      affectedCallIds: [
+        ...new Set([...(legacyPayload.affectedCallIds as string[]), uncertainCallId]),
+      ],
+    };
+    const exactLegacyRecord = f.repository.appendTrajectoryEvent({
+      sessionId: f.session.id,
+      runId: resolverRun,
+      type: "recovery_decision",
+      summary: "Recovery: continue · released",
+      payload: exactLegacyPayload,
+    });
+    expect(f.settlementObserver.observe(oldRun, "tools")).toMatchObject({
+      state: "settled",
+      refs: expect.arrayContaining([
+        `trajectory-recovery:${exactLegacyRecord.id}:${uncertainCallId}`,
+      ]),
+    });
+    const settlement = f.settlements.get(oldRun);
+    if (!settlement) throw new Error("Expected the child settlement record.");
+    expect(settlement.reconciliationState).toBe("needs_reconciliation");
+    f.settlements.resumeAfterReconciliation({
+      runId: oldRun,
+      expectedRevision: settlement.revision,
+      observedPhase: settlement.phase,
+      reason: "The legacy cross-session command recovery was independently verified.",
+      intendedTerminalStatus: "interrupted",
+    });
+    expect(
+      f.settlements.advanceThrough(oldRun, "queue_settled", {
+        intendedTerminalStatus: "interrupted",
+      }),
+    ).toMatchObject({ phase: "queue_settled", reconciliationState: "settled" });
+    expect(f.settlements.listIncomplete({ sessionId: f.child.id })).toEqual([]);
+  }, 20_000);
 
   it("preserves the barrier and claim if its version changes while recovery awaits confirmation", async () => {
     const f = await fixture();
@@ -1109,6 +2091,67 @@ describe("plan claim recovery through the chat runtime", () => {
     expect(f.repository.getSetting(barrierKey)).toBeTruthy();
     expect(f.confirmRunStopped).not.toHaveBeenCalled();
   });
+
+  it("rejects confirmation when late uncertainty is followed by fresh inspection evidence", async () => {
+    const f = await fixture();
+    const oldRun = f.admit(f.child, "late-uncertainty-owner-run");
+    const claim = f.createOldClaim(f.child, oldRun);
+    f.runtime.transitionRun(oldRun, "interrupted", "Fixture interruption");
+    f.chat.workbench.checkpoint(f.child.id, {
+      runId: oldRun,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: "old-write", name: "write_file", state: "executing" }],
+    });
+    f.repository.setSetting(`workbench.recovery.${f.child.id}`, { uncertain: ["old-write"] });
+    const barrierKey = f.internal.workspaceBarrierKey(f.child);
+    if (!barrierKey) throw new Error("Fixture workspace barrier key missing");
+    f.repository.setSetting(barrierKey, {
+      sessionId: f.child.id,
+      runId: oldRun,
+      owners: [{ sessionId: f.child.id, runId: oldRun }],
+      updatedAt: new Date().toISOString(),
+    });
+    f.expire(claim.id);
+    const resolverRun = f.admit(f.session, "late-uncertainty-resolver-run");
+    f.activate(f.session, resolverRun);
+    const inspectionCallId = "recovery-race-inspection";
+    expect(
+      (await f.call(f.session, resolverRun, "read_file", { path: "state.txt" }, inspectionCallId))
+        .isError,
+    ).toBe(false);
+    const pending = f.call(f.session, resolverRun, "resolve_interrupted", {
+      summary: "Read the current workspace state.",
+    });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+
+    f.internal.executionSafety.markUncertain(resolverRun, "late-uncertainty");
+    expect(
+      (await f.call(f.session, resolverRun, "read_file", { path: "state.txt" }, inspectionCallId))
+        .isError,
+    ).toBe(false);
+    expect(f.internal.executionSafety.inspectionEvidence(resolverRun)).toContain(inspectionCallId);
+
+    const result = await f.answer(pending, "继续执行");
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining("RECOVERY_STATE_CHANGED"),
+    });
+    expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+    expect(f.chat.workbench.state(f.session.id).plan.steps[0]?.status).toBe("in_progress");
+    expect(f.repository.getSetting(barrierKey)).toBeTruthy();
+    expect(f.internal.executionSafety.inspect(resolverRun)).toMatchObject({
+      resolved: false,
+      uncertain: expect.arrayContaining([
+        expect.stringContaining(`plan-claim:${claim.id}:`),
+        "late-uncertainty",
+      ]),
+    });
+    expect(f.confirmRunStopped).not.toHaveBeenCalled();
+  }, 15_000);
 
   it("rechecks another workspace writer that appears while recovery awaits confirmation", async () => {
     const f = await fixture();
@@ -1160,6 +2203,72 @@ describe("plan claim recovery through the chat runtime", () => {
       const result = await f.answer(pending, "继续执行");
       expect(result.isError).toBe(true);
       expect(f.internal.fileLocks.hasRun(otherRun)).toBe(true);
+      expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
+      expect(f.repository.getSetting(barrierKey)).toBeTruthy();
+      expect(f.confirmRunStopped).not.toHaveBeenCalledWith(oldRun);
+    } finally {
+      release();
+      leaseController.abort();
+    }
+  });
+
+  it("does not release a current-run lease that merely shares a call ID with another run", async () => {
+    const f = await fixture();
+    const sharedCallId = "shared-cross-run-call";
+    const oldRun = f.admit(f.child, "cross-run-call-id-owner");
+    const claim = f.createOldClaim(f.child, oldRun);
+    f.runtime.transitionRun(oldRun, "interrupted", "Fixture interruption");
+    f.chat.workbench.checkpoint(f.child.id, {
+      runId: oldRun,
+      state: "interrupted",
+      updatedAt: new Date().toISOString(),
+      lastSafeTool: null,
+      lastSafeCallId: null,
+      completedTools: 0,
+      uncertainTools: [{ callId: sharedCallId, name: "write_file", state: "executing" }],
+    });
+    f.repository.setSetting(`workbench.recovery.${f.child.id}`, {
+      uncertain: [sharedCallId],
+    });
+    const barrierKey = f.internal.workspaceBarrierKey(f.child);
+    if (!barrierKey) throw new Error("Fixture workspace barrier key missing");
+    f.repository.setSetting(barrierKey, {
+      sessionId: f.child.id,
+      runId: oldRun,
+      owners: [{ sessionId: f.child.id, runId: oldRun }],
+      updatedAt: new Date().toISOString(),
+    });
+    f.expire(claim.id);
+    const resolverRun = f.admit(f.session, "cross-run-call-id-resolver");
+    f.activate(f.session, resolverRun);
+    expect((await f.call(f.session, resolverRun, "read_file", { path: "state.txt" })).isError).toBe(
+      false,
+    );
+    const pending = f.call(f.session, resolverRun, "resolve_interrupted", {
+      summary: "Read the current workspace state.",
+    });
+    await vi.waitFor(() => expect(f.questions.list()).toHaveLength(1));
+
+    const leaseController = new AbortController();
+    const release = await f.internal.fileLocks.acquire(
+      [f.root],
+      true,
+      {
+        sessionId: f.session.id,
+        runId: resolverRun,
+        toolCallId: sharedCallId,
+        label: f.session.title,
+      },
+      leaseController.signal,
+      async () => false,
+    );
+    try {
+      const result = await f.answer(pending, "继续执行");
+      expect(result).toMatchObject({
+        isError: true,
+        output: expect.stringContaining("RECOVERY_WRITER_ACTIVE"),
+      });
+      expect(f.internal.fileLocks.hasRun(resolverRun)).toBe(true);
       expect(f.planClaims.getClaim(claim.id)?.status).toBe("stale");
       expect(f.repository.getSetting(barrierKey)).toBeTruthy();
       expect(f.confirmRunStopped).not.toHaveBeenCalledWith(oldRun);

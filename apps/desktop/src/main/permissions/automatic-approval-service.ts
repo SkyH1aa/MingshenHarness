@@ -258,6 +258,7 @@ export class AutomaticApprovalService {
     for await (const event of streamModelTurn({
       provider,
       model,
+      cacheScope: "approval",
       apiKey,
       systemPrompt: REVIEW_PROMPT,
       onRequestUsage: usageRecorder(this.repository, request.sessionId, "approval"),

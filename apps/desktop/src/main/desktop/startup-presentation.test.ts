@@ -7,6 +7,7 @@ import {
   STARTUP_PRESENTATION_MAX_LIFETIME_MS,
   StartupPresentationController,
   type StartupPresentationSurface,
+  waitForStartupPresentationBootstrap,
 } from "./startup-presentation";
 
 class FakeSurface implements StartupPresentationSurface {
@@ -17,12 +18,25 @@ class FakeSurface implements StartupPresentationSurface {
   closed = false;
   private closedListener: (() => void) | null = null;
   loadPromise: Promise<void> = Promise.resolve();
+  firstPaintPromise: Promise<boolean> = Promise.resolve(true);
+  sendError: Error | null = null;
+  readonly calls: string[] = [];
 
   load(): Promise<void> {
+    this.calls.push("load");
     return this.loadPromise;
   }
 
+  observeFirstPaint(): () => Promise<boolean> {
+    this.calls.push("first-paint");
+    return () => {
+      this.calls.push("wait-for-paint");
+      return this.firstPaintPromise;
+    };
+  }
+
   show(): void {
+    this.calls.push("show");
     this.shown = true;
   }
 
@@ -32,6 +46,7 @@ class FakeSurface implements StartupPresentationSurface {
   }
 
   sendStage(stage: StartupPresentationStage, locale: StartupPresentationLocale): void {
+    if (this.sendError) throw this.sendError;
     this.stages.push(stage);
     this.locales.push(locale);
   }
@@ -41,6 +56,10 @@ class FakeSurface implements StartupPresentationSurface {
     return () => {
       this.closedListener = null;
     };
+  }
+
+  triggerClosed(): void {
+    this.closedListener?.();
   }
 }
 
@@ -187,7 +206,12 @@ describe("StartupPresentationController", () => {
 
   it("accepts skip only from the startup surface", async () => {
     const surface = new FakeSurface();
-    const controller = createController(surface);
+    const onSkipRequested = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onSkipRequested,
+    });
     controller.start();
     await vi.waitFor(() => expect(surface.shown).toBe(true));
 
@@ -195,9 +219,121 @@ describe("StartupPresentationController", () => {
     expect(controller.handleSkip(7)).toBe(false);
     expect(surface.closed).toBe(false);
     expect(controller.handleSkip(surface.senderId)).toBe(true);
+    expect(onSkipRequested).toHaveBeenCalledOnce();
+    expect(surface.stages.at(-1)).toBe("window");
+    expect(surface.closed).toBe(false);
+    expect(controller.isPresenting()).toBe(true);
+
     await expect(controller.ready()).resolves.toBeUndefined();
     expect(surface.closed).toBe(true);
     expect(controller.handleSkip(surface.senderId)).toBe(false);
+  });
+
+  it("keeps a skip idempotent until the main renderer is safely ready", async () => {
+    const surface = new FakeSurface();
+    const onSkipRequested = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onSkipRequested,
+    });
+    controller.start();
+    await vi.waitFor(() => expect(surface.shown).toBe(true));
+
+    expect(controller.handleSkip(surface.senderId)).toBe(true);
+    expect(controller.handleSkip(surface.senderId)).toBe(true);
+    expect(onSkipRequested).toHaveBeenCalledOnce();
+    expect(surface.closed).toBe(false);
+    controller.stop();
+  });
+
+  it("registers first-paint observation before load and waits for it after show", async () => {
+    const surface = new FakeSurface();
+    let finishPaint: ((painted: boolean) => void) | undefined;
+    surface.firstPaintPromise = new Promise<boolean>((resolve) => {
+      finishPaint = resolve;
+    });
+    const onPresentationShown = vi.fn(() => {
+      expect(surface.calls.indexOf("first-paint")).toBeLessThan(surface.calls.indexOf("load"));
+      expect(surface.calls.indexOf("show")).toBeGreaterThan(surface.calls.indexOf("load"));
+      expect(surface.calls.indexOf("wait-for-paint")).toBeGreaterThan(
+        surface.calls.indexOf("show"),
+      );
+      expect(surface.shown).toBe(true);
+    });
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onPresentationShown,
+    });
+
+    controller.start();
+    await vi.waitFor(() => expect(surface.shown).toBe(true));
+    expect(onPresentationShown).not.toHaveBeenCalled();
+
+    finishPaint?.(true);
+    await vi.waitFor(() => expect(onPresentationShown).toHaveBeenCalledOnce());
+    controller.stop();
+  });
+
+  it("reports an unavailable startup surface without prematurely settling", async () => {
+    const surface = new FakeSurface();
+    const onSurfaceUnavailable = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onSurfaceUnavailable,
+    });
+    controller.start();
+    await vi.waitFor(() => expect(surface.shown).toBe(true));
+
+    controller.handleSurfaceUnavailable();
+    controller.handleSurfaceUnavailable();
+
+    expect(onSurfaceUnavailable).toHaveBeenCalledOnce();
+    expect(surface.closed).toBe(false);
+    expect(controller.isPresenting()).toBe(true);
+    await expect(controller.ready()).resolves.toBeUndefined();
+    expect(surface.closed).toBe(true);
+  });
+
+  it("does not dismiss the last visible surface when a stage send fails", async () => {
+    const surface = new FakeSurface();
+    const onSurfaceUnavailable = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onSurfaceUnavailable,
+    });
+    controller.start();
+    await vi.waitFor(() => expect(surface.shown).toBe(true));
+
+    surface.sendError = new Error("render frame disposed");
+    controller.setStage("services");
+
+    expect(onSurfaceUnavailable).toHaveBeenCalledOnce();
+    expect(surface.closed).toBe(false);
+    expect(controller.isPresenting()).toBe(false);
+    await expect(controller.ready()).resolves.toBeUndefined();
+    expect(surface.closed).toBe(true);
+  });
+
+  it("requests main-window recovery when the startup surface closes unexpectedly", async () => {
+    const surface = new FakeSurface();
+    const onSurfaceUnavailable = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onSurfaceUnavailable,
+    });
+    controller.start();
+    await vi.waitFor(() => expect(surface.shown).toBe(true));
+
+    surface.triggerClosed();
+
+    expect(onSurfaceUnavailable).toHaveBeenCalledOnce();
+    expect(controller.isPresenting()).toBe(false);
+    await expect(controller.ready()).resolves.toBeUndefined();
   });
 
   it("immediately closes a shown presentation when the client is ready", async () => {
@@ -363,22 +499,59 @@ describe("StartupPresentationController", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("closes a splash at the global bound even before the main window is ready", async () => {
+  it("keeps the splash visible at the global bound until a safe reveal is requested", async () => {
     vi.useFakeTimers();
     expect(STARTUP_PRESENTATION_MAX_LIFETIME_MS).toBe(8_000);
     const surface = new FakeSurface();
-    surface.loadPromise = new Promise<void>(() => undefined);
-    const controller = createController(surface);
+    const onLifetimeExpired = vi.fn();
+    const controller = new StartupPresentationController({
+      readEnabled: () => true,
+      createSurface: () => surface,
+      onLifetimeExpired,
+    });
 
     controller.start();
     await flushSurfaceLoad();
     expect(controller.isTrustedSender(surface.senderId)).toBe(true);
+    expect(surface.shown).toBe(true);
     await vi.advanceTimersByTimeAsync(7_999);
     expect(surface.closed).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
+    expect(onLifetimeExpired).toHaveBeenCalledOnce();
+    expect(onLifetimeExpired).toHaveBeenCalledWith(STARTUP_PRESENTATION_MAX_LIFETIME_MS);
+    expect(surface.closed).toBe(false);
+    expect(controller.isPresenting()).toBe(true);
+
     await expect(controller.ready()).resolves.toBeUndefined();
     expect(surface.closed).toBe(true);
+  });
+
+  it("bounds the early bootstrap wait without dismissing a slow splash", async () => {
+    vi.useFakeTimers();
+    let releaseLoad: (() => void) | undefined;
+    const surface = new FakeSurface();
+    surface.loadPromise = new Promise<void>((resolve) => (releaseLoad = resolve));
+    const controller = createController(surface);
+
+    const bootstrap = waitForStartupPresentationBootstrap(controller, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(bootstrap).resolves.toBe(false);
+    expect(surface.closed).toBe(false);
+
+    releaseLoad?.();
+    await flushSurfaceLoad();
+    expect(surface.shown).toBe(true);
+    controller.stop();
+  });
+
+  it("reports bootstrap completion once the startup surface has been shown", async () => {
+    const surface = new FakeSurface();
+    const controller = createController(surface);
+
+    await expect(waitForStartupPresentationBootstrap(controller, 100)).resolves.toBe(true);
+    expect(surface.shown).toBe(true);
+    controller.stop();
   });
 
   it("stop settles startup and remains safe after readiness", async () => {

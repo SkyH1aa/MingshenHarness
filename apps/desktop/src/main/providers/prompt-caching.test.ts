@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ProviderProtocol } from "../../shared/domain";
 import { validatePromptCachingSettings } from "../../shared/prompt-caching";
 import {
+  promptCacheKey,
   promptCachingPolicy,
+  promptSessionAffinityKey,
   resolveProviderModelFamily,
   stableToolDefinitions,
   withPromptCachingHints,
@@ -229,8 +231,92 @@ describe("provider-scoped prompt cache hints", () => {
         withPromptCachingHints({ ...current, provider: { ...current.provider, id: "other" } }, body)
           .prompt_cache_key,
       ).not.toBe(first.prompt_cache_key);
+      expect(
+        withPromptCachingHints(
+          { ...current, provider: { ...current.provider, activeKeyId: "key-b" } },
+          body,
+        ).prompt_cache_key,
+      ).not.toBe(first.prompt_cache_key);
     },
   );
+
+  it("isolates prompt cache domains by endpoint, key and request purpose", () => {
+    const current = {
+      ...input("openai_responses"),
+      cacheScope: "agent",
+    };
+    const base = promptCacheKey(current);
+    expect(base).toMatch(/^msh:[0-9a-f]{60}$/);
+    expect(promptCacheKey({ ...current, cacheScope: "title" })).not.toBe(base);
+    expect(
+      promptCacheKey({
+        ...current,
+        provider: { ...current.provider, baseUrl: "https://gateway.invalid/v1" },
+      }),
+    ).not.toBe(base);
+  });
+
+  it("sends an opaque, conversation-stable gateway affinity id only after opt-in", () => {
+    const gateway = input("openai_responses", "https://gateway.invalid/v1");
+    expect(promptSessionAffinityKey(gateway)).toBeNull();
+    const configured = {
+      ...gateway,
+      provider: {
+        ...gateway.provider,
+        promptCaching: {
+          mode: "openai" as const,
+          ttl: "5m" as const,
+          gatewaySessionAffinity: true,
+        },
+      },
+    };
+    const first = promptSessionAffinityKey({ ...configured, cacheScope: "agent" });
+    expect(first).toMatch(/^msh-session:[0-9a-f]{40}$/);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        cacheScope: "agent",
+        messages: [...configured.messages, { sessionId: "conversation" }],
+      }),
+    ).toBe(first);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        cacheScope: "agent",
+        messages: [{ sessionId: "another-conversation" }],
+      }),
+    ).not.toBe(first);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        model: { modelId: "another-model" },
+        cacheScope: "agent",
+      }),
+    ).not.toBe(first);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        provider: { ...configured.provider, activeKeyId: "key-b" },
+        cacheScope: "agent",
+      }),
+    ).not.toBe(first);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        cacheScope: "title",
+      }),
+    ).not.toBe(first);
+    expect(
+      promptSessionAffinityKey({
+        ...configured,
+        cacheScope: "agent",
+        provider: {
+          ...configured.provider,
+          promptCaching: { ...configured.provider.promptCaching, mode: "off" },
+        },
+      }),
+    ).toBeNull();
+  });
 
   it("enables official Anthropic automatic caching with stable tool/system boundaries", () => {
     const current = input("anthropic_messages");

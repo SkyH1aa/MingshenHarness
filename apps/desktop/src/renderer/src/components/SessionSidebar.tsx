@@ -26,6 +26,7 @@ import type { SessionWorkspaceGroup } from "../../../shared/session-catalog";
 import { useLocale } from "../i18n";
 import { tr } from "../i18n/index";
 import { formatDuration, formatRelativeTime } from "../lib/format";
+import { isSessionRunActive } from "../lib/run-state-snapshot";
 import {
   appendWorkspaceCatalogGroups,
   branchNavigationGroups,
@@ -684,10 +685,16 @@ export function SessionSidebar({
                   <VirtualSessionRows
                     items={renderedSessions.map((session) => {
                       const selected = session.id === selectedSessionId;
-                      const running =
-                        session.status === "running" || session.status === "waiting_approval";
                       const unread = unreadIds.has(session.id);
                       const run = runs[session.id];
+                      const activeRun = isSessionRunActive(session, run);
+                      const waitingForQuestion =
+                        pendingQuestionSessionIds.includes(session.id) ||
+                        run?.status === "waiting_user";
+                      const running = activeRun || waitingForQuestion;
+                      const waitingForApproval =
+                        run?.status === "waiting_approval" ||
+                        (activeRun && session.status === "waiting_approval");
                       return (
                         <div
                           className={
@@ -730,7 +737,9 @@ export function SessionSidebar({
                             <span
                               className={
                                 running
-                                  ? `session-row__state session-row__state--${session.status}`
+                                  ? `session-row__state session-row__state--${
+                                      waitingForApproval ? "waiting_approval" : "running"
+                                    }`
                                   : "session-row__state"
                               }
                               aria-hidden="true"
@@ -748,16 +757,16 @@ export function SessionSidebar({
                               <span className="session-row__meta">
                                 <span className="session-row__status-label">
                                   {running
-                                    ? pendingQuestionSessionIds.includes(session.id)
+                                    ? waitingForQuestion
                                       ? tr("等待回答")
-                                      : session.status === "waiting_approval"
+                                      : waitingForApproval
                                         ? tr("\u7B49\u5F85\u6279\u51C6")
                                         : tr("\u8FD0\u884C\u4E2D")
                                     : unread
                                       ? tr("已完成 · 未读")
                                       : formatRelativeTime(session.updatedAt)}
                                 </span>
-                                {running && run ? (
+                                {activeRun && run ? (
                                   <SessionRunElapsed startedAt={run.startedAt} />
                                 ) : null}
                               </span>

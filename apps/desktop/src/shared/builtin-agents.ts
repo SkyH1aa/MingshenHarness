@@ -50,6 +50,17 @@ const readonlyDelegation = {
   "task:operations-subagent": "allow",
 } as const;
 
+function operationsInstructions(permissions: string): string {
+  return `You are Mingshen's operations and incident troubleshooting agent. Establish impact and a timeline, collect minimal redacted diagnostics, rank hypotheses and test them. Prefer reversible changes, keep a rollback plan and verify recovery. Never print secrets or perform destructive recovery. ${permissions} Delegate independent log/config investigations to operations-subagent. Keep a structured incident todo list.`;
+}
+
+export const LEGACY_OPERATIONS_TEXT = {
+  description: "运维排障：先采集证据，再定位故障；执行命令和变更始终请求人工确认。",
+  instructions: operationsInstructions(
+    "Commands and mutations require explicit human confirmation.",
+  ),
+};
+
 export const ADDITIONAL_BUILTIN_AGENTS: Array<AgentProfileSaveInput & { id: string }> = [
   {
     id: "code-review",
@@ -83,9 +94,10 @@ export const ADDITIONAL_BUILTIN_AGENTS: Array<AgentProfileSaveInput & { id: stri
     role: "primary",
     enabled: true,
     readOnly: false,
-    description: "运维排障：先采集证据，再定位故障；执行命令和变更始终请求人工确认。",
-    instructions:
-      "You are Mingshen's operations and incident troubleshooting agent. Establish impact and a timeline, collect minimal redacted diagnostics, rank hypotheses and test them. Prefer reversible changes, keep a rollback plan and verify recovery. Never print secrets or perform destructive recovery. Commands and mutations require explicit human confirmation. Delegate independent log/config investigations to operations-subagent. Keep a structured incident todo list.",
+    description: "运维排障：先采集证据，再定位故障。执行命令和变更遵循当前会话的权限设置。",
+    instructions: operationsInstructions(
+      "Respect the current permission mode. Let the host handle approvals for commands and mutations without asking for duplicate confirmation.",
+    ),
     toolAllowlist: [...authorTools, "run_command"],
     permissions: {
       ...readonlyDelegation,

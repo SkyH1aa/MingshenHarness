@@ -189,6 +189,7 @@ function commandArguments(value: string): string[] {
 
 export class CustomCommandService {
   private managedPolicy: ManagedPolicyService | null;
+  private readonly listInFlight = new Map<string | null, Promise<CustomCommandView[]>>();
 
   constructor(
     private readonly repository?: PluginCommandRepository,
@@ -251,7 +252,17 @@ export class CustomCommandService {
     return candidates;
   }
 
-  async list(workspacePath: string | null): Promise<CustomCommandView[]> {
+  list(workspacePath: string | null): Promise<CustomCommandView[]> {
+    const existing = this.listInFlight.get(workspacePath);
+    if (existing) return existing;
+    const request = this.loadList(workspacePath).finally(() => {
+      this.listInFlight.delete(workspacePath);
+    });
+    this.listInFlight.set(workspacePath, request);
+    return request;
+  }
+
+  private async loadList(workspacePath: string | null): Promise<CustomCommandView[]> {
     const roots = [
       join(homedir(), ".config", "opencode", "commands"),
       join(homedir(), ".mingshen", "commands"),
@@ -291,7 +302,8 @@ export class CustomCommandService {
       return null;
     }
     const name = match[1].toLocaleLowerCase("en-US");
-    const command = (await this.list(workspacePath)).find(
+    // Execution must revalidate commands even if a menu is still loading.
+    const command = (await this.loadList(workspacePath)).find(
       (candidate) => candidate.name.toLocaleLowerCase("en-US") === name,
     );
     if (!command) {

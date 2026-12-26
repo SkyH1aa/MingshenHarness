@@ -105,3 +105,26 @@ FunctionEnd
 !macro customWelcomePage
   Page custom mingshenWelcomeCreate
 !macroend
+
+!macro customFinishPage
+  Function mingshenStartAppAfterFinish
+    ; Launch the installed binary directly rather than resolving a shortcut
+    ; through the Windows Shell from the still-running installer process.
+    SetOutPath "$INSTDIR"
+    ${GetParameters} $0
+    ${GetOptions} $0 "--updated" $1
+    IfErrors 0 mingshenStartAppUpdated
+    ${GetOptions} $0 "/updated" $1
+    IfErrors mingshenStartAppNormal
+mingshenStartAppUpdated:
+    Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --updated'
+    Goto mingshenStartAppDone
+mingshenStartAppNormal:
+    Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+mingshenStartAppDone:
+  FunctionEnd
+
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_FUNCTION "mingshenStartAppAfterFinish"
+  !insertmacro MUI_PAGE_FINISH
+!macroend

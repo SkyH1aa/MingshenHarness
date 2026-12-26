@@ -20,7 +20,7 @@ const exec = promisify(execFile);
 const require = createRequire(import.meta.url);
 const buildArtifacts = require("./build-experimental-runtime.cjs");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const usage = `Mingshen Harness 1.4.00 desktop acceptance
+const usage = `Mingshen Harness 1.4.01 desktop acceptance
 
 Usage:
   node scripts/v1400-desktop-acceptance.mjs --run-after-root-clearance
@@ -142,7 +142,7 @@ function selectionAttempt(selection, receipt) {
     root,
     receiptPath: resolve(selection.receiptPath),
     startedAt: receipt.startedAt,
-    version: "1.4.00",
+    version: "1.4.01",
   };
 }
 
@@ -201,7 +201,7 @@ async function main() {
   }
   assert.equal(process.platform, "win32", "Desktop acceptance is Windows-only");
   const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
-  assert.equal(version, "1.4.00");
+  assert.equal(version, "1.4.01");
 
   const label = new Date().toISOString().replace(/[:.]/g, "-");
   const evidence = join(

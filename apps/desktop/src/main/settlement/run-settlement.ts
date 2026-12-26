@@ -90,6 +90,7 @@ export interface ResumeRunSettlementInput {
 export interface ListIncompleteRunSettlementsInput {
   sessionId?: string;
   limit?: number;
+  offset?: number;
 }
 
 export interface RunSettlementRuntimeObservation {
@@ -108,6 +109,7 @@ export interface RunSettlementStore {
   insert(record: RunSettlement): boolean;
   compareAndSwap(record: RunSettlement, expectedRevision: number): boolean;
   listIncomplete(input: ListIncompleteRunSettlementsInput): RunSettlement[];
+  countIncomplete(input?: Pick<ListIncompleteRunSettlementsInput, "sessionId">): number;
 }
 
 export type RunSettlementErrorCode =

@@ -273,12 +273,32 @@ async function clickStartupSkip(name) {
     const before=event=>{
       if(event.sender.id!==senderId)return;
       matching=true;
-      events.push({phase:"before",at:performance.now(),visible:!window.isDestroyed()&&window.isVisible()});
+      const frame=event.senderFrame;
+      events.push({
+        phase:"before",
+        at:performance.now(),
+        senderId:event.sender.id,
+        frameUrl:frame?.url??null,
+        senderFrameIsMain:Boolean(frame&&frame===event.sender.mainFrame),
+        startupFrame:Boolean(frame&&/\\/startup\\.html(?:[?#]|$)/i.test(frame.url)),
+        visible:!window.isDestroyed()&&window.isVisible(),
+        destroyed:window.isDestroyed()
+      });
     };
-    const after=()=>{
+    const after=event=>{
       if(!matching)return;
       matching=false;
-      events.push({phase:"after",at:performance.now(),destroyed:window.isDestroyed()});
+      const frame=event.senderFrame;
+      events.push({
+        phase:"after",
+        at:performance.now(),
+        senderId:event.sender.id,
+        frameUrl:frame?.url??null,
+        senderFrameIsMain:Boolean(frame&&frame===event.sender.mainFrame),
+        startupFrame:Boolean(frame&&/\\/startup\\.html(?:[?#]|$)/i.test(frame.url)),
+        visible:!window.isDestroyed()&&window.isVisible(),
+        destroyed:window.isDestroyed()
+      });
     };
     electron.ipcMain.prependListener("startup-presentation:skip",before);
     electron.ipcMain.on("startup-presentation:skip",after);
@@ -320,8 +340,15 @@ async function clickStartupSkip(name) {
     geometry.push({ name: `startup-skip-${name}`, releaseError, observations });
   }
   assert.equal(observations?.length, 2, `${name}: skip IPC was not observed exactly once`);
+  assert.equal(observations[0]?.senderId, observations[1]?.senderId, `${name}: skip sender changed during dispatch`);
+  assert.equal(observations[0]?.senderFrameIsMain, true, `${name}: skip sender was not the startup main frame`);
+  assert.equal(observations[1]?.senderFrameIsMain, true, `${name}: skip after-handler sender was not the startup main frame`);
+  assert.equal(observations[0]?.startupFrame, true, `${name}: skip sender URL was not startup.html`);
+  assert.equal(observations[1]?.startupFrame, true, `${name}: skip after-handler URL was not startup.html`);
   assert.equal(observations[0]?.visible, true, `${name}: skip was received after startup stopped being visible`);
-  assert.equal(observations[1]?.destroyed, true, `${name}: skip did not synchronously close the startup window`);
+  assert.equal(observations[0]?.destroyed, false, `${name}: startup was already destroyed when skip was received`);
+  assert.equal(observations[1]?.destroyed, false, `${name}: skip synchronously destroyed the startup window before the painted-main reveal`);
+  assert.equal(observations[1]?.visible, true, `${name}: skip synchronously hid the startup window before the painted-main reveal`);
 }
 
 async function screenshot(connection, name, { delay = 120 } = {}) {

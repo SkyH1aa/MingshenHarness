@@ -10,6 +10,17 @@ export interface RunSteeringInput {
   draftRevision?: string;
 }
 
+export interface RunSteeringTarget {
+  sessionId: string;
+  runId: string;
+  messageId: string;
+  expectedRevision: number;
+}
+
+export interface RunSteeringUpdate extends RunSteeringTarget {
+  text: string;
+}
+
 export interface RunSteeringMessage {
   id: string;
   text: string;
@@ -17,6 +28,10 @@ export interface RunSteeringMessage {
   createdAt: string;
   deliveredAt: string | null;
   reason: string | null;
+  /** Older records and newly queued messages start at revision zero. */
+  revision?: number;
+  /** Host notifications, such as live Goal changes, are not user drafts. */
+  readOnly?: boolean;
 }
 
 export interface RunSteeringState {

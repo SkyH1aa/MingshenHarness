@@ -1,7 +1,16 @@
 import DOMPurify from "dompurify";
 import { Marked, type TokenizerAndRendererExtension, type TokensList } from "marked";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
+import { LIVE_PREVIEW_MARKDOWN_UNITS } from "../../../shared/streamed-text";
 import { tr } from "../i18n/index";
 import { IncrementalCodeGutter, renderMarkdownCodeBlock } from "../lib/markdown-code-block";
 import { plainMarkdownParagraph } from "../lib/markdown-plain-text";
@@ -25,6 +34,7 @@ interface MarkdownLiteProps {
   allowLocalFiles?: boolean;
   /** Enables bounded incremental rendering for an actively streaming message. */
   streaming?: boolean;
+  streamingTail?: string | undefined;
 }
 
 function escapeHtml(value: string): string {
@@ -265,8 +275,69 @@ const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
+const batchSize = 16;
+
+// A saved answer remounts in the virtual history. Give the visible sections
+// priority and spread the remaining KaTeX and code toolbar mounts across frames.
+const pendingBatches = new Set<() => void>();
+let pendingFrame: number | undefined;
+function scheduleBatch() {
+  if (!pendingBatches.size || pendingFrame !== undefined) return;
+  pendingFrame = requestAnimationFrame(() => {
+    pendingFrame = undefined;
+    pendingBatches.values().next().value?.();
+    scheduleBatch();
+  });
+}
+
+// Keep a completed batch mounted while new tokens change the last block. The
+// lexer reuses a block only if every block before it is also unchanged.
+const MarkdownBatch = memo(
+  function MarkdownBatch({ blocks, eager }: { blocks: MarkdownStreamBlock[]; eager: boolean }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [ready, setReady] = useState(eager || typeof window === "undefined");
+    useEffect(() => {
+      if (ready || eager || !ref.current) return;
+      const reveal = () => {
+        pendingBatches.delete(reveal);
+        setReady(true);
+      };
+      const observer = new IntersectionObserver(
+        ([entry]) => {
+          if (entry?.isIntersecting) reveal();
+        },
+        { rootMargin: "600px 0px" },
+      );
+      observer.observe(ref.current);
+      pendingBatches.add(reveal);
+      scheduleBatch();
+      return () => {
+        observer.disconnect();
+        pendingBatches.delete(reveal);
+      };
+    }, [ready, eager]);
+    if (!ready && !eager)
+      return <div ref={ref} className="markdown-stream-batch" aria-busy="true" />;
+    return (
+      <div className="markdown-stream-batch">
+        {blocks.map((block, index) => (
+          <MarkdownBlock
+            // biome-ignore lint/suspicious/noArrayIndexKey: Stable blocks retain their position.
+            key={index}
+            {...block}
+            documentNavigation={false}
+          />
+        ))}
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.eager === next.eager && previous.blocks.at(-1) === next.blocks.at(-1),
+);
+
 export function MarkdownLite({
   text,
+  streamingTail = "",
   workspacePath,
   onOpenError,
   onOpenFile,
@@ -277,12 +348,40 @@ export function MarkdownLite({
   const containerRef = useRef<HTMLDivElement>(null);
   const linkPreview = useLocalLinkPreview(containerRef);
   const streamBlocks = useRef(new MarkdownStreamBlocks((source) => markdown.lexer(source)));
+  // Keep the transport/scroll loop responsive while a formula-heavy tail is
+  // parsed and rendered. The text and its growing tail must be deferred as one
+  // value so a chunk rotation can never expose a newer tail without its prefix.
+  const source = useMemo(() => ({ text, tail: streamingTail }), [text, streamingTail]);
+  const deferred = useDeferredValue(source);
+  const visible = streaming && !documentNavigation ? deferred : source;
   // Navigation assigns document-wide heading IDs and therefore needs the full document.
-  const blocks = useMemo<MarkdownStreamBlock[]>(
-    () =>
-      streaming && !documentNavigation ? streamBlocks.current.splitWithTokens(text) : [{ text }],
-    [text, streaming, documentNavigation],
-  );
+  const content = useMemo(() => {
+    const blocks =
+      !documentNavigation && (streaming || visible.text.length >= LIVE_PREVIEW_MARKDOWN_UNITS)
+        ? streamBlocks.current.splitWithTokens(visible.text, visible.tail)
+        : [{ text: visible.text + visible.tail }];
+    if (blocks.length <= batchSize) {
+      return blocks.map((block, index) => (
+        <MarkdownBlock
+          // biome-ignore lint/suspicious/noArrayIndexKey: Stable prefix blocks retain their position.
+          key={index}
+          {...block}
+          documentNavigation={documentNavigation}
+        />
+      ));
+    }
+    const batches = [];
+    for (let offset = 0; offset < blocks.length; offset += batchSize) {
+      batches.push(
+        <MarkdownBatch
+          key={offset}
+          eager={streaming || offset === 0 || offset + batchSize >= blocks.length}
+          blocks={blocks.slice(offset, offset + batchSize)}
+        />,
+      );
+    }
+    return batches;
+  }, [visible, streaming, documentNavigation]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -337,16 +436,7 @@ export function MarkdownLite({
 
   return (
     <div ref={containerRef} className="rich-text markdown-body">
-      {blocks.map((block, index) => (
-        // Blocks only append while streaming; an edit resets the block cache.
-        <MarkdownBlock
-          // biome-ignore lint/suspicious/noArrayIndexKey: Stable prefix blocks retain their position.
-          key={index}
-          text={block.text}
-          {...(block.tokens ? { tokens: block.tokens } : {})}
-          documentNavigation={documentNavigation}
-        />
-      ))}
+      {content}
       {linkPreview}
     </div>
   );

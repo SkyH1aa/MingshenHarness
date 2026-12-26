@@ -1,6 +1,6 @@
 # Supabase 部署与版本发布
 
-当前文档身份：1.4.00 正式版。本地已生成 1.4.00 制品及旧客户端过渡 SQL；不在本工作区上传 Release 或执行云端 SQL。
+当前文档身份：1.4.01 源码实验候选。本地试用安装器、更新 ZIP 和 Magpie ZIP 已生成，尚未上传或发布为 GitHub Release；本版没有发布 SQL。此前安装器、更新 ZIP、Magpie ZIP 与旧客户端过渡 SQL 保持历史原样，且未执行云端 SQL。
 
 ## 1. 首次部署
 
@@ -47,17 +47,17 @@ select * from public.mingshen_get_latest_release_v2();
 
 ## 3. 发布新版本
 
-**1.4.00 Windows x64 正式包**的旧客户端桥接脚本是 `supabase/publish-release-1.4.00.sql`。先创建稳定 tag `v1.4.00` 并上传 `MingshenHarness-1.4.00-x64.zip`，再核对其字节数、SHA-256 及 GitHub Asset digest 与 SQL 相符，最后由 Supabase 项目维护者手动执行该脚本。该行只服务于仍运行 1.3.92 及更早版本的旧更新器。
+**1.4.00 Windows x64 历史本地正式包**的旧客户端桥接脚本仍是 `supabase/publish-release-1.4.00.sql`，文件、哈希和 SQL 元数据不得改成 1.4.01。若维护者发布该历史版本，应先创建稳定 tag `v1.4.00` 并上传 `MingshenHarness-1.4.00-x64.zip`，再核对其字节数、SHA-256 及 GitHub Asset digest 与 SQL 相符，最后由 Supabase 项目维护者手动执行该脚本。该行只服务于仍运行 1.3.92 及更早版本的旧更新器。
 
 从 **1.4.00** 起，桌面更新服务直接读取 `https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest`，只接受非草稿、非预发布的版本匹配 Release ZIP，验证 GitHub digest 后再复用下载包的 HTTPS、大小、SHA-256、ZIP CRC 与安装器校验。GitHub API 失败时不会回退到 Supabase。后续 1.4.01 及更高版本只需发布 GitHub Release，不必新增 SQL 行；Supabase 仍保留旧 RPC 供旧客户端读取桥接记录。
 
-本地打包与 SQL 静态核对不等于公开发布或云端执行。尚未创建 Release、上传附件或执行 SQL 时，旧客户端无法通过此过渡记录更新；不要提前执行未上传资产对应的 SQL。
+1.4.01 的本地试用安装器、版本匹配更新 ZIP 与 Magpie 独立 ZIP 已生成，但尚未上传或发布；本版没有需要执行的发布 SQL。只有在完成相应验收并由维护者决定发布后，才可创建稳定 GitHub Release；1.4.00 及更高客户端不依赖新 SQL 行。本地打包与 SQL 静态核对不等于公开发布或云端执行。尚未创建 Release、上传附件或执行 SQL 时，旧客户端无法通过 1.4.00 过渡记录更新；不要提前执行未上传资产对应的 SQL。
 
 **1.3.92 Windows x64 历史正式发布**的旧脚本仍保存在 `supabase/publish-release-1.3.92.sql`。不要把历史 ZIP 元数据用于 1.4.00。
 
 历史过渡版 **1.2.6** 使用 `supabase/publish-release-1.2.6.sql`：执行 0003 后填 `package_format='page'`，哈希及大小为 `null`，旧客户端仍在默认浏览器打开下载网页。脚本保留维护者提供的分享页，执行前确认其中安装包已换为对应版本，或替换为正确地址；不要把分享网页标成 `zip`。
 
-- `version`：严格三段 `x.x.x`，每段 1–3 位数字；当前旧客户端桥接版本为 `1.4.00`
+- `version`：严格三段 `x.x.x`，每段 1–3 位数字；现有旧客户端桥接版本为 `1.4.00`，1.4.01 不新增 SQL 行
 - `download_page_url`：沿用旧字段名，ZIP 更新填公开 HTTPS ZIP 下载直链，不是网页；可经最多五次 HTTPS 重定向，不可带 URL 用户名/密码或指向私网
 - `notes`：简短发布说明
 - `package_format`：`zip`；旧网页记录维持 `page`

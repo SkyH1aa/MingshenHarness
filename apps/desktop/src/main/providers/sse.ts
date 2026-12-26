@@ -1,6 +1,16 @@
+import { readResponseChunks } from "./response-reader";
+
 export interface ParsedSseEvent {
   event: string | null;
   data: string;
+}
+
+const DEFAULT_MAX_SSE_EVENT_CHARS = 16 * 1024 * 1024;
+
+export interface ParseServerSentEventsOptions {
+  signal?: AbortSignal;
+  /** Upper bound for one SSE line and the accumulated data of one event. */
+  maxEventChars?: number;
 }
 
 function dispatchEvent(event: string | null, dataLines: string[]): ParsedSseEvent | null {
@@ -16,21 +26,31 @@ function dispatchEvent(event: string | null, dataLines: string[]): ParsedSseEven
 
 export async function* parseServerSentEvents(
   body: ReadableStream<Uint8Array>,
+  options: ParseServerSentEventsOptions = {},
 ): AsyncGenerator<ParsedSseEvent> {
-  const reader = body.getReader();
+  const maxEventChars =
+    typeof options.maxEventChars === "number" &&
+    Number.isFinite(options.maxEventChars) &&
+    options.maxEventChars > 0
+      ? Math.floor(options.maxEventChars)
+      : DEFAULT_MAX_SSE_EVENT_CHARS;
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent: string | null = null;
   let dataLines: string[] = [];
-  let finished = false;
+  let eventChars = 0;
 
   const consumeLine = (rawLine: string): ParsedSseEvent | null => {
+    if (rawLine.length > maxEventChars) {
+      throw new Error("模型流事件超过安全上限，已中止读取。");
+    }
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 
     if (!line) {
       const event = dispatchEvent(currentEvent, dataLines);
       currentEvent = null;
       dataLines = [];
+      eventChars = 0;
       return event;
     }
 
@@ -48,47 +68,39 @@ export async function* parseServerSentEvents(
     if (field === "event") {
       currentEvent = value;
     } else if (field === "data") {
+      // Include field framing so empty data lines cannot grow an oversized array.
+      eventChars += rawLine.length + 1;
+      if (eventChars > maxEventChars) {
+        throw new Error("模型流事件超过安全上限，已中止读取。");
+      }
       dataLines.push(value);
     }
 
     return null;
   };
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        finished = true;
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-      let newlineIndex = buffer.indexOf("\n");
-      while (newlineIndex !== -1) {
-        const line = buffer.slice(0, newlineIndex);
-        buffer = buffer.slice(newlineIndex + 1);
-        const event = consumeLine(line);
-        if (event) {
-          yield event;
-        }
-        newlineIndex = buffer.indexOf("\n");
-      }
-    }
-
-    buffer += decoder.decode();
-    if (buffer) {
-      const event = consumeLine(buffer);
+  for await (const value of readResponseChunks(body, options.signal)) {
+    // Only scan newly arrived bytes. A long split line otherwise rescans the
+    // entire accumulated prefix every time the server sends a small chunk.
+    const chunk = decoder.decode(value, { stream: true });
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      const event = consumeLine(buffer + chunk.slice(start, end));
+      buffer = "";
+      start = end + 1;
       if (event) {
         yield event;
+        options.signal?.throwIfAborted();
       }
     }
-
-    const finalEvent = dispatchEvent(currentEvent, dataLines);
-    if (finalEvent) {
-      yield finalEvent;
-    }
-  } finally {
-    if (!finished) await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    buffer += chunk.slice(start);
+    if (buffer.length > maxEventChars) throw new Error("模型流事件超过安全上限，已中止读取。");
   }
+  buffer += decoder.decode();
+  if (buffer) {
+    const event = consumeLine(buffer);
+    if (event) yield event;
+  }
+  const finalEvent = dispatchEvent(currentEvent, dataLines);
+  if (finalEvent) yield finalEvent;
 }

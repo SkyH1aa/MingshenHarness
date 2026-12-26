@@ -10,6 +10,27 @@ const processKey = randomBytes(32);
 const processEpoch = randomBytes(16).toString("hex");
 const usageKinds = ["agent", "compaction", "approval", "memory", "title"] as const;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const cacheChangeSchema = z.enum([
+  "first_observation",
+  "process_restart",
+  "provider",
+  "protocol",
+  "endpoint",
+  "model",
+  "authentication",
+  "tools",
+  "system",
+  "history",
+  "history_truncated",
+  "append_only",
+  "unchanged",
+  "comparison_limit",
+]);
+const diagnosticDomainKeySchema = z
+  .string()
+  .min(1)
+  .max(80)
+  .regex(/^(?:agent|compaction|approval|memory|title)(?::[a-z0-9_]+)?$/);
 const fingerprintSchema = z.object({
   version: z.literal(1),
   epoch: z.string().regex(/^[a-f0-9]{32}$/),
@@ -33,22 +54,8 @@ const fingerprintSchema = z.object({
   overflow: digest.nullable(),
 });
 const diagnosticSchema = z.object({
-  change: z.enum([
-    "first_observation",
-    "process_restart",
-    "provider",
-    "protocol",
-    "endpoint",
-    "model",
-    "authentication",
-    "tools",
-    "system",
-    "history",
-    "history_truncated",
-    "append_only",
-    "unchanged",
-    "comparison_limit",
-  ]),
+  change: cacheChangeSchema,
+  changedSections: z.array(cacheChangeSchema).max(16).optional(),
   matchedBlocks: z.number().int().nonnegative(),
   previousBlocks: z.number().int().nonnegative(),
   currentBlocks: z.number().int().nonnegative(),
@@ -61,8 +68,8 @@ const diagnosticSchema = z.object({
 });
 const ledgerSchema = z.object({
   version: z.literal(1),
-  fingerprints: z.partialRecord(z.enum(usageKinds), fingerprintSchema),
-  diagnostics: z.partialRecord(z.enum(usageKinds), diagnosticSchema),
+  fingerprints: z.record(diagnosticDomainKeySchema, fingerprintSchema),
+  diagnostics: z.record(diagnosticDomainKeySchema, diagnosticSchema),
 });
 
 export type WireCacheFingerprint = z.infer<typeof fingerprintSchema>;
@@ -102,12 +109,12 @@ function contentBlocks(value: unknown): unknown[] {
   return Array.isArray(value) ? value.map(withoutCacheMarker) : [value];
 }
 
-function messageAtoms(value: unknown): unknown[] {
+export function messageAtoms(value: unknown): unknown[] {
   const message = object(value);
   if (typeof message.role !== "string") return [message];
   if (Array.isArray(message.parts)) {
     const { parts, ...header } = message;
-    return [header, ...parts];
+    return [header, ...contentBlocks(parts)];
   }
   const { content, cache_control: _marker, ...header } = message;
   return [header, ...contentBlocks(content)];
@@ -212,10 +219,20 @@ export function compareWireCacheFingerprints(
     settingsChanged: false,
     cachePolicyChanged: false,
   };
-  if (!previous) return result;
-  if (previous.epoch !== current.epoch) return { ...result, change: "process_restart" };
+  if (!previous)
+    return {
+      ...result,
+      changedSections: ["first_observation"],
+    };
+  if (previous.epoch !== current.epoch)
+    return {
+      ...result,
+      change: "process_restart",
+      changedSections: ["process_restart"],
+    };
   result.settingsChanged = previous.settings !== current.settings;
   result.cachePolicyChanged = previous.cachePolicy !== current.cachePolicy;
+  const changedSections: NonNullable<PromptCacheDiagnostic["changedSections"]> = [];
   for (const section of [
     "provider",
     "protocol",
@@ -225,7 +242,7 @@ export function compareWireCacheFingerprints(
     "tools",
     "system",
   ] as const) {
-    if (previous[section] !== current[section]) return { ...result, change: section };
+    if (previous[section] !== current[section]) changedSections.push(section);
   }
   while (
     result.matchedBlocks < Math.min(previous.history.length, current.history.length) &&
@@ -233,17 +250,29 @@ export function compareWireCacheFingerprints(
   )
     result.matchedBlocks++;
   if (result.matchedBlocks < Math.min(previous.history.length, current.history.length))
-    return { ...result, change: "history" };
-  if (current.historyBlocks < previous.historyBlocks && current.historyBlocks <= FINGERPRINT_LIMIT)
-    return { ...result, change: "history_truncated" };
-  if (previous.overflow) {
-    if (previous.historyBlocks === current.historyBlocks && previous.overflow === current.overflow)
-      return { ...result, change: "unchanged", matchedBlocks: current.historyBlocks };
-    return { ...result, change: "comparison_limit" };
+    changedSections.push("history");
+  else if (
+    current.historyBlocks < previous.historyBlocks &&
+    current.historyBlocks <= FINGERPRINT_LIMIT
+  )
+    changedSections.push("history_truncated");
+  else if (previous.overflow) {
+    if (
+      previous.historyBlocks === current.historyBlocks &&
+      previous.overflow === current.overflow
+    ) {
+      result.matchedBlocks = current.historyBlocks;
+    } else {
+      changedSections.push("comparison_limit");
+    }
+  } else if (current.historyBlocks !== previous.historyBlocks) {
+    changedSections.push("append_only");
   }
+  if (!changedSections.length) changedSections.push("unchanged");
   return {
     ...result,
-    change: current.historyBlocks === previous.historyBlocks ? "unchanged" : "append_only",
+    change: changedSections[0] ?? "unchanged",
+    changedSections,
   };
 }
 
@@ -252,7 +281,19 @@ export function readCacheDiagnostics(
   sessionId: string,
 ): Partial<Record<TokenUsageKind, PromptCacheDiagnostic>> {
   const ledger = ledgerSchema.safeParse(repository.getSetting(`tokenSaver.cache.${sessionId}`));
-  return ledger.success ? ledger.data.diagnostics : {};
+  if (!ledger.success) return {};
+  const diagnostics: Partial<Record<TokenUsageKind, PromptCacheDiagnostic>> = {};
+  for (const kind of usageKinds) {
+    const diagnostic = ledger.data.diagnostics[kind];
+    if (diagnostic) {
+      const { changedSections, ...fields } = diagnostic;
+      diagnostics[kind] = {
+        ...fields,
+        ...(changedSections ? { changedSections } : {}),
+      };
+    }
+  }
+  return diagnostics;
 }
 
 export function recordCacheDiagnostic(
@@ -261,6 +302,7 @@ export function recordCacheDiagnostic(
   kind: TokenUsageKind,
   current: WireCacheFingerprint,
   usage: { inputTokens: number | null; cachedInputTokens: number | null },
+  cacheDiagnosticDomain: string = kind,
 ): void {
   const parsed = fingerprintSchema.safeParse(current);
   if (!parsed.success) return;
@@ -268,7 +310,11 @@ export function recordCacheDiagnostic(
   const ledger = saved.success
     ? saved.data
     : { version: 1 as const, fingerprints: {}, diagnostics: {} };
-  const comparison = compareWireCacheFingerprints(ledger.fingerprints[kind] ?? null, current);
+  const domain = cacheDiagnosticDomain.trim().replaceAll("-", "_");
+  const key = domain && domain !== kind ? `${kind}:${domain}` : kind;
+  if (!diagnosticDomainKeySchema.safeParse(key).success) return;
+  const comparison = compareWireCacheFingerprints(ledger.fingerprints[key] ?? null, current);
+  const { changedSections, ...comparisonFields } = comparison;
   const valid = (value: number | null): value is number =>
     typeof value === "number" && Number.isFinite(value) && value >= 0;
   const inputTokens = valid(usage.inputTokens) ? usage.inputTokens : null;
@@ -276,9 +322,10 @@ export function recordCacheDiagnostic(
     inputTokens !== null && valid(usage.cachedInputTokens) && usage.cachedInputTokens <= inputTokens
       ? usage.cachedInputTokens
       : null;
-  ledger.fingerprints[kind] = parsed.data;
-  ledger.diagnostics[kind] = {
-    ...comparison,
+  ledger.fingerprints[key] = parsed.data;
+  ledger.diagnostics[key] = {
+    ...comparisonFields,
+    ...(changedSections ? { changedSections } : {}),
     cacheOutcome:
       cachedInputTokens === null
         ? "unknown"

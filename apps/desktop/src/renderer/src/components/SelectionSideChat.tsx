@@ -9,6 +9,11 @@ import type {
 } from "../../../shared/domain";
 import { textOutputProviders } from "../../../shared/model-capabilities";
 import type { SessionMessagePage, SessionMessagePageInput } from "../../../shared/session-catalog";
+import {
+  appendStreamText,
+  type StreamedText,
+  streamedTextContent,
+} from "../../../shared/streamed-text";
 import { useLocale } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
 import { isActiveRuntimeRunStatus } from "../lib/format";
@@ -151,9 +156,7 @@ export function SelectionSideChat({
   localeRef.current = locale;
   const [runState, setRunState] = useState<SessionRunState | null>(null);
   const runRef = useRef<SessionRunState | null>(null);
-  const [live, setLive] = useState<{ runId: string; text: string; truncated?: boolean } | null>(
-    null,
-  );
+  const [live, setLive] = useState<(StreamedText & { runId: string }) | null>(null);
   const [draft, setDraft] = useState<Draft>(() => savedDraft(parentSessionId));
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -448,12 +451,10 @@ export function SelectionSideChat({
         )
           return;
         setLive((current) => {
-          const combined = (current?.runId === event.runId ? current.text : "") + event.text;
-          const maximum = 64 * 1024;
+          const previous = current?.runId === event.runId ? current : null;
           return {
             runId: event.runId,
-            text: combined.slice(-maximum),
-            truncated: Boolean(current?.truncated) || combined.length > maximum,
+            ...appendStreamText(previous?.text ?? "", previous?.chunks, event.text, previous?.tail),
           };
         });
         return;
@@ -971,21 +972,21 @@ export function SelectionSideChat({
                 onOpenError={setError}
               />
               {history?.truncatedMessageIds.includes(message.id) ? (
-                <LargeMessageSource sessionId={message.sessionId} messageId={message.id} />
+                <LargeMessageSource
+                  sessionId={message.sessionId}
+                  messageId={message.id}
+                  markdown={message.role === "assistant"}
+                />
               ) : null}
             </article>
           ))}
         {!history?.hasLater && live?.text ? (
           <article className="selection-side-chat__message selection-side-chat__message--assistant">
             <small>Mingshen</small>
-            {live.truncated ? (
-              <small className="selection-side-chat__truncated">
-                {label("仅显示最新回复片段。", "Showing the latest part of the response.")}
-              </small>
-            ) : null}
             <MarkdownLite
               streaming
-              text={live.text}
+              text={streamedTextContent(live.text, live.chunks)}
+              streamingTail={live.tail}
               allowLocalFiles={false}
               onOpenError={setError}
             />
