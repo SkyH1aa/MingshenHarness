@@ -356,8 +356,15 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                               {t("会话与审批", "Chat & approvals")}
                             </button>
                           ) : null}
-                          {["failed", "canceled", "held"].includes(r.status) &&
-                          group.botIds.includes(r.botId) ? (
+                          {r.retry === "source" ? (
+                            <small>
+                              {t(
+                                "此回执无法在群里重投。定时任务请在“自动化与连接”中重新运行。",
+                                "This delivery cannot be retried here. Rerun scheduled tasks from Automations.",
+                              )}
+                            </small>
+                          ) : null}
+                          {r.retry === "group" ? (
                             <button
                               type="button"
                               className="btn btn--secondary"

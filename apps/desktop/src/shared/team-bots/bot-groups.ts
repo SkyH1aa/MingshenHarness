@@ -1,4 +1,4 @@
-// Command and audience semantics adapted from stablyai/orca v1.4.323 (MIT).
+// Command and audience semantics adapted from stablyai/orca@d0ea8932dcc6 (MIT).
 export interface BotGroupInfo {
   id: string;
   name: string;
@@ -22,6 +22,7 @@ export interface GroupDelivery {
   botId: string;
   name: string;
   status: DeliveryStatus;
+  retry?: "group" | "source" | undefined;
   answer: string;
   itemId?: string | undefined;
   sessionId?: string | undefined;

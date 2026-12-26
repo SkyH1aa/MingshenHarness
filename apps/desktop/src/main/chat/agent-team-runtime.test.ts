@@ -435,6 +435,76 @@ describe("Team bots", () => {
     ).rejects.toThrow("BOT_GROUP_CONFLICT");
     expect(provider).toHaveBeenCalledTimes(1);
   });
+  it("never retries a canceled scheduled delivery as a workspace chat after restart", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const { group, threadId } = f.service.groups.command(f.session, {
+      op: "save",
+      name: "Scheduled updates",
+      botIds: [bot.id],
+      replyTo: "all",
+    });
+    if (!group || !threadId) throw new Error("Missing room");
+    const rule = f.service.automations.save(f.session, {
+      name: "Status",
+      botId: bot.id,
+      prompt: "Report current status",
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      enabled: false,
+      source: "schedule",
+      owner: "",
+      workspace: "",
+      members: [],
+      event: "",
+      room: { groupId: group.id, revision: group.revision, threadId },
+    });
+    const entered = deferred<boolean>();
+    const provider = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(reply("Restricted result"))
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+              once: true,
+            });
+            entered.resolve(true);
+          }),
+      );
+    vi.stubGlobal("fetch", provider);
+    const scheduled = await f.service.automations.run(f.session, rule.id, rule.revision);
+    if (!scheduled?.sessionId) throw new Error("Missing automation");
+    await entered.promise;
+    const address = { id: group.id, threadId };
+    const stopped = f.service.groups.command(f.session, { op: "stop", ...address });
+    expect(stopped.posts?.[0]?.replies[0]).toMatchObject({ status: "canceled", retry: "source" });
+    expect((await f.settle(scheduled)).status).toBe("canceled");
+    const restarted = f.restart();
+    expect(() =>
+      restarted.groups.command(f.session, {
+        op: "retry",
+        ...address,
+        revision: group.revision,
+        sequence: 1,
+        botId: bot.id,
+      }),
+    ).toThrow("BOT_GROUP_RETRY_UNAVAILABLE");
+    const previous = f.teams.bots.session(scheduled.sessionId);
+    expect(() => f.teams.bots.seat(previous)).toThrow("BOT_SEAT_UNAVAILABLE");
+    expect(provider).toHaveBeenCalledTimes(1);
+    const active = restarted.automations.list(f.session, bot.id)[0];
+    if (!active) throw new Error("Missing rule");
+    const manual = await restarted.automations.run(f.session, active.id, active.revision);
+    if (!manual?.sessionId) throw new Error("Missing manual run");
+    const session = f.teams.bots.session(manual.sessionId);
+    expect(session.workspacePath).toBeNull();
+    expect(f.teams.bots.seat(session)?.restricted).toBe(true);
+    await f.settle(manual);
+    const result = restarted.groups.command(f.session, { op: "read", ...address });
+    expect(result.posts?.map((p) => p.replies[0]?.status)).toEqual(["canceled", "done"]);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
   it("keeps group thread sessions, routes follow-ups exactly once and revokes removed members", async () => {
     const f = botFixture();
     const ada = await f.create("Ada");
@@ -557,7 +627,7 @@ describe("Team bots", () => {
       messageId: crypto.randomUUID(),
       text: "Test",
     });
-    expect(held.posts?.[0]?.replies[0]?.status).toBe("held");
+    expect(held.posts?.[0]?.replies[0]).toMatchObject({ status: "held", retry: "group" });
     await save(2, false);
     f.restart().groups.tick();
     expect(provider).not.toHaveBeenCalled();

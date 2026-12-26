@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SessionView } from "../../shared/domain";
 import { addressedMembers } from "../../shared/team-bots/bot-group-mentions";
-import type { BotGroupInfo, GroupAction, GroupResult } from "../../shared/team-bots/bot-groups";
+import type {
+  BotGroupInfo,
+  GroupAction,
+  GroupDelivery,
+  GroupResult,
+} from "../../shared/team-bots/bot-groups";
 import type { BotItem, BotTriggerInput } from "../../shared/team-bots/bot-work";
 import { recordRuntimeError } from "../diagnostics/runtime-log";
 import { redactSecrets } from "../security/redact";
@@ -84,6 +89,22 @@ function room(group: Group, threadId: string) {
   if (!thread) throw new Error("BOT_GROUP_ROOM_MISSING");
   return thread;
 }
+function retryRoute(
+  group: Group,
+  thread: Thread,
+  reply: Post["replies"][number],
+): GroupDelivery["retry"] {
+  if (!group.botIds.includes(reply.botId) || !["failed", "held", "canceled"].includes(reply.status))
+    return;
+  // Only an unsent post or its original room chat may use workspace permissions.
+  // Scheduled results have a one-shot item, never an entry in thread.chats.
+  if (
+    reply.itemId &&
+    !thread.chats.some((chat) => chat.botId === reply.botId && chat.itemId === reply.itemId)
+  )
+    return "source";
+  return "group";
+}
 function info(group: Group): BotGroupInfo {
   const { id, name, revision, botIds, replyTo } = group;
   return {
@@ -154,7 +175,7 @@ export class TeamBotGroups {
       (p) => p.threadId === threadId && (!botId || p.botId === botId),
     );
     for (const job of stopping) {
-      if (revoke && job.scheduled && job.itemId) this.db.removeSetting(roomPermit(job.itemId));
+      if (job.scheduled && job.itemId) this.db.removeSetting(roomPermit(job.itemId));
       const post = this.post(target, job.sequence);
       const reply = post.replies.find((r) => r.botId === job.botId);
       if (reply) reply.status = revoke ? "revoked" : "canceled";
@@ -479,11 +500,7 @@ export class TeamBotGroups {
         const thread = room(group, action.threadId);
         const post = this.post(thread, action.sequence);
         const reply = post.replies.find((r) => r.botId === action.botId);
-        if (
-          !reply ||
-          !["failed", "held", "canceled"].includes(reply.status) ||
-          !group.botIds.includes(action.botId)
-        )
+        if (!reply || retryRoute(group, thread, reply) !== "group")
           throw new Error("BOT_GROUP_RETRY_UNAVAILABLE");
         const bot = this.bots.get(source, action.botId);
         if (bot.paused) throw new Error("BOT_PAUSED");
@@ -514,7 +531,13 @@ export class TeamBotGroups {
       groups: list(),
       group: info(group),
       threadId: thread.id,
-      posts,
+      posts: posts.map((post) => ({
+        ...post,
+        replies: post.replies.map((reply) => ({
+          ...reply,
+          retry: retryRoute(group, thread, reply),
+        })),
+      })),
       before: (posts[0]?.sequence ?? 0) > 1 ? (posts[0]?.sequence ?? null) : null,
     };
   }
