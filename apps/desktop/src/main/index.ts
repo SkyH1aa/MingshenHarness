@@ -1086,68 +1086,74 @@ function registerIpcHandlers(): void {
       instrumentIpcHandler(
         channel,
         async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-          // Recheck the calling window and consent after any first-profile wait.
+          const checkAccess = () => {
+            const quickSender = Boolean(
+              quickChatWindow &&
+                !quickChatWindow.isDestroyed() &&
+                event.sender.id === quickChatWindow.webContents.id,
+            );
+            const companionSender = Boolean(
+              companionWindow &&
+                !companionWindow.isDestroyed() &&
+                event.sender.id === companionWindow.webContents.id,
+            );
+            const startupPowerSender = Boolean(
+              channel === IPC_CHANNELS.scenePowerGet &&
+                startupWindow &&
+                !startupWindow.isDestroyed() &&
+                event.sender.id === startupWindow.webContents.id &&
+                startupPresentation?.isTrustedSender(event.sender.id) &&
+                isRendererFrame(event, "startup.html"),
+            );
+            const companionChannels: string[] = [
+              COMPANION_IPC_CHANNELS.getState,
+              COMPANION_IPC_CHANNELS.getPreferences,
+              COMPANION_IPC_CHANNELS.setPreferences,
+              COMPANION_IPC_CHANNELS.action,
+              COMPANION_IPC_CHANNELS.openMenu,
+              COMPANION_IPC_CHANNELS.openQuickChat,
+              COMPANION_IPC_CHANNELS.openSession,
+              COMPANION_IPC_CHANNELS.setMotionAvailability,
+              COMPANION_IPC_CHANNELS.ready,
+            ];
+            const trusted =
+              (applicationWindows().some((window) => event.sender.id === window.webContents.id) &&
+                isRendererFrame(event, "index.html")) ||
+              startupPowerSender ||
+              (companionSender &&
+                companionChannels.includes(channel) &&
+                isRendererFrame(event, "companion.html"));
+            if (!trusted) {
+              throw Object.assign(new Error("Untrusted IPC sender"), {
+                code: "IPC_UNTRUSTED_SENDER",
+              });
+            }
+            if (quickSender && !quickChat?.permitsIpc(channel, args)) {
+              throw Object.assign(new Error("ChatAgent 小窗口仅允许操作当前对话。"), {
+                code: "IPC_CHAT_SCOPE",
+              });
+            }
+            const allowedBeforeConsent: string[] = [
+              IPC_CHANNELS.appInfo,
+              IPC_CHANNELS.desktopState,
+              IPC_CHANNELS.desktopAction,
+              IPC_CHANNELS.scenePowerGet,
+              IPC_CHANNELS.policyRead,
+              IPC_CHANNELS.policyAccept,
+              IPC_CHANNELS.runtimeLogReport,
+            ];
+            if (desktop && !desktop.state().accepted && !allowedBeforeConsent.includes(channel))
+              throw Object.assign(new Error("Please accept the privacy policy and terms first."), {
+                code: "IPC_CONSENT_REQUIRED",
+              });
+          };
+          checkAccess();
           const ready = beforeCredentialWrite(channel, args);
-          if (ready) await ready;
-          const quickSender = Boolean(
-            quickChatWindow &&
-              !quickChatWindow.isDestroyed() &&
-              event.sender.id === quickChatWindow.webContents.id,
-          );
-          const companionSender = Boolean(
-            companionWindow &&
-              !companionWindow.isDestroyed() &&
-              event.sender.id === companionWindow.webContents.id,
-          );
-          const startupPowerSender = Boolean(
-            channel === IPC_CHANNELS.scenePowerGet &&
-              startupWindow &&
-              !startupWindow.isDestroyed() &&
-              event.sender.id === startupWindow.webContents.id &&
-              startupPresentation?.isTrustedSender(event.sender.id) &&
-              isRendererFrame(event, "startup.html"),
-          );
-          const companionChannels: string[] = [
-            COMPANION_IPC_CHANNELS.getState,
-            COMPANION_IPC_CHANNELS.getPreferences,
-            COMPANION_IPC_CHANNELS.setPreferences,
-            COMPANION_IPC_CHANNELS.action,
-            COMPANION_IPC_CHANNELS.openMenu,
-            COMPANION_IPC_CHANNELS.openQuickChat,
-            COMPANION_IPC_CHANNELS.openSession,
-            COMPANION_IPC_CHANNELS.setMotionAvailability,
-            COMPANION_IPC_CHANNELS.ready,
-          ];
-          const trusted =
-            (applicationWindows().some((window) => event.sender.id === window.webContents.id) &&
-              isRendererFrame(event, "index.html")) ||
-            startupPowerSender ||
-            (companionSender &&
-              companionChannels.includes(channel) &&
-              isRendererFrame(event, "companion.html"));
-          if (!trusted) {
-            throw Object.assign(new Error("Untrusted IPC sender"), {
-              code: "IPC_UNTRUSTED_SENDER",
-            });
+          if (ready) {
+            await ready;
+            // The calling window or consent may have changed during the first save.
+            checkAccess();
           }
-          if (quickSender && !quickChat?.permitsIpc(channel, args)) {
-            throw Object.assign(new Error("ChatAgent 小窗口仅允许操作当前对话。"), {
-              code: "IPC_CHAT_SCOPE",
-            });
-          }
-          const allowedBeforeConsent: string[] = [
-            IPC_CHANNELS.appInfo,
-            IPC_CHANNELS.desktopState,
-            IPC_CHANNELS.desktopAction,
-            IPC_CHANNELS.scenePowerGet,
-            IPC_CHANNELS.policyRead,
-            IPC_CHANNELS.policyAccept,
-            IPC_CHANNELS.runtimeLogReport,
-          ];
-          if (desktop && !desktop.state().accepted && !allowedBeforeConsent.includes(channel))
-            throw Object.assign(new Error("Please accept the privacy policy and terms first."), {
-              code: "IPC_CONSENT_REQUIRED",
-            });
           return listener(event, ...args);
         },
         (cause) => {

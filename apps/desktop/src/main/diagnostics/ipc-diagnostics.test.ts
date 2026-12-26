@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -8,6 +8,7 @@ import { transformWithOxc } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { COMPANION_IPC_CHANNELS } from "../../shared/desktop-companion";
 import { IPC_CHANNELS } from "../../shared/ipc";
+import { initialCredentialWrite } from "../desktop/initial-credential-write";
 import { registerGoalIpc } from "../goals/goal-ipc";
 import { registerTeamSchedulerIpc } from "../scheduler/team-scheduler-ipc";
 import { consumeReportedIpcConsoleError, instrumentIpcHandler } from "./ipc-diagnostics";
@@ -53,12 +54,17 @@ async function registrationFixture(
     .find((node) => node.field("left")?.text() === "ipcMain.handle");
   const callback = assignment?.field("right");
   if (!callback) throw new Error("Main IPC diagnostics registration is missing");
+  const profile = await mkdtemp(join(tmpdir(), "ipc-profile-"));
+  roots.push(profile);
+  await writeFile(join(profile, "Local State"), "{}");
+  const beforeCredentialWrite = vi.fn(initialCredentialWrite(profile, "win32"));
   const handlers = new Map<string, Handler>();
   const register = await transformWithOxc(`(${callback.text()})`, "ipc-registration.ts");
   const ipcMain = { handle: (_channel: string, _listener: Handler) => {} };
   ipcMain.handle = runInNewContext(register.code, {
     originalHandle: (channel: string, handler: Handler) => handlers.set(channel, handler),
     instrumentIpcHandler,
+    beforeCredentialWrite,
     applicationWindows: () => [{ webContents: { id: 1 } }],
     isRendererFrame: (event: { sender: { id: number } }, page: string) =>
       options.trusted !== false &&
@@ -125,7 +131,7 @@ async function registrationFixture(
     expect(channels.has(channel)).toBe(false);
     channels.add(channel);
   }
-  return { ipcMain, handlers, channels };
+  return { ipcMain, handlers, channels, beforeCredentialWrite };
 }
 
 describe("central IPC diagnostics", () => {
@@ -178,6 +184,30 @@ describe("central IPC diagnostics", () => {
     expect((await f.read()).entries).toMatchObject([
       { source: "ipc.security", context: { operation: IPC_CHANNELS.imageStudioGenerate, code } },
     ]);
+  });
+
+  it("checks access before the first profile wait and again before saving credentials", async () => {
+    const options = { trusted: false, consent: true };
+    const registration = await registrationFixture(options);
+    const listener = vi.fn(() => "saved");
+    const channel = IPC_CHANNELS.providerCreate;
+    registration.ipcMain.handle(channel, listener);
+    const handler = registration.handlers.get(channel);
+    if (!handler) throw new Error("Missing credential handler");
+    const event = { sender: { id: 1 } };
+    await expect(handler(event)).rejects.toMatchObject({ code: "IPC_UNTRUSTED_SENDER" });
+    expect(registration.beforeCredentialWrite).not.toHaveBeenCalled();
+
+    options.trusted = true;
+    const pending = handler(event);
+    expect(registration.beforeCredentialWrite).toHaveBeenCalledOnce();
+    options.consent = false;
+    await expect(pending).rejects.toMatchObject({ code: "IPC_CONSENT_REQUIRED" });
+    expect(listener).not.toHaveBeenCalled();
+
+    options.consent = true;
+    await expect(handler(event)).resolves.toBe("saved");
+    expect(listener).toHaveBeenCalledOnce();
   });
 
   it("limits startup-window trust to its live scene-power read", async () => {
