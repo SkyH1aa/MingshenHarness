@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 import type { BotTrigger } from "./bot-work";
 // Orca's BotPackageV1 excludes webhook and all destination and subscription data.
 export const PACKAGE_EVENT_KINDS = {

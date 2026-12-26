@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // bot-text-scan.ts and bot-package-content.ts, with the host credential redactor.
 import { parseDocument, stringify } from "yaml";
 import { redactSecrets } from "../security/redact";

@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // src/main/bots/sharing/bot-package-archive.ts and bot-package-export.ts.
 // Write in memory and verify the exact reviewed bytes. No home directory traversal or cloud identity.
 import { createHash, randomUUID } from "node:crypto";
