@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 import type { BotTemplateSkill } from "./bot-templates";
 export const BOT_TEMPLATE_SKILL_TEXT: Record<BotTemplateSkill, string> = {
   "bug-reproduction": `---

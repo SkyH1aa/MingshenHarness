@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 type AutomationEventSource = string;
 type BotMascotId = string;
 type BotPackageConnector = "github" | "slack" | "linear" | "google" | "composio";

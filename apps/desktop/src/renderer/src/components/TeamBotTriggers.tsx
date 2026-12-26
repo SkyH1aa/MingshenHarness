@@ -10,7 +10,7 @@ import type { TeamBot } from "../../../shared/team-bots/team-bot";
 import { useDialog } from "./DialogProvider";
 import type { BotTranslate } from "./TeamBotPanel";
 
-// Presets from stablyai/orca v1.4.323 src/shared/bots/bot-look-around.ts (MIT).
+// Presets from stablyai/orca@d0ea8932dcc6 src/shared/bots/bot-look-around.ts (MIT).
 const lookHours = ["8,12,16,20", "8,10,12,14,16,18,20", "8,13", "8"];
 const time = (at: number | null) => (at ? new Date(at).toLocaleString() : "—");
 const scheduled = (source: string) =>

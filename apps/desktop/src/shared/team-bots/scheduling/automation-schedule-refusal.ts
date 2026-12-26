@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 /** Refusal text for new schedule input: what was wrong, then every accepted form. */
 const ACCEPTED_SCHEDULE_FORMS =
   'a 5-field cron expression such as "*/10 * * * *" (every 10 minutes), or an RRULE of FREQ=HOURLY with BYMINUTE, FREQ=DAILY with BYHOUR and BYMINUTE, or FREQ=WEEKLY with BYDAY, BYHOUR and BYMINUTE';

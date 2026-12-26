@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // Code fences in MEMORY.md: a line inside one reads as code, never as a fact, whatever it looks like.
 
 // A backtick fence's info string has no backtick (CommonMark), so ```x``` is an inline span.

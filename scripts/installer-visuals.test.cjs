@@ -192,7 +192,11 @@ test("custom NSIS welcome page compiles in an isolated UI-only fixture", t => {
 
   try {
     fs.writeFileSync(scriptPath, script);
-    const result = spawnSync(makensis, ["/V2", "/WX", scriptPath], { encoding: "utf8", timeout: 30000 });
+    // Match electron-builder's UTF-8 script input when the workspace path is non-ASCII.
+    const result = spawnSync(makensis, ["/V2", "/WX", "/INPUTCHARSET", "UTF8", scriptPath], {
+      encoding: "utf8",
+      timeout: 30000,
+    });
     assert.equal(result.error, undefined, result.error?.message);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /warning\s+\d+:/i);

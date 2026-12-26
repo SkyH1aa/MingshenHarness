@@ -17,3 +17,7 @@
 /WorkAgentSkill/presentations/*/skills/*/SKILL.md text eol=crlf
 /WorkAgentSkill/spreadsheets/*/skills/*/SKILL.md text eol=crlf
 /WorkAgentSkill/visualize/*/skills/*/SKILL.md text eol=crlf
+
+# These raw inputs have verbatim multiline assertions. Preserve the Git bytes on Windows.
+/apps/desktop/resources/prompts/work.md text eol=lf
+/apps/desktop/src/renderer/src/App.tsx text eol=lf

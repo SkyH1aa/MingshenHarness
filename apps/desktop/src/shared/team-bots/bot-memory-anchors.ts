@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // Where a fact put back into MEMORY.md goes: after the line it followed, never inside a code fence.
 import { botMemoryFenceOpeners, insertBotMemoryNonFenceLine } from "./bot-memory-fences";
 

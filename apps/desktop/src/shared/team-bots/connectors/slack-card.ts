@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 cloud/packages/connector-contract (MIT). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 cloud/packages/connector-contract (MIT). See THIRD_PARTY_NOTICES.md.
 import { z } from "zod";
 import {
   codePointLength,

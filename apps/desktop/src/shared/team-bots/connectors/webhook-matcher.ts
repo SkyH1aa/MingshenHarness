@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 cloud/packages/connector-contract (MIT). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 cloud/packages/connector-contract (MIT). See THIRD_PARTY_NOTICES.md.
 // The one webhook filter: the cloud runs it on each call, the host on stored calls (orca webhooks check)
 // and for a run's picked fields. Desktop contract values are mirrored and checked for parity.
 

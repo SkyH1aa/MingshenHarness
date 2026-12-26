@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 src/shared/bots (MIT). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 src/shared/bots (MIT). See THIRD_PARTY_NOTICES.md.
 type Named = { id: string; name: string };
 const MENTION_START = /(^|[^\p{L}\p{N}_.@])@/gu;
 // A link from its first path, query or fragment mark on; a plain `owner=@Alice` has none.

@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // Who may ask a bot, and so who may start its owner's automations: the bot's owner, the
 // members they added with the same rights, and anyone signed in to an Orca account the owner shared
 // the bot with. The one rule every source and the cloud apply.

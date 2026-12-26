@@ -187,7 +187,7 @@ describe("assembleSystemPrompt", () => {
 
     expect(bundle.system).toContain("建立可复现证据");
     expect(bundle.system).toContain("交付前审阅");
-    expect(work).toMatch(/build a\r?\nconcise source inventory as needed/);
+    expect(work).toContain("build a\nconcise source inventory as needed");
     expect(work).toContain("Directly perform a small, well-specified edit");
     expect(bundle.system).toContain("范围明确的常规修复、编辑或问答无需");
     expect(bundle.system).toContain("先调用 `begin_plan_step` 认领满足依赖的待办，再执行该步骤");

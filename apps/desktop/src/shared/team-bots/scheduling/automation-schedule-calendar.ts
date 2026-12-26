@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
+// Adapted from stablyai/orca@d0ea8932dcc6 (MIT, Lovecast Inc.). See THIRD_PARTY_NOTICES.md.
 // The wall clock a schedule's hours and days are read in: the automation's own timezone, so a host
 // in another zone (a paired server, an SSH box, a travelling laptop) runs it when its owner meant.
 const MINUTE_MS = 60_000;

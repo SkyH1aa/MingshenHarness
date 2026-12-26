@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Limits adapted from stablyai/orca v1.4.323 bot-item-ask.ts and bot-look-around.ts (MIT).
+// Limits adapted from stablyai/orca@d0ea8932dcc6 bot-item-ask.ts and bot-look-around.ts (MIT).
 const line = (limit: number) =>
   z
     .string()

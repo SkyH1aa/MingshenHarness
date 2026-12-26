@@ -1338,14 +1338,12 @@ describe("Team bots", () => {
       eventId: "E1",
       text: "Handled",
     });
-    const shared = await f
-      .restart()
-      .automations.event(trigger.id, {
-        ...event,
-        eventId: "E2",
-        roles: [],
-        linkedAccountIds: ["account-1"],
-      });
+    const shared = await f.restart().automations.event(trigger.id, {
+      ...event,
+      eventId: "E2",
+      roles: [],
+      linkedAccountIds: ["account-1"],
+    });
     await f.settle(f.service.runs.items.read(f.session, shared.itemId));
     expect(f.restart().automations.reply(trigger.id, shared.itemId)).toMatchObject({
       thread: "T1",

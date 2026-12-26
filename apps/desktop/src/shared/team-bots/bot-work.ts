@@ -1,7 +1,7 @@
 import type { BotSuggestion } from "./bot-proposals";
 import type { BotSaveInput, TeamBot, TeamBotDraft, TeamBotSummary } from "./team-bot";
 
-// Orca v1.4.323, src/shared/bots/bot-items.ts. See THIRD_PARTY_NOTICES.md.
+// Orca@d0ea8932dcc6, src/shared/bots/bot-items.ts. See THIRD_PARTY_NOTICES.md.
 export const BOT_ITEM_STATUSES = [
   "planned",
   "working",
