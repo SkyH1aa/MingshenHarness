@@ -23,12 +23,16 @@ import {
   webhookInput,
   webhookMessage,
 } from "./team-bot-connectors";
+import type { TeamBotGroups } from "./team-bot-groups";
 import { botEvent, botText } from "./team-bot-items";
 import type { TeamBotRuns } from "./team-bot-runs";
 import { botScope, type TeamBotStore } from "./team-bot-store";
 
 const STORE = "agentTeams.botTriggers";
 const inputSchema = z.object({
+  room: z
+    .object({ groupId: z.uuid(), threadId: z.uuid(), revision: z.number().int().positive() })
+    .optional(),
   botId: z.uuid(),
   name: botText(120),
   prompt: botText(4000),
@@ -94,6 +98,7 @@ export class TeamBotAutomations {
     private readonly repository: Repository,
     private readonly bots: TeamBotStore,
     private readonly runs: TeamBotRuns,
+    private readonly groups: TeamBotGroups,
   ) {}
   private all(): Rule[] {
     if (!this.repository.hasSetting(STORE)) return [];
@@ -115,6 +120,10 @@ export class TeamBotAutomations {
   }
   save(session: SessionView, input: BotTriggerInput, id?: string, revision?: number) {
     const data = inputSchema.parse(input);
+    if (data.room) {
+      if (data.source !== "schedule") throw new Error("BOT_GROUP_SCHEDULE_ONLY");
+      if (data.enabled || !id) this.groups.checkTarget(session, data.room, data.botId);
+    }
     if (data.source === "webhook") webhookFilters(data.filters);
     else if (data.filters.length > 200) throw new Error("BOT_FILTER_LIMIT");
     const existing = id ? this.find(session, id, revision ?? -1) : null;
@@ -207,6 +216,7 @@ export class TeamBotAutomations {
       throw new Error("BOT_EVENT_REQUIRED");
     const bot = this.bots.get(source, rule.botId);
     if (bot.paused) throw new Error("BOT_PAUSED");
+    if (rule.room) this.groups.checkTarget(source, rule.room, bot.id);
     if (rule.source !== "tidy" && !this.repository.getAgentProfile(bot.agentProfileId)?.readOnly)
       throw new Error("BOT_READ_ONLY_REQUIRED");
     this.active.add(id);
@@ -227,6 +237,7 @@ export class TeamBotAutomations {
           this.all().map((entry) => (entry.id === id ? rule : entry)),
         );
         const item = this.runs.items.create(source, bot.id, "automation", rule.name, rule.prompt);
+        if (rule.room) return this.groups.schedule(source, rule.room, item);
         if (rule.source === "tidy") {
           // Local maintenance is deterministic: only exact duplicate facts may be removed.
           // Facts in code blocks, provenance, prose and the complete prior version are kept.

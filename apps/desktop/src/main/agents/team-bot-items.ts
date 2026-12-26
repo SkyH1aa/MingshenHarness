@@ -40,6 +40,7 @@ const summarySchema = z.object({
   runId: botText(160).nullable(),
 });
 const itemSchema = summarySchema.extend({
+  roomId: z.uuid().optional(),
   homeStarted: z.boolean().optional(),
   awaitingPeer: z.uuid().optional(),
   replyToItem: z
@@ -178,7 +179,10 @@ export class TeamBotItems {
         if (row.revision !== revisions.get(row.id) || (field === "closed" && row.runId))
           throw new Error("BOT_ITEM_CONFLICT");
         const item = this.read(session, row.id);
-        if (item.revision !== row.revision || (field === "closed" && item.awaitingPeer))
+        if (
+          item.revision !== row.revision ||
+          (field === "closed" && (item.awaitingPeer || item.roomId))
+        )
           throw new Error("BOT_ITEM_CONFLICT");
         item[field] = row[field] = value;
         item.revision = ++row.revision;

@@ -13,6 +13,7 @@ import { recordRuntimeError } from "../diagnostics/runtime-log";
 import type { RuntimeService } from "../runtime/runtime-service";
 import type { Repository } from "../storage/repository";
 import { TeamBotAutomations } from "./team-bot-automations";
+import { TeamBotGroups } from "./team-bot-groups";
 import { botEvent } from "./team-bot-items";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
@@ -21,6 +22,7 @@ import { exportBotText, importBotText } from "./team-bot-transfer";
 export class TeamBotService {
   readonly runs: TeamBotRuns;
   readonly automations: TeamBotAutomations;
+  readonly groups: TeamBotGroups;
   private timer: ReturnType<typeof setInterval> | null = null;
   private scanning: Promise<void> | null = null;
   constructor(
@@ -31,7 +33,8 @@ export class TeamBotService {
     private readonly emit: (event: ChatStreamEvent) => void,
   ) {
     this.runs = new TeamBotRuns(repository, bots, runtime, chat, emit);
-    this.automations = new TeamBotAutomations(repository, bots, this.runs);
+    this.groups = new TeamBotGroups(repository, bots, this.runs);
+    this.automations = new TeamBotAutomations(repository, bots, this.runs, this.groups);
   }
   start() {
     if (this.timer) return;
@@ -40,6 +43,7 @@ export class TeamBotService {
       this.scanning = Promise.resolve()
         .then(async () => {
           this.runs.reconcile();
+          this.groups.tick();
           await this.automations.tick();
         })
         .catch((error) => recordRuntimeError("bot.automation", error))
@@ -142,6 +146,8 @@ export class TeamBotService {
       throw new Error("BOT_HOME_REQUIRED: Open the original workspace conversation.");
     const board = this.runs.items;
     switch (action.kind) {
+      case "group":
+        return { groupResult: this.groups.command(session, action.action) };
       case "import":
         return { imported: importBotText(action.files) };
       case "export":
@@ -285,6 +291,8 @@ export class TeamBotService {
         if (item.revision !== action.revision)
           throw new Error("BOT_ITEM_CONFLICT: Reload this item.");
         const change = action.change;
+        if (item.roomId && !["stop", "seen"].includes(change.action))
+          throw new Error("BOT_BOUND_GROUP");
         if (change.action === "consult")
           return { item: await this.runs.consult(session, item, change.botId, change.text) };
         if (change.action === "review") return this.review(session, item, change.id, change.accept);

@@ -24,6 +24,7 @@ import { useLocale } from "../i18n/index";
 import { agentLabel } from "../lib/agent-labels";
 import { availableTeamProfiles, type TeamWorkspaceMode } from "../lib/agent-team-controls";
 import { useDialog } from "./DialogProvider";
+import { TeamBotGroups } from "./TeamBotGroups";
 import { TeamBotTriggers } from "./TeamBotTriggers";
 import { TeamBotWork } from "./TeamBotWork";
 import "./TeamBotPanel.css";
@@ -59,7 +60,9 @@ export default function TeamBotPanel({
   const blank = () => newTeamBot(available[0]?.id ?? "");
   const [draft, setDraft] = useState<TeamBotDraft>(blank);
   const [history, setHistory] = useState<BotResponse["history"]>([]);
-  const [tab, setTab] = useState<"identity" | "memory" | "work" | "triggers">("identity");
+  const [tab, setTab] = useState<"identity" | "memory" | "work" | "triggers" | "groups">(
+    "identity",
+  );
   const [query, setQuery] = useState("");
   const [fact, setFact] = useState("");
   const [factQuery, setFactQuery] = useState("");
@@ -391,14 +394,16 @@ export default function TeamBotPanel({
           </aside>
           <section className="team-bots__main">
             <nav>
-              {(["work", "identity", "memory", "triggers"] as const).map((key) => (
+              {(["work", "groups", "identity", "memory", "triggers"] as const).map((key) => (
                 <button
                   type="button"
                   data-testid={"bot-tab-" + key}
                   key={key}
                   aria-pressed={tab === key}
                   disabled={
-                    busy || ((!selected || dirty) && (key === "work" || key === "triggers"))
+                    busy ||
+                    ((!selected || dirty) &&
+                      (key === "work" || key === "groups" || key === "triggers"))
                   }
                   onClick={() => {
                     setTab(key);
@@ -408,6 +413,7 @@ export default function TeamBotPanel({
                   {
                     {
                       work: t("对话与任务", "Chats & items"),
+                      groups: t("群聊", "Groups"),
                       identity: t("身份与权限", "Identity"),
                       memory: t("记忆", "Memory"),
                       triggers: t("自动化与连接", "Automations"),
@@ -905,6 +911,14 @@ export default function TeamBotPanel({
                     </details>
                   ) : null}
                 </fieldset>
+              ) : null}
+              {tab === "groups" ? (
+                <TeamBotGroups
+                  t={t}
+                  bots={bots}
+                  sessionId={sessionId}
+                  onSelectSession={onSelectSession}
+                />
               ) : null}
               {selected && tab === "work" ? (
                 <TeamBotWork

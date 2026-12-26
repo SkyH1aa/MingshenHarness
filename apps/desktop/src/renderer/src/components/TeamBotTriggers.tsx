@@ -1,5 +1,6 @@
 import { Clock, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import type { BotGroupInfo } from "../../../shared/team-bots/bot-groups";
 import {
   BOT_SOURCES,
   type BotCommand,
@@ -40,6 +41,7 @@ export function TeamBotTriggers({
   sessionId: string;
 }) {
   const [rules, setRules] = useState<BotTrigger[]>([]);
+  const [groups, setGroups] = useState<BotGroupInfo[]>([]);
   const [selected, setSelected] = useState<BotTrigger | null>(null);
   const [draft, setDraft] = useState<BotTriggerInput | null>(null);
   const [members, setMembers] = useState("");
@@ -55,6 +57,8 @@ export function TeamBotTriggers({
   const refresh = useCallback(async () => {
     const result = await request({ kind: "triggers", botId: bot.id });
     setRules(result.triggers ?? []);
+    const rooms = await request({ kind: "group", action: { op: "list" } });
+    setGroups((rooms.groupResult?.groups ?? []).filter((g) => g.botIds.includes(bot.id)));
   }, [request, bot.id]);
   useEffect(() => {
     void refresh().catch((e) => setError(String(e)));
@@ -108,6 +112,7 @@ export function TeamBotTriggers({
         ...(selected ? { id: selected.id, revision: selected.revision } : {}),
         input: {
           ...draft,
+          room: draft.source === "schedule" ? draft.room : undefined,
           sharedAccountIds: accounts
             .split(/[,，\n]/)
             .map((value) => value.trim())
@@ -135,6 +140,40 @@ export function TeamBotTriggers({
       {receipt ? <p role="status">{receipt}</p> : null}
       {draft ? (
         <>
+          {draft.source === "schedule" && (groups.length || draft.room) ? (
+            <label>
+              {t("结果发送到", "Send results to")}
+              <select
+                value={draft.room?.threadId ?? ""}
+                onChange={(e) => {
+                  const threadId = e.target.value;
+                  const group = groups.find((g) => g.threads.some((row) => row.id === threadId));
+                  edit({
+                    room: group
+                      ? { groupId: group.id, revision: group.revision, threadId }
+                      : undefined,
+                  });
+                }}
+              >
+                <option value="">{t("仅本 Bot 的任务列表", "Bot items only")}</option>
+                {groups.flatMap((group) =>
+                  group.threads.map((thread) => (
+                    <option key={thread.id} value={thread.id}>
+                      {group.name} / {thread.title}
+                    </option>
+                  )),
+                )}
+              </select>
+              {draft.room &&
+              !groups.some(
+                (g) => g.id === draft.room?.groupId && g.revision === draft.room.revision,
+              ) ? (
+                <small>
+                  {t("群聊已变更，请重新选择目标。", "The group changed. Select the target again.")}
+                </small>
+              ) : null}
+            </label>
+          ) : null}
           <div className="team-bots__line">
             <label>
               {t("名称", "Name")}
@@ -428,6 +467,9 @@ export function TeamBotTriggers({
               <p>
                 {rule.source} · {rule.schedule || rule.event} {rule.timezone}
               </p>
+              {!scheduled(rule.source) ? (
+                <code>{"/v1/bots/triggers/" + rule.id + "/events"}</code>
+              ) : null}
               <small>
                 {t("上次", "Last")} {time(rule.lastAt)} · {t("下次", "Next")} {time(rule.nextAt)}
               </small>

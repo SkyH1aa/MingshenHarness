@@ -344,7 +344,7 @@ export function TeamBotWork({ sessionId, bot, bots, t, onSelectSession, onUpdate
             >
               {item.seen ? t("标为未读", "Mark unread") : t("标为已读", "Mark read")}
             </button>
-            {!running && !waitingForPeer ? (
+            {!running && !waitingForPeer && !item.roomId ? (
               <button
                 type="button"
                 className="btn btn--secondary"
@@ -468,7 +468,15 @@ export function TeamBotWork({ sessionId, bot, bots, t, onSelectSession, onUpdate
               </button>
             </div>
           ) : null}
-          {!item.closed && !item.origin && !waitingForPeer ? (
+          {item.roomId ? (
+            <small>
+              {t(
+                "此会话属于群聊，请回到群聊发送消息。",
+                "Send messages from the group that owns this chat.",
+              )}
+            </small>
+          ) : null}
+          {!item.closed && !item.origin && !item.roomId && !waitingForPeer ? (
             <>
               {item.question ? (
                 <div className="team-bots__line">

@@ -1,3 +1,4 @@
+import type { GroupAction, GroupResult } from "./bot-groups";
 import type { BotSuggestion } from "./bot-proposals";
 import type { BotSaveInput, TeamBot, TeamBotDraft, TeamBotSummary } from "./team-bot";
 
@@ -66,6 +67,7 @@ export interface BotItemSummary {
   runId: string | null;
 }
 export interface BotItem extends BotItemSummary {
+  roomId?: string | undefined;
   homeStarted?: boolean | undefined;
   awaitingPeer?: string | undefined;
   replyToItem?:
@@ -98,6 +100,7 @@ export interface BotItem extends BotItemSummary {
   };
 }
 export interface BotTriggerInput {
+  room?: { groupId: string; threadId: string; revision: number } | undefined;
   botId: string;
   name: string;
   prompt: string;
@@ -134,6 +137,7 @@ export type BotItemChange =
   | { action: "dequeue"; index: number }
   | { action: "send"; text: string; queue?: boolean };
 export type BotCommand =
+  | { kind: "group"; action: GroupAction }
   | { kind: "list" }
   | { kind: "import"; files: Array<{ name: string; content: string }> }
   | { kind: "export"; id: string; includeMemory: boolean }
@@ -163,6 +167,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  groupResult?: GroupResult;
   imported?: Partial<TeamBotDraft>;
   exported?: string;
   bots?: TeamBotSummary[];

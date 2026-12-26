@@ -121,7 +121,9 @@ const saveInput = z.object({
 });
 export const botRecordKey = (id: string) => "agentTeams.bot." + id;
 export const botSeatKey = (sessionId: string) => "agentTeams.botSeat." + sessionId;
+export const roomPermit = (itemId: string) => "agentTeams.botRoomMember." + itemId;
 const seatSchema = z.object({
+  roomId: z.uuid().optional(),
   sessionId: label,
   sourceSessionId: label,
   botId: z.uuid(),
@@ -190,7 +192,7 @@ export class TeamBotStore {
 
   admit(session: SessionView, key: string | undefined) {
     const seat = this.seat(session);
-    if (seat?.restricted && (!key || this.launches.get(session.id) !== key))
+    if ((seat?.restricted || seat?.roomId) && (!key || this.launches.get(session.id) !== key))
       throw new Error("BOT_AUTOMATION: Use its authorized trigger.");
   }
 
@@ -258,6 +260,7 @@ export class TeamBotStore {
     const profile = this.repository.getAgentProfile(bot.agentProfileId);
     if (
       !live ||
+      (seat.roomId && this.repository.getSetting(roomPermit(seat.itemId)) !== seat.roomId) ||
       !owner?.enabled ||
       live.archived ||
       live.parentSessionId ||

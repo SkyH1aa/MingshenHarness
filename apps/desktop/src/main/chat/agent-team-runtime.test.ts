@@ -378,6 +378,198 @@ function botFixture(options?: Parameters<typeof fixture>[0]) {
 }
 
 describe("Team bots", () => {
+  it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const created = f.service.groups.command(f.session, {
+      op: "save",
+      name: "Status",
+      botIds: [bot.id],
+      replyTo: "mentions",
+    });
+    if (!created.group || !created.threadId) throw new Error("Missing group");
+    const target = {
+      groupId: created.group.id,
+      revision: created.group.revision,
+      threadId: created.threadId,
+    };
+    const rule = f.service.automations.save(f.session, {
+      name: "Progress",
+      botId: bot.id,
+      prompt: "Status please",
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      enabled: false,
+      source: "schedule",
+      owner: "",
+      workspace: "",
+      members: [],
+      event: "",
+      room: target,
+    });
+    const provider = vi.fn(async () => reply("Room summary"));
+    vi.stubGlobal("fetch", provider);
+    const scheduled = await f.service.automations.run(f.session, rule.id, rule.revision);
+    if (!scheduled?.runId || !scheduled.sessionId) throw new Error("Missing run");
+    const active = f.service.automations.list(f.session, bot.id)[0];
+    if (!active) throw new Error("Missing rule");
+    await expect(
+      f.restart().automations.run(f.session, active.id, active.revision),
+    ).rejects.toThrow("BOT_TRIGGER_BUSY");
+    expect(f.teams.bots.seat(f.teams.bots.session(scheduled.sessionId))?.restricted).toBe(true);
+    await f.internal.runPromises.get(scheduled.runId);
+    const read = f
+      .restart()
+      .groups.command(f.session, { op: "read", id: target.groupId, threadId: target.threadId });
+    expect(read.posts?.[0]?.replies[0]).toMatchObject({ status: "done", answer: "Room summary" });
+    f.service.groups.command(f.session, {
+      op: "save",
+      name: "Changed",
+      id: target.groupId,
+      revision: 1,
+      botIds: [bot.id],
+      replyTo: "all",
+    });
+    await expect(
+      f.restart().automations.run(f.session, active.id, active.revision),
+    ).rejects.toThrow("BOT_GROUP_CONFLICT");
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+  it("keeps group thread sessions, routes follow-ups exactly once and revokes removed members", async () => {
+    const f = botFixture();
+    const ada = await f.create("Ada");
+    const lin = await f.create("Lin");
+    const provider = vi.fn(async (_url: unknown, init?: RequestInit) =>
+      reply(
+        wireText(wire(init)).includes('Bot identity: \\"Ada') ? "Ada response" : "Group response",
+      ),
+    );
+    vi.stubGlobal("fetch", provider);
+    const command = (action: import("../../shared/team-bots/bot-groups").GroupAction) =>
+      f.restart().groups.command(f.session, action);
+    const created = command({
+      op: "save",
+      name: "Local team",
+      botIds: [ada.id, lin.id],
+      replyTo: ada.id,
+    });
+    const g = created.group;
+    if (!g || !created.threadId) throw new Error("Missing group");
+    const address = { id: g.id, threadId: created.threadId };
+    const first = {
+      op: "post",
+      ...address,
+      revision: g.revision,
+      messageId: crypto.randomUUID(),
+      text: "@everyone compare",
+    } as const;
+    command(first);
+    command(first);
+    const next = command({
+      ...first,
+      messageId: crypto.randomUUID(),
+      text: "Follow up",
+      quoted: 1,
+      queue: true,
+    });
+    expect(next.posts?.[0]?.replies).toHaveLength(2);
+    expect(next.posts?.[1]?.replies.map((r) => r.botId)).toEqual([ada.id]);
+    await vi.waitFor(
+      () => {
+        f.restart().groups.tick();
+        expect(command({ op: "read", ...address }).group?.busy).toBe(false);
+      },
+      { timeout: 5000 },
+    );
+    const done = command({ op: "read", ...address });
+    const sessionId = done.posts?.[0]?.replies[0]?.sessionId;
+    if (!sessionId) throw new Error("Missing member session");
+    expect(done.posts?.[1]?.replies[0]).toMatchObject({ status: "done", sessionId });
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(
+      provider.mock.calls.some(([, init]) => wireText(wire(init)).includes("Quoted: #1")),
+    ).toBe(true);
+    await expect(f.chat.send({ sessionId, text: "Outside group" })).rejects.toThrow(
+      "BOT_AUTOMATION",
+    );
+    const newThread = command({
+      op: "thread",
+      id: g.id,
+      revision: g.revision,
+      title: "Independent",
+    });
+    expect(newThread.posts).toEqual([]);
+    const alternate = command({
+      ...first,
+      threadId: newThread.threadId ?? "",
+      revision: 2,
+      messageId: crypto.randomUUID(),
+      text: "@Ada separate",
+    });
+    expect(alternate.posts?.[0]?.replies[0]?.sessionId).not.toBe(sessionId);
+    const removed = command({
+      op: "save",
+      id: g.id,
+      name: g.name,
+      revision: 2,
+      botIds: [lin.id],
+      replyTo: "mentions",
+    });
+    expect(removed.group?.botIds).toEqual([lin.id]);
+    expect(() => f.teams.bots.seat(f.teams.bots.session(sessionId))).toThrow(
+      "BOT_SEAT_UNAVAILABLE",
+    );
+    expect(() => command(first)).toThrow("BOT_GROUP_CONFLICT");
+    expect(() =>
+      f.service.groups.command({ ...f.session, id: "outside" }, { op: "read", ...address }),
+    ).toThrow("BOT_GROUP_SCOPE");
+    const silent = command({
+      ...first,
+      revision: 3,
+      messageId: crypto.randomUUID(),
+      text: "Just a note",
+    });
+    expect(silent.posts?.at(-1)?.replies).toEqual([]);
+  });
+  it("holds a paused group recipient and resumes only on an explicit retry", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const group = f.service.groups;
+    const initial = group.command(f.session, {
+      op: "save",
+      name: "Group",
+      botIds: [bot.id],
+      replyTo: "all",
+    });
+    if (!initial.group || !initial.threadId) throw new Error("Missing room");
+    const address = { id: initial.group.id, threadId: initial.threadId, revision: 1 };
+    const save = (revision: number, paused: boolean) =>
+      f.command({
+        kind: "save",
+        input: { id: bot.id, expectedRevision: revision, draft: { ...bot, paused } },
+      });
+    await save(1, true);
+    const provider = vi.fn(async () => reply("NO_REPLY"));
+    vi.stubGlobal("fetch", provider);
+    const held = group.command(f.session, {
+      op: "post",
+      ...address,
+      messageId: crypto.randomUUID(),
+      text: "Test",
+    });
+    expect(held.posts?.[0]?.replies[0]?.status).toBe("held");
+    await save(2, false);
+    f.restart().groups.tick();
+    expect(provider).not.toHaveBeenCalled();
+    group.command(f.session, { op: "retry", ...address, sequence: 1, botId: bot.id });
+    await vi.waitFor(() =>
+      expect(
+        f.restart().groups.command(f.session, { op: "read", ...address }).posts?.[0]?.replies[0]
+          ?.status,
+      ).toBe("quiet"),
+    );
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
   it("reorders without invalidating a bot and checks revisions before moving to another folder", async () => {
     const f = botFixture();
     const a = await f.create("A");
