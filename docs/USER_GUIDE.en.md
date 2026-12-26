@@ -1,6 +1,6 @@
 # Mingshen Harness User Guide
 
-Version 1.4.02 source and experimental candidate · 2026-12-26 · Windows 10/11 x64 · 新哲文院算法社
+Version 1.4.02 source and experimental candidate · 2026-12-27 · Windows 10/11 x64 · 新哲文院算法社
 
 ## Workspace layouts
 
@@ -35,6 +35,12 @@ Open **Home → Usage overview** for lifetime tokens, selected-range usage, the 
 Statistics use actual provider reports. A dash means unreported and `0` means confirmed zero; uncovered dates remain gaps rather than estimated zeros. Cache is an input subset and is not added twice. Undated legacy accumulators contribute only to lifetime totals, not fabricated daily figures, peak dates or recent requests. Deleted conversations are excluded, and unreadable legacy accumulators are explicitly reported as excluded. This is not a provider invoice; consult your provider for billing and quotas. **Release notes** opens the embedded bilingual version timeline.
 
 ### Agent Teams and scheduler
+
+In a root CodeAgent or WorkAgent conversation, open **Bots** to create a bot or choose an existing one for this project. Add instructions, a local picture or text icon, memory and skills. Open **Chats & items** for setup. Your first successful Home reply finishes setup. Skipping or reopening setup leaves automation settings unchanged. Without a project, only the current root conversation can access the bot.
+
+Open **Identity → Import and local export** to review changes. Selected fields enter the draft and take effect when you save. Edits and removals start unchecked. Review each file for personal information before exporting an Orca v1 text package. Private memory starts unchecked. Pictures, models, connections and grants are excluded. Imported rules start disabled. Check permissions and destinations before enabling them.
+
+Group chats keep topics separate. Mention a member to direct a question. Local handoffs start disabled. Each remote question requires your confirmation and a successful permission check with the host. The host checks again on receipt. If access is revoked between checks, text already sent may still reach the host. Cancel remote tasks separately in the pairing panel.
 
 The scheduler has direct controls for the task inbox, plan flowchart and execution lanes. **More views** opens the other eight views, including the duration flame graph. The task list shows owners and statuses. Use execution lanes for time intervals, the flame graph to compare run and call durations, or expand an event for its timestamp and reported duration.
 

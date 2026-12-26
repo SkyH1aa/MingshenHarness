@@ -1,4 +1,4 @@
-// Adapted from stablyai/orca v1.4.323, shared/bot-avatar.ts and bots/bot-avatar-color.ts (MIT).
+// Adapted from stablyai/orca@d0ea8932dcc6, shared/bot-avatar.ts and bots/bot-avatar-color.ts (MIT).
 export const BOT_AVATAR_SIZE = 512;
 export const MAX_BOT_AVATAR_BYTES = 2 * 1024 * 1024;
 export const BOT_AVATAR_SOURCE_TYPES: ReadonlySet<string> = new Set([

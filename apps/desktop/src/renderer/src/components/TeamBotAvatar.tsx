@@ -10,7 +10,7 @@ import {
 import type { TeamBotDraft } from "../../../shared/team-bots/team-bot";
 import type { BotTranslate } from "./TeamBotPanel";
 
-// From stablyai/orca v1.4.323 shared/bots/bot-avatar-square.ts, MIT.
+// From stablyai/orca@d0ea8932dcc6 shared/bots/bot-avatar-square.ts, MIT.
 function drawSquareBotAvatar(source: CanvasImageSource, width: number, height: number) {
   const side = Math.min(width, height);
   if (side < MIN_BOT_AVATAR_SOURCE_SIDE) throw new Error("BOT_AVATAR_TOO_SMALL");

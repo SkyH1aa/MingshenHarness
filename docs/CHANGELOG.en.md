@@ -8,6 +8,9 @@ CodeAgent and WorkAgent share a step-based execution loop. By default, `write_fi
 
 - A retry keeps completed tools and discards incomplete calls.
 - The existing snapshot settings and the manual snapshot command remain available.
+- Code and Work add bots, independent tasks, group topics, read-only pairing, provider connections and automations. Existing teams remain available.
+- Local pictures, initial setup, restricted Orca v1 text packages and selective updates are supported. Imported rules start disabled.
+- On a new Windows profile the first credential save waits up to 15 seconds for the encryption configuration to reach disk. You can retry after a timeout.
 
 ## 1.4.01 · Unlocking conversations after failed model requests
 

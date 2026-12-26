@@ -10,6 +10,10 @@
 
 Version 1.4.02 is an internal test candidate. CodeAgent and WorkAgent use a shared execution loop adapted from DeepSeek Harness. Managed writes checkpoint their targets by default. Commands and plugins that can affect other files trigger a full snapshot attempt. ChatAgent retains its own chat loop. See the [release notes](docs/RELEASE_1.4.02.md) and [validation record](docs/VALIDATION_1.4.02.md).
 
+在 Code 或 Work 主会话中打开「团队 Bot」，可以设置身份、分配任务、组织话题群聊及检查自动化。导入规则默认停用。详见[团队 Bot 维护说明](docs/TEAM_BOTS_1.4.02.md)。
+
+Open **Bots** in a root Code or Work conversation to configure identities, assign tasks, start group topics and review automations. Imported rules start disabled. See the [user guide](docs/USER_GUIDE.en.md#agent-teams-and-scheduler).
+
 **1.4.02 已生成本地试用安装器、更新 ZIP 和独立 Magpie 连接插件 ZIP，供实验验收；尚未上传、发布或执行 SQL。**
 
 **1.4.02 has local trial installer, update ZIP and standalone Magpie connector ZIP artifacts for evaluation; nothing is uploaded or published and no release SQL is generated or executed.**
