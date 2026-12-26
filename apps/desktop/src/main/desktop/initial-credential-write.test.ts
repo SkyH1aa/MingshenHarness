@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { IPC_CHANNELS } from "../../shared/ipc";
 import { initialCredentialWrite } from "./initial-credential-write";
 
@@ -34,6 +34,24 @@ it("waits for the first Windows profile write only for credential changes", asyn
     await first;
     expect(before(IPC_CHANNELS.providerAddKey, [])).toBeUndefined();
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("expires a missing profile after 15 seconds and lets a later save retry", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "missing-profile-"));
+  const before = initialCredentialWrite(directory, "win32");
+  try {
+    vi.useFakeTimers();
+    const first = before(IPC_CHANNELS.providerCreate, []);
+    const failed = expect(first).rejects.toThrow("请稍后重试保存");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await failed;
+    vi.useRealTimers();
+    await writeFile(join(directory, "Local State"), "{}");
+    await expect(before(IPC_CHANNELS.providerCreate, [])).resolves.toBeUndefined();
+  } finally {
+    vi.useRealTimers();
     await rm(directory, { recursive: true, force: true });
   }
 });
