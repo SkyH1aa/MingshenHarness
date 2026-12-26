@@ -13,8 +13,10 @@ import { recordRuntimeError } from "../diagnostics/runtime-log";
 import type { RuntimeService } from "../runtime/runtime-service";
 import type { Repository } from "../storage/repository";
 import { TeamBotAutomations } from "./team-bot-automations";
+import { TeamBotConnections } from "./team-bot-connections";
 import { TeamBotGroups } from "./team-bot-groups";
 import { botEvent } from "./team-bot-items";
+import type { BotNetwork } from "./team-bot-network";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
 import { exportBotText, importBotText } from "./team-bot-transfer";
@@ -23,6 +25,7 @@ export class TeamBotService {
   readonly runs: TeamBotRuns;
   readonly automations: TeamBotAutomations;
   readonly groups: TeamBotGroups;
+  readonly connections?: TeamBotConnections;
   private timer: ReturnType<typeof setInterval> | null = null;
   private scanning: Promise<void> | null = null;
   constructor(
@@ -31,10 +34,13 @@ export class TeamBotService {
     runtime: Pick<RuntimeService, "getRun" | "findAcceptedRunId" | "listRunsPage">,
     chat: Pick<ChatService, "send" | "steerRun" | "stopRequest" | "stopRun" | "isSessionBusy">,
     private readonly emit: (event: ChatStreamEvent) => void,
+    network?: BotNetwork,
   ) {
     this.runs = new TeamBotRuns(repository, bots, runtime, chat, emit);
     this.groups = new TeamBotGroups(repository, bots, this.runs);
     this.automations = new TeamBotAutomations(repository, bots, this.runs, this.groups);
+    if (network)
+      this.connections = new TeamBotConnections(repository, bots, this.automations, network);
   }
   start() {
     if (this.timer) return;
@@ -44,6 +50,7 @@ export class TeamBotService {
         .then(async () => {
           this.runs.reconcile();
           this.groups.tick();
+          this.connections?.tick();
           await this.automations.tick();
         })
         .catch((error) => recordRuntimeError("bot.automation", error))
@@ -58,6 +65,7 @@ export class TeamBotService {
   async dispose() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.connections?.dispose();
     await this.scanning;
   }
   private review(session: SessionView, item: BotItem, id: string, accept: boolean): BotResponse {
@@ -87,6 +95,7 @@ export class TeamBotService {
             expectedRevision: bot.revision,
             draft: { ...bot, memory },
           });
+          this.connections?.invalidate(bot.id);
           for (const other of item.suggestions)
             if (other.revision === bot.revision) other.revision = result.bot.revision;
           result.history = this.bots.history(session, bot.id);
@@ -146,6 +155,9 @@ export class TeamBotService {
       throw new Error("BOT_HOME_REQUIRED: Open the original workspace conversation.");
     const board = this.runs.items;
     switch (action.kind) {
+      case "connection":
+        if (!this.connections) throw new Error("BOT_NETWORK_UNAVAILABLE");
+        return { connection: await this.connections.command(session, action.action) };
       case "group":
         return { groupResult: this.groups.command(session, action.action) };
       case "import":
@@ -191,6 +203,7 @@ export class TeamBotService {
         const bot = this.repository.runInSavepoint(() => {
           const saved = this.bots.save(session, action.input);
           if (saved.revision === 1) this.automations.seed(session, saved);
+          else this.connections?.invalidate(saved.id);
           return saved;
         });
         this.emit({ type: "queued_prompts_updated", sessionId });
@@ -203,6 +216,7 @@ export class TeamBotService {
           for (const rule of this.automations.list(session, action.id))
             this.automations.remove(session, rule.id, rule.revision);
           this.bots.remove(session, action.id, action.revision);
+          this.connections?.invalidate(action.id, true);
         });
         this.emit({ type: "queued_prompts_updated", sessionId });
         return { bots: this.bots.list(session) };
@@ -322,11 +336,17 @@ export class TeamBotService {
       case "triggers":
         return { triggers: this.automations.list(session, action.botId) };
       case "triggerSave": {
-        this.automations.save(session, action.input, action.id, action.revision);
+        this.repository.runInSavepoint(() => {
+          this.automations.save(session, action.input, action.id, action.revision);
+          if (action.id) this.connections?.invalidateRule(action.id);
+        });
         return { triggers: this.automations.list(session, action.input.botId) };
       }
       case "triggerRemove":
-        this.automations.remove(session, action.id, action.revision);
+        this.repository.runInSavepoint(() => {
+          this.automations.remove(session, action.id, action.revision);
+          this.connections?.invalidateRule(action.id);
+        });
         return {};
       case "triggerRun": {
         const item = await this.automations.run(session, action.id, action.revision);

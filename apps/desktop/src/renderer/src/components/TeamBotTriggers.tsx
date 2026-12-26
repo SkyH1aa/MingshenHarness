@@ -9,6 +9,7 @@ import {
 } from "../../../shared/team-bots/bot-work";
 import type { TeamBot } from "../../../shared/team-bots/team-bot";
 import { useDialog } from "./DialogProvider";
+import { TeamBotConnections } from "./TeamBotConnections";
 import type { BotTranslate } from "./TeamBotPanel";
 
 // Presets from stablyai/orca@d0ea8932dcc6 src/shared/bots/bot-look-around.ts (MIT).
@@ -128,8 +129,8 @@ export function TeamBotTriggers({
     <fieldset className="team-bots__form" disabled={busy}>
       <small>
         {t(
-          "仅在应用运行时触发。自动化需要只读智能体，不能调用宿主工具。外部事件需在本机开发者 API 中接入已验证来源的适配器。",
-          "Runs while the app is open. Automations need a read-only profile and cannot use host tools. External events require a trusted adapter using the local developer API.",
+          "仅在应用运行时触发。自动化需要只读智能体，不能调用宿主工具。外部事件可绑定直连账号，或使用本机开发者 API 的受信适配器。",
+          "Runs while the app is open. Automations need a read-only profile and cannot use host tools. Bind a direct connection or use a trusted adapter through the local developer API.",
         )}
       </small>
       {error ? (
@@ -138,6 +139,15 @@ export function TeamBotTriggers({
         </p>
       ) : null}
       {receipt ? <p role="status">{receipt}</p> : null}
+      {!draft ? (
+        <TeamBotConnections
+          key={sessionId + bot.id}
+          botId={bot.id}
+          t={t}
+          sessionId={sessionId}
+          rules={rules}
+        />
+      ) : null}
       {draft ? (
         <>
           {draft.source === "schedule" && (groups.length || draft.room) ? (

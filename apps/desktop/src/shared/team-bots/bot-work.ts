@@ -1,3 +1,4 @@
+import type { ConnectionAction, ConnectionResult } from "./bot-connections";
 import type { GroupAction, GroupResult } from "./bot-groups";
 import type { BotSuggestion } from "./bot-proposals";
 import type { BotSaveInput, TeamBot, TeamBotDraft, TeamBotSummary } from "./team-bot";
@@ -137,6 +138,7 @@ export type BotItemChange =
   | { action: "dequeue"; index: number }
   | { action: "send"; text: string; queue?: boolean };
 export type BotCommand =
+  | { kind: "connection"; action: ConnectionAction }
   | { kind: "group"; action: GroupAction }
   | { kind: "list" }
   | { kind: "import"; files: Array<{ name: string; content: string }> }
@@ -167,6 +169,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  connection?: ConnectionResult;
   groupResult?: GroupResult;
   imported?: Partial<TeamBotDraft>;
   exported?: string;

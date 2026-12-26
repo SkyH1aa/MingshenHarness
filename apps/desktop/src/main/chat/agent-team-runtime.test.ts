@@ -1,13 +1,18 @@
 import { execFileSync } from "node:child_process";
+import { createHash, randomUUID as testUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as testServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
+import type { ConnectionAction } from "../../shared/team-bots/bot-connections";
 import { BOT_TEMPLATES } from "../../shared/team-bots/bot-templates";
 import type { BotCommand, BotItem, BotTriggerInput } from "../../shared/team-bots/bot-work";
 import { newTeamBot } from "../../shared/team-bots/team-bot";
 import { AgentTeamService } from "../agents/agent-team-service";
+import type { BotNetwork } from "../agents/team-bot-network";
+import { BotProvider } from "../agents/team-bot-provider";
 import { TeamBotService } from "../agents/team-bot-service";
 import {
   CompletionDecisionService,
@@ -377,6 +382,392 @@ function botFixture(options?: Parameters<typeof fixture>[0]) {
   return { ...f, service, restart, command, create, settle };
 }
 
+async function localBotApi() {
+  const originalFetch = globalThis.fetch;
+  const settings = new Map<string, string>();
+  const requests: {
+    path: string;
+    body: string;
+    auth: string | undefined;
+    method: string | undefined;
+  }[] = [];
+  const api = {
+    handle: (_path: string, _body: string): unknown => ({}),
+    allowed: true,
+    status: 200,
+  };
+  const server = testServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const path = req.url ?? "/";
+    requests.push({ path, body, auth: req.headers.authorization, method: req.method });
+    const out = api.handle(path, body);
+    res.writeHead(api.status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(out));
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  cleanups.push(async () => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No test server");
+  const net: BotNetwork = {
+    store: {
+      store(plaintext) {
+        const secretRef = testUUID();
+        settings.set(secretRef, plaintext);
+        return { secretRef, maskedHint: "" };
+      },
+      read(ref) {
+        const value = settings.get(ref);
+        if (!value) throw new Error("Missing test credential");
+        return value;
+      },
+      remove(ref) {
+        settings.delete(ref);
+      },
+    },
+    authorize() {
+      if (!api.allowed) throw new Error("POLICY_DENIED");
+    },
+    fetch(url, init) {
+      const target = new URL(String(url));
+      if (target.protocol !== "https:" || init?.redirect !== "error" || init.credentials !== "omit")
+        throw new Error("Unexpected request");
+      return originalFetch(
+        "http://127.0.0.1:" + address.port + "/" + target.host + target.pathname + target.search,
+        init,
+      );
+    },
+  };
+  const f = botFixture();
+  const bot = await f.create();
+  const start = () => {
+    const service = new TeamBotService(
+      f.repository,
+      f.teams.bots,
+      f.runtime,
+      f.chat,
+      () => {},
+      net,
+    );
+    cleanups.unshift(() => service.dispose());
+    return service;
+  };
+  const service = start();
+  const call = async (action: ConnectionAction, host = service) => {
+    const result = await host.command(f.session.id, { kind: "connection", action });
+    if (!result.connection) throw new Error("Missing API result");
+    return result.connection;
+  };
+  return { f, api, requests, net, settings, botId: bot.id, bot, call, start, service };
+}
+
+describe("Direct bot connectors", () => {
+  it("completes a real loopback PKCE callback, credential rotation, cancellation and remote revocation without exposing tokens", async () => {
+    const { api, requests, botId, call, settings, f } = await localBotApi();
+    api.handle = (path, body) =>
+      path.endsWith("/token")
+        ? {
+            access_token: body.includes("refresh_token") ? "fresh-access" : "temporary-access",
+            refresh_token: "offline-secret",
+            expires_in: body.includes("refresh_token") ? 3600 : 1,
+            scope: "https://www.googleapis.com/auth/gmail.readonly",
+          }
+        : path.endsWith("/profile")
+          ? { emailAddress: "user@example.test" }
+          : {};
+    const start = {
+      op: "oauth",
+      botId,
+      provider: "google",
+      clientId: "desktop-test",
+      clientSecret: "client-secret",
+    } as const;
+    const pending = await call(start);
+    expect(pending.oauthPending).toBe(true);
+    const target = new URL(pending.authorizationUrl ?? "");
+    expect(target.origin).toBe("https://accounts.google.com");
+    const callback = new URL(target.searchParams.get("redirect_uri") ?? "");
+    expect(callback.hostname).toBe("127.0.0.1");
+    callback.searchParams.set("state", "invalid");
+    callback.searchParams.set("code", "test-code");
+    expect((await fetch(callback)).status).toBe(403);
+    expect(requests).toHaveLength(0);
+    callback.searchParams.set("state", target.searchParams.get("state") ?? "");
+    expect((await fetch(callback)).status).toBe(200);
+    const exchange = new URLSearchParams(requests[0]?.body);
+    expect(exchange.get("code")).toBe("test-code");
+    expect(
+      createHash("sha256")
+        .update(exchange.get("code_verifier") ?? "")
+        .digest("base64url"),
+    ).toBe(target.searchParams.get("code_challenge"));
+    const linked = await call({ op: "list", botId });
+    expect(linked.oauthPending).toBe(false);
+    const row = linked.connections[0];
+    if (!row) throw new Error("No account");
+    expect(row.workspace).toBe("user@example.test");
+    expect(
+      JSON.stringify([linked, f.repository.getSetting("agentTeams.botConnections")]),
+    ).not.toMatch(/temporary-access|test-code|client-secret|offline-secret/);
+    const checked = await call({ op: "check", botId, id: row.id, revision: row.revision });
+    expect(settings.size).toBe(1);
+    expect(requests.at(-1)?.auth).toBe("Bearer fresh-access");
+    await call({
+      op: "disconnect",
+      botId,
+      id: row.id,
+      revision: checked.connections[0]?.revision ?? 0,
+    });
+    expect(requests.at(-1)?.path).toBe("/oauth2.googleapis.com/revoke");
+    expect(settings.size).toBe(0);
+    const second = await call(start);
+    expect(second.oauthPending).toBe(true);
+    expect((await call({ op: "cancelOAuth", botId })).oauthPending).toBe(false);
+  });
+  it("consumes only admitted Telegram messages, persists replies over restart, blocks duplicate delivery and re-checks trigger revisions", async () => {
+    const { api, botId, call, requests, start, service, f, settings } = await localBotApi();
+    const messages = [
+      { from: 700, chat: 42, text: "hello" },
+      { from: 701, chat: 42, text: "forbidden" },
+      { from: 700, chat: 43, text: "foreign" },
+    ];
+    api.handle = (path) => ({
+      ok: true,
+      result: path.endsWith("/getMe")
+        ? { is_bot: true, id: 900, username: "review_bot" }
+        : path.endsWith("/getUpdates")
+          ? messages.map(({ from, chat, text }, n) => ({
+              update_id: n + 1,
+              message: {
+                message_id: 100 + n,
+                date: Math.floor(Date.now() / 1000),
+                text,
+                from: { id: from },
+                chat: { type: "private", id: chat },
+              },
+            }))
+          : {},
+    });
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        bodies.push(wire(init));
+        return reply("Approved response");
+      }),
+    );
+    const rule = service.automations.save(f.session, {
+      botId,
+      name: "Telegram",
+      source: "telegram",
+      workspace: "900",
+      enabled: true,
+      owner: "700",
+      event: "message",
+      schedule: "",
+      timezone: "",
+      members: [],
+      prompt: "Summarize",
+    });
+    const linked = await call({ op: "link", provider: "telegram", token: "900:sample", botId });
+    const row = linked.connections[0];
+    if (!row) throw new Error("Missing account");
+    const ref = { botId, id: row.id };
+    const bound = await call({
+      op: "bind",
+      ...ref,
+      revision: row.revision,
+      target: "42",
+      triggerId: rule.id,
+      autoReply: true,
+    });
+    const poll = { op: "poll", ...ref, revision: bound.connections[0]?.revision ?? 0 } as const;
+    expect((await call(poll)).connections[0]?.pending).toBe(1);
+    const item = service.runs.items.list(f.session)[0];
+    if (!item) throw new Error("Missing thread");
+    await f.settle(service.runs.items.read(f.session, item.id));
+    expect(bodies).toHaveLength(1);
+    expect(wireText(bodies[0] ?? {})).not.toMatch(/MY_PRIVATE_MEMORY|forbidden|foreign|900:sample/);
+    await service.dispose();
+    const recovered = start();
+    expect((await call(poll, recovered)).connections[0]?.pending).toBe(0);
+    await call(poll, recovered);
+    const sent = requests.filter((req) => req.path.endsWith("/sendMessage"));
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]?.body ?? "{}")).toEqual({
+      chat_id: "42",
+      text: "Approved response",
+      reply_parameters: { message_id: 100 },
+    });
+    expect(JSON.parse(requests.at(-1)?.body ?? "{}").offset).toBe(4);
+    expect(bodies).toHaveLength(1);
+    recovered.automations.save(f.session, { ...rule, owner: "800" }, rule.id, rule.revision);
+    const before = requests.length;
+    await expect(call(poll, recovered)).rejects.toThrow("CHANGED");
+    expect(requests).toHaveLength(before);
+    const paused = (await call({ op: "list", botId }, recovered)).connections[0];
+    expect(paused?.state).toBe("paused");
+    await call({ op: "disconnect", ...ref, revision: paused?.revision ?? 0 }, recovered);
+    expect(settings.size).toBe(0);
+  });
+});
+describe("Bot provider permissions and transport", () => {
+  it("never retries uncertain posts and deletes grants when a bot is removed", async () => {
+    const { api, call, botId, requests, service, settings, start, f } = await localBotApi();
+    api.handle = () => ({ ok: true, user_id: "U1", team_id: "T1", user: "connect" });
+    const row = (await call({ op: "link", botId, provider: "slack", token: "local-api-test" }))
+      .connections[0];
+    if (!row) throw new Error("No account");
+    const send = {
+      op: "post",
+      id: row.id,
+      revision: 1,
+      botId,
+      requestId: testUUID(),
+      text: "one",
+      target: "C01",
+    } as const;
+    api.status = 503;
+    await expect(call(send)).rejects.toThrow("HTTP_503");
+    await service.dispose();
+    const next = start();
+    const view = await call({ op: "list", botId }, next);
+    expect(view.connections[0]).toMatchObject({ uncertain: true, state: "paused" });
+    await expect(call({ ...send, revision: 2 }, next)).rejects.toThrow("CONFIRM_PREVIOUS");
+    expect(requests).toHaveLength(2);
+    api.allowed = false;
+    await next.command(f.session.id, { kind: "delete", id: botId, revision: 1 });
+    expect(settings.size).toBe(0);
+    expect(requests).toHaveLength(2);
+  });
+  it("enforces network policy, refuses a pre-existing webhook and leaves all remote settings intact", async () => {
+    const { api, call, botId, requests, service, f } = await localBotApi();
+    api.allowed = false;
+    const link = { op: "link", botId, provider: "telegram", token: "900:local" } as const;
+    await expect(call(link)).rejects.toThrow("CONNECTION_DENIED");
+    expect(requests).toHaveLength(0);
+    api.allowed = true;
+    api.handle = (path) => ({
+      ok: true,
+      result: path.endsWith("/getMe")
+        ? { is_bot: true, id: 900, username: "local" }
+        : { url: "https://example.test/hook" },
+    });
+    const row = (await call(link)).connections[0];
+    if (!row) throw new Error("No account");
+    const rule = service.automations.save(f.session, {
+      botId,
+      name: "Telegram",
+      source: "telegram",
+      workspace: "900",
+      enabled: true,
+      owner: "700",
+      event: "message",
+      schedule: "",
+      timezone: "",
+      members: [],
+      prompt: "Summarize",
+    });
+    await expect(
+      call({
+        op: "bind",
+        id: row.id,
+        revision: row.revision,
+        botId,
+        target: "42",
+        triggerId: rule.id,
+        autoReply: false,
+      }),
+    ).rejects.toThrow("WEBHOOK_ACTIVE");
+    expect(requests.every((r) => /getMe|getWebhookInfo/.test(r.path))).toBe(true);
+  });
+  it("encodes fixed provider endpoints, authorization headers, replies and read-only Google events over loopback HTTP", async () => {
+    const { api, net, requests } = await localBotApi();
+    api.handle = (path, body) => {
+      if (path.includes("tenant_access_token"))
+        return { code: 0, tenant_access_token: "tenant-test" };
+      if (path.includes("/bot/v3/info"))
+        return { code: 0, bot: { open_id: "ou_test", app_name: "helper" } };
+      if (path.includes("/graphql"))
+        return {
+          data: body.includes("commentCreate")
+            ? { commentCreate: { success: true } }
+            : { viewer: { name: "triage", id: "line", organization: { id: "org" } } },
+        };
+      if (path.includes("/calendar/"))
+        return {
+          summary: "team",
+          accessRole: "owner",
+          items: [{ id: "event", summary: "start", start: { dateTime: new Date().toISOString() } }],
+        };
+      if (path.includes("/gmail/"))
+        return path.includes("/messages/")
+          ? {
+              id: "new",
+              threadId: "th",
+              internalDate: String(Date.now()),
+              payload: { headers: [{ name: "Subject", value: "New item" }] },
+            }
+          : { emailAddress: "owner@example.test", messages: [{ id: "new" }] };
+      return {
+        ok: true,
+        id: 123,
+        username: "desk",
+        login: "desk",
+        bot: true,
+        user: "desk",
+        team_id: "T1",
+        user_id: "U1",
+      };
+    };
+    for (const [provider, target, path] of [
+      ["slack", "C01", "/slack.com/api/chat.postMessage"],
+      ["discord", "123456", "/discord.com/api/v10/channels/123456/messages"],
+      ["github", "acme/tools#24", "/api.github.com/repos/acme/tools/issues/24/comments"],
+      ["linear", testUUID(), "/api.linear.app/graphql"],
+      ["lark", "oc_123", "/open.larksuite.com/open-apis/im/v1/messages?receive_id_type=chat_id"],
+      ["feishu", "oc_123", "/open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id"],
+    ] as const) {
+      const client = new BotProvider(
+        net,
+        provider,
+        { token: "api-test", appId: "app" },
+        new AbortController().signal,
+      );
+      expect((await client.identify()).user).toBeTruthy();
+      await client.post(target, "回环", testUUID());
+      expect(requests.at(-1)?.path).toBe(path);
+      expect(requests.at(-1)?.body).toContain("回环");
+      expect(requests.at(-1)?.auth).toBe(
+        provider === "linear"
+          ? "api-test"
+          : provider === "discord"
+            ? "Bot api-test"
+            : provider === "lark" || provider === "feishu"
+              ? "Bearer tenant-test"
+              : "Bearer api-test",
+      );
+      await expect(client.post("../elsewhere", "test", testUUID())).rejects.toThrow(
+        "DESTINATION_INVALID",
+      );
+    }
+    for (const provider of ["google", "calendar"] as const) {
+      const client = new BotProvider(
+        net,
+        provider,
+        { token: "dummy" },
+        new AbortController().signal,
+      );
+      const target = provider === "google" ? "INBOX" : "primary";
+      const result = await client.poll(target, await client.identify(), Date.now() - 10000, 0);
+      expect(result.events).toHaveLength(1);
+      await expect(client.post(target, "test", testUUID())).rejects.toThrow("READ_ONLY");
+    }
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();

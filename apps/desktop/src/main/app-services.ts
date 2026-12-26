@@ -928,6 +928,11 @@ export function createAppServices(input: {
     runtimeService,
     chatServiceInstance,
     emit,
+    {
+      store: secretStore,
+      authorize: () => managedPolicy.assertCapability("network.request"),
+      fetch: (url, options) => fetch(url, options),
+    },
   );
   const sessionRetentionService = new SessionRetentionService(repository, chatServiceInstance);
   const headlessService = new HeadlessServerService(
