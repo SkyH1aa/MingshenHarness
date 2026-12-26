@@ -13,6 +13,7 @@ import { recordRuntimeError } from "../diagnostics/runtime-log";
 import { redactSecrets } from "../security/redact";
 import type { Repository } from "../storage/repository";
 import { botText } from "./team-bot-items";
+import type { TeamBotPairing } from "./team-bot-pairing";
 import type { TeamBotRuns } from "./team-bot-runs";
 import { botScope, roomPermit, type TeamBotStore } from "./team-bot-store";
 
@@ -34,6 +35,22 @@ const groupSchema = z.object({
   scope: z.string().length(64),
   revision: sequence,
   botIds: z.array(id).min(1).max(32),
+  peerIds: z.array(id).max(16).default([]),
+  remote: z
+    .array(
+      z.object({
+        id,
+        threadId: id,
+        peerId: id,
+        sequence,
+        sourceId: botText(160),
+        sent: z.boolean(),
+        next: count,
+        expires: count,
+      }),
+    )
+    .max(64)
+    .default([]),
   replyTo: z.union([id, z.literal("all"), z.literal("mentions")]),
   threads: z.array(threadSchema).min(1).max(100),
   pending: z
@@ -53,6 +70,8 @@ const groupSchema = z.object({
     .max(128),
 });
 const postSchema = z.object({
+  target: id.optional(),
+  queue: z.boolean().optional(),
   sequence,
   sentAt: count,
   text: botText(4000),
@@ -62,6 +81,7 @@ const postSchema = z.object({
       z.object({
         botId: id,
         name: botText(64),
+        remote: z.boolean().optional(),
         answer: z.string().max(12000),
         itemId: id.optional(),
         sessionId: id.optional(),
@@ -112,8 +132,9 @@ function info(group: Group): BotGroupInfo {
     name,
     revision,
     botIds,
+    peerIds: group.peerIds,
     replyTo,
-    busy: group.pending.length > 0,
+    busy: group.pending.length > 0 || group.remote.length > 0,
     threads: group.threads.map(({ id, title, count }) => ({ id, title, count })),
   };
 }
@@ -128,10 +149,12 @@ const newThread = (title: string): Thread => ({
 // The catalog is bounded. Each message is its own row. The durable pending list contains
 // references only, so opening a room never loads the whole transcript or its sessions.
 export class TeamBotGroups {
+  private readonly inFlight = new Set<string>();
   constructor(
     private readonly db: Repository,
     private readonly bots: TeamBotStore,
     private readonly runs: TeamBotRuns,
+    private readonly pairing?: TeamBotPairing,
   ) {}
   private index() {
     return this.db.hasSetting(catalogKey) ? catalog.parse(this.db.getSetting(catalogKey)) : [];
@@ -144,8 +167,9 @@ export class TeamBotGroups {
   private persist(group: Group) {
     const index = this.index();
     const current = index.find((row) => row.id === group.id);
-    if (current) current.busy = Boolean(group.pending.length);
-    else index.unshift({ id: group.id, scope: group.scope, busy: Boolean(group.pending.length) });
+    const busy = Boolean(group.pending.length || group.remote.length);
+    if (current) current.busy = busy;
+    else index.unshift({ id: group.id, scope: group.scope, busy });
     this.db.setSetting(catalogKey, catalog.parse(index));
     this.db.setSetting(prefix + group.id, groupSchema.parse(group));
   }
@@ -211,14 +235,27 @@ export class TeamBotGroups {
     const text = botText(4000).parse(action.text);
     if (this.db.hasSetting(receipt)) {
       const existing = this.post(thread, sequence.parse(this.db.getSetting(receipt)));
-      if (existing.text !== text || existing.quoted !== action.quoted)
+      if (
+        existing.text !== text ||
+        existing.quoted !== action.quoted ||
+        existing.target !== action.to ||
+        existing.queue !== action.queue
+      )
         throw new Error("BOT_GROUP_MESSAGE_CONFLICT");
       return;
     }
     const members = group.botIds.map((key) => this.bots.get(source, key));
-    const ids = addressedMembers(text, members, group.botIds);
+    const peers = (this.pairing?.peers(source) ?? []).filter((peer) =>
+      group.peerIds.includes(peer.id),
+    );
+    const ids = addressedMembers(
+      text,
+      [...members, ...peers],
+      [...group.botIds, ...peers.map((p) => p.id)],
+    );
     if (action.quoted !== undefined) this.post(thread, action.quoted);
-    if (action.to && !group.botIds.includes(action.to)) throw new Error("BOT_GROUP_NOT_MEMBER");
+    if (action.to && !group.botIds.includes(action.to) && !peers.some((p) => p.id === action.to))
+      throw new Error("BOT_GROUP_NOT_MEMBER");
     const targets = ids.length
       ? ids
       : action.to
@@ -233,8 +270,36 @@ export class TeamBotGroups {
       sentAt: Date.now(),
       text,
       quoted: action.quoted,
+      target: action.to,
+      queue: action.queue,
       replies: [],
     };
+    const remote = peers.filter((p) => targets.includes(p.id));
+    const approved = z
+      .array(id)
+      .max(16)
+      .parse(action.approvedPeers ?? []);
+    if (remote.length !== approved.length || remote.some((peer) => !approved.includes(peer.id)))
+      throw new Error("BOT_GROUP_REMOTE_CONFIRM_REQUIRED");
+    for (const peer of remote) {
+      post.replies.push({
+        botId: peer.id,
+        name: peer.name,
+        status: "queued",
+        answer: "",
+        remote: true,
+      });
+      group.remote.push({
+        id: randomUUID(),
+        sourceId: source.id,
+        threadId: thread.id,
+        sequence: post.sequence,
+        peerId: peer.id,
+        sent: false,
+        next: 0,
+        expires: Date.now() + 86400000,
+      });
+    }
     for (const bot of members.filter((b) => targets.includes(b.id))) {
       post.replies.push({
         botId: bot.id,
@@ -428,10 +493,91 @@ export class TeamBotGroups {
     }
     if (starts || group.pending.length !== pending.length) this.persist(group);
   }
+  // A paired host only receives this owner-confirmed message. Room transcripts, files,
+  // quotes, scheduled messages and private paired conversations never travel with it.
+  private pumpRemote(group: Group) {
+    if (!this.pairing || !group.remote.length) return;
+    const checked = new Set<string>();
+    for (const job of group.remote) {
+      if (this.inFlight.size >= 4) break;
+      if (checked.has(job.peerId)) continue;
+      checked.add(job.peerId);
+      if (this.inFlight.has(job.peerId) || job.next > Date.now()) continue;
+      const thread = room(group, job.threadId),
+        post = this.post(thread, job.sequence);
+      const reply = post.replies.find((r) => r.remote && r.botId === job.peerId);
+      if (!reply) continue;
+      const initial = !job.sent;
+      this.db.runInSavepoint(() => {
+        job.sent = true;
+        reply.status = "running";
+        this.write(thread, post);
+        this.persist(group);
+      });
+      this.inFlight.add(job.peerId);
+      void this.deliverRemote(group, job, initial ? post.text : undefined)
+        .catch(() => {
+          recordRuntimeError(
+            "bot.room.peer",
+            new Error("Could not update a paired room delivery."),
+          );
+        })
+        .finally(() => this.inFlight.delete(job.peerId));
+    }
+  }
+  private async deliverRemote(group: Group, job: Group["remote"][number], text?: string) {
+    let answer = "";
+    let status: Post["replies"][number]["status"] = "failed";
+    try {
+      const source = this.bots.session(job.sourceId);
+      if (
+        botScope(source) !== group.scope ||
+        !this.pairing ||
+        !group.peerIds.includes(job.peerId) ||
+        job.expires < Date.now()
+      )
+        throw new Error("BOT_GROUP_EXPIRED");
+      const result = await this.pairing.roomTurn(source, job.peerId, job.threadId, job.id, text);
+      if (result?.status === "done") {
+        answer = redactSecrets(result.answer ?? "");
+        status = answer ? "done" : "quiet";
+      } else if (result?.status === "canceled") status = "canceled";
+      else if (result?.status === "working" || result?.status === "planned") status = "running";
+    } catch (error) {
+      if (error instanceof Error && error.message === "BOT_PAIR_BUSY") {
+        status = "queued";
+      } else if (
+        error instanceof Error &&
+        error.message.startsWith("BOT_NETWORK") &&
+        job.expires > Date.now()
+      )
+        status = "running";
+    }
+    if (!this.index().some((row) => row.id === group.id)) return;
+    const live = this.load(group.id, group.scope),
+      current = live.remote.find((r) => r.id === job.id);
+    if (!current || !live.peerIds.includes(job.peerId)) return;
+    const thread = room(live, job.threadId),
+      post = this.post(thread, job.sequence);
+    const reply = post.replies.find((r) => r.remote && r.botId === job.peerId);
+    if (!reply) return;
+    this.db.runInSavepoint(() => {
+      if (status === "running" || status === "queued") {
+        current.next = Date.now() + 2000;
+        if (status === "queued" && text) current.sent = false;
+      } else live.remote = live.remote.filter((r) => r.id !== job.id);
+      reply.status = status;
+      reply.answer = answer;
+      this.write(thread, post);
+      this.persist(live);
+    });
+  }
   tick() {
     for (const entry of this.index().filter((g) => g.busy)) {
       try {
-        this.pump(this.load(entry.id, entry.scope));
+        const current = this.load(entry.id, entry.scope);
+        this.pump(current);
+        this.pumpRemote(current);
       } catch {
         recordRuntimeError("bot.room", new Error("Group unavailable. Other groups will continue."));
       }
@@ -443,7 +589,8 @@ export class TeamBotGroups {
       this.index()
         .filter((row) => row.scope === scope)
         .map((row) => info(this.load(row.id, scope)));
-    if (action.op === "list") return { groups: list() };
+    const peers = this.pairing?.peers(source) ?? [];
+    if (action.op === "list") return { groups: list(), peers };
     const group =
       action.op === "save" && !action.id
         ? ({
@@ -451,6 +598,8 @@ export class TeamBotGroups {
             scope,
             name: "",
             botIds: [],
+            peerIds: [],
+            remote: [],
             replyTo: "all",
             revision: 0,
             threads: [newThread("Main")],
@@ -468,20 +617,37 @@ export class TeamBotGroups {
         );
         this.db.removeSetting(prefix + group.id);
       });
-      return { groups: list() };
+      return { groups: list(), peers };
     }
     let threadId = action.op === "save" ? group.threads[0]?.id : action.threadId;
     this.db.runInSavepoint(() => {
       if (action.op === "save") {
         const botIds = groupSchema.shape.botIds.parse(action.botIds);
+        const peerIds = groupSchema.shape.peerIds.parse(action.peerIds ?? group.peerIds);
+        const selected = peers.filter((peer) => peerIds.includes(peer.id));
+        if (peerIds.length !== selected.length || peerIds.length + botIds.length > 32)
+          throw new Error("BOT_GROUP_PEER_UNAVAILABLE");
         const names = botIds.map((key) => this.bots.get(source, key).name.toLowerCase());
-        if (new Set(names).size !== botIds.length || names.includes("everyone"))
+        names.push(...selected.map((p) => p.name.toLowerCase()));
+        if (new Set(names).size !== names.length || names.includes("everyone"))
           throw new Error("BOT_GROUP_DUPLICATE");
         if (!["all", "mentions", ...botIds].includes(action.replyTo))
           throw new Error("BOT_DEFAULT_RECIPIENT_MISSING");
         for (const key of group.botIds.filter((key) => !botIds.includes(key)))
           for (const thread of group.threads) this.stop(group, thread.id, key, true);
         group.botIds = botIds;
+        group.peerIds = peerIds;
+        group.remote = group.remote.filter((job) => {
+          if (peerIds.includes(job.peerId)) return true;
+          const thread = room(group, job.threadId),
+            post = this.post(thread, job.sequence);
+          const reply = post.replies.find((r) => r.botId === job.peerId && r.remote);
+          if (reply) {
+            reply.status = "revoked";
+            this.write(thread, post);
+          }
+          return false;
+        });
         group.name = botText(64).parse(action.name);
         group.replyTo = action.replyTo;
         group.revision++;
@@ -519,6 +685,7 @@ export class TeamBotGroups {
       if (action.op !== "read") this.persist(group);
     });
     if (group.pending.length) this.pump(group);
+    this.pumpRemote(group);
     const thread = room(group, threadId ?? "");
     const posts = this.transcript(
       thread,
@@ -529,6 +696,7 @@ export class TeamBotGroups {
     );
     return {
       groups: list(),
+      peers,
       group: info(group),
       threadId: thread.id,
       posts: posts.map((post) => ({

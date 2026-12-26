@@ -966,6 +966,77 @@ describe("Paired bot hosts", () => {
     );
   });
 });
+describe("Paired members in bot groups", () => {
+  it("requires local membership, unique names and recipient confirmation and keeps group and private replies separate", async () => {
+    const { second, client, call, ref, f } = await pairedBots();
+    const group = client.groups;
+    const save = {
+      op: "save",
+      botIds: [ref.botId],
+      peerIds: [ref.id],
+      name: "Across hosts",
+      replyTo: "mentions",
+    } as const;
+    const command = (action: import("../../shared/team-bots/bot-groups").GroupAction) =>
+      group.command(second.session, action);
+    expect(() => command({ ...save, botIds: [], peerIds: [ref.id] })).toThrow();
+    const same = await second.create("Ada");
+    expect(() => command({ ...save, botIds: [same.id], peerIds: [ref.id] })).toThrow("DUPLICATE");
+    const created = command({ ...save, botIds: [ref.botId], peerIds: [ref.id] });
+    if (!created.group || !created.threadId) throw new Error("No room");
+    const address = { id: created.group.id, threadId: created.threadId };
+    const privateAsk = {
+      op: "ask",
+      ...ref,
+      requestId: testUUID(),
+      text: "Private unrelated data",
+    } as const;
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        bodies.push(wire(init));
+        return reply(bodies.length === 1 ? "Private answer" : "Shared answer");
+      }),
+    );
+    await call(client, privateAsk);
+    await Promise.all(f.internal.runPromises.values());
+    await call(client, { ...ref, op: "history" });
+    const post = {
+      ...address,
+      revision: 1,
+      op: "post",
+      messageId: testUUID(),
+      text: "@Ada send a room answer",
+    } as const;
+    expect(() => command(post)).toThrow("CONFIRM_REQUIRED");
+    command({ ...post, approvedPeers: [ref.id] });
+    command({ ...post, approvedPeers: [ref.id] });
+    await vi.waitFor(
+      () => {
+        const state = command({ ...address, op: "read" });
+        expect(state.posts?.[0]?.replies).toMatchObject([
+          { remote: true, status: "done", answer: "Shared answer" },
+        ]);
+      },
+      { timeout: 8000, interval: 150 },
+    );
+    expect(bodies).toHaveLength(2);
+    expect(wireText(bodies[1] ?? {})).not.toMatch(
+      /Private answer|Private unrelated data|MY_PRIVATE_MEMORY/,
+    );
+    expect((await call(client, { ...ref, op: "history" })).turns).toHaveLength(1);
+    expect(() => command({ ...post, to: ref.botId, approvedPeers: [ref.id] })).toThrow(
+      "MESSAGE_CONFLICT",
+    );
+    expect(() => command({ ...post, queue: true, approvedPeers: [ref.id] })).toThrow(
+      "MESSAGE_CONFLICT",
+    );
+    expect(
+      command({ ...post, text: "No mention", messageId: testUUID() }).posts?.at(-1)?.replies,
+    ).toEqual([]);
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();

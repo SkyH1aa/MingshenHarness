@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { addressedMembers } from "../../../shared/team-bots/bot-group-mentions";
 import type { BotGroupInfo, GroupAction, GroupResult } from "../../../shared/team-bots/bot-groups";
 import type { TeamBotSummary } from "../../../shared/team-bots/team-bot";
 import { useDialog } from "./DialogProvider";
@@ -10,7 +11,7 @@ interface Props {
   t: BotTranslate;
   onSelectSession: (id: string) => void;
 }
-type Draft = Pick<BotGroupInfo, "name" | "botIds" | "replyTo"> &
+type Draft = Pick<BotGroupInfo, "name" | "botIds" | "replyTo" | "peerIds"> &
   Partial<Pick<BotGroupInfo, "id" | "revision">>;
 export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
   const { confirm } = useDialog();
@@ -73,14 +74,51 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
     }, 1600);
     return () => clearInterval(timer);
   }, [busy, call, group?.id, group?.busy, threadId, draft, latest]);
-  const send = () => {
+  const paired = (data.peers ?? []).filter((p) => group?.peerIds?.includes(p.id));
+  const send = async () => {
     if (!address || !group || !text.trim()) return;
+    let approvedPeers: string[] = [];
+    if (paired.length) {
+      try {
+        const recipients = addressedMembers(
+          text,
+          [...bots.filter((b) => group.botIds.includes(b.id)), ...paired],
+          [...group.botIds, ...paired.map((p) => p.id)],
+        );
+        const remote = paired.filter((peer) =>
+          recipients.length ? recipients.includes(peer.id) : quote?.botId === peer.id,
+        );
+        if (remote.length) {
+          if (
+            !(await confirm({
+              title: t("向配对主机发送群消息？", "Send this group message to paired hosts?"),
+              description:
+                remote.map((p) => p.name).join(", ") +
+                "\n" +
+                text +
+                "\n" +
+                t(
+                  "只发送本条文字。远端回复对群内成员可见，停止话题不会取消远端工作。",
+                  "Only this text is sent. Replies are visible in the group. Stopping the thread does not cancel remote work.",
+                ),
+              confirmLabel: t("发送", "Send"),
+            }))
+          )
+            return;
+          approvedPeers = remote.map((p) => p.id);
+        }
+      } catch (e) {
+        setError(String(e));
+        return;
+      }
+    }
     const payload = JSON.stringify([address, text, quote, mode, group.revision]);
     if (retry.current?.payload !== payload) retry.current = { payload, id: crypto.randomUUID() };
     void call({
       op: "post",
       ...address,
       messageId: retry.current.id,
+      approvedPeers,
       revision: group.revision,
       text,
       ...(quote ? { quoted: quote.sequence } : {}),
@@ -148,6 +186,23 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
               {bot.paused ? t(" · 已暂停", " · paused") : ""}
             </label>
           ))}
+          {(data.peers ?? []).map((peer) => (
+            <label key={peer.id} className="team-bots__check">
+              <input
+                type="checkbox"
+                checked={!!draft.peerIds?.includes(peer.id)}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    peerIds: e.target.checked
+                      ? [...(draft.peerIds ?? []), peer.id]
+                      : (draft.peerIds ?? []).filter((id) => id !== peer.id),
+                  })
+                }
+              />
+              {peer.name} · {t("远端，仅点名时发送", "Remote, mentions only")}
+            </label>
+          ))}
           <label>
             {t("未点名时", "When nobody is addressed")}
             <select
@@ -170,7 +225,11 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
               type="button"
               className="btn btn--primary"
               data-testid="bot-group-save"
-              disabled={!draft.name.trim() || !draft.botIds.length || draft.botIds.length > 32}
+              disabled={
+                !draft.name.trim() ||
+                !draft.botIds.length ||
+                draft.botIds.length + (draft.peerIds?.length ?? 0) > 32
+              }
               onClick={() => void call({ ...draft, op: "save" })}
             >
               {t("保存群聊", "Save group")}
@@ -198,7 +257,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                 key={g.id}
                 onClick={() => read(g)}
               >
-                {g.name} · {g.botIds.length}
+                {g.name} · {g.botIds.length + (g.peerIds?.length ?? 0)}
                 {g.busy ? " …" : ""}
               </button>
             ))}
@@ -216,6 +275,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                       revision: group.revision,
                       name: group.name,
                       botIds: group.botIds.filter((id) => bots.some((b) => b.id === id)),
+                      peerIds: paired.map((p) => p.id),
                       replyTo:
                         bots.some((b) => b.id === group.replyTo) || group.replyTo === "all"
                           ? group.replyTo
@@ -299,6 +359,16 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                       @{b.name}
                     </button>
                   ))}
+                {paired.map((peer) => (
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    key={peer.id}
+                    onClick={() => setText((prev) => "@" + peer.name + " " + prev)}
+                  >
+                    @{peer.name} · {t("远端", "Remote")}
+                  </button>
+                ))}
                 <button
                   type="button"
                   className="btn btn--secondary"
@@ -333,10 +403,15 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                     </button>
                     {post.replies.map((r) => (
                       <article data-kind="reply" key={r.botId}>
-                        <strong>{r.name}</strong> · {status[r.status]}
+                        <strong>
+                          {r.name}
+                          {r.remote ? t(" · 远端", " · Remote") : ""}
+                        </strong>{" "}
+                        · {status[r.status]}
                         <p>{r.answer}</p>
                         <div className="team-bots__line">
-                          {group.botIds.includes(r.botId) ? (
+                          {group.botIds.includes(r.botId) ||
+                          paired.some((p) => p.id === r.botId) ? (
                             <button
                               type="button"
                               className="btn btn--secondary"
@@ -381,7 +456,7 @@ export function TeamBotGroups({ sessionId, bots, t, onSelectSession }: Props) {
                               {t("重新派发", "Retry")}
                             </button>
                           ) : null}
-                          {["queued", "running"].includes(r.status) ? (
+                          {!r.remote && ["queued", "running"].includes(r.status) ? (
                             <button
                               type="button"
                               className="btn btn--secondary"

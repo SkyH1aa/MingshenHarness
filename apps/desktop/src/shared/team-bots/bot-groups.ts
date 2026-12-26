@@ -4,6 +4,7 @@ export interface BotGroupInfo {
   name: string;
   revision: number;
   botIds: string[];
+  peerIds?: string[];
   replyTo: string;
   threads: Array<{ id: string; title: string; count: number }>;
   busy: boolean;
@@ -19,6 +20,7 @@ export type DeliveryStatus =
   | "revoked"
   | "steered";
 export interface GroupDelivery {
+  remote?: boolean | undefined;
   botId: string;
   name: string;
   status: DeliveryStatus;
@@ -35,6 +37,7 @@ export interface GroupPost {
   quoted?: number | undefined;
 }
 export interface GroupResult {
+  peers?: Array<{ id: string; name: string }>;
   groups: BotGroupInfo[];
   group?: BotGroupInfo;
   threadId?: string;
@@ -44,7 +47,15 @@ export interface GroupResult {
 type Address = { id: string; threadId: string };
 export type GroupAction =
   | { op: "list" }
-  | { op: "save"; id?: string; revision?: number; name: string; botIds: string[]; replyTo: string }
+  | {
+      op: "save";
+      id?: string;
+      revision?: number;
+      name: string;
+      botIds: string[];
+      peerIds?: string[];
+      replyTo: string;
+    }
   | { op: "delete"; id: string; revision: number }
   | { op: "thread"; id: string; revision: number; threadId?: string; title: string }
   | (Address & { op: "read"; before?: number })
@@ -52,6 +63,7 @@ export type GroupAction =
       op: "post";
       revision: number;
       messageId: string;
+      approvedPeers?: string[];
       text: string;
       quoted?: number;
       to?: string;

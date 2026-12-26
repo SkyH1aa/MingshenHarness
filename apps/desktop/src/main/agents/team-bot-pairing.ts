@@ -33,7 +33,14 @@ const host = identity.extend({
   direction: z.literal("host"),
   digest: z.string().length(64),
   items: z
-    .array(z.object({ requestId: z.uuid(), itemId: z.uuid(), digest: z.string().length(64) }))
+    .array(
+      z.object({
+        requestId: z.uuid(),
+        itemId: z.uuid(),
+        digest: z.string().length(64),
+        room: z.uuid().optional(),
+      }),
+    )
     .max(200),
 });
 const client = identity.extend({
@@ -62,9 +69,14 @@ const turns = z
   .max(20);
 const message = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("pair"), code: token, name: botText(64) }),
-  z.strictObject({ op: z.literal("history") }),
+  z.strictObject({ op: z.literal("history"), room: z.uuid().optional() }),
   z.strictObject({ op: z.literal("revoke") }),
-  z.strictObject({ op: z.literal("ask"), requestId: z.uuid(), text: botText(4000) }),
+  z.strictObject({
+    op: z.literal("ask"),
+    requestId: z.uuid(),
+    text: botText(4000),
+    room: z.uuid().optional(),
+  }),
   z.strictObject({ op: z.literal("cancel"), requestId: z.uuid() }),
 ]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -250,9 +262,9 @@ export class TeamBotPairing {
       throw new Error("BOT_PAIR_PORT_UNAVAILABLE");
     }
   }
-  private history(grant: Grant, source: SessionView): RemoteTurn[] {
+  private history(grant: Grant, source: SessionView, room?: string): RemoteTurn[] {
     const result: RemoteTurn[] = [];
-    for (const saved of grant.items.slice(-20)) {
+    for (const saved of grant.items.filter((row) => row.room === room).slice(-20)) {
       let item = this.runs.items.read(source, saved.itemId);
       if (item.closed) continue;
       if (
@@ -351,18 +363,24 @@ export class TeamBotPairing {
       this.drop(grant);
       return { revoked: true };
     }
-    if (body.op === "history") return { turns: this.history(grant, source) };
+    if (body.op === "history") return { turns: this.history(grant, source, body.room) };
     const saved = grant.items.find((row) => row.requestId === body.requestId);
     if (body.op === "cancel") {
-      if (!saved) throw denied();
+      if (!saved || saved.room) throw denied();
       const item = this.runs.items.read(source, saved.itemId);
       if (item.origin?.triggerId !== grant.id || item.origin.eventId !== saved.requestId)
         throw denied();
       if (item.runId) this.runs.stop(source, item);
     } else if (saved) {
-      if (saved.digest !== digest(body.text)) throw denied();
+      if (saved.digest !== digest(body.text) || saved.room !== body.room) throw denied();
     } else {
-      const previous = this.history(grant, source);
+      const previous = this.history(grant, source, body.room);
+      const last = grant.items.at(-1);
+      if (last && last.room !== body.room) {
+        const item = this.runs.items.read(source, last.itemId);
+        if (item.runId && item.sessionId) this.runs.reconcile(item.sessionId);
+        if (this.runs.items.read(source, last.itemId).runId) throw denied();
+      }
       if (
         previous.some((turn) => ["working", "planned"].includes(turn.status)) ||
         grant.items.length >= 200
@@ -389,7 +407,7 @@ export class TeamBotPairing {
           {
             source: "remote",
             workspace: grant.name,
-            thread: grant.id,
+            thread: body.room ?? grant.id,
             sender: grant.id,
             eventId: body.requestId,
             triggerId: grant.id,
@@ -401,6 +419,7 @@ export class TeamBotPairing {
           itemId: created.id,
           requestId: body.requestId,
           digest: digest(body.text),
+          room: body.room,
         });
         grant.lastAt = Date.now();
         this.save(grant);
@@ -418,7 +437,36 @@ export class TeamBotPairing {
       )
         throw denied();
     }
-    return { turns: this.history(grant, source) };
+    return { turns: this.history(grant, source, body.op === "ask" ? body.room : undefined) };
+  }
+  peers(session: SessionView) {
+    const scope = botScope(session);
+    const bots = new Map(this.bots.list(session).map((bot) => [bot.id, bot]));
+    return this.all()
+      .filter(
+        (entry) =>
+          entry.scope === scope &&
+          entry.direction === "client" &&
+          entry.expiresAt > Date.now() &&
+          bots.get(entry.botId)?.revision === entry.revision &&
+          !bots.get(entry.botId)?.paused,
+      )
+      .map(({ id, name }) => ({ id, name }));
+  }
+  async roomTurn(source: SessionView, id: string, room: string, requestId: string, text?: string) {
+    const row = this.all().find((entry) => entry.id === id && entry.scope === botScope(source));
+    if (row?.direction !== "client" || row.expiresAt <= Date.now()) throw denied();
+    this.check(row, false);
+    const payload = message.parse(
+      text ? { op: "ask", room, requestId, text } : { op: "history", room },
+    );
+    return this.request(row.id, async (signal) => {
+      const reply = await this.send(row, payload, signal);
+      signal.throwIfAborted();
+      this.check(row, false);
+      if (!this.all().some((e) => e.id === id)) throw denied();
+      return turns.parse(reply.turns).find((turn) => turn.id === requestId);
+    });
   }
   private async request<T>(id: string, work: (signal: AbortSignal) => Promise<T>) {
     if (this.calls.has(id) || this.closed) throw new Error("BOT_PAIR_BUSY");

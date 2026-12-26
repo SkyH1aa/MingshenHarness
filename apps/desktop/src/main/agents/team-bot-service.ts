@@ -39,11 +39,11 @@ export class TeamBotService {
     network?: BotNetwork,
   ) {
     this.runs = new TeamBotRuns(repository, bots, runtime, chat, emit);
-    this.groups = new TeamBotGroups(repository, bots, this.runs);
+    if (network) this.pairing = new TeamBotPairing(repository, bots, this.runs, network);
+    this.groups = new TeamBotGroups(repository, bots, this.runs, this.pairing);
     this.automations = new TeamBotAutomations(repository, bots, this.runs, this.groups);
     if (network) {
       this.connections = new TeamBotConnections(repository, bots, this.automations, network);
-      this.pairing = new TeamBotPairing(repository, bots, this.runs, network);
     }
   }
   start() {
