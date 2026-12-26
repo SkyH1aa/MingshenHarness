@@ -166,6 +166,8 @@ export class TeamBotService {
       throw new Error("BOT_HOME_REQUIRED: Open the original workspace conversation.");
     const board = this.runs.items;
     switch (action.kind) {
+      case "guide":
+        return { guide: this.bots.guide(session, action.id, action.change) };
       case "pair":
         if (!this.pairing) throw new Error("BOT_NETWORK_UNAVAILABLE");
         return { pairing: await this.pairing.command(session, action.action) };

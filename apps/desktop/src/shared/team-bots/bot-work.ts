@@ -148,7 +148,16 @@ export interface ImportedRule {
   timezone: string;
   filters: string;
 }
+export interface BotGuide {
+  state: "legacy" | "pending" | "skipped" | "completed";
+  revision: number;
+}
+export interface BotGuideChange {
+  action: "skip" | "complete" | "reopen";
+  revision: number;
+}
 export type BotCommand =
+  | { kind: "guide"; id: string; change?: BotGuideChange }
   | { kind: "exportPackage"; id: string; revision: number; selection: PackageSelection }
   | { kind: "importPackage"; archive: Uint8Array }
   | { kind: "pair"; action: PairingAction }
@@ -184,6 +193,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  guide?: BotGuide;
   picture?: string | null;
   packagePreview?: BotPackagePreview;
   skippedJobs?: number;

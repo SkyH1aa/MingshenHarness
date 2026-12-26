@@ -11,6 +11,7 @@ import {
   botItemGroup,
 } from "../../../shared/team-bots/bot-work";
 import type { TeamBot, TeamBotSummary } from "../../../shared/team-bots/team-bot";
+import { TeamBotGuide } from "./TeamBotGuide";
 import type { BotTranslate } from "./TeamBotPanel";
 
 interface Props {
@@ -261,6 +262,17 @@ export function TeamBotWork({ sessionId, bot, bots, t, onSelectSession, onUpdate
         <p role="alert" className="form-error">
           {error}
         </p>
+      ) : null}
+      {!editing && ((!item && !inbox) || (item?.kind === "home" && item.botId === bot.id)) ? (
+        <TeamBotGuide
+          key={(item?.id ?? "list") + String(running)}
+          bot={bot}
+          picture={bots.find((b) => b.id === bot.id)?.avatarThumbnail}
+          t={t}
+          request={request}
+          home={home}
+          inHome={Boolean(item)}
+        />
       ) : null}
       {editing ? (
         <>

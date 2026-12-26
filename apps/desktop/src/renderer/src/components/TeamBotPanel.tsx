@@ -214,6 +214,7 @@ export default function TeamBotPanel({
         },
       });
       opened(result);
+      if (!selected) setTab("work");
       setMessage(t("已保存，后续运行将采用此配置。", "Saved for future runs."));
     });
   const [review, setReview] = useState<BotImportPlan | null>(null);

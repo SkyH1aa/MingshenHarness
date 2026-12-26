@@ -30,6 +30,7 @@ const activeSchema = z
       key: z.uuid(),
       beforeSeq: z.number().int(),
       botRevision: z.number().int().positive(),
+      guideRevision: z.number().int().positive().optional(),
       triggerId: z.uuid().optional(),
       scope: z.string().length(64),
     }),
@@ -307,6 +308,11 @@ export class TeamBotRuns {
     const active = this.active();
     if (active.length >= 128 || active.some((job) => job.itemId === item.id))
       throw new Error("BOT_BUSY");
+    // Orca bot-first-run.ts: only a real owner turn in Home Chat can finish setup.
+    const guide =
+      item.kind === "home" && !item.origin && !item.roomId && !triggerId
+        ? this.bots.guide(source, bot.id)
+        : null;
     const request = this.repository.runInSavepoint(() => {
       const chat = this.thread(source, bot, item, restricted);
       const job = {
@@ -316,6 +322,7 @@ export class TeamBotRuns {
         key,
         beforeSeq: this.repository.getLastMessageSeq(chat.id),
         botRevision: bot.revision,
+        ...(guide?.state === "pending" ? { guideRevision: guide.revision } : {}),
         ...(triggerId ? { triggerId } : {}),
         scope: botScope(source),
       };
@@ -344,9 +351,10 @@ export class TeamBotRuns {
         .filter(Boolean)
         .join("\n");
       const setup =
-        item.kind === "home" &&
-        !item.homeStarted &&
-        !item.activity.some((entry) => entry.kind === "reply")
+        guide?.state === "pending" ||
+        (guide?.state === "legacy" &&
+          !item.homeStarted &&
+          !item.activity.some((entry) => entry.kind === "reply"))
           ? [
               "First home conversation. Address the owner's request first. If setup is needed, ask a concise question and suggest changes for review. Never assume a connector is configured or a schedule is enabled.",
               botTemplate(bot.templateId ?? undefined)?.firstChat,
@@ -572,6 +580,8 @@ export class TeamBotRuns {
     const saved = this.repository.runInSavepoint(() => {
       this.forget(job);
       const saved = this.items.write(source, item);
+      if (final && saved.kind === "home" && saved.botId && job.guideRevision)
+        this.bots.finishGuide(source, saved.botId, job.guideRevision);
       if (saved.replyToItem) this.returnPeerAnswer(source, saved);
       return saved;
     });

@@ -1790,6 +1790,109 @@ describe("Local bot pictures", () => {
     expect(cleared.bots?.[0]?.avatarThumbnail).toBeUndefined();
   });
 });
+describe("Bot first-run guide", () => {
+  it("keeps skip, complete and reopen independent of identity and compatible with pre-guide bots", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const key = "agentTeams.botGuide." + bot.id;
+    const guide = (action?: "skip" | "complete" | "reopen", revision = 0) =>
+      f
+        .restart()
+        .command(f.session.id, {
+          kind: "guide",
+          id: bot.id,
+          ...(action ? { change: { action, revision } } : {}),
+        })
+        .then((r) => r.guide);
+    expect(await guide()).toEqual({ state: "pending", revision: 1 });
+    expect(await guide("skip", 1)).toEqual({ state: "skipped", revision: 2 });
+    await expect(guide("complete", 1)).rejects.toThrow("BOT_GUIDE_CONFLICT");
+    expect(await guide()).toMatchObject({ state: "skipped" });
+    expect(await guide("reopen", 2)).toMatchObject({ state: "pending" });
+    expect(await guide("complete", 3)).toEqual({ state: "completed", revision: 4 });
+    expect(await guide()).toMatchObject({ state: "completed" });
+    expect((await f.command({ kind: "get", id: bot.id })).bot).toEqual(bot);
+    expect(() => f.teams.bots.guide({ ...f.session, workspacePath: "different" }, bot.id)).toThrow(
+      "BOT_SCOPE",
+    );
+    f.repository.removeSetting(key);
+    expect(await guide()).toEqual({ state: "legacy", revision: 0 });
+    expect(f.repository.hasSetting(key)).toBe(false);
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, memory: "Revised" } },
+    });
+    expect(await guide()).toMatchObject({ state: "legacy" });
+    expect(await guide("reopen")).toEqual({ state: "pending", revision: 1 });
+    await f.command({ kind: "delete", id: bot.id, revision: 2 });
+    expect(f.repository.hasSetting(key)).toBe(false);
+  });
+  it("uses setup only in Home and only finishes the currently open guide on a successful reply", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const guide = () => f.teams.bots.guide(f.session, bot.id);
+    const provider = vi.fn(async (_url: unknown, _init?: RequestInit) => reply("Received"));
+    vi.stubGlobal("fetch", provider);
+    const other = f.service.runs.items.create(f.session, bot.id, "task", "Separate task");
+    await f.settle(await f.service.runs.dispatch(f.session, other, "Separate request"));
+    expect(wireText(wire(provider.mock.calls[0]?.[1]))).not.toContain("First home conversation");
+    expect(guide()).toMatchObject({ state: "pending" });
+    const home = f.service.runs.items.create(f.session, bot.id, "home", "Home");
+    await f.command({ kind: "guide", id: bot.id, change: { action: "skip", revision: 1 } });
+    const skipped = await f.settle(await f.service.runs.dispatch(f.session, home, "Plain request"));
+    expect(wireText(wire(provider.mock.calls[1]?.[1]))).not.toContain("First home conversation");
+    expect(guide()).toMatchObject({ state: "skipped" });
+    await f.command({ kind: "guide", id: bot.id, change: { action: "reopen", revision: 2 } });
+    const held = deferred<Response>();
+    provider.mockImplementationOnce(() => held.promise);
+    const busy = await f.service.runs.dispatch(f.session, skipped, "Set up now");
+    await f.command({ kind: "guide", id: bot.id, change: { action: "skip", revision: 3 } });
+    await f.command({ kind: "guide", id: bot.id, change: { action: "reopen", revision: 4 } });
+    held.resolve(reply("Earlier reply"));
+    const previous = await f.settle(busy);
+    expect(wireText(wire(provider.mock.calls[2]?.[1]))).toContain("First home conversation");
+    expect(guide()).toEqual({ state: "pending", revision: 5 });
+    const result = await f.settle(
+      await f.service.runs.dispatch(f.session, previous, "Latest request"),
+    );
+    expect(result.homeStarted).toBe(true);
+    expect(guide()).toEqual({ state: "completed", revision: 6 });
+    expect(f.teams.bots.get(f.session, bot.id).revision).toBe(1);
+  });
+  it("survives a failed Home turn and a disk reopen without consuming or duplicating setup", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "msh-guide-"));
+    const databasePath = join(directory, "guide.sqlite");
+    const f = botFixture({ databasePath });
+    cleanups.push(async () => {
+      if (dirname(resolve(directory)) !== resolve(tmpdir()))
+        throw new Error("Invalid test directory");
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const bot = await f.create();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Invalid fixture", { status: 400 })),
+    );
+    const home = f.service.runs.items.create(f.session, bot.id, "home", "Home");
+    const failed = await f.settle(await f.service.runs.dispatch(f.session, home, "Try setup"));
+    expect(failed.status).toBe("needs_you");
+    expect(f.teams.bots.guide(f.session, bot.id)).toEqual({ state: "pending", revision: 1 });
+    await f.command({ kind: "guide", id: bot.id, change: { action: "skip", revision: 1 } });
+    await f.close();
+    const db = openDatabase(databasePath);
+    try {
+      const repository = new Repository(db);
+      const store = new AgentTeamService(repository).bots;
+      expect(store.guide(f.session, bot.id)).toEqual({ state: "skipped", revision: 2 });
+      expect(store.guide(f.session, bot.id, { action: "reopen", revision: 2 })).toEqual({
+        state: "pending",
+        revision: 3,
+      });
+    } finally {
+      db.close();
+    }
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();

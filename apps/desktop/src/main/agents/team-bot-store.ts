@@ -11,6 +11,7 @@ import { newBotName } from "../../shared/team-bots/bot-name";
 import { isStarterSoul, soulDescription } from "../../shared/team-bots/bot-soul";
 import { BOT_TEMPLATE_SKILL_TEXT } from "../../shared/team-bots/bot-template-skills";
 import { botTemplate } from "../../shared/team-bots/bot-templates";
+import type { BotGuide, BotGuideChange } from "../../shared/team-bots/bot-work";
 import {
   BOT_LIMIT,
   BOT_MEMORY_MAX_LENGTH,
@@ -129,6 +130,15 @@ const saveInput = z.object({
 });
 export const botRecordKey = (id: string) => "agentTeams.bot." + id;
 const pictureKey = (id: string) => "agentTeams.botPicture." + id;
+const guideKey = (id: string) => "agentTeams.botGuide." + id;
+const guideRecord = z.object({
+  state: z.enum(["pending", "skipped", "completed"]),
+  revision: version,
+});
+const guideChange = z.object({
+  action: z.enum(["skip", "complete", "reopen"]),
+  revision: z.number().int().nonnegative(),
+});
 export const botSeatKey = (sessionId: string) => "agentTeams.botSeat." + sessionId;
 export const roomPermit = (itemId: string) => "agentTeams.botRoomMember." + itemId;
 const seatSchema = z.object({
@@ -342,6 +352,35 @@ export class TeamBotStore {
     return isPictureData(value) ? value : null;
   }
 
+  // Guide transitions never edit the identity or invalidate its authorizations and pending work.
+  guide(session: SessionView, id: string, change?: BotGuideChange): BotGuide {
+    this.get(session, id);
+    const key = guideKey(id);
+    const current: BotGuide = this.repository.hasSetting(key)
+      ? guideRecord.parse(this.repository.getSetting(key))
+      : { state: "legacy", revision: 0 };
+    if (change === undefined) return current;
+    const next = guideChange.parse(change);
+    if (
+      next.revision !== current.revision ||
+      (next.action === "reopen") === (current.state === "pending")
+    )
+      throw new Error("BOT_GUIDE_CONFLICT: Reload the guide.");
+    const updated = guideRecord.parse({
+      revision: current.revision + 1,
+      state:
+        next.action === "reopen" ? "pending" : next.action === "skip" ? "skipped" : "completed",
+    });
+    this.repository.setSetting(key, updated);
+    return updated;
+  }
+
+  finishGuide(session: SessionView, id: string, revision: number) {
+    const current = this.guide(session, id);
+    if (current.state === "pending" && current.revision === revision)
+      this.guide(session, id, { action: "complete", revision });
+  }
+
   save(
     session: SessionView,
     input: BotSaveInput,
@@ -416,6 +455,8 @@ export class TeamBotStore {
         );
       }
       this.repository.setSetting(botRecordKey(saved.id), { ...saved, scope });
+      if (!current)
+        this.repository.setSetting(guideKey(saved.id), { state: "pending", revision: 1 });
       if (picture) this.repository.setSetting(pictureKey(saved.id), picture.png);
       else if (picture === null) this.repository.removeSetting(pictureKey(saved.id));
       const thumbnail =
@@ -479,6 +520,7 @@ export class TeamBotStore {
       );
       this.repository.removeSetting(botRecordKey(id));
       this.repository.removeSetting(pictureKey(id));
+      this.repository.removeSetting(guideKey(id));
       this.repository.removeSetting("agentTeams.botHistory." + id);
     });
   }
