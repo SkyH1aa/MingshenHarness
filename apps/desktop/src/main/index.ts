@@ -67,6 +67,7 @@ import { CompletionNotifications } from "./desktop/completion-notifications";
 import { flushComposerDrafts } from "./desktop/composer-draft-flush";
 import { DesktopController } from "./desktop/desktop-controller";
 import { DesktopShortcuts } from "./desktop/desktop-shortcuts";
+import { initialCredentialWrite } from "./desktop/initial-credential-write";
 import { reloadInterfaceWindow } from "./desktop/interface-reload";
 import { initialMainWindowBounds } from "./desktop/main-window-bounds";
 import { QuestionNotifications } from "./desktop/question-notifications";
@@ -1077,6 +1078,7 @@ function registerIpcHandlers(): void {
     },
     requireServices().managedPolicy,
   );
+  const beforeCredentialWrite = initialCredentialWrite(app.getPath("userData"));
   const originalHandle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) =>
     originalHandle(
@@ -1084,6 +1086,9 @@ function registerIpcHandlers(): void {
       instrumentIpcHandler(
         channel,
         async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+          // Recheck the calling window and consent after any first-profile wait.
+          const ready = beforeCredentialWrite(channel, args);
+          if (ready) await ready;
           const quickSender = Boolean(
             quickChatWindow &&
               !quickChatWindow.isDestroyed() &&

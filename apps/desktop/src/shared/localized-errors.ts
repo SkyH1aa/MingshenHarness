@@ -280,6 +280,8 @@ const errors: Record<string, string> = {
   "定时任务不存在。": "Scheduled task not found.",
   "系统凭据加密不可用，无法安全保存 API Key。":
     "Platform encryption is unavailable. API keys cannot be safely stored.",
+  "系统凭据存储尚未就绪，请稍后重试保存。":
+    "Platform credential storage is still starting. Try saving again shortly.",
   "系统凭据解密不可用。": "Platform credential decryption is unavailable.",
   "凭据不存在或已被删除。": "Credential was not found or was deleted.",
   "目标路径超出工作目录。": "Target path is outside the workspace.",
