@@ -25,6 +25,7 @@ export interface TeamBotDraft {
   notifications: BotNotifications;
   templateId: string | null;
   avatar: string;
+  avatarColor?: string | undefined;
   folder: string;
   itemsStale: 3 | 5 | 7 | 14 | "never";
 }
@@ -61,8 +62,17 @@ export interface TeamBot extends TeamBotDraft {
 export interface TeamBotSummary
   extends Pick<
     TeamBot,
-    "id" | "name" | "revision" | "agentProfileId" | "paused" | "folder" | "avatar" | "updatedAt"
+    | "id"
+    | "name"
+    | "revision"
+    | "agentProfileId"
+    | "paused"
+    | "folder"
+    | "avatar"
+    | "avatarColor"
+    | "updatedAt"
   > {
+  avatarThumbnail?: string | undefined;
   description: string;
   itemsStale?: TeamBot["itemsStale"];
   queueFollowups?: boolean;

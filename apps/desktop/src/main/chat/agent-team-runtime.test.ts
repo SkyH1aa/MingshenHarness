@@ -1674,6 +1674,122 @@ describe("Applying a reviewed bot profile", () => {
     );
   });
 });
+describe("Local bot pictures", () => {
+  async function picture(size = 512) {
+    const { default: sharp } = await import("sharp");
+    const buffer = await sharp({
+      create: { width: size, height: size, channels: 4, background: "#1571ef" },
+    })
+      .withMetadata()
+      .png()
+      .toBuffer();
+    return "data:image/png;base64," + buffer.toString("base64");
+  }
+  it("persists a scoped 512px image and a small roster tile without adding them to transfers or prompts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "msh-picture-"));
+    const databasePath = join(directory, "test.sqlite");
+    const f = botFixture({ databasePath });
+    cleanups.push(async () => {
+      if (dirname(resolve(directory)) !== resolve(tmpdir()))
+        throw new Error("Invalid test directory");
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const draft = {
+      ...newTeamBot("fixture-reviewer"),
+      name: "Tile",
+      soul: "Review changes.",
+      avatar: "🦉",
+      avatarColor: "#1f2126",
+    };
+    const image = await picture();
+    const result = await f.command({ kind: "save", input: { draft }, picture: image });
+    const bot = result.bot;
+    const thumbnail = result.bots?.[0]?.avatarThumbnail;
+    if (!bot || !thumbnail || !result.picture) throw Error("Missing bot picture");
+    const { default: sharp } = await import("sharp");
+    const metadata = (value: string) =>
+      sharp(Buffer.from(value.split(",")[1] ?? "", "base64")).metadata();
+    expect((await metadata(image)).exif).toBeTruthy();
+    expect((await metadata(result.picture)).exif).toBeUndefined();
+    expect(await metadata(result.picture)).toMatchObject({ width: 512, height: 512 });
+    expect(await metadata(thumbnail)).toMatchObject({ width: 32, height: 32 });
+    expect(result.bots?.[0]).toMatchObject({ avatar: "🦉", avatarColor: "#1f2126" });
+    expect(JSON.stringify(bot)).not.toContain("base64");
+    expect(
+      (await f.command({ kind: "export", id: bot.id, includeMemory: true })).exported,
+    ).not.toContain("base64");
+    const preview = await f.command({
+      kind: "exportPackage",
+      id: bot.id,
+      revision: bot.revision,
+      selection: {
+        includeMemory: false,
+        includeSoul: true,
+        agentHint: "codex",
+        skills: [],
+        rules: [],
+      },
+    });
+    expect(JSON.stringify(preview.packagePreview?.files)).not.toMatch(/base64|avatarColor|#1f2126/);
+    const other = await f.create();
+    await f.command({
+      kind: "move",
+      id: bot.id,
+      revision: bot.revision,
+      targetId: other.id,
+      after: true,
+    });
+    const saved = await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: bot.revision, draft: { ...draft, memory: "Notes" } },
+    });
+    expect(saved.bots?.[1]?.avatarThumbnail).toBe(thumbnail);
+    expect(saved.picture).toBe(result.picture);
+    expect(() =>
+      f.teams.bots.picture({ ...f.session, workspacePath: "other-scope" }, bot.id),
+    ).toThrow("BOT_SCOPE");
+    await f.close();
+    const db = openDatabase(databasePath);
+    try {
+      const repository = new Repository(db);
+      const store = new AgentTeamService(repository).bots;
+      expect(store.picture(f.session, bot.id)).toBe(result.picture);
+      expect(store.list(f.session)[1]?.avatarThumbnail).toBe(thumbnail);
+      store.remove(f.session, bot.id, 2);
+      expect(repository.hasSetting("agentTeams.botPicture." + bot.id)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+  it("rejects forged, stale and malformed pictures and only clears on an explicit save", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const edit = { kind: "save", input: { draft: bot, id: bot.id, expectedRevision: 1 } } as const;
+    for (const invalid of [
+      "file:///pic.png",
+      "data:image/svg+xml;base64,YQ==",
+      "data:image/png;base64,AA==",
+      await picture(64),
+      "data:image/png;base64," + "A".repeat(2800000),
+    ]) {
+      await expect(f.command({ ...edit, picture: invalid })).rejects.toThrow("BOT_INVALID_PICTURE");
+    }
+    await expect(
+      f.command({ ...edit, input: { ...edit.input, draft: { ...bot, avatarColor: "url(x)" } } }),
+    ).rejects.toThrow("BOT_INVALID");
+    expect((await f.command({ kind: "get", id: bot.id })).picture).toBeNull();
+    const saved = await f.command({ ...edit, picture: await picture() });
+    await expect(f.command({ ...edit, picture: null })).rejects.toThrow("BOT_CONFLICT");
+    expect((await f.command({ kind: "get", id: bot.id })).picture).toBe(saved.picture);
+    const cleared = await f.command({
+      ...edit,
+      input: { ...edit.input, expectedRevision: 2 },
+      picture: null,
+    });
+    expect(cleared.picture).toBeNull();
+    expect(cleared.bots?.[0]?.avatarThumbnail).toBeUndefined();
+  });
+});
 describe("Team bots", () => {
   it("delivers a scheduled result to the original thread and rejects a stale group grant", async () => {
     const f = botFixture();

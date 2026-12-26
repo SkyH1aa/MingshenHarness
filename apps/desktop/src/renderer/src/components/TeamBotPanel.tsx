@@ -26,6 +26,7 @@ import { useLocale } from "../i18n/index";
 import { agentLabel } from "../lib/agent-labels";
 import { availableTeamProfiles, type TeamWorkspaceMode } from "../lib/agent-team-controls";
 import { useDialog } from "./DialogProvider";
+import { readBotPicture, TeamBotAvatar, TeamBotAvatarPicker } from "./TeamBotAvatar";
 import { TeamBotGroups } from "./TeamBotGroups";
 import { type BotImportPlan, TeamBotImportReview } from "./TeamBotImportReview";
 import { TeamBotPackageExport } from "./TeamBotPackageExport";
@@ -62,6 +63,9 @@ export default function TeamBotPanel({
   const [includeMemory, setIncludeMemory] = useState(false);
   const [imports, setImports] = useState<Array<ImportedRule & { draftId: string }>>([]);
   const [selected, setSelected] = useState<TeamBot | null>(null);
+  const [savedPicture, setSavedPicture] = useState<string | null>(null);
+  // An omitted picture leaves the stored image intact. Only explicit removal sends null.
+  const [picture, setPicture] = useState<string | null | undefined>();
   const blank = () => newTeamBot(available[0]?.id ?? "");
   const [draft, setDraft] = useState<TeamBotDraft>(blank);
   const [history, setHistory] = useState<BotResponse["history"]>([]);
@@ -111,6 +115,12 @@ export default function TeamBotPanel({
     if (response.bots) setBots(response.bots);
     if (response.models) setModels(response.models);
     const bot = response.bot ?? null;
+    setPicture(undefined);
+    setSavedPicture(
+      response.picture === undefined && bot && bot.id === selected?.id
+        ? savedPicture
+        : (response.picture ?? null),
+    );
     setSelected(bot);
     setDraft(bot ?? blank());
     setHistory(response.history ?? []);
@@ -173,6 +183,7 @@ export default function TeamBotPanel({
         setServers(result.servers ?? []);
         if (detail.bot) {
           setSelected(detail.bot);
+          setSavedPicture(detail.picture ?? null);
           setDraft(detail.bot);
           setHistory(detail.history);
           setTab("work");
@@ -193,6 +204,7 @@ export default function TeamBotPanel({
     perform(async () => {
       const result = await request({
         kind: "save",
+        ...(picture === undefined ? {} : { picture }),
         ...(imports.length
           ? { importedRules: imports.map(({ draftId: _, ...rule }) => rule) }
           : {}),
@@ -476,7 +488,7 @@ export default function TeamBotPanel({
                       onClick={() => void choose(b.id)}
                     >
                       <strong>
-                        {b.avatar} {b.name}
+                        <TeamBotAvatar bot={b} picture={b.avatarThumbnail} /> {b.name}
                       </strong>
                       <small>
                         {b.paused
@@ -584,15 +596,24 @@ export default function TeamBotPanel({
                       </p>
                     </details>
                   ) : null}
+                  <TeamBotAvatarPicker
+                    bot={draft}
+                    picture={picture === undefined ? savedPicture : picture}
+                    t={t}
+                    edit={edit}
+                    pick={(avatar) => {
+                      setPicture(savedPicture ? null : undefined);
+                      edit({ avatar });
+                    }}
+                    upload={(file) =>
+                      void perform(async () => {
+                        setPicture(await readBotPicture(file, t));
+                        setDirty(true);
+                        setMessage("");
+                      })
+                    }
+                  />
                   <div className="team-bots__line">
-                    <label>
-                      {t("头像", "Avatar")}
-                      <input
-                        maxLength={12}
-                        value={draft.avatar}
-                        onChange={(e) => edit({ avatar: e.target.value })}
-                      />
-                    </label>
                     <label>
                       {t("名称", "Name")}
                       <input

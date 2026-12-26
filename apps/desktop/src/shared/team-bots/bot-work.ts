@@ -159,7 +159,7 @@ export type BotCommand =
   | { kind: "importFolder"; files: Array<{ name: string; content: string }> }
   | { kind: "export"; id: string; includeMemory: boolean }
   | { kind: "get"; id: string }
-  | { kind: "save"; input: BotSaveInput; importedRules?: ImportedRule[] }
+  | { kind: "save"; input: BotSaveInput; importedRules?: ImportedRule[]; picture?: string | null }
   | { kind: "move"; id: string; revision: number; targetId: string; after: boolean }
   | { kind: "delete"; id: string; revision: number }
   | { kind: "items"; botId?: string; query?: string; offset?: number; filter?: string }
@@ -184,6 +184,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  picture?: string | null;
   packagePreview?: BotPackagePreview;
   skippedJobs?: number;
   importedRules?: ImportedRule[];

@@ -22,6 +22,7 @@ import {
   type TeamBotSummary,
 } from "../../shared/team-bots/team-bot";
 import type { Repository } from "../storage/repository";
+import { type BotPicture, isPictureData } from "./team-bot-picture";
 
 const label = z
   .string()
@@ -69,6 +70,10 @@ const draft = z.object({
   notifications,
   templateId: label.nullable().refine((value) => value === null || botTemplate(value) !== null),
   avatar: z.string().max(32),
+  avatarColor: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/)
+    .optional(),
   folder: name,
   itemsStale: z.union([
     z.literal(3),
@@ -101,6 +106,8 @@ const summary = z.object({
   agentProfileId: label,
   paused: z.boolean(),
   avatar: z.string().max(32),
+  avatarColor: draft.shape.avatarColor,
+  avatarThumbnail: z.string().max(8192).refine(isPictureData).optional(),
   folder: name,
   description: z.string().max(500),
   itemsStale: draft.shape.itemsStale.default(5),
@@ -121,6 +128,7 @@ const saveInput = z.object({
   draft,
 });
 export const botRecordKey = (id: string) => "agentTeams.bot." + id;
+const pictureKey = (id: string) => "agentTeams.botPicture." + id;
 export const botSeatKey = (sessionId: string) => "agentTeams.botSeat." + sessionId;
 export const roomPermit = (itemId: string) => "agentTeams.botRoomMember." + itemId;
 const seatSchema = z.object({
@@ -143,8 +151,12 @@ export function botScope(session: SessionView): string {
     .update(JSON.stringify([session.agentMode ?? "code", session.workspacePath ?? session.id]))
     .digest("hex");
 }
-function row(bot: TeamBot): TeamBotSummary {
-  return summary.parse({ ...bot, description: soulDescription(bot.soul)?.slice(0, 500) ?? "" });
+function row(bot: TeamBot, avatarThumbnail?: string): TeamBotSummary {
+  return summary.parse({
+    ...bot,
+    ...(avatarThumbnail ? { avatarThumbnail } : {}),
+    description: soulDescription(bot.soul)?.slice(0, 500) ?? "",
+  });
 }
 export function captureBot(bot: TeamBot): TeamBotSnapshot {
   if (bot.paused) throw new Error("BOT_PAUSED: " + bot.name);
@@ -324,7 +336,18 @@ export class TeamBotStore {
     return bot;
   }
 
-  save(session: SessionView, input: BotSaveInput, preserveUnchanged = false): TeamBot {
+  picture(session: SessionView, id: string): string | null {
+    this.get(session, id);
+    const value = this.repository.getSetting(pictureKey(id));
+    return isPictureData(value) ? value : null;
+  }
+
+  save(
+    session: SessionView,
+    input: BotSaveInput,
+    preserveUnchanged = false,
+    picture?: BotPicture | null,
+  ): TeamBot {
     const result = saveInput.safeParse(input);
     if (!result.success) throw new Error("BOT_INVALID: Check name, model, memory and settings.");
     const { id, expectedRevision, draft } = result.data;
@@ -344,7 +367,12 @@ export class TeamBotStore {
       throw new Error("BOT_CONFLICT: Reload the latest revision.");
     if (!current && bots.length >= BOT_LIMIT) throw new Error("BOT_LIMIT");
     // Adding only inactive imported rules must not revoke existing grants or change a bot's identity.
-    if (preserveUnchanged && current && isDeepStrictEqual(current, { ...current, ...draft }))
+    if (
+      preserveUnchanged &&
+      picture === undefined &&
+      current &&
+      isDeepStrictEqual(current, { ...current, ...draft })
+    )
       return current;
     const profile = this.repository.getAgentProfile(draft.agentProfileId);
     if (
@@ -388,9 +416,14 @@ export class TeamBotStore {
         );
       }
       this.repository.setSetting(botRecordKey(saved.id), { ...saved, scope });
+      if (picture) this.repository.setSetting(pictureKey(saved.id), picture.png);
+      else if (picture === null) this.repository.removeSetting(pictureKey(saved.id));
+      const thumbnail =
+        picture === undefined ? bots.find((b) => b.id === id)?.avatarThumbnail : picture?.thumbnail;
+      const entry = row(saved, thumbnail);
       this.repository.setSetting(
         indexKey(scope),
-        current ? bots.map((b) => (b.id === id ? row(saved) : b)) : [...bots, row(saved)],
+        current ? bots.map((b) => (b.id === id ? entry : b)) : [...bots, entry],
       );
     });
     return saved;
@@ -425,7 +458,11 @@ export class TeamBotStore {
       const bots = roster.filter((entry) => entry.id !== id);
       const index = bots.findIndex((entry) => entry.id === targetId);
       if (index < 0 || bots.length === roster.length) throw new Error("BOT_CONFLICT");
-      bots.splice(index + Number(after), 0, row(bot));
+      bots.splice(
+        index + Number(after),
+        0,
+        row(bot, roster.find((b) => b.id === id)?.avatarThumbnail),
+      );
       this.repository.setSetting(indexKey(botScope(session)), bots);
       return { bot, bots };
     });
@@ -441,6 +478,7 @@ export class TeamBotStore {
         bots.filter((b) => b.id !== id),
       );
       this.repository.removeSetting(botRecordKey(id));
+      this.repository.removeSetting(pictureKey(id));
       this.repository.removeSetting("agentTeams.botHistory." + id);
     });
   }

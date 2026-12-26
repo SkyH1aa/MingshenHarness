@@ -21,6 +21,7 @@ import type { BotNetwork } from "./team-bot-network";
 import { importBotPackage, importedRules } from "./team-bot-package";
 import { exportBotPackage } from "./team-bot-package-export";
 import { TeamBotPairing } from "./team-bot-pairing";
+import { prepareBotPicture } from "./team-bot-picture";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
 import { exportBotText, importBotFolder, importBotText } from "./team-bot-transfer";
@@ -214,6 +215,7 @@ export class TeamBotService {
       case "get":
         return {
           bot: this.bots.get(session, action.id),
+          picture: this.bots.picture(session, action.id),
           history: this.bots.history(session, action.id),
         };
       case "move": {
@@ -228,11 +230,23 @@ export class TeamBotService {
         return result;
       }
       case "save": {
+        const picture =
+          action.picture === undefined ? undefined : await prepareBotPicture(action.picture);
+        if (picture) {
+          const live = this.bots.session(sessionId);
+          if (
+            live.agentMode !== session.agentMode ||
+            live.workspacePath !== session.workspacePath ||
+            this.bots.seat(live)
+          )
+            throw new Error("BOT_SCOPE");
+        }
         const bot = this.repository.runInSavepoint(() => {
           const saved = this.bots.save(
             session,
             action.input,
             Boolean(action.importedRules?.length),
+            picture,
           );
           if (!action.input.id) this.automations.seed(session, saved);
           if (action.importedRules?.length) {
@@ -260,7 +274,12 @@ export class TeamBotService {
           return saved;
         });
         this.emit({ type: "queued_prompts_updated", sessionId });
-        return { bot, bots: this.bots.list(session), history: this.bots.history(session, bot.id) };
+        return {
+          bot,
+          picture: this.bots.picture(session, bot.id),
+          bots: this.bots.list(session),
+          history: this.bots.history(session, bot.id),
+        };
       }
       case "delete": {
         if (board.list(session).some((item) => item.botId === action.id && item.runId))
