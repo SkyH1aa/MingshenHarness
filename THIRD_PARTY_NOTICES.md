@@ -1836,7 +1836,8 @@ SOFTWARE.
 
 ## Orca Bot components
 
-Team Bot memory, identity, templates, task and connector helpers are adapted from
+Team Bot memory, identity, templates, tasks, group mentions, scheduling, connector
+helpers and the text package reader are adapted from
 [stablyai/orca v1.4.323](https://github.com/stablyai/orca/tree/d0ea8932dcc60124d16507afa9c7b3b31a541d27).
 
 MIT License
