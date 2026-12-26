@@ -616,6 +616,65 @@ describe("Direct bot connectors", () => {
     expect(settings.size).toBe(0);
   });
 });
+describe("Direct trigger event identity", () => {
+  it("rejects review requests on the GitHub comments endpoint and revalidates legacy links before polling or resuming", async () => {
+    const { api, call, botId, requests, service, f } = await localBotApi();
+    api.handle = (path) =>
+      path.endsWith("/user")
+        ? { id: 32, login: "helper" }
+        : [{ id: 401, user: { id: 90, type: "User" }, body: "@helper give a summary" }];
+    const row = (await call({ op: "link", provider: "github", token: "mock-token", botId }))
+      .connections[0];
+    if (!row) throw new Error("Missing GitHub account");
+    const rule = service.automations.save(f.session, {
+      botId,
+      name: "Review",
+      source: "github",
+      workspace: "32",
+      enabled: true,
+      owner: "90",
+      event: "review_requested",
+      schedule: "",
+      timezone: "",
+      members: [],
+      prompt: "Summarize",
+    });
+    const ref = { id: row.id, botId };
+    const bind = { op: "bind", ...ref, target: "test/repo#1", autoReply: false } as const;
+    await expect(call({ ...bind, revision: row.revision, triggerId: rule.id })).rejects.toThrow(
+      "CHANGED",
+    );
+    const current = async () => (await call({ op: "list", botId })).connections[0];
+    const valid = service.automations.save(f.session, {
+      ...rule,
+      name: "Issue",
+      event: "issue_comment",
+    });
+    await call({ ...bind, revision: (await current())?.revision ?? 0, triggerId: valid.id });
+    const fetch = vi.fn(async () => reply("Summary"));
+    vi.stubGlobal("fetch", fetch);
+    await call({ op: "poll", ...ref, revision: (await current())?.revision ?? 0 });
+    const item = service.runs.items.list(f.session)[0];
+    if (!item) throw new Error("Missing comment");
+    await f.settle(service.runs.items.read(f.session, item.id));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const key = "agentTeams.botConnections";
+    const stored = f.repository.getSetting(key) as Array<Record<string, unknown>>;
+    f.repository.setSetting(
+      key,
+      stored.map((link) => ({ ...link, triggerId: rule.id, triggerRevision: rule.revision })),
+    );
+    const before = requests.length;
+    await expect(
+      call({ op: "poll", ...ref, revision: (await current())?.revision ?? 0 }),
+    ).rejects.toThrow("CHANGED");
+    expect(requests).toHaveLength(before);
+    await expect(
+      call({ op: "resume", ...ref, revision: (await current())?.revision ?? 0 }),
+    ).rejects.toThrow("CHANGED");
+    expect((await current())?.state).toBe("paused");
+  });
+});
 describe("Bot provider permissions and transport", () => {
   it("never retries uncertain posts and deletes grants when a bot is removed", async () => {
     const { api, call, botId, requests, service, settings, start, f } = await localBotApi();

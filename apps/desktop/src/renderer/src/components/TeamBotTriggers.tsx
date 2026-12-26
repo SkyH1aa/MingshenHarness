@@ -1,5 +1,6 @@
 import { Clock, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { DIRECT_EVENTS, type DirectProvider } from "../../../shared/team-bots/bot-connections";
 import type { BotGroupInfo } from "../../../shared/team-bots/bot-groups";
 import {
   BOT_SOURCES,
@@ -226,6 +227,9 @@ export function TeamBotTriggers({
                   edit({
                     source,
                     enabled: false,
+                    event: Object.hasOwn(DIRECT_EVENTS, source)
+                      ? DIRECT_EVENTS[source as DirectProvider]
+                      : "",
                     schedule:
                       source === "look"
                         ? "0 8,12,16,20 * * 1-5"

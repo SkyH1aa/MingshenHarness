@@ -3,8 +3,10 @@ import {
   type BotConnection,
   type ConnectionAction,
   type ConnectionResult,
+  DIRECT_EVENTS,
   DIRECT_PROVIDERS,
   type DirectProvider,
+  matchesDirectTrigger,
 } from "../../../shared/team-bots/bot-connections";
 import type { BotTrigger } from "../../../shared/team-bots/bot-work";
 import { useDialog } from "./DialogProvider";
@@ -245,9 +247,7 @@ function Account({
   const ref = { id, revision, botId };
   const [target, setTarget] = useState(row.target || (isGoogle(provider) ? targets[provider] : "")),
     [text, setText] = useState("");
-  const matches = rules.filter(
-    (rule) => rule.enabled && rule.source === row.provider && rule.workspace === row.workspace,
-  );
+  const matches = rules.filter((rule) => matchesDirectTrigger(row, rule));
   const [triggerId, setRule] = useState(matches.find((r) => r.id === row.triggerId)?.id ?? ""),
     [autoReply, setReply] = useState(row.autoReply);
   const ask = async (title: string, description: string, action: ConnectionAction) => {
@@ -344,7 +344,8 @@ function Account({
         />
       </label>
       <label>
-        {t("启用且空间 ID 相同的触发器", "Enabled trigger with matching workspace ID")}
+        {t("启用且空间 ID 相同的触发器", "Enabled trigger with matching workspace ID")} ·{" "}
+        {DIRECT_EVENTS[provider]}
         <select value={triggerId} onChange={(e) => setRule(e.target.value)}>
           <option value="">—</option>
           {matches.map((rule) => (

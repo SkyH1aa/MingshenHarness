@@ -4,8 +4,10 @@ import type { SessionView } from "../../shared/domain";
 import {
   type ConnectionAction,
   type ConnectionResult,
+  DIRECT_EVENTS,
   DIRECT_PROVIDERS,
   type DirectProvider,
+  matchesDirectTrigger,
 } from "../../shared/team-bots/bot-connections";
 import type { Repository } from "../storage/repository";
 import type { TeamBotAutomations } from "./team-bot-automations";
@@ -174,12 +176,7 @@ export class TeamBotConnections {
     if (!live || live.revision !== row.revision || live.state !== "ready") throw authChanged();
     if (row.triggerId) {
       const rule = this.automations.list(source, row.botId).find((r) => r.id === row.triggerId);
-      if (
-        !rule?.enabled ||
-        rule.revision !== row.triggerRevision ||
-        rule.source !== row.provider ||
-        rule.workspace !== row.workspace
-      )
+      if (!rule || !matchesDirectTrigger(row, rule) || rule.revision !== row.triggerRevision)
         throw authChanged();
       return rule;
     }
@@ -322,7 +319,7 @@ export class TeamBotConnections {
         receipt = await this.automations.event(rule.id, {
           source: row.provider,
           workspace: row.workspace,
-          event: rule.event,
+          event: DIRECT_EVENTS[row.provider],
           sender: event.sender,
           thread: row.id + ":" + event.thread,
           eventId: row.id + ":" + event.key,
@@ -537,8 +534,7 @@ export class TeamBotConnections {
             const rule = this.automations
               .list(session, bot.id)
               .find((entry) => entry.id === action.triggerId);
-            if (!rule?.enabled || rule.source !== row.provider || rule.workspace !== row.workspace)
-              throw authChanged();
+            if (!rule || !matchesDirectTrigger(row, rule)) throw authChanged();
             if (
               this.all().some(
                 (other) =>
@@ -564,7 +560,8 @@ export class TeamBotConnections {
               .list(session, bot.id)
               .find((entry) => entry.id === row.triggerId);
             if (
-              !rule?.enabled ||
+              !rule ||
+              !matchesDirectTrigger(row, rule) ||
               rule.revision !== row.triggerRevision ||
               row.botRevision !== bot.revision
             )

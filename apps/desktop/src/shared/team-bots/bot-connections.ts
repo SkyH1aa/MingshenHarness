@@ -10,6 +10,29 @@ export const DIRECT_PROVIDERS = [
   "calendar",
 ] as const;
 export type DirectProvider = (typeof DIRECT_PROVIDERS)[number];
+// Native polling reads a specific resource. Other events require a verified adapter.
+export const DIRECT_EVENTS: Record<DirectProvider, string> = {
+  telegram: "message",
+  slack: "message",
+  discord: "message",
+  github: "issue_comment",
+  linear: "comment",
+  feishu: "message",
+  lark: "message",
+  google: "new_mail",
+  calendar: "starting_soon",
+};
+export function matchesDirectTrigger(
+  link: Pick<BotConnection, "provider" | "workspace">,
+  rule: { enabled: boolean; source: string; workspace: string; event: string },
+) {
+  return (
+    rule.enabled &&
+    rule.source === link.provider &&
+    rule.workspace === link.workspace &&
+    rule.event === DIRECT_EVENTS[link.provider]
+  );
+}
 export interface BotConnection {
   id: string;
   botId: string;
