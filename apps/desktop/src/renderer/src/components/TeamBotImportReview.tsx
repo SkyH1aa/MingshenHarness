@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { applyBotUpdate, type UpdateRow } from "../../../shared/team-bots/bot-update";
 import type { ImportedRule } from "../../../shared/team-bots/bot-work";
 import { BOT_MEMORY_MAX_LENGTH, type TeamBotDraft } from "../../../shared/team-bots/team-bot";
@@ -23,6 +23,10 @@ export function TeamBotImportReview({
       new Set(plan.rows.filter((row) => row.kind === "add" && !row.conflict).map((row) => row.id)),
   );
   const [append, setAppend] = useState(true);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    cancelButton.current?.focus({ preventScroll: true });
+  }, []);
   const labels = {
     name: t("名称", "Name"),
     avatar: t("文字头像", "Text avatar"),
@@ -153,6 +157,7 @@ export function TeamBotImportReview({
           type="button"
           className="btn btn--secondary"
           data-testid="bot-update-cancel"
+          ref={cancelButton}
           onClick={cancel}
         >
           {t("取消", "Cancel")}

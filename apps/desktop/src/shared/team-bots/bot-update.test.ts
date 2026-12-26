@@ -38,6 +38,17 @@ const schedule: ImportedRule = {
   filters: "",
 };
 describe("Bot profile update preview", () => {
+  it("preserves the actual name when an input has no usable name", () => {
+    const rows = planBotUpdate(current, saved, { imported: { name: "  ", soul: "Changed" } }, []);
+    expect(rows.find((row) => row.id === "name")).toMatchObject({
+      kind: "keep",
+      after: current.name,
+    });
+    expect(applyBotUpdate(current, rows, new Set(["name", "soul"]), false).draft).toEqual({
+      ...current,
+      soul: "Changed",
+    });
+  });
   it("distinguishes conflicts, additions, edits, omissions and removals without writing the draft", () => {
     const copy = structuredClone(current);
     const rows = planBotUpdate(current, saved, incoming, []);

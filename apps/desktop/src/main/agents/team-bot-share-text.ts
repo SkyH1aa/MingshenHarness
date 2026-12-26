@@ -62,7 +62,14 @@ function hasKeyShape(line: string): boolean {
 
 function looksSecret(line: string): boolean {
   // redactString is the log redactor; anything it would rewrite is a line to leave out.
-  return SECRET_LINE.test(wordsOf(line)) || hasKeyShape(line) || redactSecrets(line) !== line;
+  return (
+    SECRET_LINE.test(wordsOf(line)) ||
+    /(?:密码|口令|密钥|私钥|令牌|凭据|授权码|验证码|配对码)["'”]?[ \t]*(?:[:：=]|为|是)[ \t]*\S/u.test(
+      line,
+    ) ||
+    hasKeyShape(line) ||
+    redactSecrets(line) !== line
+  );
 }
 
 type SecretRead = {
@@ -141,6 +148,7 @@ export function shareText(value: string) {
   // Never share a credentialed URL (even if it has no query), private key or local path.
   if (
     safe.leftOut ||
+    /\\\\[^\\\s]+\\|\b(?:file|smb):\/\//i.test(text) ||
     /\b[a-z][a-z\d+.-]*:\/\/[^\s/]+@|(?:^|[\s"'(])(?:[A-Za-z]:[\\/]|\/(?:home|Users)\/|~\/|file:\/\/)|\b\d{6,12}:[\w-]{30,}\b/im.test(
       text,
     )

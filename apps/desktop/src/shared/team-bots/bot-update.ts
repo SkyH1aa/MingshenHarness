@@ -45,8 +45,9 @@ export function planBotUpdate(
   const rows: UpdateRow[] = [];
   const incoming = input.imported ?? {};
   for (const field of ["name", "avatar", "soul", "memory"] as const) {
-    const before = current[field],
-      after = incoming[field] ?? before;
+    const before = current[field];
+    // An empty name would be silently replaced with a generated name when saving.
+    const after = field === "name" ? incoming.name?.trim() || before : (incoming[field] ?? before);
     rows.push({
       id: field,
       field,

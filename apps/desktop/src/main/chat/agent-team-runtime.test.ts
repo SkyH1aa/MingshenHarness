@@ -1623,6 +1623,21 @@ describe("Orca v1 portable profile export", () => {
     await expect(
       f.command({ ...command, selection: { ...command.selection, includeMemory: true } }),
     ).rejects.toThrow("BOT_PACKAGE_PRIVATE");
+    for (const sensitive of [
+      "项目令牌：仅供测试",
+      "配对码为 000000",
+      "\\\\test-machine\\private\\notes",
+      "smb://test-machine/private",
+    ]) {
+      const row = f.teams.bots.get(f.session, bot.id);
+      const updated = await f.command({
+        kind: "save",
+        input: { id: row.id, expectedRevision: row.revision, draft: { ...row, soul: sensitive } },
+      });
+      await expect(f.command({ ...command, revision: updated.bot?.revision ?? 0 })).rejects.toThrow(
+        "BOT_PACKAGE_PRIVATE",
+      );
+    }
     expect(f.restart().runs.items.list(f.session)).toHaveLength(0);
   });
 });
