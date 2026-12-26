@@ -1054,6 +1054,7 @@ export class McpService {
     allowedProcesses?: Set<string>,
     allowedPluginServers?: ReadonlySet<string>,
     policyApproved = false,
+    selectedServers?: ReadonlySet<string>,
   ): Promise<McpToolDefinition[]> {
     const results: McpToolDefinition[] = [];
     const pluginServerIds = this.pluginMcpServerIds();
@@ -1067,6 +1068,7 @@ export class McpService {
       (item) =>
         item.enabled &&
         item.configured &&
+        (!selectedServers || selectedServers.has(item.id)) &&
         (!pluginServerIds.has(item.id) ||
           allowedPluginServers === undefined ||
           allowedPluginServers.has(item.id)) &&
@@ -1262,6 +1264,7 @@ export class McpService {
     allowedProcesses?: Set<string>,
     allowedPluginServers?: ReadonlySet<string>,
     policyApproved = false,
+    selectedServers?: ReadonlySet<string>,
   ): Promise<McpToolDefinition | null> {
     return (
       (
@@ -1271,18 +1274,23 @@ export class McpService {
           allowedProcesses,
           allowedPluginServers,
           policyApproved,
+          selectedServers,
         )
       ).find((tool) => tool.name === name) ?? null
     );
   }
 
-  enabledServerNames(allowedPluginServers?: ReadonlySet<string>): string[] {
+  enabledServerNames(
+    allowedPluginServers?: ReadonlySet<string>,
+    selectedServers?: ReadonlySet<string>,
+  ): string[] {
     const pluginServerIds = this.pluginMcpServerIds();
     return this.list()
       .filter(
         (server) =>
           server.enabled &&
           server.configured &&
+          (!selectedServers || selectedServers.has(server.id)) &&
           (!pluginServerIds.has(server.id) ||
             allowedPluginServers === undefined ||
             allowedPluginServers.has(server.id)),

@@ -23,15 +23,23 @@ import {
   type SessionAgentTeamSelection,
   type SessionAgentTeamSelectionInput,
 } from "../../shared/agent-team";
-import type { AgentProfileView, SessionView } from "../../shared/domain";
+import type { SessionView } from "../../shared/domain";
 import { isTextModel } from "../../shared/model-capabilities";
 import { RUNTIME_TERMINAL_STATUSES, type RuntimeRunView } from "../../shared/runtime";
+import { addressedMembers } from "../../shared/team-bots/bot-group-mentions";
 import type { RuntimeService } from "../runtime/runtime-service";
 import type { Repository } from "../storage/repository";
 import type {
   SqliteExecutionEvidenceStore,
   StoredTeamMemberBinding,
 } from "../workbench/sqlite-execution-evidence-store";
+import {
+  botRecordKey,
+  botScope,
+  captureBot,
+  TeamBotStore,
+  validBotSnapshot,
+} from "./team-bot-store";
 
 export const AGENT_TEAMS_SETTING_KEY = "agentTeams.definitions";
 export const agentTeamSessionKey = (sessionId: string) => `agentTeams.session.${sessionId}`;
@@ -356,6 +364,7 @@ function storedTeams(repository: Pick<Repository, "getSetting">): AgentTeamView[
         return (
           !source ||
           !validStoredText(source.id, 160, true) ||
+          (source.botId !== undefined && !validStoredText(source.botId, 160, true)) ||
           !validStoredText(source.agentProfileId, 160, true) ||
           !validStoredText(source.role, MAX_AGENT_TEAM_MEMBER_ROLE_CHARS, true) ||
           !validStoredText(source.rules, MAX_AGENT_TEAM_MEMBER_RULES_CHARS)
@@ -366,8 +375,24 @@ function storedTeams(repository: Pick<Repository, "getSetting">): AgentTeamView[
         "AGENT_TEAM_STORE_INVALID: Team settings are damaged; existing data was not changed.",
       );
     const members = item.members.map((member) => record(member) as Record<string, unknown>);
+    if (
+      item.botScope !== undefined &&
+      (typeof item.botScope !== "string" || !/^[0-9a-f]{64}$/.test(item.botScope))
+    )
+      throw new Error("AGENT_TEAM_STORE_INVALID: Invalid bot workspace.");
+    if (
+      item.replyTo !== undefined &&
+      (!members.some((member) => member.botId) ||
+        typeof item.replyTo !== "string" ||
+        (item.replyTo !== "mentions" && !members.some((member) => member.botId === item.replyTo)))
+    )
+      throw new Error("AGENT_TEAM_STORE_INVALID: Reply target missing.");
     const memberIds = new Set(members.map((member) => member.id as string));
-    const profileIds = new Set(members.map((member) => member.agentProfileId as string));
+    const profileIds = new Set(
+      members.map((member) =>
+        member.botId ? "bot:" + member.botId : "profile:" + member.agentProfileId,
+      ),
+    );
     if (memberIds.size !== members.length || profileIds.size !== members.length)
       throw new Error(
         "AGENT_TEAM_STORE_INVALID: Team settings are damaged; existing data was not changed.",
@@ -392,7 +417,21 @@ export function agentTeamConfigurationSignature(
   if (typeof selection.teamId !== "string" || !selection.teamId) return "invalid-enabled-team";
   try {
     const team = storedTeams(repository).find((item) => item.id === selection.teamId);
-    return JSON.stringify({ teamId: selection.teamId, revision: team?.revision ?? "missing" });
+    const bots = team?.members.flatMap((member) =>
+      member.botId
+        ? [
+            [
+              member.botId,
+              record(repository.getSetting(botRecordKey(member.botId)))?.revision ?? "missing",
+            ],
+          ]
+        : [],
+    );
+    return JSON.stringify({
+      teamId: selection.teamId,
+      revision: team?.revision ?? "missing",
+      ...(bots?.length ? { bots } : {}),
+    });
   } catch {
     return JSON.stringify({ teamId: selection.teamId, revision: "invalid" });
   }
@@ -405,21 +444,41 @@ interface CapturedTeamConfiguration {
 }
 
 export class AgentTeamService {
+  readonly bots: TeamBotStore;
   private readonly capturedConfigurations = new WeakMap<AgentTeamView, CapturedTeamConfiguration>();
+  private readonly addressed = new WeakSet<AgentTeamView>();
+
+  hasBotAddress(team: AgentTeamView) {
+    return this.addressed.has(team);
+  }
 
   constructor(
     private readonly repository: Repository,
     private readonly runtime?: Pick<RuntimeService, "getRun">,
-  ) {}
-
-  list(): AgentTeamView[] {
-    return storedTeams(this.repository);
+  ) {
+    this.bots = new TeamBotStore(repository);
   }
 
-  save(input: AgentTeamSaveInput): AgentTeamView {
+  list(context?: SessionView | null): AgentTeamView[] {
+    const teams = storedTeams(this.repository);
+    return context === undefined ? teams : teams.filter((team) => this.visible(team, context));
+  }
+
+  private visible(team: AgentTeamView, context: SessionView | null) {
+    if (!team.members.some((member) => member.botId)) return true;
+    if (!context || context.agentMode === "chat" || context.archived || context.parentSessionId)
+      return false;
+    if (team.botScope) return team.botScope === botScope(context);
+    // Older bot drafts can be opened only where every referenced identity is owned.
+    const owned = new Set(this.bots.list(context).map((bot) => bot.id));
+    return team.members.every((member) => !member.botId || owned.has(member.botId));
+  }
+
+  save(input: AgentTeamSaveInput, context?: SessionView | null): AgentTeamView {
     const teams = this.list();
     const teamId = input.id === undefined ? randomUUID() : id(input.id);
     const current = teams.find((team) => team.id === teamId);
+    if (current && !this.visible(current, context ?? null)) throw new Error("BOT_SCOPE");
     if (input.id && !current) throw new Error("AGENT_TEAM_NOT_FOUND: The team no longer exists.");
     if (
       input.expectedRevision !== undefined &&
@@ -450,10 +509,14 @@ export class AgentTeamService {
     const members: AgentTeamMember[] = input.members.map((member) => {
       const memberId = member.id === undefined ? randomUUID() : id(member.id);
       const agentProfileId = id(member.agentProfileId);
-      if (memberIds.has(memberId) || profileIds.has(agentProfileId))
+      const botId = member.botId === undefined ? undefined : id(member.botId);
+      if (botId && (!context || this.bots.get(context, botId).agentProfileId !== agentProfileId))
+        throw new Error("BOT_PROFILE_UNAVAILABLE: Check the workspace and the linked profile.");
+      const identity = botId ? "bot:" + botId : "profile:" + agentProfileId;
+      if (memberIds.has(memberId) || profileIds.has(identity))
         throw new Error("AGENT_TEAM_INVALID: Team members and Agent profiles must be distinct.");
       memberIds.add(memberId);
-      profileIds.add(agentProfileId);
+      profileIds.add(identity);
       const profile = this.repository.getAgentProfile(agentProfileId);
       if (!profile?.enabled)
         throw new Error(
@@ -461,13 +524,21 @@ export class AgentTeamService {
         );
       return {
         id: memberId,
+        ...(botId ? { botId } : {}),
         agentProfileId,
         role: boundedText(member.role, "Member role", MAX_AGENT_TEAM_MEMBER_ROLE_CHARS, true),
         rules: boundedText(member.rules, "Member rules", MAX_AGENT_TEAM_MEMBER_RULES_CHARS),
       };
     });
     if (
+      input.replyTo !== undefined &&
+      (!members.some((member) => member.botId) ||
+        (input.replyTo !== "mentions" && !members.some((member) => member.botId === input.replyTo)))
+    )
+      throw new Error("BOT_DEFAULT_RECIPIENT_MISSING");
+    if (
       current &&
+      current.replyTo === input.replyTo &&
       current.name === name &&
       current.description === description &&
       current.rules === rules &&
@@ -476,6 +547,7 @@ export class AgentTeamService {
         const previous = current.members[index];
         return (
           previous?.id === member.id &&
+          previous.botId === member.botId &&
           previous.agentProfileId === member.agentProfileId &&
           previous.role === member.role &&
           previous.rules === member.rules
@@ -486,6 +558,8 @@ export class AgentTeamService {
     const now = new Date().toISOString();
     const saved: AgentTeamView = {
       id: teamId,
+      ...(context && members.some((member) => member.botId) ? { botScope: botScope(context) } : {}),
+      ...(input.replyTo ? { replyTo: input.replyTo } : {}),
       name,
       description,
       rules,
@@ -501,9 +575,11 @@ export class AgentTeamService {
     return structuredClone(saved);
   }
 
-  remove(teamId: string): void {
+  remove(teamId: string, context?: SessionView | null): void {
     const normalized = id(teamId);
     const teams = this.list();
+    const current = teams.find((team) => team.id === normalized);
+    if (current && !this.visible(current, context ?? null)) throw new Error("BOT_SCOPE");
     if (!teams.some((team) => team.id === normalized))
       throw new Error("AGENT_TEAM_NOT_FOUND: The team no longer exists.");
     this.repository.setSetting(
@@ -514,8 +590,17 @@ export class AgentTeamService {
 
   getSessionSelection(sessionId: string): SessionAgentTeamSelection {
     const normalizedSessionId = id(sessionId);
-    if (!this.repository.getSession(normalizedSessionId))
-      throw new Error("AGENT_TEAM_SESSION_MISSING: Session was not found.");
+    const session = this.repository.getSession(normalizedSessionId);
+    if (!session) throw new Error("AGENT_TEAM_SESSION_MISSING: Session was not found.");
+    const botSourceId = this.bots.sourceForSeat(session);
+    if (botSourceId)
+      return {
+        sessionId: normalizedSessionId,
+        enabled: false,
+        teamId: null,
+        updatedAt: null,
+        botSourceId,
+      };
     const stored = this.repository.getSetting(agentTeamSessionKey(normalizedSessionId));
     if (stored === null || stored === undefined) {
       if (this.repository.hasSetting?.(agentTeamSessionKey(normalizedSessionId)))
@@ -542,7 +627,7 @@ export class AgentTeamService {
     };
   }
 
-  captureSessionConfiguration(sessionId: string): AgentTeamView | null {
+  captureSessionConfiguration(sessionId: string, text = ""): AgentTeamView | null {
     const session = this.repository.getSession(sessionId);
     if (!session) throw new Error("AGENT_TEAM_SESSION_MISSING: Session was not found.");
     if (session.parentSessionId || session.agentMode === "chat") return null;
@@ -554,6 +639,37 @@ export class AgentTeamService {
       throw new Error(
         "AGENT_TEAM_NOT_FOUND: The selected team was removed. Select another team or disable teams.",
       );
+    if (team.members.some((member) => member.botId)) {
+      const names = team.members.flatMap((member) =>
+        member.botId ? [{ id: member.id, name: this.bots.get(session, member.botId).name }] : [],
+      );
+      const ids = text.includes("@")
+        ? addressedMembers(
+            text,
+            names,
+            team.members.map((m) => m.id),
+            (name) =>
+              this.repository
+                .listAgentProfiles()
+                .some(
+                  (profile) =>
+                    profile.enabled &&
+                    (!profile.applicableModes?.length ||
+                      profile.applicableModes.includes(
+                        session.agentMode === "work" ? "work" : "code",
+                      )) &&
+                    [profile.id, profile.name].some(
+                      (key) => key.toLowerCase() === name.toLowerCase(),
+                    ),
+                ),
+          )
+        : [];
+      if (ids.length) {
+        this.addressed.add(team);
+        team.members = team.members.filter((m) => ids.includes(m.id));
+      } else if (team.replyTo === "mentions") return null;
+      else if (team.replyTo) team.members = team.members.filter((m) => m.botId === team.replyTo);
+    }
     const resolved = this.resolveMembers(team, session);
     this.capturedConfigurations.set(team, {
       sessionId: session.id,
@@ -562,10 +678,11 @@ export class AgentTeamService {
         const resolvedMember = resolved[index];
         if (!resolvedMember)
           throw new Error("AGENT_TEAM_PROFILE_UNAVAILABLE: Team profile disappeared.");
-        const { profile, modelId, providerId } = resolvedMember;
+        const { profile, modelId, providerId, bot } = resolvedMember;
         return {
           snapshot: {
             ...member,
+            ...(bot ? { bot: captureBot(bot) } : {}),
             profileName: profile.name,
             profileRole: profile.role,
             modelId,
@@ -625,6 +742,8 @@ export class AgentTeamService {
     }
     this.assertSession(session);
     for (const member of captured.members) {
+      if (member.snapshot.bot)
+        this.bots.assertMember(session.id, member.snapshot.bot, member.snapshot.agentProfileId);
       const model = member.snapshot.modelId
         ? this.repository.getModel(member.snapshot.modelId)
         : null;
@@ -701,6 +820,7 @@ export class AgentTeamService {
         return (
           !entry ||
           !validStoredText(entry.id, 160, true) ||
+          !validBotSnapshot(entry.botId, entry.bot) ||
           !validStoredText(entry.agentProfileId, 160, true) ||
           !validStoredText(entry.role, MAX_AGENT_TEAM_MEMBER_ROLE_CHARS, true) ||
           !validStoredText(entry.rules, MAX_AGENT_TEAM_MEMBER_RULES_CHARS) ||
@@ -731,7 +851,11 @@ export class AgentTeamService {
       );
     const run = structuredClone(stored) as AgentTeamRunRecord;
     const snapshotIds = new Set(run.snapshot.members.map((member) => member.id));
-    const profileIds = new Set(run.snapshot.members.map((member) => member.agentProfileId));
+    const profileIds = new Set(
+      run.snapshot.members.map((member) =>
+        member.botId ? "bot:" + member.botId : "profile:" + member.agentProfileId,
+      ),
+    );
     const memberIds = new Set(run.members.map((member) => member.memberId));
     const taskIds = new Set(run.members.map((member) => member.taskId));
     if (
@@ -833,6 +957,8 @@ export class AgentTeamService {
   }
 
   private assertSession(session: SessionView): void {
+    if (this.bots.seat(session))
+      throw new Error("BOT_SEAT: A bot conversation cannot launch another team.");
     if (session.archived)
       throw new Error(
         "AGENT_TEAM_SESSION_ARCHIVED: Restore the conversation before enabling a team.",
@@ -845,15 +971,15 @@ export class AgentTeamService {
       throw new Error("SUBAGENTS_DISABLED: Enable Agent concurrency before starting a team.");
   }
 
-  private resolveMembers(
-    team: AgentTeamView,
-    session: SessionView,
-  ): Array<{ profile: AgentProfileView; modelId: string; providerId: string }> {
+  private resolveMembers(team: AgentTeamView, session: SessionView) {
     const mode = session.agentMode === "work" ? "work" : "code";
     const override = readSubagentModelOverride(
       this.repository.getSetting(SUBAGENT_MODEL_OVERRIDE_SETTING),
     );
     return team.members.map((member) => {
+      const bot = member.botId ? this.bots.get(session, member.botId) : null;
+      if (bot && bot.agentProfileId !== member.agentProfileId)
+        throw new Error("BOT_PROFILE_CHANGED: Update the team member.");
       const profile = this.repository.getAgentProfile(member.agentProfileId);
       if (
         !profile?.enabled ||
@@ -865,15 +991,17 @@ export class AgentTeamService {
       const resolved = supportsSubagentModel(profile.role)
         ? resolveSubagentModel(profile.role, profile.modelId, session.modelId, override)
         : { modelId: profile.modelId ?? session.modelId, source: "profile" as const };
-      const modelId = resolved.modelId;
+      const modelId = bot?.modelId ?? resolved.modelId;
       const model = modelId ? this.repository.getModel(modelId) : null;
+      if (bot?.effort && !model?.reasoningLevels.includes(bot.effort))
+        throw new Error("BOT_EFFORT_UNAVAILABLE");
       if (!model?.enabled || !isTextModel(model) || !this.repository.getProvider(model.providerId))
         throw new Error(
           resolved.source === "global"
             ? "AGENT_TEAM_MODEL_UNAVAILABLE: The global SubAgent model is unavailable. Choose an enabled text model in settings."
             : `AGENT_TEAM_MODEL_UNAVAILABLE: ${member.role} needs an enabled text model.`,
         );
-      return { profile, modelId: model.id, providerId: model.providerId };
+      return { profile, modelId: model.id, providerId: model.providerId, bot };
     });
   }
 }

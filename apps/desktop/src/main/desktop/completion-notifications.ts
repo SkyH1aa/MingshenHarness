@@ -8,6 +8,8 @@ import type {
 import type { ChatStreamEvent } from "../../shared/domain";
 import { IPC_CHANNELS } from "../../shared/ipc";
 import { localizeError } from "../../shared/localized-errors";
+import { isQuietBotResult } from "../../shared/team-bots/bot-quiet-result";
+import { botRecordKey, botSeatKey } from "../agents/team-bot-store";
 import { recordRuntimeError } from "../diagnostics/runtime-log";
 import { redactSecrets } from "../security/redact";
 import type { Repository } from "../storage/repository";
@@ -241,6 +243,27 @@ export class CompletionNotifications {
   }
   handle(event: ChatStreamEvent): void {
     if (this.disposed) return;
+    if (
+      event.type === "approval_required" ||
+      event.type === "question_required" ||
+      event.type === "run_completed"
+    ) {
+      const seat = this.repository.getSetting(botSeatKey(event.sessionId)) as {
+        botId?: string;
+      } | null;
+      if (seat?.botId) {
+        const bot = this.repository.getSetting(botRecordKey(seat.botId)) as {
+          notifications?: { taskComplete: boolean; needsPermission: boolean };
+        } | null;
+        if (event.type === "run_completed") {
+          if (
+            !bot?.notifications?.taskComplete ||
+            isQuietBotResult(this.repository.getAssistantFinalOutput(event.sessionId, 2000).output)
+          )
+            return;
+        } else if (!bot?.notifications?.needsPermission) return;
+      }
+    }
     this.approvals?.handle(event);
     this.questions?.handle(event);
     if (

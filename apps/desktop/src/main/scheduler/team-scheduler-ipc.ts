@@ -7,6 +7,7 @@ import type { Repository } from "../storage/repository";
 import type { SchedulerReadService } from "./task-scheduler-reader";
 
 export interface TeamSchedulerIpcServices {
+  teamBotService: import("../agents/team-bot-service").TeamBotService;
   agentTeamService: AgentTeamService;
   taskSchedulerService: Pick<SchedulerReadService, "list" | "detail">;
   repository: Repository;
@@ -41,16 +42,24 @@ export function registerTeamSchedulerIpc(
     current.emitEvent({ type: "queued_prompts_updated", sessionId: session.id });
     current.emitEvent({ type: "session_updated", session });
   };
-  handle(IPC_CHANNELS.agentTeamsList, () => services().agentTeamService.list());
+  handle(IPC_CHANNELS.agentTeamsList, (_event, sessionId) =>
+    services().agentTeamService.list(context(sessionId)),
+  );
+  handle(IPC_CHANNELS.teamBot, (_event, sessionId, command) =>
+    services().teamBotService.command(
+      sessionId as string,
+      command as import("../../shared/team-bots/bot-work").BotCommand,
+    ),
+  );
   handle(IPC_CHANNELS.agentTeamSave, (_event, input, sessionId) => {
     const session = context(sessionId);
-    const saved = services().agentTeamService.save(input as AgentTeamSaveInput);
+    const saved = services().agentTeamService.save(input as AgentTeamSaveInput, session);
     notify(session, saved.id);
     return saved;
   });
   handle(IPC_CHANNELS.agentTeamRemove, (_event, teamId, sessionId) => {
     const session = context(sessionId);
-    services().agentTeamService.remove(teamId as string);
+    services().agentTeamService.remove(teamId as string, session);
     notify(session, teamId as string);
   });
   handle(IPC_CHANNELS.sessionAgentTeamGet, (_event, sessionId) =>

@@ -1,4 +1,5 @@
 import type { AgentProfileRole } from "./domain";
+import type { TeamBotSnapshot } from "./team-bots/team-bot";
 
 export const MAX_AGENT_TEAMS = 40;
 export const MAX_AGENT_TEAM_MEMBERS = 8;
@@ -10,6 +11,7 @@ export const MAX_AGENT_TEAM_MEMBER_RULES_CHARS = 4_000;
 
 export interface AgentTeamMember {
   id: string;
+  botId?: string;
   agentProfileId: string;
   role: string;
   rules: string;
@@ -17,6 +19,9 @@ export interface AgentTeamMember {
 
 export interface AgentTeamView {
   id: string;
+  /** Present only on teams with workspace-owned bot identities. */
+  botScope?: string;
+  replyTo?: string;
   name: string;
   description: string;
   rules: string;
@@ -28,6 +33,7 @@ export interface AgentTeamView {
 
 export interface AgentTeamSaveInput {
   id?: string;
+  replyTo?: string;
   expectedRevision?: number;
   name: string;
   description: string;
@@ -36,6 +42,7 @@ export interface AgentTeamSaveInput {
 }
 
 export interface SessionAgentTeamSelection {
+  botSourceId?: string;
   sessionId: string;
   enabled: boolean;
   teamId: string | null;
@@ -49,6 +56,7 @@ export interface SessionAgentTeamSelectionInput {
 }
 
 export interface AgentTeamMemberSnapshot extends AgentTeamMember {
+  bot?: TeamBotSnapshot;
   profileName: string;
   profileRole: AgentProfileRole;
   modelId: string | null;

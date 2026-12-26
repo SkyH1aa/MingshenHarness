@@ -14,6 +14,7 @@ export type TeamWorkspaceMode = Exclude<AgentMode, "chat">;
 export type AgentTeamDraft = Omit<AgentTeamSaveInput, "members"> & {
   members: Array<{
     id: string;
+    botId?: string;
     agentProfileId: string;
     role: string;
     rules: string;
@@ -42,6 +43,7 @@ export function agentTeamDraft(team?: AgentTeamView): AgentTeamDraft {
     ? {
         id: team.id,
         expectedRevision: team.revision,
+        ...(team.replyTo ? { replyTo: team.replyTo } : {}),
         name: team.name,
         description: team.description,
         rules: team.rules,
@@ -62,8 +64,9 @@ export function agentTeamDraftIssue(
   const allowed = new Set(availableTeamProfiles(profiles, mode).map((profile) => profile.id));
   const selected = new Set<string>();
   for (const member of draft.members) {
-    if (selected.has(member.agentProfileId)) return "duplicate-profile";
-    selected.add(member.agentProfileId);
+    const identity = member.botId ? "bot:" + member.botId : "profile:" + member.agentProfileId;
+    if (selected.has(identity)) return "duplicate-profile";
+    selected.add(identity);
     if (!allowed.has(member.agentProfileId)) return "profile-unavailable";
     if (!member.role.trim() || member.role.trim().length > MAX_AGENT_TEAM_MEMBER_ROLE_CHARS)
       return "member-role";
@@ -79,6 +82,11 @@ export function agentTeamSaveInput(draft: AgentTeamDraft): AgentTeamSaveInput {
     name: draft.name.trim(),
     description: draft.description.trim(),
     rules: draft.rules.trim(),
+    ...(draft.members.some((m) => m.botId) &&
+    draft.replyTo &&
+    (draft.replyTo === "mentions" || draft.members.some((m) => m.botId === draft.replyTo))
+      ? { replyTo: draft.replyTo }
+      : {}),
     members: draft.members.map((member) => ({
       ...member,
       role: member.role.trim(),

@@ -14,6 +14,7 @@ import { ProjectConfigService } from "./agents/project-config-service";
 import { ProjectInstructionService } from "./agents/project-instruction-service";
 import { ProjectToolingService } from "./agents/project-tooling-service";
 import { SessionBuiltinCapabilityService } from "./agents/session-builtin-capability-service";
+import { TeamBotService } from "./agents/team-bot-service";
 import { runAppServicesShutdown } from "./app-services-shutdown";
 import { BrowserService } from "./browser/browser-service";
 import { GitHubService } from "./browser/github-service";
@@ -123,6 +124,7 @@ export interface AppServices {
   draftAssistService: DraftAssistService;
   agentProfileService: AgentProfileService;
   agentTeamService: AgentTeamService;
+  teamBotService: TeamBotService;
   taskSchedulerService: TaskSchedulerReader;
   sessionBuiltinCapabilityService: SessionBuiltinCapabilityService;
   customCommandService: CustomCommandService;
@@ -920,6 +922,13 @@ export function createAppServices(input: {
     );
   }
   const scheduledTaskService = new ScheduledTaskService(repository, chatServiceInstance);
+  const teamBotService = new TeamBotService(
+    repository,
+    agentTeamService.bots,
+    runtimeService,
+    chatServiceInstance,
+    emit,
+  );
   const sessionRetentionService = new SessionRetentionService(repository, chatServiceInstance);
   const headlessService = new HeadlessServerService(
     repository,
@@ -1000,6 +1009,8 @@ export function createAppServices(input: {
     }
   };
   headlessService.setDeveloperHandlers({
+    botEvent: (id, payload) => teamBotService.automations.event(id, payload),
+    botReply: (id, itemId) => teamBotService.automations.reply(id, itemId),
     capabilities: () => ({
       policy: true,
       taskClaims: true,
@@ -1150,6 +1161,7 @@ export function createAppServices(input: {
     agentProfileService,
     agentTeamService,
     taskSchedulerService,
+    teamBotService,
     sessionBuiltinCapabilityService,
     customCommandService,
     projectNavigationService,
@@ -1196,6 +1208,7 @@ export function createAppServices(input: {
           { name: "session-retention", run: () => sessionRetentionService.dispose() },
           { name: "snapshot-retention", run: () => snapshotService.dispose() },
           { name: "schedules", run: () => scheduledTaskService.dispose() },
+          { name: "team-bots", run: () => teamBotService.dispose() },
           { name: "task-scheduler", run: () => taskSchedulerService.dispose() },
           { name: "server", run: () => headlessServerService?.stop() },
           { name: "chat", run: () => chatServiceInstance.shutdown() },

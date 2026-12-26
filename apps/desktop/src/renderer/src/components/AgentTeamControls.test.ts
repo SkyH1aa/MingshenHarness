@@ -4,8 +4,11 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTeamView, SessionAgentTeamSelection } from "../../../shared/agent-team";
 import type { AgentProfileView, ChatStreamEvent } from "../../../shared/domain";
+import type { BotCommand, BotResponse } from "../../../shared/team-bots/bot-work";
+import { newTeamBot } from "../../../shared/team-bots/team-bot";
 import { AgentTeamControls } from "./AgentTeamControls";
 import { AgentTeamEditor } from "./AgentTeamEditor";
+import TeamBotPanel from "./TeamBotPanel";
 
 const dialogs = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
 vi.mock("../i18n/index", () => ({ useLocale: () => "en", tr: (source: string) => source }));
@@ -67,6 +70,7 @@ describe("conversation team control lifecycle", () => {
   let active: globalThis.Element | null;
   let runtimeListeners: Set<(event: ChatStreamEvent) => void>;
   let bridge: {
+    teamBot: ReturnType<typeof vi.fn<(id: string, command: BotCommand) => Promise<BotResponse>>>;
     listAgentTeams: ReturnType<typeof vi.fn<() => Promise<AgentTeamView[]>>>;
     getSessionAgentTeam: ReturnType<
       typeof vi.fn<(id: string) => Promise<SessionAgentTeamSelection>>
@@ -107,6 +111,7 @@ describe("conversation team control lifecycle", () => {
   const render = async (element: ReactElement) => act(async () => root.render(element));
   const controls = (patch: Partial<Parameters<typeof AgentTeamControls>[0]> = {}) =>
     createElement(AgentTeamControls, {
+      onSelectSession: vi.fn(),
       sessionId: "session-1",
       profiles: [profile],
       mode: "code",
@@ -135,6 +140,7 @@ describe("conversation team control lifecycle", () => {
     runtimeListeners = new Set();
     dialogs.confirm.mockReset().mockResolvedValue(true);
     bridge = {
+      teamBot: vi.fn(async () => ({ bots: [], models: [] })),
       listAgentTeams: vi.fn(async () => [team]),
       getSessionAgentTeam: vi.fn(async (id) => selection({ sessionId: id })),
       setSessionAgentTeam: vi.fn(async (input) => selection(input)),
@@ -203,6 +209,64 @@ describe("conversation team control lifecycle", () => {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("creates a Bot from a template, saves private memory and opens the history and trigger views", async () => {
+    const bot = {
+      ...newTeamBot(profile.id),
+      id: "bot",
+      name: "Ada",
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    bridge.teamBot.mockImplementation(async (_id, action) => {
+      if (action.kind === "save")
+        return { bot: { ...bot, ...action.input.draft }, bots: [{ ...bot, description: "" }] };
+      if (action.kind === "triggers") return { triggers: [] };
+      return { bots: [], models: [] };
+    });
+    await render(
+      createElement(TeamBotPanel, {
+        sessionId: "session-1",
+        profiles: [profile],
+        mode: "code",
+        onClose: vi.fn(),
+        onTeams: vi.fn(),
+        onSelectSession: vi.fn(),
+      }),
+    );
+    await change("bot-template", { value: "issue-triage" });
+    await change("bot-name", { value: "Ada" });
+    await click("bot-tab-memory");
+    await change("bot-memory", { value: "Only Ada" });
+    await click("bot-save");
+    expect(bridge.teamBot).toHaveBeenCalledWith("session-1", {
+      kind: "save",
+      input: {
+        draft: expect.objectContaining({
+          name: "Ada",
+          memory: "Only Ada",
+          templateId: "issue-triage",
+        }),
+      },
+    });
+    await click("bot-tab-work");
+    expect(required("bot-home").textContent).toContain("Home");
+    await click("bot-tab-triggers");
+    await click("bot-trigger-new");
+    await change("bot-trigger-name", { value: "Review" });
+    await change("bot-trigger-prompt", { value: "Find new items" });
+    await click("bot-trigger-save");
+    expect(bridge.teamBot).toHaveBeenCalledWith("session-1", {
+      kind: "triggerSave",
+      input: expect.objectContaining({
+        name: "Review",
+        prompt: "Find new items",
+        enabled: false,
+        botId: "bot",
+      }),
+    });
   });
 
   it("binds enable and disable to this conversation without disabling controls during an active run", async () => {

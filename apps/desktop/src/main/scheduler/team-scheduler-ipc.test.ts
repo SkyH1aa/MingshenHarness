@@ -50,9 +50,10 @@ function createFixture() {
 }
 
 describe("team and scheduler IPC", () => {
-  it("registers the seven bridge methods and forwards bounded asynchronous scheduler reads", async () => {
+  it("registers the Bot bridge and forwards bounded asynchronous scheduler reads", async () => {
     const current = createFixture();
-    expect(current.handlers.size).toBe(7);
+    expect(current.handlers.size).toBe(8);
+    expect(current.handlers.has(IPC_CHANNELS.teamBot)).toBe(true);
     const query = { limit: 40, mode: "team", status: "running" };
     await expect(current.invoke(IPC_CHANNELS.schedulerTasksList, query)).resolves.toEqual({
       tasks: [],

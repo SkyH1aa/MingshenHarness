@@ -427,7 +427,8 @@ const api: MingshenDesktopApi = {
   stopChatRequest: (sessionId, idempotencyKey) =>
     ipcRenderer.invoke(IPC_CHANNELS.chatStopRequest, sessionId, idempotencyKey),
   getRunSteering: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.runSteeringGet, sessionId),
-  listAgentTeams: () => ipcRenderer.invoke(IPC_CHANNELS.agentTeamsList),
+  listAgentTeams: (sessionId) => ipcRenderer.invoke(IPC_CHANNELS.agentTeamsList, sessionId),
+  teamBot: (sessionId, command) => ipcRenderer.invoke(IPC_CHANNELS.teamBot, sessionId, command),
   saveAgentTeam: (input, sessionId) =>
     ipcRenderer.invoke(IPC_CHANNELS.agentTeamSave, input, sessionId),
   removeAgentTeam: (teamId, sessionId) =>

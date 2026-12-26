@@ -3201,6 +3201,7 @@ export function ChatView({
           {!compact && !chatMode && !session.parentSessionId ? (
             <AgentTeamControls
               key={session.id}
+              onSelectSession={onSelectSession}
               sessionId={session.id}
               profiles={agentProfiles}
               mode={effectiveSessionAgentMode}

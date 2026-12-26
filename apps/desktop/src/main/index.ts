@@ -1676,6 +1676,7 @@ function registerIpcHandlers(): void {
       const current = requireServices();
       startBackgroundServices();
       current.scheduledTaskService.start();
+      current.teamBotService.start();
       const page = options?.paged ? current.repository.sessionPage({ limit: 100 }) : null;
       const sessions = page ? page.sessions : current.repository.listWorkspaceSessions();
       if (options?.selectedId && !sessions.some((item) => item.id === options.selectedId)) {

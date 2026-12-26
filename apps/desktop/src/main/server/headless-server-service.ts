@@ -53,6 +53,8 @@ interface DeveloperRouteResult {
 }
 
 export interface DeveloperServiceHandlers {
+  botEvent?: (id: string, payload: unknown) => Promise<unknown>;
+  botReply?: (id: string, itemId: string) => unknown;
   capabilities?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   assertAccess?: (input: {
     method: string;
@@ -666,6 +668,32 @@ export class HeadlessServerService {
           json(response, accessDenied.httpStatus, accessDenied.json);
           return;
         }
+      }
+      const botEvent = /^\/v1\/bots\/triggers\/([a-f0-9-]{36})\/events$/.exec(url.pathname);
+      const botReply = /^\/v1\/bots\/triggers\/([a-f0-9-]{36})\/replies\/([a-f0-9-]{36})$/.exec(
+        url.pathname,
+      );
+      if (request.method === "POST" && botEvent?.[1] && this.developerHandlers.botEvent) {
+        const payload = await body(request);
+        try {
+          json(response, 202, await this.developerHandlers.botEvent(botEvent[1], payload));
+        } catch {
+          json(response, 403, { error: "Bot did not accept this event." });
+        }
+        return;
+      }
+      if (
+        request.method === "GET" &&
+        botReply?.[1] &&
+        botReply[2] &&
+        this.developerHandlers.botReply
+      ) {
+        try {
+          json(response, 200, this.developerHandlers.botReply(botReply[1], botReply[2]));
+        } catch {
+          json(response, 404, { error: "Bot reply unavailable." });
+        }
+        return;
       }
       if (request.method === "GET" && url.pathname === "/v1/capabilities") {
         const extended = this.developerHandlers.capabilities

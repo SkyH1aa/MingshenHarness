@@ -294,6 +294,14 @@ describe("McpService", () => {
       expect(service.enabledServerNames(new Set())).toContain(userServer.name);
       expect(service.enabledServerNames(new Set())).not.toContain(pluginServer.name);
       expect(service.enabledServerNames(new Set([pluginServer.id]))).toContain(pluginServer.name);
+      expect(service.enabledServerNames(undefined, new Set())).toEqual([]);
+      expect(service.enabledServerNames(new Set(), new Set([pluginServer.id]))).toEqual([]);
+      expect(
+        service.enabledServerNames(new Set([pluginServer.id]), new Set([userServer.id])),
+      ).toEqual([userServer.name]);
+      expect(
+        await service.toolDefinitions(false, null, undefined, undefined, true, new Set()),
+      ).toEqual([]);
     } finally {
       service.dispose();
       database.close();

@@ -30,6 +30,7 @@ import {
   MAX_AGENT_TEAMS,
 } from "../../../shared/agent-team";
 import type { AgentProfileView } from "../../../shared/domain";
+import type { TeamBotSummary } from "../../../shared/team-bots/team-bot";
 import { type InterfaceStyle, isSolidInterfaceStyle } from "../../../shared/ui-preferences";
 import { useLocale } from "../i18n/index";
 import { runtimeText } from "../i18n/runtime";
@@ -108,6 +109,7 @@ export function teamDraftIssueText(issue: AgentTeamDraftIssue | null, english: b
 }
 
 interface AgentTeamEditorProps {
+  sessionId?: string;
   teams: AgentTeamView[];
   profiles: AgentProfileView[];
   mode: TeamWorkspaceMode;
@@ -123,6 +125,7 @@ interface AgentTeamEditorProps {
 }
 
 export function AgentTeamEditor({
+  sessionId,
   teams,
   profiles,
   mode,
@@ -139,6 +142,23 @@ export function AgentTeamEditor({
   const english = useLocale() === "en";
   const solid = isSolidInterfaceStyle(interfaceStyle);
   const { confirm } = useDialog();
+  const [bots, setBots] = useState<TeamBotSummary[]>([]);
+  const [chosenBot, setChosenBot] = useState("");
+  useEffect(() => {
+    if (!sessionId) return;
+    let active = true;
+    void window.mingshen.teamBot(sessionId, { kind: "list" }).then(
+      (result) => {
+        if (active) setBots(result.bots ?? []);
+      },
+      () => {
+        if (active) setBots([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
   const [draft, setDraft] = useState<AgentTeamDraft>(() =>
     agentTeamDraft(teams.find((team) => team.id === selectedTeamId) ?? teams[0]),
   );
@@ -156,8 +176,16 @@ export function AgentTeamEditor({
   const issueId = useId();
   const available = availableTeamProfiles(profiles, mode);
   const unusedProfiles = available.filter(
-    (profile) => !draft.members.some((member) => member.agentProfileId === profile.id),
+    (profile) =>
+      !draft.members.some((member) => !member.botId && member.agentProfileId === profile.id),
   );
+  const freeBots = bots.filter(
+    (bot) =>
+      !bot.paused &&
+      available.some((profile) => profile.id === bot.agentProfileId) &&
+      !draft.members.some((member) => member.botId === bot.id),
+  );
+  const candidateBot = freeBots.find((bot) => bot.id === chosenBot) ?? freeBots[0];
   const candidateId = unusedProfiles.some((profile) => profile.id === candidate)
     ? candidate
     : (unusedProfiles[0]?.id ?? "");
@@ -416,6 +444,31 @@ export function AgentTeamEditor({
                 onChange={(event) => changeDraft({ ...draft, rules: event.target.value })}
               />
             </label>
+            {draft.members.some((m) => m.botId) ? (
+              <label className="field">
+                <span>
+                  {english
+                    ? "Without an @mention · @everyone addresses the whole team"
+                    : "未指定收件人时 · @everyone 可呼叫全队"}
+                </span>
+                <select
+                  data-testid="team-default-reply"
+                  disabled={busy}
+                  value={draft.replyTo ?? ""}
+                  onChange={(event) => changeDraft({ ...draft, replyTo: event.target.value })}
+                >
+                  <option value="">{english ? "All members" : "全部成员"}</option>
+                  <option value="mentions">{english ? "Lead only" : "仅主智能体"}</option>
+                  {draft.members
+                    .filter((m) => m.botId)
+                    .map((m) => (
+                      <option key={m.id} value={m.botId}>
+                        {bots.find((b) => b.id === m.botId)?.name ?? m.role}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ) : null}
             <section
               className="agent-team-editor__members"
               aria-label={english ? "Team members" : "团队成员"}
@@ -429,6 +482,7 @@ export function AgentTeamEditor({
               {draft.members.map((member) => {
                 const profile = profiles.find((item) => item.id === member.agentProfileId);
                 const compatible = available.some((item) => item.id === member.agentProfileId);
+                const bot = bots.find((item) => item.id === member.botId);
                 const open = expanded === member.id;
                 const update = (patch: Partial<AgentTeamDraft["members"][number]>) =>
                   changeDraft({
@@ -457,11 +511,13 @@ export function AgentTeamEditor({
                         <Bot size={16} aria-hidden="true" />
                         <span>
                           <strong>
-                            {profile
-                              ? agentLabel(profile)
-                              : english
-                                ? "Deleted Agent"
-                                : "已删除的 Agent"}
+                            {member.botId
+                              ? (bot?.name ?? (english ? "Unavailable bot" : "Bot 已不可用"))
+                              : profile
+                                ? agentLabel(profile)
+                                : english
+                                  ? "Deleted Agent"
+                                  : "已删除的 Agent"}
                           </strong>
                           <small>
                             {!compatible
@@ -506,7 +562,7 @@ export function AgentTeamEditor({
                           <select
                             data-testid="agent-team-member-profile"
                             value={member.agentProfileId}
-                            disabled={busy}
+                            disabled={busy || Boolean(member.botId)}
                             onChange={(event) => update({ agentProfileId: event.target.value })}
                           >
                             {!compatible ? (
@@ -522,7 +578,9 @@ export function AgentTeamEditor({
                               .filter(
                                 (item) =>
                                   item.id === member.agentProfileId ||
-                                  !draft.members.some((other) => other.agentProfileId === item.id),
+                                  !draft.members.some(
+                                    (other) => !other.botId && other.agentProfileId === item.id,
+                                  ),
                               )
                               .map((item) => (
                                 <option key={item.id} value={item.id}>
@@ -563,6 +621,54 @@ export function AgentTeamEditor({
                 <p className="agent-team-editor__empty">
                   {english ? "No team members selected" : "尚未选择团队成员"}
                 </p>
+              ) : null}
+              {bots.length > 0 ? (
+                <div className="agent-team-editor__add-member">
+                  <select
+                    data-testid="team-bot-picker"
+                    aria-label={english ? "Bot to add" : "选择团队 Bot"}
+                    disabled={busy || !candidateBot}
+                    value={candidateBot?.id ?? ""}
+                    onChange={(event) => setChosenBot(event.target.value)}
+                  >
+                    {!candidateBot ? (
+                      <option value="">{english ? "No available bots" : "没有可添加的 Bot"}</option>
+                    ) : null}
+                    {freeBots.map((bot) => (
+                      <option value={bot.id} key={bot.id}>
+                        {bot.avatar} {bot.name}
+                      </option>
+                    ))}
+                  </select>
+                  <TeamEditorCommand
+                    type="button"
+                    solid={solid}
+                    data-testid="team-bot-add"
+                    icon={<Bot size={15} />}
+                    label={english ? "Add bot" : "添加 Bot"}
+                    disabled={
+                      busy || !candidateBot || draft.members.length >= MAX_AGENT_TEAM_MEMBERS
+                    }
+                    onClick={() => {
+                      if (!candidateBot) return;
+                      const id = crypto.randomUUID();
+                      changeDraft({
+                        ...draft,
+                        members: [
+                          ...draft.members,
+                          {
+                            id,
+                            botId: candidateBot.id,
+                            agentProfileId: candidateBot.agentProfileId,
+                            role: candidateBot.name,
+                            rules: "",
+                          },
+                        ],
+                      });
+                      setExpanded(id);
+                    }}
+                  />
+                </div>
               ) : null}
               <div className="agent-team-editor__add-member">
                 <select

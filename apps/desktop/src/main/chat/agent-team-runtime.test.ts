@@ -1,6 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
+import { BOT_TEMPLATES } from "../../shared/team-bots/bot-templates";
+import type { BotCommand, BotItem, BotTriggerInput } from "../../shared/team-bots/bot-work";
+import { newTeamBot } from "../../shared/team-bots/team-bot";
 import { AgentTeamService } from "../agents/agent-team-service";
+import { TeamBotService } from "../agents/team-bot-service";
 import {
   CompletionDecisionService,
   SqliteCompletionDecisionStore,
@@ -25,6 +33,7 @@ import {
 } from "../verification/sqlite-verification-store";
 import { VerificationRecordService } from "../verification/verification-records";
 import { SqliteExecutionEvidenceStore } from "../workbench/sqlite-execution-evidence-store";
+import { WorktreeService } from "../workspace/worktree-service";
 import { ChatService } from "./chat-service";
 import { QueuedPromptService } from "./queued-prompt-service";
 import { RuntimeEventDelivery } from "./runtime-event-delivery";
@@ -107,9 +116,16 @@ function assertToolPairs(body: WireBody) {
 }
 
 function fixture(
-  options: { syncWorkspace?: () => Promise<void>; limit?: number; batchActivities?: boolean } = {},
+  options: {
+    syncWorkspace?: () => Promise<void>;
+    limit?: number;
+    batchActivities?: boolean;
+    worktreeService?: WorktreeService;
+    workspacePath?: string;
+    databasePath?: string;
+  } = {},
 ) {
-  const database = openDatabase(":memory:");
+  const database = openDatabase(options.databasePath ?? ":memory:");
   const repository = new Repository(database);
   const provider = repository.insertProvider({
     name: "Team fixture",
@@ -154,7 +170,7 @@ function fixture(
     providerId: provider.id,
     modelId: model.id,
     agentProfileId: "fixture-lead",
-    workspacePath: null,
+    workspacePath: options.workspacePath ?? null,
     systemPrompt: "PARENT_SCOPE",
     reasoningLevel: null,
     permissionMode: "request_approval",
@@ -236,6 +252,7 @@ function fixture(
     executionEvidenceStore,
     verificationRecordService,
     agentTeamService: teams,
+    worktreeService: options.worktreeService,
     providerService: { getActiveApiKey: () => "fixture" },
     agentProfileService: { syncWorkspace: options.syncWorkspace ?? (async () => undefined) },
     customCommandService: { prepare: async () => null },
@@ -272,6 +289,12 @@ function fixture(
     subagentWaiters: Array<unknown>;
     managedCollaborators: Map<string, unknown>;
   };
+  const realTools = (internal.availableTools as (...args: unknown[]) => Promise<unknown>).bind(
+    chat,
+  );
+  const realRuntimeContext = (
+    internal.buildRuntimePromptContext as (...args: unknown[]) => Promise<unknown>
+  ).bind(chat);
   internal.availableTools = vi.fn(async (owner: SessionView) =>
     (owner.parentSessionId
       ? []
@@ -289,12 +312,19 @@ function fixture(
   internal.buildRuntimePromptContext = vi.fn(async () => "");
   internal.runPostEditChecks = vi.fn(async () => "");
   chat.setModelRetrySettings({ maxRetries: 0 });
-  cleanups.push(async () => {
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
     await chat.shutdown();
     database.close();
-  });
+    closed = true;
+  };
+  cleanups.push(close);
   return {
+    close,
     chat,
+    realTools,
+    realRuntimeContext,
     database,
     teams,
     team,
@@ -317,7 +347,1079 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+function botFixture(options?: Parameters<typeof fixture>[0]) {
+  const f = fixture(options);
+  const restart = () => new TeamBotService(f.repository, f.teams.bots, f.runtime, f.chat, () => {});
+  const service = restart();
+  const command = (action: BotCommand) => service.command(f.session.id, action);
+  const create = async (name = "Ada") => {
+    const { bot } = await command({
+      kind: "save",
+      input: {
+        draft: {
+          ...newTeamBot("fixture-reviewer"),
+          name,
+          soul: "Owner scope",
+          memory: "MY_PRIVATE_MEMORY",
+        },
+      },
+    });
+    if (!bot) throw new Error("Expected a saved bot");
+    return bot;
+  };
+  const settle = async (item: BotItem | undefined) => {
+    if (!item?.runId) throw new Error("Expected a dispatched item");
+    await f.internal.runPromises.get(item.runId);
+    const refreshed = await restart().command(f.session.id, { kind: "open", id: item.id });
+    if (!refreshed.item) throw new Error("Missing item");
+    return refreshed.item;
+  };
+  return { ...f, service, restart, command, create, settle };
+}
+
+describe("Team bots", () => {
+  it("reorders without invalidating a bot and checks revisions before moving to another folder", async () => {
+    const f = botFixture();
+    const a = await f.create("A");
+    const b = await f.create("B");
+    const move = { kind: "move", id: b.id, revision: 1, targetId: a.id, after: false } as const;
+    const reordered = await f.command(move);
+    expect(reordered.bots?.map((bot) => bot.name)).toEqual(["B", "A"]);
+    expect(reordered.bot?.revision).toBe(1);
+    await f.command({
+      kind: "save",
+      input: { id: a.id, expectedRevision: 1, draft: { ...a, folder: "Project" } },
+    });
+    const moved = await f.command({ ...move, after: true });
+    expect(moved.bot).toMatchObject({ revision: 2, folder: "Project" });
+    await expect(f.command(move)).rejects.toThrow("BOT_CONFLICT");
+    expect(f.restart().runs.items.list(f.session)).toEqual([]);
+  });
+  it("reopens the SQLite database with the original team and an accepted unfinished receipt, without replay", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "msh-bot-db-"));
+    const databasePath = join(directory, "test.sqlite");
+    const f = botFixture({ databasePath });
+    cleanups.push(async () => {
+      if (dirname(resolve(directory)) !== resolve(tmpdir()))
+        throw new Error("Invalid test directory");
+      await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const bot = await f.create();
+    const provider = vi.fn(async () => reply("Saved once"));
+    vi.stubGlobal("fetch", provider);
+    const first = await f.service.runs.dispatch(
+      f.session,
+      f.service.runs.items.create(f.session, bot.id, "task", "Evidence"),
+      "Check",
+    );
+    if (!first.runId) throw new Error("No receipt");
+    await f.internal.runPromises.get(first.runId);
+    await f.close();
+    const db = openDatabase(databasePath);
+    try {
+      const repository = new Repository(db);
+      const teams = new AgentTeamService(repository);
+      const runtime = new RuntimeService(db, repository);
+      const send = vi.fn(async () => {
+        throw new Error("Do not replay");
+      });
+      const recovered = new TeamBotService(
+        repository,
+        teams.bots,
+        runtime,
+        {
+          send,
+          isSessionBusy: () => false,
+          steerRun: vi.fn(),
+          stopRun: vi.fn(),
+          stopRequest: vi.fn(),
+        },
+        () => {},
+      );
+      expect(teams.list()).toEqual([f.team]);
+      expect(teams.bots.get(f.session, bot.id).memory).toBe("MY_PRIVATE_MEMORY");
+      recovered.runs.reconcile();
+      recovered.runs.reconcile();
+      const item = recovered.runs.items.read(f.session, first.id);
+      expect(item).toMatchObject({ status: "done", runId: null });
+      expect(
+        item.activity.filter((entry) => entry.kind === "reply").map((entry) => entry.text),
+      ).toEqual(["Saved once"]);
+      expect(send).not.toHaveBeenCalled();
+      expect(provider).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(["delivered", "withdrawn", "revoked"])(
+    "binds an isolated peer answer once (%s)",
+    async (mode) => {
+      const f = botFixture();
+      const sender = await f.create("Ada");
+      const recipient = await f.create("Lin");
+      const board = f.service.runs.items;
+      const item = board.create(f.session, sender.id, "task", "Private task", "private history");
+      const provider = vi.fn(async (_url: unknown, init?: RequestInit) => {
+        expect(wireText(wire(init))).toContain("Public question");
+        expect(wireText(wire(init))).not.toContain("private history");
+        return reply("Peer response");
+      });
+      vi.stubGlobal("fetch", provider);
+      const waiting = (
+        await f.command({
+          kind: "change",
+          id: item.id,
+          revision: item.revision,
+          change: { action: "consult", botId: recipient.id, text: "Public question" },
+        })
+      ).item;
+      if (!waiting?.awaitingPeer) throw new Error("No peer receipt");
+      expect(waiting.status).toBe("waiting");
+      await expect(f.service.runs.dispatch(f.session, waiting, "Do not start")).rejects.toThrow(
+        "BOT_ITEM_NOT_READY",
+      );
+      if (mode === "withdrawn")
+        await f.command({
+          kind: "change",
+          id: item.id,
+          revision: waiting.revision,
+          change: { action: "withdraw" },
+        });
+      if (mode === "revoked")
+        await f.command({
+          kind: "save",
+          input: { id: sender.id, expectedRevision: 1, draft: { ...sender, paused: true } },
+        });
+      const child = board.read(f.session, waiting.awaitingPeer);
+      if (!child.runId) throw new Error("No peer run");
+      await f.internal.runPromises.get(child.runId);
+      f.restart().runs.reconcile();
+      f.restart().runs.reconcile();
+      const settled = board.read(f.session, item.id);
+      expect(settled.awaitingPeer).toBeUndefined();
+      expect(settled.status).toBe("needs_you");
+      expect(settled.activity.filter((e) => e.text.includes("Peer response"))).toHaveLength(
+        mode === "delivered" ? 1 : 0,
+      );
+      expect(provider).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("scopes attached teams, preserves legacy teams and never broadcasts an unknown address", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const team = f.teams.save(
+      {
+        name: "Reviewers",
+        description: "",
+        rules: "",
+        replyTo: bot.id,
+        members: [{ botId: bot.id, agentProfileId: bot.agentProfileId, role: bot.name, rules: "" }],
+      },
+      f.session,
+    );
+    const outside = { ...f.session, id: "unrelated" };
+    expect(f.teams.list(f.session).map((row) => row.id)).toEqual([f.team.id, team.id]);
+    for (const context of [outside, null, { ...f.session, agentMode: "chat" as const }]) {
+      expect(f.teams.list(context)).toEqual([f.team]);
+      expect(() => f.teams.remove(team.id, context)).toThrow("BOT_SCOPE");
+      expect(() => f.teams.save({ ...team, members: f.team.members }, context)).toThrow(
+        "BOT_SCOPE",
+      );
+    }
+    f.teams.setSessionSelection({ sessionId: f.session.id, enabled: true, teamId: team.id });
+    expect(() => f.teams.captureSessionConfiguration(f.session.id, "@Adda review")).toThrow(
+      "BOT_MENTION_UNKNOWN",
+    );
+    expect(f.teams.captureSessionConfiguration(f.session.id, "@fixture-worker review")?.id).toBe(
+      team.id,
+    );
+    expect(f.repository.listChildSessions(f.session.id)).toHaveLength(0);
+  });
+
+  it.runIf(process.platform === "win32")(
+    "executes a task in a real detached worktree, retaining the original workspace and dirty files",
+    async () => {
+      const temporary = await mkdtemp(join(tmpdir(), "msh-bot-test-"));
+      const source = join(temporary, "source");
+      const worktreeService = new WorktreeService(join(temporary, "isolated"));
+      const f = botFixture({ workspacePath: source, worktreeService });
+      cleanups.push(async () => {
+        if (dirname(resolve(temporary)) !== resolve(tmpdir()))
+          throw new Error("Invalid fixture path");
+        await rm(temporary, { recursive: true, force: true, maxRetries: 3 });
+      });
+      await mkdir(source);
+      const git = (...args: string[]) =>
+        execFileSync(
+          "git.exe",
+          ["-c", "core.hooksPath=NUL", "-c", "commit.gpgSign=false", ...args],
+          { cwd: source, windowsHide: true, timeout: 15000 },
+        );
+      git("init", "-q");
+      await writeFile(join(source, "original.txt"), "baseline");
+      git("add", "original.txt");
+      git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "Fixture",
+      );
+      await writeFile(join(source, "original.txt"), "owner change");
+      const bot = await f.create();
+      await f.command({
+        kind: "save",
+        input: {
+          id: bot.id,
+          expectedRevision: bot.revision,
+          draft: { ...bot, taskWorktree: true },
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => reply("Isolated")),
+      );
+      const task = f.service.runs.items.create(f.session, bot.id, "task", "Isolate");
+      const done = await f.settle(await f.service.runs.dispatch(f.session, task, "Check"));
+      expect(done.status, JSON.stringify(done.activity)).toBe("done");
+      if (!done.sessionId) throw new Error("Missing conversation");
+      const isolated = worktreeService.get(done.sessionId);
+      expect(isolated).toBe(join(temporary, "isolated", done.sessionId));
+      expect(await readFile(join(isolated ?? "", "original.txt"), "utf8")).toBe("baseline");
+      expect(await readFile(join(source, "original.txt"), "utf8")).toBe("owner change");
+      expect(f.repository.getSession(done.sessionId)).toMatchObject({
+        workspacePath: source,
+        executionMode: "worktree",
+      });
+      expect(f.internal.availableTools.mock.calls.some(([s]) => s.workspacePath === isolated)).toBe(
+        true,
+      );
+      await worktreeService.remove(done.sessionId, source);
+    },
+  );
+
+  it("reconciles only the requested scope and holds follow-ups after their source moves", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, queueFollowups: true } },
+    });
+    const board = f.service.runs.items;
+    const provider = vi.fn(async () => reply("Only once"));
+    vi.stubGlobal("fetch", provider);
+    const first = await f.service.runs.dispatch(
+      f.session,
+      board.create(f.session, bot.id, "chat", "First"),
+      "First",
+    );
+    await f.service.runs.dispatch(f.session, first, "Second");
+    if (!first.runId) throw new Error("Missing run");
+    await f.internal.runPromises.get(first.runId);
+    const other = f.repository.updateSession(f.session.id, { workspacePath: "C:/moved" });
+    expect((await f.command({ kind: "items" })).items).toEqual([]);
+    expect(board.read(f.session, first.id).runId).toBe(first.runId);
+    f.restart().runs.reconcile();
+    expect(board.read(f.session, first.id)).toMatchObject({
+      status: "needs_you",
+      pending: ["Second"],
+      runId: null,
+    });
+    expect(() => board.read(other, first.id)).toThrow("BOT_ITEM_UNAVAILABLE");
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["default", "Please review", ["Ada"]],
+    ["default", "@Lin 检查", ["Lin"]],
+    ["default", "@everyone compare", ["Ada", "Lin"]],
+    ["mentions", "Only the lead should respond", []],
+    ["mentions", "@Lin，@Ada compare", ["Ada", "Lin"]],
+  ] as const)(
+    "routes a shared-profile team with %s targeting for %s",
+    async (mode, text, expected) => {
+      const f = botFixture();
+      const bots = [await f.create("Ada"), await f.create("Lin")];
+      const team = f.teams.save(
+        {
+          ...f.team,
+          expectedRevision: f.team.revision,
+          replyTo: mode === "mentions" ? "mentions" : bots[0]!.id,
+          members: bots.map((bot) => ({
+            botId: bot.id,
+            agentProfileId: bot.agentProfileId,
+            role: bot.name,
+            rules: "",
+          })),
+        },
+        f.session,
+      );
+      const provider = vi.fn(async (_url: unknown, init?: RequestInit) =>
+        reply(isTeamMemberWire(wire(init)) ? "Delivered" : "Joined"),
+      );
+      vi.stubGlobal("fetch", provider);
+      const accepted = await f.chat.send({ sessionId: f.session.id, text });
+      await f.internal.runPromises.get(accepted.runId);
+      const run = f.teams.getRunRecord(accepted.runId);
+      expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+      expect(run?.snapshot.members.map((m) => m.bot?.name) ?? []).toEqual(expected);
+      expect(
+        f.executionEvidenceStore.listTeamMemberBindings(accepted.runId).map((m) => m.state),
+      ).toEqual(expected.map(() => "settled"));
+      expect(f.teams.list().find((row) => row.id === team.id)?.members).toHaveLength(2);
+      expect(f.repository.listChildSessions(f.session.id)).toHaveLength(expected.length);
+    },
+  );
+
+  it("rechecks bot grants between capture, approval and child startup", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const lead = f.repository.getAgentProfile("fixture-lead");
+    if (!lead) throw new Error("Missing lead");
+    f.repository.saveAgentProfile({ ...lead, permissions: { spawn_subagent: "ask" } });
+    f.teams.save(
+      {
+        ...f.team,
+        expectedRevision: 1,
+        members: [{ role: "Ada", rules: "", botId: bot.id, agentProfileId: bot.agentProfileId }],
+      },
+      f.session,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => reply("No assignment was made")),
+    );
+    const run = await f.chat.send({ sessionId: f.session.id, text: "@Ada review" });
+    await vi.waitFor(() => expect(f.approvalBroker.state().requests).toHaveLength(1));
+    const request = f.approvalBroker.state().requests[0];
+    if (!request) throw new Error("Missing approval");
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, paused: true } },
+    });
+    f.approvalBroker.decide(
+      { approvalId: request.id, decision: "allow_once" },
+      { source: "local_control" },
+    );
+    await f.internal.runPromises.get(run.runId);
+    expect(f.repository.listChildSessions(f.session.id)).toHaveLength(0);
+    expect(f.teams.getRunRecord(run.runId)?.members[0]?.status).toBe("failed");
+  });
+
+  it("continues FIFO after recovering a start receipt, never repeats the accepted turn or sends unresolved work", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const board = f.service.runs.items;
+    const gate = deferred<void>();
+    const provider = vi.fn(async () => {
+      await gate.promise;
+      return reply("Received");
+    });
+    vi.stubGlobal("fetch", provider);
+    const first = await f.service.runs.dispatch(
+      f.session,
+      board.create(f.session, bot.id, "task", "First"),
+      "First",
+    );
+    const second = await f.service.runs.dispatch(f.session, first, "Second", true);
+    const queued = await f.service.runs.dispatch(f.session, second, "Third", true);
+    const [job] = f.repository.getSetting("agentTeams.botActive") as Array<{ key: string }>;
+    if (!job || !first.runId) throw new Error("No durable job");
+    board.write(f.session, { ...queued, runId: "starting:" + job.key });
+    f.restart().runs.reconcile();
+    expect(board.read(f.session, first.id).runId).toBe(first.runId);
+    gate.resolve();
+    await f.internal.runPromises.get(first.runId);
+    const recovered = f.restart();
+    await vi.waitFor(
+      () => {
+        recovered.runs.reconcile();
+        const result = board.read(f.session, first.id);
+        expect(result.status).toBe("done");
+        expect(result.pending).toEqual([]);
+        expect(result.activity.filter((e) => e.kind === "started").map((e) => e.text)).toEqual([
+          "First",
+          "Second",
+          "Third",
+        ]);
+        expect(result.activity.filter((e) => e.kind === "reply")).toHaveLength(3);
+      },
+      { timeout: 5000 },
+    );
+    f.restart().runs.reconcile();
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(f.repository.getSetting("agentTeams.botActive")).toEqual([]);
+  });
+
+  it("keeps messages pending after bot edits even if a fresh turn is sent and completed", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const board = f.service.runs.items;
+    const provider = vi.fn(async () => reply("OK"));
+    vi.stubGlobal("fetch", provider);
+    const first = await f.service.runs.dispatch(
+      f.session,
+      board.create(f.session, bot.id, "chat", "Scope"),
+      "First",
+    );
+    await f.service.runs.dispatch(f.session, first, "Pending", true);
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, soul: "New scope" } },
+    });
+    const held = await f.settle(first);
+    const next = await f.service.runs.dispatch(f.session, held, "Current scope");
+    const final = await f.settle(next);
+    expect(final).toMatchObject({ status: "needs_you", pending: ["Pending"] });
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not resend or mark success after uncertain acceptance across restart", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const board = f.service.runs.items;
+    const provider = vi.fn(async () => reply("Only once"));
+    vi.stubGlobal("fetch", provider);
+    const item = await f.service.runs.dispatch(
+      f.session,
+      board.create(f.session, bot.id, "task", "Test"),
+      "Run",
+    );
+    if (!item.runId) throw new Error("Missing run");
+    await f.internal.runPromises.get(item.runId);
+    vi.spyOn(f.runtime, "findAcceptedRunId").mockReturnValue(null);
+    f.restart().runs.reconcile();
+    f.restart().runs.reconcile();
+    expect(board.read(f.session, item.id)).toMatchObject({ status: "needs_you", runId: null });
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves only the originating thread and checks live sender, bot, profile and session permission on return", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const bridge = f.service.automations;
+    const rule = bridge.save(f.session, {
+      name: "Review",
+      source: "slack",
+      botId: bot.id,
+      schedule: "",
+      timezone: "",
+      prompt: "Reply",
+      workspace: "W",
+      owner: "U",
+      members: [],
+      event: "message",
+      enabled: true,
+    });
+    const event = {
+      workspace: "W",
+      sender: "U",
+      source: "slack",
+      event: "message",
+      eventId: "1",
+      thread: "T",
+      text: "Please leave",
+    };
+    const provider = vi
+      .fn(async () => reply("Resumed"))
+      .mockResolvedValueOnce(reply('BOT_REPLY {"leaveThread":true}'));
+    vi.stubGlobal("fetch", provider);
+    const send = async (eventId: string, thread: string, wake?: string) => {
+      const receipt = await bridge.event(rule.id, {
+        ...event,
+        eventId,
+        thread,
+        ...(wake ? { wake } : {}),
+      });
+      return f.settle(f.service.runs.items.read(f.session, receipt.itemId));
+    };
+    const left = await send("1", "T");
+    expect(bridge.reply(rule.id, left.id)).toMatchObject({
+      leaveThread: true,
+      text: null,
+      thread: "T",
+    });
+    await expect(send("2", "T")).rejects.toThrow("BOT_LEFT_THREAD");
+    await expect(send("3", "T", "direct")).rejects.toThrow("BOT_LEFT_THREAD");
+    const other = await send("4", "other");
+    expect(bridge.reply(rule.id, other.id)).toMatchObject({ text: "Resumed", thread: "other" });
+    const resumed = await send("5", "T", "mention");
+    if (!resumed.sessionId) throw new Error("No thread");
+    expect(bridge.reply(rule.id, resumed.id)).toMatchObject({ text: "Resumed", thread: "T" });
+    f.repository.updateSession(resumed.sessionId, { permissionMode: "full_access" });
+    expect(() => bridge.reply(rule.id, resumed.id)).toThrow("BOT_SEAT_UNAVAILABLE");
+    const profile = f.repository.getAgentProfile(bot.agentProfileId);
+    if (!profile) throw new Error("No profile");
+    f.repository.saveAgentProfile({ ...profile, readOnly: false });
+    expect(() => bridge.reply(rule.id, other.id)).toThrow("BOT_EVENT_DENIED");
+    f.repository.saveAgentProfile(profile);
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, soul: "Other purpose" } },
+    });
+    expect(() => bridge.reply(rule.id, other.id)).toThrow("BOT_EVENT_DENIED");
+    expect(provider).toHaveBeenCalledTimes(3);
+  });
+  it("cancels the accepted run and clears follow-ups before restart reconciliation", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const item = f.service.runs.items.create(f.session, bot.id, "task", "Cancel me");
+    const entered = deferred<boolean>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+            entered.resolve(true);
+          }),
+      ),
+    );
+    const launch = await f.service.runs.dispatch(f.session, item, "First");
+    await entered.promise;
+    const queued = await f.service.runs.dispatch(f.session, launch, "Later", true);
+    expect(queued.pending).toEqual(["Later"]);
+    await f.command({
+      kind: "change",
+      id: queued.id,
+      revision: queued.revision,
+      change: { action: "stop" },
+    });
+    const stopped = await f.settle(queued);
+    expect(stopped.pending).toEqual([]);
+    expect(stopped.status).toBe("canceled");
+    expect(stopped.activity.at(-1)?.kind).toBe("stopped");
+  });
+  it("runs two independent chats concurrently, leaves queued text pending across a changed bot revision", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const board = f.service.runs.items;
+    const result = deferred<boolean>();
+    const provider = vi.fn(async () => {
+      await result.promise;
+      return reply("Joined");
+    });
+    vi.stubGlobal("fetch", provider);
+    const [first, second] = await Promise.all(
+      ["A", "B"].map((title) =>
+        f.service.runs.dispatch(f.session, board.create(f.session, bot.id, "chat", title), title),
+      ),
+    );
+    if (!first || !second) throw new Error("Expected two launches");
+    expect(first.sessionId).not.toBe(second.sessionId);
+    await f.service.runs.dispatch(f.session, first, "Review this follow-up", true);
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, memory: "edited" } },
+    });
+    result.resolve(true);
+    const [a, b] = await Promise.all([f.settle(first), f.settle(second)]);
+    expect(a).toMatchObject({ status: "needs_you", pending: ["Review this follow-up"] });
+    expect(b).toMatchObject({ status: "done", pending: [] });
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+  it("enforces first-choice wins, a closed thread, explicit wake and revocation on the isolated Slack adapter", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const api = f.service.automations;
+    const rule = api.save(f.session, {
+      name: "Ask",
+      source: "slack",
+      botId: bot.id,
+      schedule: "",
+      timezone: "",
+      prompt: "Ask a question",
+      workspace: "W",
+      owner: "U",
+      members: ["U2"],
+      event: "message",
+      enabled: true,
+    });
+    const event = {
+      eventId: "1",
+      workspace: "W",
+      event: "message",
+      source: "slack",
+      sender: "U",
+      thread: "thread-1",
+      text: "Hello",
+    };
+    const provider = vi
+      .fn(async () => reply("Handled"))
+      .mockResolvedValueOnce(
+        reply("BOT_REPLY " + JSON.stringify({ text: "Proceed?", choices: ["Yes", "No"] })),
+      );
+    vi.stubGlobal("fetch", provider);
+    const send = async (data: typeof event & { choiceOf?: string; wake?: string }) => {
+      const receipt = await api.event(rule.id, data);
+      return f.settle(f.service.runs.items.read(f.session, receipt.itemId));
+    };
+    const first = await send(event);
+    expect(api.reply(rule.id, first.id)).toMatchObject({
+      text: "Proceed?",
+      choices: ["Yes", "No"],
+    });
+    const choice = { ...event, choiceOf: first.id, eventId: "2", text: "Yes" };
+    const answered = await send(choice);
+    await expect(
+      api.event(rule.id, { ...choice, eventId: "3", text: "No", sender: "U2" }),
+    ).rejects.toThrow("BOT_CHOICE_CLOSED");
+    await f.command({
+      kind: "change",
+      id: answered.id,
+      revision: answered.revision,
+      change: { action: "close", value: true },
+    });
+    await expect(api.event(rule.id, { ...event, eventId: "4" })).rejects.toThrow("BOT_LEFT_THREAD");
+    const last = await send({ ...event, eventId: "5", wake: "mention" });
+    api.save(f.session, { ...rule, members: [] }, rule.id, rule.revision);
+    expect(() => api.reply(rule.id, last.id)).toThrow("DENIED");
+    expect(provider).toHaveBeenCalledTimes(3);
+  });
+  it("keeps suggested changes pending, accepts each once and creates a disabled automation, draft bot, memory and task", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const item = f.service.runs.items.create(f.session, bot.id, "task", "Draft a plan");
+    const proposals = [
+      { kind: "memory", fact: "Cite evidence" },
+      { kind: "bot", name: "New reviewer", soul: "Verify results" },
+      { kind: "schedule", name: "Weekdays", schedule: "0 9 * * 1-5", prompt: "Check items" },
+      {
+        kind: "task",
+        title: "Review",
+        why: "Blocker",
+        ask: "Review the work",
+        link: "https://github.com/example/repo/pull/1/files",
+      },
+      {
+        kind: "task",
+        title: "Duplicate",
+        why: "Blocker",
+        ask: "Review",
+        link: "https://github.com/example/repo/pull/1",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        reply(
+          "BOT_REVIEW\n" +
+            JSON.stringify({
+              message: "Need your decision",
+              question: { text: "Ready?", options: ["Yes", "No"], recommended: 0 },
+              suggestions: proposals,
+            }),
+        ),
+      ),
+    );
+    let pending = await f.settle(await f.service.runs.dispatch(f.session, item, "Plan"));
+    expect(pending.suggestions).toHaveLength(4);
+    expect(pending.status).toBe("needs_you");
+    expect(pending.question?.recommended).toBe(0);
+    expect(f.teams.bots.list(f.session)).toHaveLength(1);
+    expect(f.teams.bots.get(f.session, bot.id).memory).not.toContain("Cite evidence");
+    for (const suggestion of pending.suggestions) {
+      const action = {
+        kind: "change",
+        id: item.id,
+        revision: pending.revision,
+        change: { action: "review", id: suggestion.id, accept: true },
+      } as const;
+      const result = await f.command(action);
+      await expect(f.command(action)).rejects.toThrow("CONFLICT");
+      if (!result.item) throw new Error("Missing item");
+      pending = result.item;
+    }
+    expect(pending.suggestions).toHaveLength(0);
+    expect(f.teams.bots.get(f.session, bot.id).memory).toContain("Cite evidence");
+    expect(
+      f.teams.bots.list(f.session).find((entry) => entry.name === "New reviewer")?.paused,
+    ).toBe(true);
+    expect(f.service.automations.list(f.session, bot.id)[0]).toMatchObject({
+      name: "Weekdays",
+      enabled: false,
+    });
+    expect(
+      f.service.runs.items.list(f.session).find((row) => row.title === "Review"),
+    ).toMatchObject({ status: "planned", runId: null });
+  });
+  it("claims a one-shot slot just once, omits tools and workspace for automatic turns and refuses ordinary direct dispatch", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const store = f.service.automations;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const rule: BotTriggerInput = {
+      name: "One time",
+      botId: bot.id,
+      prompt: "Check",
+      enabled: true,
+      schedule: "once:" + new Date(start + 60000).toISOString(),
+      timezone: "UTC",
+      source: "schedule",
+      owner: "",
+      workspace: "",
+      event: "",
+      members: [],
+    };
+    store.save(f.session, rule);
+    const fetch = vi.fn(async () => reply("NO_REPLY"));
+    vi.stubGlobal("fetch", fetch);
+    await store.tick();
+    expect(fetch).not.toHaveBeenCalled();
+    clock.mockReturnValue(start + 61000);
+    await Promise.all([store.tick(), store.tick()]);
+    clock.mockRestore();
+    const row = f.service.runs.items.list(f.session)[0];
+    if (!row?.sessionId) throw new Error("Expected an automation");
+    const done = await f.settle(f.service.runs.items.read(f.session, row.id));
+    expect(done).toMatchObject({ seen: true, status: "done" });
+    expect(done.activity.at(-1)?.text).toBe("");
+    const bound = f.repository.getSession(row.sessionId);
+    expect(await f.realTools(bound, { toolCalls: true })).toEqual([]);
+    expect(await f.realRuntimeContext(bound, { modelId: "fixture" }, "isolated", [])).toContain(
+      "No host or workspace tools",
+    );
+    expect(f.repository.getSession(row.sessionId)).toMatchObject({
+      permissionMode: "request_approval",
+      workspacePath: null,
+      systemPrompt: "",
+    });
+    await expect(
+      f.chat.send({ sessionId: row.sessionId, text: "Unrelated request" }),
+    ).rejects.toThrow("BOT_AUTOMATION");
+    await f.restart().automations.tick();
+    expect(store.list(f.session, bot.id)[0]).toMatchObject({ nextAt: null, enabled: false });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("tidies duplicate facts locally while preserving code fences and the previous memory revision", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const memory = ["- line", "- line", "~~~", "- line", "~~~"].join("\n");
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, memory } },
+    });
+    const store = f.service.automations;
+    const rule = store.save(f.session, {
+      name: "Tidy",
+      botId: bot.id,
+      prompt: "Local",
+      enabled: true,
+      schedule: "0 3 * * 1",
+      timezone: "Asia/Shanghai",
+      source: "tidy",
+      owner: "",
+      workspace: "",
+      event: "",
+      members: [],
+    });
+    const result = await store.run(f.session, rule.id, rule.revision);
+    expect(result).toMatchObject({ status: "done", runId: null });
+    expect(f.teams.bots.get(f.session, bot.id).memory).toBe("- line\n~~~\n- line\n~~~");
+    expect(f.teams.bots.history(f.session, bot.id)[0]?.memory).toBe(memory);
+  });
+  it("imports only selected text with redaction and exports no grants or memory by default", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const exported = (await f.command({ kind: "export", id: bot.id, includeMemory: false }))
+      .exported;
+    expect(exported).not.toContain("MY_PRIVATE_MEMORY");
+    expect(exported).not.toContain("agentProfileId");
+    const result = await f.command({
+      kind: "import",
+      files: [
+        { name: "IDENTITY.md", content: "- **Name:** Blue" },
+        { name: "SOUL.md", content: "Read only\nBearer fixture-key-placeholder" },
+        { name: "MEMORY.md", content: "- Fact" },
+      ],
+    });
+    expect(result.imported).toEqual({
+      name: "Blue",
+      soul: "Read only\nBearer [REDACTED]",
+      memory: "- Fact",
+    });
+    await expect(
+      f.command({ kind: "import", files: [{ name: "config.yaml", content: "skip" }] }),
+    ).rejects.toThrow("BOT_IMPORT_TEXT_ONLY");
+  });
+  it("paginates and atomically archives a batch, preserves activity after compaction, and respects stale revisions", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const board = f.service.runs.items;
+    for (let i = 0; i < 55; i++) board.create(f.session, bot.id, "task", "Work " + i);
+    const rows = (await f.command({ kind: "items", botId: bot.id })).items ?? [];
+    expect(rows).toHaveLength(50);
+    const first = rows[0];
+    if (!first) throw new Error("Missing row");
+    const batch = { kind: "batch", items: rows, action: "close", value: true } as const;
+    await f.command(batch);
+    expect((await f.command({ kind: "items", filter: "open" })).total).toBe(5);
+    await expect(f.command(batch)).rejects.toThrow("CONFLICT");
+    let item = board.read(f.session, first.id);
+    item = board.edit(f.session, item, { action: "close", value: false });
+    for (let i = 0; i < 106; i++)
+      item = board.edit(f.session, item, { action: "comment", text: "Message " + i });
+    const archived = (await f.command({ kind: "archive", id: item.id })).older;
+    expect(archived?.[0]?.kind).toBe("made");
+    expect(archived?.length).toBe(50);
+    expect(item.activity.at(-1)?.text).toBe("Message 105");
+    expect(() => board.edit(f.session, item, { action: "snooze", until: Date.now() - 1 })).toThrow(
+      "BOT_SNOOZE_INVALID",
+    );
+  });
+  it("runs the home chat, restores the accepted job without replay and continues after a question", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      expect(wireText(wire(init))).toContain("MY_PRIVATE_MEMORY");
+      return reply("Durable result");
+    });
+    vi.stubGlobal("fetch", fetch);
+    const home = {
+      kind: "create",
+      botId: bot.id,
+      type: "home",
+      title: "Home",
+      description: "",
+      doneMeans: "",
+    } as const;
+    const item = (await f.command(home)).item;
+    if (!item) throw new Error("Missing home");
+    expect((await f.command(home)).item?.id).toBe(item.id);
+    const launch = await f.command({
+      kind: "change",
+      id: item.id,
+      revision: item.revision,
+      change: { action: "send", text: "Read the brief" },
+    });
+    const result = await f.settle(launch.item);
+    expect(result).toMatchObject({ status: "done", runId: null, seen: false });
+    expect(result.homeStarted).toBe(true);
+    expect(f.teams.getSessionSelection(result.sessionId ?? "").botSourceId).toBe(f.session.id);
+    expect(wireText(wire(fetch.mock.calls[0]?.[1]))).toContain("First home conversation");
+    expect(result.activity.at(-1)).toMatchObject({ kind: "reply", text: "Durable result" });
+    expect(result.sessionId).not.toBe(f.session.id);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(f.service.command(result.sessionId ?? "", { kind: "list" })).rejects.toThrow(
+      "BOT_HOME_REQUIRED",
+    );
+    const question = (
+      await f.command({
+        kind: "change",
+        id: item.id,
+        revision: result.revision,
+        change: { action: "ask", text: "Where?", options: ["Here", "There"] },
+      })
+    ).item;
+    if (!question) throw new Error("Expected a question");
+    await expect(
+      f.command({
+        kind: "change",
+        id: item.id,
+        revision: result.revision,
+        change: { action: "close", value: true },
+      }),
+    ).rejects.toThrow("CONFLICT");
+    const answer = await f.command({
+      kind: "change",
+      id: item.id,
+      revision: question.revision,
+      change: { action: "answer", text: "Here" },
+    });
+    expect((await f.settle(answer.item)).sessionId).toBe(result.sessionId);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it("loads the complete template catalog with disabled triggers, checks revisions and isolates ChatAgent and unrelated workspaces", async () => {
+    const f = botFixture();
+    expect(BOT_TEMPLATES).toHaveLength(24);
+    for (const template of BOT_TEMPLATES) {
+      const saved = await f.command({
+        kind: "save",
+        input: {
+          draft: {
+            ...newTeamBot("fixture-reviewer"),
+            name: template.name,
+            templateId: template.id,
+          },
+        },
+      });
+      if (!saved.bot) throw new Error("Missing template bot");
+      const rules = (await f.command({ kind: "triggers", botId: saved.bot.id })).triggers;
+      expect(rules).toHaveLength(template.schedules.length + template.events.length);
+      expect(rules?.every((rule) => !rule.enabled)).toBe(true);
+    }
+    const bot = await f.create();
+    await f.command({
+      kind: "save",
+      input: { id: bot.id, expectedRevision: 1, draft: { ...bot, memory: "New memory" } },
+    });
+    expect((await f.command({ kind: "get", id: bot.id })).history?.[0]?.memory).toBe(bot.memory);
+    await expect(
+      f.command({ kind: "save", input: { id: bot.id, expectedRevision: 1, draft: bot } }),
+    ).rejects.toThrow("CONFLICT");
+    expect(() => f.teams.bots.get({ ...f.session, id: "outside" }, bot.id)).toThrow("BOT_SCOPE");
+    expect(() => f.teams.bots.list({ ...f.session, agentMode: "chat" })).toThrow("BOT_SCOPE");
+    expect(() => f.teams.bots.get({ ...f.session, agentMode: "work" }, bot.id)).toThrow(
+      "BOT_SCOPE",
+    );
+  });
+  it("checks sender, role, source and workspace before accepting and deduplicating connector events", async () => {
+    const f = botFixture();
+    const bot = await f.create();
+    const rule: BotTriggerInput = {
+      botId: bot.id,
+      enabled: true,
+      name: "Triage",
+      prompt: "Summarize",
+      source: "slack",
+      workspace: "W1",
+      event: "mention",
+      owner: "U1",
+      members: ["&admins"],
+      sharedAccountIds: ["account-1"],
+      schedule: "",
+      timezone: "",
+    };
+    const trigger = (await f.command({ kind: "triggerSave", input: rule })).triggers?.[0];
+    if (!trigger) throw new Error("No trigger");
+    const event = {
+      eventId: "E1",
+      workspace: "W1",
+      event: "mention",
+      source: "slack",
+      sender: "U2",
+      thread: "T1",
+      roles: ["&admins"],
+      text: "Request",
+    };
+    for (const change of [
+      { roles: [] },
+      { roles: ["U1"] },
+      { sender: "&admins" },
+      { workspace: "W2" },
+      { source: "github" },
+      { event: "dm" },
+    ]) {
+      await expect(
+        f.service.automations.event(trigger.id, { ...event, ...change }),
+      ).rejects.toThrow("DENIED");
+    }
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        bodies.push(wire(init));
+        return reply("Handled");
+      }),
+    );
+    const receipt = await f.service.automations.event(trigger.id, event);
+    expect((await f.restart().automations.event(trigger.id, event)).duplicate).toBe(true);
+    for (const change of [
+      { sender: "U1" },
+      { thread: "other" },
+      { roles: [], linkedAccountIds: ["account-2"] },
+    ]) {
+      await expect(
+        f.restart().automations.event(trigger.id, { ...event, ...change }),
+      ).rejects.toThrow("DENIED");
+    }
+    await f.settle(f.service.runs.items.read(f.session, receipt.itemId));
+    expect(bodies).toHaveLength(1);
+    expect(wireText(bodies[0] ?? {})).not.toContain("MY_PRIVATE_MEMORY");
+    expect(f.service.automations.reply(trigger.id, receipt.itemId)).toMatchObject({
+      thread: "T1",
+      eventId: "E1",
+      text: "Handled",
+    });
+    const shared = await f
+      .restart()
+      .automations.event(trigger.id, {
+        ...event,
+        eventId: "E2",
+        roles: [],
+        linkedAccountIds: ["account-1"],
+      });
+    await f.settle(f.service.runs.items.read(f.session, shared.itemId));
+    expect(f.restart().automations.reply(trigger.id, shared.itemId)).toMatchObject({
+      thread: "T1",
+      text: "Handled",
+    });
+    expect((await f.command({ kind: "items", query: "slack · W1", filter: "done" })).total).toBe(2);
+    expect((await f.command({ kind: "items", query: "Handled" })).total).toBe(2);
+    expect((await f.command({ kind: "items", query: "#2" })).items?.[0]?.id).toBe(shared.itemId);
+    await f.command({ kind: "triggerRemove", id: trigger.id, revision: trigger.revision });
+    expect(() => f.service.automations.reply(trigger.id, receipt.itemId)).toThrow("DENIED");
+  });
+});
+
 describe("Agent Team execution", () => {
+  it("dispatches an addressed Bot with its own soul, memory and scoped skills, then joins its saved result", async () => {
+    const f = fixture();
+    const bot = f.teams.bots.save(f.session, {
+      draft: {
+        ...newTeamBot("fixture-worker"),
+        name: "Atlas",
+        soul: "# Atlas\n\nINTERNAL_SOUL",
+        memory: "- VERIFIED_MEMORY",
+        templateId: "issue-triage",
+      },
+    });
+    const team = f.teams.save(
+      {
+        ...f.team,
+        expectedRevision: f.team.revision,
+        members: f.team.members.map((m, i) => (i === 0 ? { ...m, botId: bot.id } : m)),
+      },
+      f.session,
+    );
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const body = wire(init);
+        bodies.push(body);
+        return reply(
+          isTeamMemberWire(body)
+            ? "BOT_EVIDENCE"
+            : wireText(body).includes("BOT_EVIDENCE")
+              ? "LEAD_RECEIVED"
+              : "Collecting results",
+        );
+      }),
+    );
+    const accepted = await f.chat.send({
+      sessionId: f.session.id,
+      text: "@Atlas investigate this issue",
+    });
+    await f.internal.runPromises.get(accepted.runId);
+    expect(f.runtime.getRun(accepted.runId).status).toBe("completed");
+    const record = f.teams.getRunRecord(accepted.runId);
+    expect(record?.snapshot.teamId).toBe(team.id);
+    expect(record?.members).toHaveLength(1);
+    expect(record?.members[0]?.status).toBe("completed");
+    const botWire = wireText(bodies.find(isTeamMemberWire) ?? {});
+    expect(botWire).toContain("INTERNAL_SOUL");
+    expect(botWire).toContain("VERIFIED_MEMORY");
+    expect(botWire).toContain("Triaging an issue");
+    expect(
+      bodies
+        .filter((b) => !isTeamMemberWire(b))
+        .some((b) => wireText(b).includes("VERIFIED_MEMORY")),
+    ).toBe(false);
+    expect(f.repository.getAssistantFinalOutput(f.session.id, 1000).output).toContain(
+      "LEAD_RECEIVED",
+    );
+    expect(f.executionEvidenceStore.listTeamMemberBindings(accepted.runId)[0]?.state).toBe(
+      "settled",
+    );
+  });
   it("executes existing primary and subagent members then forces the lead to synthesize both authoritative results", async () => {
     const f = fixture();
     const goal = f.goalService.createUserGoal({

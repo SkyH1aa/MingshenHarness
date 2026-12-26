@@ -480,11 +480,16 @@ describe("HeadlessServerService", () => {
       path: string;
       operation: "dispatch" | "diagnostic";
     }> = [];
+    const botEvent = vi.fn(async (_id: string, _event: unknown) => ({ itemId: "accepted" }));
+    const botReply = vi.fn(() => ({ text: "Local reply" }));
     service.setDeveloperHandlers({
+      botEvent,
+      botReply,
       capabilities: () => ({ permissionModes: ["request_approval"] }),
       assertAccess: ({ method, path, operation }) => {
         accessChecks.push({ method, path, operation });
         return path === "/agent" ||
+          path.startsWith("/v1/bots/triggers/00000000-") ||
           (method === "GET" && path === "/v1/tasks/claims") ||
           (method === "POST" && path.startsWith("/v1/runs/"))
           ? {
@@ -515,6 +520,20 @@ describe("HeadlessServerService", () => {
       const auth = { Authorization: `Bearer ${status.token}` };
       const unauthorized = await fetch(`${status.url}/v1/capabilities`);
       expect(unauthorized.status).toBe(401);
+      const triggerId = "12345678-1234-4abc-abcd-012345678901";
+      const url = status.url + "/v1/bots/triggers/" + triggerId;
+      const event = { method: "POST", headers: auth, body: JSON.stringify({ event: "mention" }) };
+      expect((await fetch(url + "/events", { method: "POST" })).status).toBe(401);
+      expect((await fetch(url.replace("12345678-", "00000000-") + "/events", event)).status).toBe(
+        403,
+      );
+      expect(botEvent).not.toHaveBeenCalled();
+      expect((await fetch(url + "/events", event)).status).toBe(202);
+      expect(botEvent).toHaveBeenCalledWith(triggerId, { event: "mention" });
+      const result = await fetch(url + "/replies/" + triggerId, { headers: auth });
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ text: "Local reply" });
+      expect(botReply).toHaveBeenCalledWith(triggerId, triggerId);
       const unauthenticatedDoc = await fetch(`${status.url}/doc`);
       expect(unauthenticatedDoc.status).toBe(401);
       const authenticatedDoc = await fetch(`${status.url}/doc`, { headers: auth });

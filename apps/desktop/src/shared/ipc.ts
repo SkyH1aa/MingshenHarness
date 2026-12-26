@@ -379,6 +379,7 @@ export const IPC_CHANNELS = {
   autoDriveCancel: "chat:autodrive-cancel",
   agentCoordinationGet: "chat:coordination-get",
   agentTeamsList: "agent-teams:list",
+  teamBot: "agent-teams:bot",
   agentTeamSave: "agent-teams:save",
   agentTeamRemove: "agent-teams:remove",
   sessionAgentTeamGet: "agent-teams:session-get",
@@ -843,7 +844,11 @@ export interface MingshenDesktopApi {
   getAutoDriveSuggestions(sessionId: string): Promise<AutoDriveResult>;
   cancelAutoDrive(sessionId: string): Promise<void>;
   getAgentCoordination(sessionId: string): Promise<CoordinationStateView | null>;
-  listAgentTeams(): Promise<AgentTeamView[]>;
+  listAgentTeams(sessionId?: string): Promise<AgentTeamView[]>;
+  teamBot(
+    sessionId: string,
+    command: import("./team-bots/bot-work").BotCommand,
+  ): Promise<import("./team-bots/bot-work").BotResponse>;
   saveAgentTeam(input: AgentTeamSaveInput, sessionId?: string): Promise<AgentTeamView>;
   removeAgentTeam(teamId: string, sessionId?: string): Promise<void>;
   getSessionAgentTeam(sessionId: string): Promise<SessionAgentTeamSelection>;
