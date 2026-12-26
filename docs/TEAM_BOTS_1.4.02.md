@@ -47,6 +47,6 @@ Google 和 GitHub 的授权码流程使用系统浏览器、一次性 state、PK
 
 在身份页先选择一个导出目录或有限的文本文件。目录模式在读取文件内容前列出允许的文件。支持身份、SOUL、记忆、用户笔记、多个 SKILL.md 和 cron/jobs.json 中的对话计划。Orca v1 文本包需单独选择 .tar.gz 或 .tgz，压缩不超过 1 MiB，解压不超过 2 MiB。只在内存校验清单、顺序、文件角色、长度、原始摘要、规范化摘要、总摘要和技能名。拒绝链接、额外文件、可执行项及二进制。摘要不能证明作者身份。请复核来源、提示、记忆和技能后再保存，导入前可排除单项计划。导出为本机 JSON，默认不包含私人记忆，不含连接、模型或授权。脱敏无法识别所有任意格式的敏感内容。
 
-回归入口为桌面包的 typecheck 和 Vitest 中的 agent-team-runtime、agent-team-service、team-bot-connectors、team-scheduler-ipc、headless-server-service、mcp-service、session-builtin-capability-service、quick-chat 与 ChatService 相关用例。供应商用例将 HTTP 请求送至受控回环服务，配对用例使用两套独立数据库。它们不覆盖正式账号、真实跨机 SSH、原生 Electron 凭据加密、安装或升级。
+回归入口为桌面包的 typecheck 和 Vitest 中的 agent-team-runtime、agent-team-service、team-bot-connectors、team-scheduler-ipc、headless-server-service、mcp-service、session-builtin-capability-service、quick-chat 与 ChatService 相关用例。供应商用例将 HTTP 请求送至受控回环服务，配对用例使用两套独立数据库。另在本机用两个独立进程、两份磁盘数据库和真实回环 HTTP 验证了两轮问答、服务重启、去重和撤销。测试使用替代模型和内存凭据存储，不覆盖正式账号、真实跨机 SSH、原生 Electron 凭据加密、安装或升级。
 
 移植组件和许可证见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 的 Orca Bot components。参考仓库及完整研究台账不属于产品输入。
