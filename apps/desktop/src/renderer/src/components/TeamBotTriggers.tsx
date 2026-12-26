@@ -141,11 +141,16 @@ export function TeamBotTriggers({
       ) : null}
       {receipt ? <p role="status">{receipt}</p> : null}
       {!draft ? (
-        <TeamBotPairing key={sessionId + bot.id} botId={bot.id} t={t} sessionId={sessionId} />
+        <TeamBotPairing
+          key={`pair:${sessionId}:${bot.id}`}
+          botId={bot.id}
+          t={t}
+          sessionId={sessionId}
+        />
       ) : null}
       {!draft ? (
         <TeamBotConnections
-          key={sessionId + bot.id}
+          key={`connections:${sessionId}:${bot.id}`}
           botId={bot.id}
           t={t}
           sessionId={sessionId}
