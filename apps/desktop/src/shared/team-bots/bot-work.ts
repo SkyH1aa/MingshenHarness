@@ -1,5 +1,6 @@
 import type { ConnectionAction, ConnectionResult } from "./bot-connections";
 import type { GroupAction, GroupResult } from "./bot-groups";
+import type { PairingAction, PairingView } from "./bot-pairing";
 import type { BotSuggestion } from "./bot-proposals";
 import type { BotSaveInput, TeamBot, TeamBotDraft, TeamBotSummary } from "./team-bot";
 
@@ -27,7 +28,7 @@ export const BOT_SOURCES = [
   "calendar",
   "composio",
 ] as const;
-export type BotSource = (typeof BOT_SOURCES)[number];
+export type BotSource = (typeof BOT_SOURCES)[number] | "remote";
 export interface BotActivity {
   id: string;
   at: number;
@@ -138,6 +139,7 @@ export type BotItemChange =
   | { action: "dequeue"; index: number }
   | { action: "send"; text: string; queue?: boolean };
 export type BotCommand =
+  | { kind: "pair"; action: PairingAction }
   | { kind: "connection"; action: ConnectionAction }
   | { kind: "group"; action: GroupAction }
   | { kind: "list" }
@@ -169,6 +171,7 @@ export type BotCommand =
   | { kind: "triggerSave"; id?: string; revision?: number; input: BotTriggerInput }
   | { kind: "triggerRemove" | "triggerRun"; id: string; revision: number };
 export interface BotResponse {
+  pairing?: PairingView;
   connection?: ConnectionResult;
   groupResult?: GroupResult;
   imported?: Partial<TeamBotDraft>;

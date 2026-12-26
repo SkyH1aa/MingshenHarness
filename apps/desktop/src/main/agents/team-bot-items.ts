@@ -89,7 +89,7 @@ const itemSchema = summarySchema.extend({
   leftThread: z.boolean().optional(),
   origin: z
     .object({
-      source: z.enum(BOT_SOURCES),
+      source: z.enum([...BOT_SOURCES, "remote"]),
       workspace: botText(160),
       thread: botText(320),
       sender: botText(160),

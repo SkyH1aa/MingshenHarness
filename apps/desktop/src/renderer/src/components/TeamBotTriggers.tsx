@@ -10,6 +10,7 @@ import {
 import type { TeamBot } from "../../../shared/team-bots/team-bot";
 import { useDialog } from "./DialogProvider";
 import { TeamBotConnections } from "./TeamBotConnections";
+import { TeamBotPairing } from "./TeamBotPairing";
 import type { BotTranslate } from "./TeamBotPanel";
 
 // Presets from stablyai/orca@d0ea8932dcc6 src/shared/bots/bot-look-around.ts (MIT).
@@ -139,6 +140,9 @@ export function TeamBotTriggers({
         </p>
       ) : null}
       {receipt ? <p role="status">{receipt}</p> : null}
+      {!draft ? (
+        <TeamBotPairing key={sessionId + bot.id} botId={bot.id} t={t} sessionId={sessionId} />
+      ) : null}
       {!draft ? (
         <TeamBotConnections
           key={sessionId + bot.id}

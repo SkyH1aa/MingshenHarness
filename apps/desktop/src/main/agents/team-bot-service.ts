@@ -17,6 +17,7 @@ import { TeamBotConnections } from "./team-bot-connections";
 import { TeamBotGroups } from "./team-bot-groups";
 import { botEvent } from "./team-bot-items";
 import type { BotNetwork } from "./team-bot-network";
+import { TeamBotPairing } from "./team-bot-pairing";
 import { TeamBotRuns } from "./team-bot-runs";
 import type { TeamBotStore } from "./team-bot-store";
 import { exportBotText, importBotText } from "./team-bot-transfer";
@@ -26,6 +27,7 @@ export class TeamBotService {
   readonly automations: TeamBotAutomations;
   readonly groups: TeamBotGroups;
   readonly connections?: TeamBotConnections;
+  readonly pairing?: TeamBotPairing;
   private timer: ReturnType<typeof setInterval> | null = null;
   private scanning: Promise<void> | null = null;
   constructor(
@@ -39,8 +41,10 @@ export class TeamBotService {
     this.runs = new TeamBotRuns(repository, bots, runtime, chat, emit);
     this.groups = new TeamBotGroups(repository, bots, this.runs);
     this.automations = new TeamBotAutomations(repository, bots, this.runs, this.groups);
-    if (network)
+    if (network) {
       this.connections = new TeamBotConnections(repository, bots, this.automations, network);
+      this.pairing = new TeamBotPairing(repository, bots, this.runs, network);
+    }
   }
   start() {
     if (this.timer) return;
@@ -66,6 +70,7 @@ export class TeamBotService {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.connections?.dispose();
+    this.pairing?.dispose();
     await this.scanning;
   }
   private review(session: SessionView, item: BotItem, id: string, accept: boolean): BotResponse {
@@ -96,6 +101,7 @@ export class TeamBotService {
             draft: { ...bot, memory },
           });
           this.connections?.invalidate(bot.id);
+          this.pairing?.invalidate(bot.id);
           for (const other of item.suggestions)
             if (other.revision === bot.revision) other.revision = result.bot.revision;
           result.history = this.bots.history(session, bot.id);
@@ -155,6 +161,9 @@ export class TeamBotService {
       throw new Error("BOT_HOME_REQUIRED: Open the original workspace conversation.");
     const board = this.runs.items;
     switch (action.kind) {
+      case "pair":
+        if (!this.pairing) throw new Error("BOT_NETWORK_UNAVAILABLE");
+        return { pairing: await this.pairing.command(session, action.action) };
       case "connection":
         if (!this.connections) throw new Error("BOT_NETWORK_UNAVAILABLE");
         return { connection: await this.connections.command(session, action.action) };
@@ -203,7 +212,10 @@ export class TeamBotService {
         const bot = this.repository.runInSavepoint(() => {
           const saved = this.bots.save(session, action.input);
           if (saved.revision === 1) this.automations.seed(session, saved);
-          else this.connections?.invalidate(saved.id);
+          else {
+            this.connections?.invalidate(saved.id);
+            this.pairing?.invalidate(saved.id);
+          }
           return saved;
         });
         this.emit({ type: "queued_prompts_updated", sessionId });
@@ -217,6 +229,7 @@ export class TeamBotService {
             this.automations.remove(session, rule.id, rule.revision);
           this.bots.remove(session, action.id, action.revision);
           this.connections?.invalidate(action.id, true);
+          this.pairing?.invalidate(action.id, true);
         });
         this.emit({ type: "queued_prompts_updated", sessionId });
         return { bots: this.bots.list(session) };

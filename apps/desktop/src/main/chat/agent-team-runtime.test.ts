@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, ChatStreamEvent, SessionView } from "../../shared/domain";
 import type { ConnectionAction } from "../../shared/team-bots/bot-connections";
+import type { PairingAction } from "../../shared/team-bots/bot-pairing";
 import { BOT_TEMPLATES } from "../../shared/team-bots/bot-templates";
 import type { BotCommand, BotItem, BotTriggerInput } from "../../shared/team-bots/bot-work";
 import { newTeamBot } from "../../shared/team-bots/team-bot";
@@ -766,6 +767,203 @@ describe("Bot provider permissions and transport", () => {
       expect(result.events).toHaveLength(1);
       await expect(client.post(target, "test", testUUID())).rejects.toThrow("READ_ONLY");
     }
+  });
+});
+async function pairedBots() {
+  const fetchLocal = globalThis.fetch;
+  const { f, settings, net, botId: hostId, api } = await localBotApi();
+  const second = botFixture();
+  const peer = await second.create("Remote user");
+  const start = (device = f) => {
+    const service = new TeamBotService(
+      device.repository,
+      device.teams.bots,
+      device.runtime,
+      device.chat,
+      () => {},
+      {
+        ...net,
+        fetch(input, init) {
+          const url = new URL(String(input));
+          if (
+            url.hostname !== "127.0.0.1" ||
+            url.protocol !== "http:" ||
+            init?.redirect !== "error"
+          )
+            throw new Error("Test only accepts loopback");
+          return fetchLocal(input, init);
+        },
+      },
+    );
+    cleanups.unshift(() => service.dispose());
+    return service;
+  };
+  const host = start(),
+    client = start(second);
+  const call = async (service: TeamBotService, action: PairingAction) => {
+    const response = await service.command(service === client ? second.session.id : f.session.id, {
+      kind: "pair",
+      action,
+    });
+    if (!response.pairing) throw new Error("No pair view");
+    return response.pairing;
+  };
+  const hostAction = (op: "list" | "invite" | "cancelInvite" | "stop") =>
+    call(host, { op, botId: hostId });
+  const { port } = await call(host, { op: "start", botId: hostId, port: 0 });
+  if (!port) throw new Error("Missing port");
+  const invite = await hostAction("invite");
+  if (!invite.invitation) throw new Error("Missing invitation");
+  const pair = {
+    op: "pair",
+    botId: peer.id,
+    name: "Separated desktop",
+    code: invite.invitation.code,
+    port,
+  } as const;
+  const linked = await call(client, pair);
+  const row = linked.pairs[0];
+  if (!row) throw new Error("No client");
+  const ref = { id: row.id, botId: peer.id };
+  return {
+    start,
+    second,
+    f,
+    api,
+    settings,
+    host,
+    client,
+    hostId,
+    hostAction,
+    port,
+    call,
+    pair,
+    ref,
+    fetchLocal,
+  };
+}
+
+describe("Paired bot hosts", () => {
+  it("isolates both databases, rejects competing turns and cancels only the remote caller's own question", async () => {
+    const { client, f, second, call, ref } = await pairedBots();
+    const entered = deferred<boolean>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async (_url: unknown, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("stopped")),
+              { once: true },
+            );
+            entered.resolve(true);
+          }),
+      ),
+    );
+    const ask = { ...ref, op: "ask", text: "Cancel this question", requestId: testUUID() } as const;
+    const pending = await call(client, ask);
+    await entered.promise;
+    expect(pending.turns?.[0]?.status).toBe("working");
+    expect(f.service.runs.items.list(f.session)).toHaveLength(1);
+    expect(second.service.runs.items.list(second.session)).toHaveLength(0);
+    expect(JSON.stringify(second.repository.getSetting("agentTeams.botPairs"))).not.toContain(
+      ask.text,
+    );
+    await expect(call(client, { ...ask, requestId: testUUID() })).rejects.toThrow("403");
+    await expect(call(client, { ...ref, op: "cancel", requestId: testUUID() })).rejects.toThrow(
+      "403",
+    );
+    await call(client, { ...ref, op: "cancel", requestId: ask.requestId });
+    await Promise.all(f.internal.runPromises.values());
+    expect((await call(client, { ...ref, op: "history" })).turns?.[0]).toMatchObject({
+      status: "canceled",
+      answer: null,
+    });
+  });
+  it("authorizes one device once, answers scoped multi-turn questions across a host restart and revokes access", async () => {
+    const { f, host, client, hostId, call, port, pair, ref, settings, hostAction, start } =
+      await pairedBots();
+    await expect(call(client, pair)).rejects.toThrow("403");
+    const shared = (await hostAction("list")).pairs[0];
+    if (!shared) throw new Error("Missing peer");
+    expect(JSON.stringify([f.repository.getSetting("agentTeams.botPairs"), shared])).not.toContain(
+      pair.code,
+    );
+    for (const value of settings.values())
+      expect(JSON.stringify(f.repository.getSetting("agentTeams.botPairs"))).not.toContain(value);
+    const bodies: WireBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        bodies.push(wire(init));
+        return reply("Remote response " + bodies.length);
+      }),
+    );
+    const ask = { ...ref, op: "ask", text: "First question", requestId: testUUID() } as const;
+    const first = await call(client, ask);
+    expect(first.turns?.[0]?.text).toBe(ask.text);
+    await Promise.all(f.internal.runPromises.values());
+    const replay = await call(client, ask);
+    expect(replay.turns).toHaveLength(1);
+    expect(replay.turns?.[0]?.answer).toBe("Remote response 1");
+    await expect(call(client, { ...ask, text: "Different" })).rejects.toThrow("403");
+    expect(bodies).toHaveLength(1);
+    expect(wireText(bodies[0] ?? {})).not.toMatch(/MY_PRIVATE_MEMORY|Owner scope/);
+    const read = { ...ref, op: "history" } as const;
+    await host.dispose();
+    await expect(call(client, read)).rejects.toThrow("BOT_NETWORK");
+    const restart = start();
+    await call(restart, { op: "start", botId: hostId, port });
+    expect((await call(client, read)).turns?.[0]?.answer).toBe("Remote response 1");
+    await call(client, { ...ask, requestId: testUUID(), text: "Follow up" });
+    await Promise.all(f.internal.runPromises.values());
+    expect(bodies).toHaveLength(2);
+    expect(wireText(bodies[1] ?? {})).toContain("Remote response 1");
+    await call(restart, { op: "revoke", botId: hostId, id: shared.id });
+    await expect(call(client, read)).rejects.toThrow("403");
+    expect((await call(client, { ...ref, op: "revoke" })).notice).toBe("BOT_PAIR_REVOKE_AT_HOST");
+    expect(settings.size).toBe(0);
+  });
+  it("rejects browser origins and unknown methods, invalidates canceled codes, respects managed policy and removes grants on edits", async () => {
+    const { host, hostId, hostAction, call, api, client, pair, port, ref, f, fetchLocal } =
+      await pairedBots();
+    const url = "http://127.0.0.1:" + port + "/mingshen/bots/v1/pair";
+    const next = await hostAction("invite");
+    const code = next.invitation?.code;
+    const payload = { op: "pair", name: "other", code };
+    const denied = await fetchLocal(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://example.test" },
+      body: JSON.stringify(payload),
+    });
+    expect(denied.status).toBe(403);
+    expect((await fetchLocal(url)).status).toBe(403);
+    expect((await fetchLocal(url + "/settings")).status).toBe(403);
+    await hostAction("cancelInvite");
+    await expect(call(client, { ...pair, code: code ?? "" })).rejects.toThrow("403");
+    api.allowed = false;
+    await expect(call(client, { ...ref, op: "history" })).rejects.toThrow("POLICY_DENIED");
+    api.allowed = true;
+    const bot = f.teams.bots.get(f.session, hostId);
+    await host.command(f.session.id, {
+      kind: "save",
+      input: { id: bot.id, expectedRevision: bot.revision, draft: { ...bot, paused: true } },
+    });
+    expect(await hostAction("list")).toMatchObject({ port: null, pairs: [] });
+    await expect(call(host, { op: "start", botId: hostId, port: 0 })).rejects.toThrow("DENIED");
+  });
+  it("supports peer-side revocation and rejects writable host profiles", async () => {
+    const { f, host, hostAction, ref, client, call, settings } = await pairedBots();
+    expect((await call(client, { ...ref, op: "revoke" })).notice).toBeUndefined();
+    expect(settings.size).toBe(0);
+    expect((await hostAction("list")).pairs).toEqual([]);
+    const writable = f.teams.bots.save(f.session, {
+      draft: { ...newTeamBot("fixture-worker"), name: "Writable" },
+    });
+    await expect(call(host, { op: "start", port: 0, botId: writable.id })).rejects.toThrow(
+      "DENIED",
+    );
   });
 });
 describe("Team bots", () => {
