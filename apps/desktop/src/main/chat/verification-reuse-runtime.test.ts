@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../providers/model-stream", async (original) => ({
   ...(await original<typeof import("../providers/model-stream")>()),
   streamModelTurn: mocks.modelStream,
+  streamModelAttempt: mocks.modelStream,
 }));
 vi.mock("../workspace/change-tracker", async (original) => ({
   ...(await original<typeof import("../workspace/change-tracker")>()),
@@ -166,7 +167,13 @@ async function fixture(options: {
     parentVerificationQueue: Map<string, Array<{ childId: string; commands: string[] }>>;
     executeRun(input: object): Promise<string>;
   };
-  controls.availableTools = vi.fn(async () => []);
+  controls.availableTools = vi.fn(async () =>
+    ["read_file", "write_file", "run_command"].map((name) => ({
+      name,
+      description: name,
+      parameters: { type: "object" },
+    })),
+  );
   controls.buildSystemPrompt = vi.fn(async () => "Fixture");
   controls.buildRuntimePromptContext = vi.fn(async () => "");
   controls.prepareProjectMemory = vi.fn(async () => {});

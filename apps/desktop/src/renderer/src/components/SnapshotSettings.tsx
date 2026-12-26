@@ -38,6 +38,7 @@ export function SnapshotSettings() {
   const [retentionError, setRetentionError] = useState<string | null>(null);
   const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
   const [autoCreate, setAutoCreate] = useState(true);
+  const [managedFilesOnly, setManagedFilesOnly] = useState(false);
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [preferencesSaving, setPreferencesSaving] = useState(false);
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
@@ -50,6 +51,7 @@ export function SnapshotSettings() {
       const saved = await window.mingshen.getSnapshotPreferences();
       if (request !== preferencesRequest.current) return;
       setAutoCreate(saved.autoCreate);
+      setManagedFilesOnly(saved.managedFilesOnly === true);
       setPreferencesReady(true);
       setPreferencesError(null);
     } catch (cause) {
@@ -57,15 +59,19 @@ export function SnapshotSettings() {
     }
   }, []);
 
-  const savePreferences = async (next: boolean) => {
+  const savePreferences = async (next: boolean, scoped = false) => {
     if (!preferencesReady || preferencesBusy.current) return;
     preferencesBusy.current = true;
     setPreferencesSaving(true);
     const request = ++preferencesRequest.current;
     try {
-      const saved = await window.mingshen.setSnapshotPreferences({ autoCreate: next });
+      const saved = await window.mingshen.setSnapshotPreferences({
+        autoCreate: next,
+        ...(next && scoped ? { managedFilesOnly: true } : {}),
+      });
       if (request !== preferencesRequest.current) return;
       setAutoCreate(saved.autoCreate);
+      setManagedFilesOnly(saved.managedFilesOnly === true);
       setPreferencesError(null);
     } catch (cause) {
       if (request === preferencesRequest.current) setPreferencesError(errorMessage(cause));
@@ -296,9 +302,22 @@ export function SnapshotSettings() {
           onChange={(event) => void savePreferences(event.target.checked)}
         />
       </label>
+      {autoCreate ? (
+        <label className="settings-row">
+          <span>{tr("受管文件只备份写入目标")}</span>
+          <input
+            type="checkbox"
+            data-testid="snapshot-managed-files"
+            aria-label={tr("受管文件只备份写入目标")}
+            checked={managedFilesOnly}
+            disabled={!preferencesReady || preferencesSaving}
+            onChange={(event) => void savePreferences(true, event.target.checked)}
+          />
+        </label>
+      ) : null}
       <p className="quiet-copy" id="snapshot-auto-create-description">
         {tr(
-          "默认开启。关闭后不再在首次修改前复制整个工作目录，可通过 /snapshot 手动创建；受管文件检查点和恢复前安全备份不受影响，已创建的快照不会删除。",
+          "默认只备份工具将写入的文件。命令、插件等可能修改其他文件的操作会先创建完整快照。取消勾选第二项可在首次写入前备份整个目录。关闭自动快照后仍可使用 /snapshot，已有快照和恢复前安全备份保留。",
         )}
       </p>
       {preferencesSaving ? <p role="status">{tr("保存中")}</p> : null}

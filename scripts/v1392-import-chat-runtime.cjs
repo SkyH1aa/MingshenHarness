@@ -66,7 +66,7 @@ async function main() {
   const failures = [];
   const secret = `synthetic-${randomUUID()}`;
   try {
-    assert.equal(report.version, "1.4.01");
+    assert.equal(report.version, "1.4.02");
     server = createServer(async (request, response) => {
       try {
         assert.ok(active, "Unexpected provider request outside a scenario");

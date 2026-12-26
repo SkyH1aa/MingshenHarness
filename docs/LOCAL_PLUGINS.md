@@ -1,10 +1,10 @@
 # Mingshen Harness 本地插件接口
 
-适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
+适用版本：1.4.02 源码实验候选 · Windows 10/11 x64
 
 本文说明如何在 Mingshen Harness 中开发、校验、添加本地开发市场、手动安装、启用、试运行和更新原生本地插件。插件是用户主动安装的本地扩展，不因声明了 Skill、命令、MCP 或 Hook 就获得文件、命令、网络或审批权限。
 
-当前 1.4.01 源码实验候选的 Magpie 连接插件源码同步为 **1.4.01**，并已生成独立本地试用 ZIP；可直接注册源码目录试用。1.4.00 独立 ZIP 与安装器内副本属于历史本地制品，不覆盖或改标。Magpie 接口不使用本文的本地插件市场；安装及更新方法见 [Magpie 插件说明](../integrations/magpie-agent-mingshen-harness/README.md)。
+当前 1.4.02 源码实验候选的 Magpie 连接插件源码同步为 **1.4.02**，并已生成独立本地试用 ZIP；可直接注册源码目录试用。1.4.00 独立 ZIP 与安装器内副本属于历史本地制品，不覆盖或改标。Magpie 接口不使用本文的本地插件市场；安装及更新方法见 [Magpie 插件说明](../integrations/magpie-agent-mingshen-harness/README.md)。
 
 插件、Skill、命令、MCP、Hook 和市场更新均受宿主管理策略约束。内置安全边界、机器管理员策略、应用策略、Agent 模式、项目信任和执行环境会叠加检查，拒绝优先；插件清单、项目文件、Agent 提示词和完全访问不能放宽策略。若 `%ProgramData%\MingshenHarness\managed-policy.json` 存在但损坏、不可读或版本不支持，新的插件、Skill、命令、MCP 和 Hook 执行会暂停；已安装状态和历史诊断仍可查看，修复策略后下一次调用前重新检查。校验本身只做静态检查，不执行插件，也不因校验按钮可用而绕过策略。
 

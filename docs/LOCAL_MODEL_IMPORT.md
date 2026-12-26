@@ -1,6 +1,6 @@
 # 本地模型发现与导入
 
-适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
+适用版本：1.4.02 源码实验候选 · Windows 10/11 x64
 
 该功能帮助用户把本机受支持的 Agent 和 Bridge 的模型配置选择性导入到 Mingshen Harness，减少手工填写。它不是第三方软件的账号迁移工具，也不保证模型可调用或授权；所有模型请求仍由用户选择的供应商或网关处理。
 
@@ -60,7 +60,7 @@ Magpie 模型来自本机网关或插件生成的连接信息；当前仅接受�
 1. 启动 Magpie，在其 Plugins 页面选择本地插件目录安装；也可在 PowerShell 中执行 `magpie plugin add "<插件目录绝对路径>"`，把尖括号和其中的文字替换成实际目录，包含空格的路径保留引号。
 2. 在 Magpie 的 Agents 页面找到 **Mingshen Harness** 并打开连接，或通过 `magpie agents` 检查列表后执行 `magpie mingshen-harness provider magpie`。确保 Magpie 本机网关运行，且已配置可用的上游供应商和模型。
 3. 连接启用后，Magpie 写入 `~/.mingshen-harness/magpie.json` 并可随配置变化更新。此文件可能含私密网关 Key，不应分享。返回 Mingshen Harness 扫描 Magpie，预览并选择需要的模型；清单没有模型时需先检查 Magpie 的模型配置。
-4. 当前 **1.4.01 源码实验候选**将 Magpie 连接插件源码同步为 1.4.01，且已生成仅供本地试用的 1.4.01 独立 ZIP；可直接注册源码目录或从本地 ZIP 解压后注册试用。该 ZIP 尚未上传或发布。1.4.00 独立 ZIP 与安装器内副本属于历史本地制品，不覆盖或改标。更新时对插件目录重新执行 `magpie plugin add` 即可，不必先删除。Magpie 修改全局或 Mingshen Harness Agent 的窗口并更新连接清单后，完全退出含托盘的 Harness 并重启，应用自动同步所有匹配的已有模型，无需重新勾选导入，也不固定为200K。按网关、协议、鉴权和活动 Key 匹配，供应商改名不影响启动同步；保留 ID、会话和其他能力，最大输出仅在超过新窗口时下调。未知上下文的 32768 默认值不会覆盖现有窗口。若清单未更新，可执行 `magpie mingshen-harness provider magpie` 刷新；仍保留手动重导入口，新增模型需主动选择导入。
+4. 当前 **1.4.02 源码实验候选**将 Magpie 连接插件源码同步为 1.4.02，且已生成仅供本地试用的 1.4.02 独立 ZIP；可直接注册源码目录或从本地 ZIP 解压后注册试用。该 ZIP 尚未上传或发布。1.4.00 独立 ZIP 与安装器内副本属于历史本地制品，不覆盖或改标。更新时对插件目录重新执行 `magpie plugin add` 即可，不必先删除。Magpie 修改全局或 Mingshen Harness Agent 的窗口并更新连接清单后，完全退出含托盘的 Harness 并重启，应用自动同步所有匹配的已有模型，无需重新勾选导入，也不固定为200K。按网关、协议、鉴权和活动 Key 匹配，供应商改名不影响启动同步；保留 ID、会话和其他能力，最大输出仅在超过新窗口时下调。未知上下文的 32768 默认值不会覆盖现有窗口。若清单未更新，可执行 `magpie mingshen-harness provider magpie` 刷新；仍保留手动重导入口，新增模型需主动选择导入。
 5. 在 Magpie 关闭连接，或执行 `magpie mingshen-harness default` 恢复该连接前的配置。断开不会删除 Harness 已导入的模型；此功能不进行后台实时同步，也不改变已发出的请求。
 
 **旧安装版兼容：** 启动同步与手动重导修复最早随 Mingshen Harness **1.3.81** 提供。仅更新插件不能改变更旧客户端的行为，请同时更新主程序；旧版可先在模型设置手动填写当前需要的窗口，不要删除历史或供应商。启动同步只读取默认插件清单，不访问网关或调用模型，不是后台轮询；清单缺失、断开、损坏、凭据不匹配或策略拒绝时保留原值，异常写入日志。自定义离线清单仍需手动导入。详细命令见[插件说明](../integrations/magpie-agent-mingshen-harness/README.md#更新与上下文窗口)。
@@ -90,4 +90,4 @@ Magpie 模型来自本机网关或插件生成的连接信息；当前仅接受�
 - [Magpie Agent 插件说明](https://usemagpie.ai/docs/plugins#agents)及[接口参考](https://github.com/yetone/magpie/blob/main/docs/reference.md)
 - Magpie 固定提交 `1b4c40009ef9dc094ea96b28a7c75f56e8cf1d67` 的[专属窗口优先级](https://github.com/yetone/magpie/blob/1b4c40009ef9dc094ea96b28a7c75f56e8cf1d67/internal/provider/agentwindow.go)、[有效模型列表](https://github.com/yetone/magpie/blob/1b4c40009ef9dc094ea96b28a7c75f56e8cf1d67/internal/agent/route.go)及[插件 connect 输入](https://github.com/yetone/magpie/blob/1b4c40009ef9dc094ea96b28a7c75f56e8cf1d67/internal/agent/plugged.go)
 
-1.4.00 检查清单中的 Magpie 元数据、导出身份及窗口处理 4/4 是历史证据；当前 1.4.01 已随版本同步更新身份断言，最终检查见 [1.4.01 验证记录](VALIDATION_1.4.01.md)。1.3.91 的 11 条真实 Magpie CLI 命令，以及 [1.3.81 验证记录](VALIDATION_1.3.81.md)和 [1.3.8 验证记录](VALIDATION_1.3.8.md)中的历史测试只作基线，不能替代当前 CLI、GUI 或真实供应商验收。
+1.4.00 检查清单中的 Magpie 元数据、导出身份及窗口处理 4/4 是历史证据；当前 1.4.02 已随版本同步更新身份断言，最终检查见 [1.4.02 验证记录](VALIDATION_1.4.02.md)。1.3.91 的 11 条真实 Magpie CLI 命令，以及 [1.3.81 验证记录](VALIDATION_1.3.81.md)和 [1.3.8 验证记录](VALIDATION_1.3.8.md)中的历史测试只作基线，不能替代当前 CLI、GUI 或真实供应商验收。

@@ -56,7 +56,7 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
     assert.equal(htmlSha256, undefined, "Receipt-optional mode does not accept a parent HTML hash");
   }
   const version = JSON.parse(await readFile("package.json", "utf8")).version;
-  assert.equal(version, "1.4.01");
+  assert.equal(version, "1.4.02");
   let buildReceiptPath;
   let buildReceiptBytes;
   let buildReceipt;
@@ -174,12 +174,12 @@ export async function createV1392DesktopFixture({ respond, requireBuildReceipt =
         response.end(`data: ${q({ type: "response.completed", response: { status: "completed", output,
           usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 } } })}\n\n`);
       };
-      if ((body.instructions ?? "").includes("会话标题生成")) finish("1.4.01 本地验收");
+      if ((body.instructions ?? "").includes("会话标题生成")) finish("1.4.02 本地验收");
       else await respond({ body, response, finish, receipt });
     } catch (error) {
       fixtureErrors.push(redactDiagnosticPayload(error.stack ?? error, secret));
       if (!response.headersSent) response.writeHead(500, { "Content-Type": "text/plain" });
-      if (!response.writableEnded) response.end("Isolated 1.4.01 fixture rejected this request");
+      if (!response.writableEnded) response.end("Isolated 1.4.02 fixture rejected this request");
     }
   });
 

@@ -1,6 +1,13 @@
 # Mingshen Harness Changelog
 
-Current version: 1.4.01 source and experimental candidate · 2026-12-10. A local-trial installer, update ZIP and standalone Magpie ZIP have been generated, but nothing has been uploaded or published as a GitHub Release. There is no 1.4.01 release SQL; historical SQL remains unchanged and unexecuted.
+Current version: 1.4.02 internal test candidate · 2026-12-26. Local validation only. No upload, publication or SQL execution.
+
+## 1.4.02 · Agent execution and workspace protection
+
+CodeAgent and WorkAgent share a step-based execution loop. By default, `write_file` backs up its target. Queued file requests can be cancelled immediately. ChatAgent keeps its own execution loop. See the [validation record](VALIDATION_1.4.02.md).
+
+- A retry keeps completed tools and discards incomplete calls.
+- The existing snapshot settings and the manual snapshot command remain available.
 
 ## 1.4.01 · Unlocking conversations after failed model requests
 

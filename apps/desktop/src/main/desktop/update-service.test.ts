@@ -266,7 +266,7 @@ describe("Managed update policy boundaries", () => {
   });
 
   it("does not silently approve an automatic check that policy marks as ask", async () => {
-    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.02")));
+    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.03")));
     const policy = policyHarness();
     policy.assertCapability.mockImplementation(
       (capability: string, options?: { approved?: boolean }) => {
@@ -292,7 +292,7 @@ describe("Managed update policy boundaries", () => {
   it("rechecks download network policy immediately before the package fetch", async () => {
     const root = await temporaryDirectory();
     const releaseFetcher = vi.fn(async () =>
-      Response.json(githubRelease("1.4.02", {}, { size: 1 })),
+      Response.json(githubRelease("1.4.03", {}, { size: 1 })),
     );
     const packageFetcher = vi.fn();
     const policy = policyHarness();
@@ -355,18 +355,21 @@ describe("Managed update policy boundaries", () => {
     );
   });
 
-  it.each(["1.4.00", "1.4.01"])("uses only GitHub Releases for client %s", async (installed) => {
-    const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.02")));
-    const service = new UpdateService(() => undefined, fetcher, undefined, undefined, installed);
-    services.push(service);
+  it.each(["1.4.00", "1.4.01", "1.4.02"])(
+    "uses only GitHub Releases for client %s",
+    async (installed) => {
+      const fetcher = vi.fn(async () => Response.json(githubRelease("1.4.03")));
+      const service = new UpdateService(() => undefined, fetcher, undefined, undefined, installed);
+      services.push(service);
 
-    expect((await service.check()).release?.version).toBe("1.4.02");
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(fetcher).toHaveBeenCalledWith(
-      "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest",
-      expect.anything(),
-    );
-  });
+      expect((await service.check()).release?.version).toBe("1.4.03");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith(
+        "https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest",
+        expect.anything(),
+      );
+    },
+  );
 
   it.each([404, 429, 503])(
     "does not fall back to SQL when GitHub returns HTTP %s",

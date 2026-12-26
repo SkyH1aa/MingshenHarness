@@ -1,19 +1,19 @@
 # MingshenHarness 的 Magpie 连接插件 / Magpie connector for MingshenHarness
 
-插件版本：**1.4.01 本地试用实验候选**。独立 Magpie ZIP 已生成供本地验收，但尚未上传 Release；安装器内副本与独立 ZIP 均为本地试用制品。
+插件版本：**1.4.02 本地试用实验候选**。独立 Magpie ZIP 已生成供本地验收，但尚未上传 Release；安装器内副本与独立 ZIP 均为本地试用制品。
 
-Connector version: **1.4.01 local trial experimental candidate**. The standalone Magpie ZIP is available for local evaluation only; no Release asset has been uploaded. Earlier standalone ZIPs and installer copies retain their historical artifact identities.
+Connector version: **1.4.02 local trial experimental candidate**. The standalone Magpie ZIP is available for local evaluation only; no Release asset has been uploaded. Earlier standalone ZIPs and installer copies retain their historical artifact identities.
 
-## 1.4.01 源码候选与历史 1.4.00 插件包 / 1.4.01 source candidate and historical 1.4.00 package
+## 1.4.02 源码候选与历史 1.4.00 插件包 / 1.4.02 source candidate and historical 1.4.00 package
 
-当前 1.4.01 同时提供源码目录和本地试用 ZIP；请直接把本仓库的 `integrations/magpie-agent-mingshen-harness` 目录注册给 Magpie，或使用已生成的 `MingshenHarness-Magpie-Agent-1.4.01.zip` 解压后注册。
+当前 1.4.02 同时提供源码目录和本地试用 ZIP；请直接把本仓库的 `integrations/magpie-agent-mingshen-harness` 目录注册给 Magpie，或使用已生成的 `MingshenHarness-Magpie-Agent-1.4.02.zip` 解压后注册。
 该 ZIP 仅供本机实验验收，不代表已发布的稳定版本。
 1.4.00 的 `apps/desktop/release-artifacts/MingshenHarness-Magpie-Agent-1.4.00.zip` 与安装器内副本保持原版本、原哈希；
 1.3.92 的历史 ZIP 和安装器副本继续属于更早正式发布。
 
-The current 1.4.01 deliverable includes the source directory and a local-trial ZIP.
+The current 1.4.02 deliverable includes the source directory and a local-trial ZIP.
 Register this checkout's `integrations/magpie-agent-mingshen-harness` directory directly,
-or extract `MingshenHarness-Magpie-Agent-1.4.01.zip` and register the extracted directory.
+or extract `MingshenHarness-Magpie-Agent-1.4.02.zip` and register the extracted directory.
 The ZIP is for local evaluation only and is not a published stable release. The 1.4.00
 standalone ZIP and installer copy keep their original version and hash; the 1.3.92 assets
 belong to the preceding stable release.
@@ -61,13 +61,13 @@ To recreate the standalone connector package from the source workspace, install 
 
 1.4.00 的独立 ZIP、哈希及安装器 `resources\magpie-agent-mingshen-harness` 副本属于历史本地发布制品；
 1.3.92 的文件属于更早正式发布。验收历史版本时，请按对应版本的发布文档核对文件名与哈希；
-不要把历史 ZIP 或安装器内副本描述为 1.4.01，也不要用它们替代当前源码试用的验收结果。
+不要把历史 ZIP 或安装器内副本描述为 1.4.02，也不要用它们替代当前源码试用的验收结果。
 
 The 1.4.00 standalone ZIP, hash and installer
 `resources\magpie-agent-mingshen-harness` copy are historical local release artifacts;
 the 1.3.92 files belong to an earlier stable release. When validating a historical
 version, verify its filename and hash against that version's release documentation.
-Do not describe any historical ZIP or installer copy as 1.4.01, and do not use it as
+Do not describe any historical ZIP or installer copy as 1.4.02, and do not use it as
 evidence for the current source trial.
 
 ## 更新与上下文窗口 / Updates and context windows
@@ -92,6 +92,6 @@ Magpie's `~/.mingshen-harness/magpie.json` contains the gateway key. Protect it 
 
 Some Magpie versions do not declare tool-call support. Import leaves that capability disabled and displays a notice. Check the model's actual capabilities, then edit it in MingshenHarness's provider settings and enable tool calls or parallel tool calls where supported.
 
-**历史验证。** 1.3.91 在隔离配置下执行11条真实 Magpie CLI 命令，全部退出0，覆盖重复注册、连接、断开，以及统一窗口200,000→64,000→512,000的变化。未操作真实账号或调用付费模型；Magpie GUI 和真实供应商网络请求仍未验收。扫描成功不代表上游模型已经完成连通验证。此处保留历史结果，不将其作为 1.4.00 或 1.4.01 重新执行 CLI 的证明；本轮仅同步源码身份，连接协议和窗口处理逻辑不变。
+**历史验证。** 1.3.91 在隔离配置下执行11条真实 Magpie CLI 命令，全部退出0，覆盖重复注册、连接、断开，以及统一窗口200,000→64,000→512,000的变化。未操作真实账号或调用付费模型；Magpie GUI 和真实供应商网络请求仍未验收。扫描成功不代表上游模型已经完成连通验证。此处保留历史结果，不将其作为 1.4.00 或 1.4.02 重新执行 CLI 的证明；本轮仅同步源码身份，连接协议和窗口处理逻辑不变。
 
-**Historical validation.** Version 1.3.91 passed 11 real Magpie CLI commands using isolated configuration, including repeated registration, connection/disconnection and global-window changes from 200,000 to 64,000 to 512,000 tokens. No real account or paid model was used. Magpie GUI and real-provider network requests remain unverified; a successful scan is not proof of upstream connectivity. These results do not establish a CLI run for 1.4.00 or 1.4.01. This round synchronizes source identity without changing the connection protocol or context-window logic.
+**Historical validation.** Version 1.3.91 passed 11 real Magpie CLI commands using isolated configuration, including repeated registration, connection/disconnection and global-window changes from 200,000 to 64,000 to 512,000 tokens. No real account or paid model was used. Magpie GUI and real-provider network requests remain unverified; a successful scan is not proof of upstream connectivity. These results do not establish a CLI run for 1.4.00 or 1.4.02. This round synchronizes source identity without changing the connection protocol or context-window logic.

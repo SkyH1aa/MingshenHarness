@@ -487,6 +487,8 @@ export interface SnapshotRetention {
 
 export interface SnapshotPreferences {
   autoCreate: boolean;
+  /** Older explicitly saved autoCreate=true settings keep full copies. */
+  managedFilesOnly?: boolean;
 }
 
 export interface SnapshotRestoreResult {

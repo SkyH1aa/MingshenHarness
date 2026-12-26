@@ -5,6 +5,7 @@ import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
 import type { ToolExecutionResult } from "../tools/tool-registry";
 import { ChatService } from "./chat-service";
+import { ReactLoopAgent } from "./dsh/agent";
 
 const mocks = vi.hoisted(() => ({
   modelStream: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../providers/model-stream", async (original) => ({
   ...(await original<typeof import("../providers/model-stream")>()),
   streamModelTurn: mocks.modelStream,
+  streamModelAttempt: mocks.modelStream,
 }));
 vi.mock("../workspace/change-tracker", async (original) => ({
   ...(await original<typeof import("../workspace/change-tracker")>()),
@@ -110,7 +112,9 @@ function fixture() {
     }) => {},
   );
   const fileCheckpoint = vi.fn(async () => {});
-  const getSnapshotPreferences = vi.fn(() => ({ autoCreate: true }));
+  const getSnapshotPreferences = vi.fn((): { autoCreate: boolean; managedFilesOnly?: boolean } => ({
+    autoCreate: true,
+  }));
   const isWorkspaceSnapshotting = vi.fn((_workspacePath: string) => false);
   const worktrees = {
     get: vi.fn((_sessionId: string): string | null => null),
@@ -122,13 +126,13 @@ function fixture() {
       name: string,
       args: { path?: string },
       context: {
-        beforeEffect(): Promise<void>;
+        beforeEffect(scope?: "managed-file"): Promise<void>;
         beforeFileWrite(path: string, version: string): Promise<void>;
         onEffectStart(): void;
       },
     ): Promise<ToolExecutionResult> => {
       if (name === "write_file") {
-        await context.beforeEffect();
+        await context.beforeEffect("managed-file");
         await context.beforeFileWrite(`C:\\Fixture\\${args.path}`, "initial");
         context.onEffectStart();
         writes.push(args.path ?? "");
@@ -159,7 +163,13 @@ function fixture() {
     emit: (event: ChatStreamEvent) => events.push(event),
   } as unknown as ConstructorParameters<typeof ChatService>[0]);
   const controls = chat as unknown as Controls;
-  controls.availableTools = vi.fn(async () => []);
+  controls.availableTools = vi.fn(async () =>
+    ["read_file", "write_file"].map((name) => ({
+      name,
+      description: name,
+      parameters: { type: "object" },
+    })),
+  );
   controls.buildSystemPrompt = vi.fn(async () => "Fixture");
   controls.buildRuntimePromptContext = vi.fn(async () => "");
   controls.prepareProjectMemory = vi.fn(async () => {});
@@ -201,6 +211,224 @@ afterEach(() => {
   mocks.modelStream.mockReset();
   mocks.gitSnapshot.mockReset();
   mocks.gitSnapshot.mockResolvedValue(new Map());
+});
+
+describe("production agent routing and workspace protection", () => {
+  it.each(["code", "work", "chat"] as const)(
+    "uses one engine and keeps its permissions through the complete %s turn",
+    async (agentMode) => {
+      const f = fixture();
+      const session = {
+        ...f.session,
+        agentMode,
+        ...(agentMode === "chat" ? { workspacePath: null } : {}),
+      };
+      f.repository.updateSession(session.id, { agentMode, workspacePath: session.workspacePath });
+      f.getSnapshotPreferences.mockReturnValue({ autoCreate: true, managedFilesOnly: true });
+      const driver = vi.spyOn(ReactLoopAgent.prototype, "turn");
+      const legacy = vi.spyOn(
+        f.chat as unknown as { runChatTurns(): Promise<void> },
+        "runChatTurns",
+      );
+      let round = 0;
+      mocks.modelStream.mockImplementation(async function* () {
+        if (++round === 1) {
+          yield { type: "tool_call_started", index: 0, name: "write_file", callId: "write" };
+          yield {
+            type: "tool_call_arguments_delta",
+            index: 0,
+            delta: '{"path":"test.txt","content":"test"}',
+          };
+        } else yield { type: "text_delta", text: "Finished" };
+      });
+      try {
+        await f.controls.executeRun({
+          session,
+          provider: f.provider,
+          model: f.model,
+          runId: "run",
+          signal: new AbortController().signal,
+          generateTitle: false,
+        });
+        const checkpoint = f.repository.getSetting(`workbench.checkpoint.${session.id}`) as {
+          agentLoop?: unknown;
+        };
+        expect(f.events.some((event) => event.type === "run_completed")).toBe(true);
+        expect(driver).toHaveBeenCalledTimes(agentMode === "chat" ? 0 : 1);
+        expect(legacy).toHaveBeenCalledTimes(agentMode === "chat" ? 1 : 0);
+        expect(f.writes).toEqual(agentMode === "chat" ? [] : ["test.txt"]);
+        expect(f.snapshot).not.toHaveBeenCalled();
+        const trace = f.repository
+          .listTrajectory(session.id, "run")
+          .filter((e) => e.type.startsWith("dsh/"));
+        if (agentMode === "chat") {
+          expect(trace).toEqual([]);
+          expect(checkpoint.agentLoop).toBeUndefined();
+          expect(f.fileCheckpoint).not.toHaveBeenCalled();
+          expect(JSON.stringify(f.repository.getMessages(session.id))).toContain(
+            "CHAT_TOOL_DENIED",
+          );
+        } else {
+          expect(checkpoint.agentLoop).toMatchObject({
+            engine: "dsh",
+            phase: "turn/end",
+            reason: "completed",
+            step: 2,
+            attempt: 1,
+          });
+          expect(trace.map((e) => e.type)).toEqual([
+            "dsh/turn/start",
+            "dsh/step/start",
+            "dsh/request",
+            "dsh/tools",
+            "dsh/step/end",
+            "dsh/step/start",
+            "dsh/request",
+            "dsh/step/end",
+            "dsh/turn/end",
+          ]);
+          expect(trace.at(-1)?.payload).toMatchObject({
+            reason: "completed",
+            anchor: f.repository.getLastMessageIdentity(session.id),
+          });
+          expect(JSON.stringify(trace)).not.toContain("test.txt");
+          expect(f.fileCheckpoint).toHaveBeenCalledOnce();
+        }
+      } finally {
+        driver.mockRestore();
+        legacy.mockRestore();
+        f.database.close();
+      }
+    },
+  );
+  it.each(["work", "code"] as const)(
+    "records an undeclared %s call as denied without running hooks or a hidden fallback",
+    async (agentMode) => {
+      const f = fixture();
+      f.repository.updateSession(f.session.id, { agentMode });
+      f.controls.availableTools.mockResolvedValue([]);
+      let sent = false;
+      mocks.modelStream.mockImplementation(async function* () {
+        if (!sent) {
+          sent = true;
+          yield { type: "tool_call_started", name: "write_file", callId: "missing", index: 0 };
+          yield { type: "tool_call_arguments", index: 0, arguments: '{"path":"bad.txt"}' };
+        } else yield { type: "text_delta", text: "Denied" };
+      });
+      try {
+        await f.controls.executeRun({
+          session: { ...f.session, agentMode },
+          provider: f.provider,
+          model: f.model,
+          runId: "run",
+          signal: new AbortController().signal,
+          generateTitle: false,
+        });
+        expect(f.execute).not.toHaveBeenCalled();
+        expect(f.snapshot).not.toHaveBeenCalled();
+        expect(f.writes).toEqual([]);
+        expect(JSON.stringify(f.repository.getMessages(f.session.id))).toContain("UNKNOWN_TOOL");
+      } finally {
+        f.database.close();
+      }
+    },
+  );
+  it.each(["work", "code"] as const)(
+    "settles a cancelled %s approval and publishes the following undispatched command without starting it",
+    async (agentMode) => {
+      const f = fixture();
+      const controller = new AbortController();
+      const session = f.repository.updateSession(f.session.id, { agentMode });
+      f.controls.availableTools.mockResolvedValue([
+        { name: "run_command", description: "local", parameters: { type: "object" } },
+      ]);
+      f.execute.mockImplementation(async () => {
+        controller.abort(new Error("approval cancelled"));
+        return { output: "approval cancelled", isError: true };
+      });
+      mocks.modelStream.mockImplementation(async function* () {
+        for (const index of [0, 1]) {
+          yield { type: "tool_call_started", index, name: "run_command", callId: `cmd${index}` };
+          yield {
+            type: "tool_call_arguments",
+            index,
+            arguments: '{"command":"Write-Output local"}',
+          };
+        }
+      });
+      try {
+        await f.controls.executeRun({
+          session,
+          provider: f.provider,
+          model: f.model,
+          runId: "run",
+          signal: controller.signal,
+          generateTitle: false,
+        });
+        expect(f.execute).toHaveBeenCalledOnce();
+        expect(f.snapshot).not.toHaveBeenCalled();
+        expect(f.events.some((event) => event.type === "run_interrupted")).toBe(true);
+        const receipts = f.events.flatMap((event) =>
+          event.type === "assistant_message"
+            ? event.message.parts.filter((part) => part.type === "tool_result")
+            : [],
+        );
+        expect(receipts).toHaveLength(2);
+        for (const receipt of receipts)
+          expect(receipt.outcome).toMatchObject({
+            status: "cancelled",
+            effect: "none",
+            validation: { status: "validated", source: "builtin" },
+          });
+        expect(receipts[0]).toMatchObject({
+          callId: "cmd0",
+          outcome: { codes: ["TOOL_CANCELLED"] },
+        });
+        expect(receipts[1]).toMatchObject({
+          callId: "cmd1",
+          outcome: { codes: ["TOOL_NOT_DISPATCHED"] },
+        });
+        expect(f.repository.toolDispatch.outstandingForTurn(session.id, "run")).toEqual([]);
+      } finally {
+        f.database.close();
+      }
+    },
+  );
+  it("upgrades a target-only baseline once without replacing the first Git baseline", async () => {
+    const f = fixture();
+    const signal = new AbortController().signal;
+    f.getSnapshotPreferences.mockReturnValue({ autoCreate: true, managedFilesOnly: true });
+    f.controls.workspacePreparations.set("run", { session: f.session, signal });
+    try {
+      expect((await f.write("first", "run", signal)).isError).toBe(false);
+      expect(f.snapshot).not.toHaveBeenCalled();
+      await f.controls.ensureWorkspaceBaseline(f.session, "run", signal);
+      await f.controls.ensureWorkspaceBaseline(f.session, "run", signal);
+      expect(f.snapshot).toHaveBeenCalledOnce();
+      expect(mocks.gitSnapshot).toHaveBeenCalledOnce();
+      expect(f.fileCheckpoint).toHaveBeenCalledOnce();
+    } finally {
+      f.database.close();
+    }
+  });
+  it("fails a target-only write closed when recovery storage is exhausted", async () => {
+    const f = fixture();
+    const signal = new AbortController().signal;
+    f.getSnapshotPreferences.mockReturnValue({ autoCreate: true, managedFilesOnly: true });
+    f.fileCheckpoint.mockRejectedValue(new Error("SNAPSHOT_CHECKPOINT_LIMIT"));
+    f.controls.workspacePreparations.set("run", { session: f.session, signal });
+    try {
+      await expect(
+        f.write("file", "run", signal).catch((error) => ({ isError: true, output: String(error) })),
+      ).resolves.toMatchObject({
+        isError: true,
+        output: expect.stringContaining("SNAPSHOT_CHECKPOINT_LIMIT"),
+      });
+      expect(f.writes).toEqual([]);
+    } finally {
+      f.database.close();
+    }
+  });
 });
 
 describe("lazy workspace preparation", () => {
@@ -260,6 +488,7 @@ describe("lazy workspace preparation", () => {
 
   it("rechecks the effective worktree snapshot lock before calling the model", async () => {
     const f = fixture();
+    f.repository.updateSession(f.session.id, { executionMode: "worktree" });
     f.isWorkspaceSnapshotting.mockImplementation(
       (workspacePath) => workspacePath === "C:\\Isolated\\Fixture",
     );
@@ -272,7 +501,14 @@ describe("lazy workspace preparation", () => {
         signal: new AbortController().signal,
         generateTitle: false,
       });
-      expect(f.worktrees.ensure).toHaveBeenCalledWith(f.session.id, f.session.workspacePath);
+      const trace = f.repository.listTrajectory(f.session.id, "isolated-run");
+      expect(trace.map((e) => e.type)).toEqual(["dsh/turn/start", "dsh/turn/end"]);
+      expect(trace.at(-1)?.payload).toMatchObject({ step: 0, attempt: 0, reason: "error" });
+      expect(f.worktrees.ensure).toHaveBeenCalledWith(
+        f.session.id,
+        f.session.workspacePath,
+        expect.any(AbortSignal),
+      );
       expect(f.events).toContainEqual(
         expect.objectContaining({
           type: "run_failed",

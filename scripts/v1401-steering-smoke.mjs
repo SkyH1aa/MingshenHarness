@@ -64,7 +64,7 @@ const fixture = await createV1392DesktopFixture({
       return finish(memorySummary);
     }
     if ((body.instructions ?? "").includes("会话标题生成")) {
-      return finish("1.4.01 本地验收");
+      return finish("1.4.02 本地验收");
     }
     const inputText = collectStrings(body.input).join("\n");
     requestNumber += 1;

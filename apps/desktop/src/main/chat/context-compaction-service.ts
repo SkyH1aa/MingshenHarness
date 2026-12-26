@@ -42,6 +42,7 @@ import type { CompactionWatch, Repository, SessionHistoryRevision } from "../sto
 import { compressInput, historySummaryCut } from "../token-saver/input-compressor";
 import { TokenSaverService } from "../token-saver/token-saver-service";
 import { usageRecorder } from "../token-saver/usage";
+import { isChatSession } from "./agent-mode-policy";
 import { validateCompactionModel } from "./compaction-config";
 import { CompactionRequestCache, isTextCompactionRequest } from "./compaction-request-cache";
 import {
@@ -52,6 +53,7 @@ import {
   summarySegmentBudget,
   summarySegments,
 } from "./compaction-summary-segments";
+import { SessionSurface } from "./dsh/surface";
 import { HostContextService, hostContextKey } from "./host-context";
 
 interface Checkpoint {
@@ -2937,16 +2939,27 @@ export class ContextCompactionService {
         );
       return messages;
     }
+    const surface = isChatSession(input.session)
+      ? null
+      : new SessionSurface(newer, COMPACTION_WINDOW_TOOL_CALLS);
+    const cuts = surface?.compactable ?? compactionCuts(newer);
     let cut = window.partial
-      ? (checkedCompactionCuts(newer).at(-1) ?? 0)
+      ? ((surface?.balanced ?? checkedCompactionCuts(newer)).at(-1) ?? 0)
       : !input.manual && saverCut
-        ? saverCut
-        : safeCompactionCut(newer);
+        ? surface
+          ? (cuts.findLast((candidate) => candidate <= saverCut) ?? 0)
+          : saverCut
+        : surface
+          ? surface.selectCompactableRange(
+              input.manual ? 0 : Math.min(4096, Math.floor(input.model.contextWindow * 0.1)),
+              (message) => estimateTextTokens(JSON.stringify(message.parts)),
+            )
+          : safeCompactionCut(newer);
     // Switching to a smaller main model can invalidate the saved summary alone.
     // Keep its original through-anchor and leave any still-fitting raw tail untouched.
     if (needsRebase && !input.manual && !windowPressure && !saverCut) cut = 0;
     if (window.forceThroughSeq !== undefined) {
-      const requiredCut = checkedCompactionCuts(newer).find(
+      const requiredCut = (surface?.balanced ?? checkedCompactionCuts(newer)).find(
         (candidate) => (newer[candidate - 1]?.seq ?? 0) >= (window.forceThroughSeq ?? 0),
       );
       if (requiredCut === undefined)
@@ -2954,7 +2967,7 @@ export class ContextCompactionService {
       cut = Math.max(cut, requiredCut);
     }
     // If the recent tail alone fills the window, include more completed steps without splitting tool pairs.
-    for (const candidate of compactionCuts(newer).filter(
+    for (const candidate of cuts.filter(
       (candidate) => !window.partial && windowPressure && candidate > cut,
     )) {
       const tail = newer.slice(cut);

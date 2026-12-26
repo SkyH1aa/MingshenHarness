@@ -78,7 +78,16 @@ async function fixture() {
 describe("workspace snapshot management", () => {
   it("defaults automatic full snapshots on and persists an explicit opt-out independently of retention", async () => {
     const f = await fixture();
+    expect(f.service.getPreferences()).toEqual({ autoCreate: true, managedFilesOnly: true });
+    f.settings.set("workspace.snapshotPreferences", { autoCreate: true });
     expect(f.service.getPreferences()).toEqual({ autoCreate: true });
+    expect(f.service.setPreferences({ autoCreate: true, managedFilesOnly: true })).toEqual({
+      autoCreate: true,
+      managedFilesOnly: true,
+    });
+    expect(() =>
+      f.service.setPreferences({ autoCreate: true, managedFilesOnly: "false" }),
+    ).toThrow();
     expect(f.service.setPreferences({ autoCreate: false })).toEqual({ autoCreate: false });
     expect(f.service.getPreferences()).toEqual({ autoCreate: false });
     expect(

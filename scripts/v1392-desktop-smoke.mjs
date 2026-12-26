@@ -263,7 +263,7 @@ if (acceptanceMode && !isAbsolute(acceptanceArtifactPath ?? ""))
   throw new Error("1.4 desktop acceptance requires an absolute candidate path");
 const acceptanceEvidence = acceptanceMode ? {
   schemaVersion: 1,
-  version: "1.4.01",
+  version: "1.4.02",
   startedAt: new Date(smokeStartedAt).toISOString(),
   matrix: acceptanceEntries,
   lifecycle: [],
@@ -559,7 +559,7 @@ async function freshProfileSchemaProbe() {
   } finally {
     database.close();
   }
-  assert.equal(userVersion, 13, "A fresh 1.4.01 profile must create schema 13");
+  assert.equal(userVersion, 13, "A fresh 1.4.02 profile must create schema 13");
   for (const table of ACCEPTANCE_SCHEMA_TABLES)
     assert.ok(tables.includes(table), `Schema 13 is missing ${table}`);
   const backups = (await listProfileFiles()).filter((path) =>
@@ -1472,7 +1472,7 @@ function acceptanceExitEvidence(closeResult) {
 async function writeAcceptanceFailure(cause, closeResult) {
   const artifact = {
     schemaVersion: 1,
-    version: "1.4.01",
+    version: "1.4.02",
     success: false,
     status: "failed",
     smokePassed: false,
@@ -1668,7 +1668,7 @@ async function workTeam(localOrigin, secret) {
     if(!provider)throw new Error('Owned synthetic provider missing');
     await window.mingshen.updateProvider({providerId:provider.id,name:provider.name,baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer'});
     await window.mingshen.updateProviderKey({providerId:provider.id,keyId:provider.activeKeyId,label:'Synthetic fixture',apiKey:${q(secret)},neverReveal:true});
-    const session=await window.mingshen.createSession({providerId:base.providerId,modelId:base.modelId,workspacePath:${q(fixture.workspace)},permissionMode:'full_access',executionMode:'host',agentMode:'code',reasoningLevel:'low',title:'1.4.01 work-team'});
+    const session=await window.mingshen.createSession({providerId:base.providerId,modelId:base.modelId,workspacePath:${q(fixture.workspace)},permissionMode:'full_access',executionMode:'host',agentMode:'code',reasoningLevel:'low',title:'1.4.02 work-team'});
     await window.mingshen.setProjectMemoryEnabled(session.id,false);
     await window.mingshen.setSessionAgentTeam({sessionId:session.id,teamId:${q(team.id)},enabled:false});
     return session;})()`);
@@ -1702,7 +1702,7 @@ try {
   if (acceptanceMode) acceptanceEvidence.schema = await freshProfileSchemaProbe();
   if (phase === "scheduler" || phase === "menu" || phase === "work") {
     assert.ok(process.env.MSH_1392_DESKTOP_RESUME_RECEIPT, "Scheduler continuation requires the prior owned synthetic fixture");
-    sessions = await fixture.renderer.evaluate("window.mingshen.listSessionPage({query:'1.4.01 ',agentMode:'code',limit:100}).then(page=>Object.fromEntries(page.sessions.filter(s=>s.title.startsWith('1.4.01 ')).map(s=>[s.title.slice('1.4.01 '.length),s])))");
+    sessions = await fixture.renderer.evaluate("window.mingshen.listSessionPage({query:'1.4.02 ',agentMode:'code',limit:100}).then(page=>Object.fromEntries(page.sessions.filter(s=>s.title.startsWith('1.4.02 ')).map(s=>[s.title.slice('1.4.02 '.length),s])))");
     team = (await fixture.renderer.evaluate("window.mingshen.listAgentTeams()"))[0];
     assert.ok(sessions.empty);
     if (phase === "scheduler") { assert.ok(sessions.team && team); await scheduler(); }
@@ -1713,7 +1713,7 @@ try {
       await menuKeyboardProbe("solid-menu-keyboard-probe");
     }
   } else {
-  await writeFile(join(fixture.workspace, "brief.md"), "# Local acceptance\n\nThis synthetic brief is used only by the isolated 1.4.01 desktop test.\n");
+  await writeFile(join(fixture.workspace, "brief.md"), "# Local acceptance\n\nThis synthetic brief is used only by the isolated 1.4.02 desktop test.\n");
   const sessionNames = [
     "single",
     "subagent",
@@ -1762,17 +1762,17 @@ try {
     });
   }
   await fixture.renderer.evaluate(`(async()=>{
-    const provider=await window.mingshen.createProvider({name:'1.4.01 local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic fixture',neverReveal:true});
-    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.01 local fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text','image'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
+    const provider=await window.mingshen.createProvider({name:'1.4.02 local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic fixture',neverReveal:true});
+    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.02 local fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text','image'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
     const primaryModelId=catalog.models.find(model=>model.modelId==='v1392-desktop-fixture').id;
-    const alternate=await window.mingshen.createModel({providerId:provider.id,modelId:'v1400-subagent-override',displayName:'1.4.01 local SubAgent override',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
+    const alternate=await window.mingshen.createModel({providerId:provider.id,modelId:'v1400-subagent-override',displayName:'1.4.02 local SubAgent override',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
     const globalModelId=alternate.models.find(model=>model.modelId==='v1400-subagent-override').id;
     const base={providerId:provider.id,modelId:primaryModelId,workspacePath:${q(fixture.workspace)},permissionMode:'full_access',executionMode:'host',agentMode:'code',reasoningLevel:'low'};
     await window.mingshen.setProjectTrust(${q(fixture.workspace)},true);
     await window.mingshen.setModelRetrySettings({maxRetries:0});
     for(const server of await window.mingshen.listMcpServers())if(server.enabled)await window.mingshen.setMcpServerEnabled(server.id,false);
-    const result={};for(const name of ${q(sessionNames)}){result[name]=await window.mingshen.createSession({...base,title:'1.4.01 '+name});await window.mingshen.setProjectMemoryEnabled(result[name].id,false)};
-    for(const [name,role]of [['V1392 Primary','primary'],['V1392 SubAgent','subagent']])await window.mingshen.saveAgentProfile({name,role,description:'Synthetic 1.4.01 member',instructions:'Verify only the supplied synthetic local brief.',readOnly:true,enabled:true,modelId:primaryModelId,applicableModes:['code','work']});
+    const result={};for(const name of ${q(sessionNames)}){result[name]=await window.mingshen.createSession({...base,title:'1.4.02 '+name});await window.mingshen.setProjectMemoryEnabled(result[name].id,false)};
+    for(const [name,role]of [['V1392 Primary','primary'],['V1392 SubAgent','subagent']])await window.mingshen.saveAgentProfile({name,role,description:'Synthetic 1.4.02 member',instructions:'Verify only the supplied synthetic local brief.',readOnly:true,enabled:true,modelId:primaryModelId,applicableModes:['code','work']});
     return {sessions:result,modelIds:{primary:primaryModelId,global:globalModelId}}})()`).then((value) => { sessions = value.sessions; fixtureModelIds = value.modelIds; });
   if (acceptanceMode) await insertAttachmentHistoryFixtures();
   await fixture.reload("simple");

@@ -18,6 +18,7 @@ import { runAppServicesShutdown } from "./app-services-shutdown";
 import { BrowserService } from "./browser/browser-service";
 import { GitHubService } from "./browser/github-service";
 import { ChatService } from "./chat/chat-service";
+import { recoverSettledAgentTurn } from "./chat/dsh/session";
 import { QueuedPromptService } from "./chat/queued-prompt-service";
 import { canQueueRuntimeEvent, RuntimeEventDelivery } from "./chat/runtime-event-delivery";
 import { createRuntimeEventDiagnostics } from "./chat/runtime-event-diagnostics";
@@ -848,6 +849,8 @@ export function createAppServices(input: {
     runSettlementService,
   );
   const settlementRecoveryInput: RunSettlementRecoveryInput = {
+    closeInterruptedCheckpoint: (sessionId, runId) =>
+      recoverSettledAgentTurn(repository, sessionId, runId),
     getRun: (runId) => {
       try {
         return runtimeService.getRun(runId);

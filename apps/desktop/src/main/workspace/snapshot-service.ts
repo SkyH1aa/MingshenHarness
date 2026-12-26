@@ -14,6 +14,7 @@ import {
   listGuardedWorkspaceFiles,
 } from "./guarded-workspace-io";
 import { safeFilePath } from "./safe-file-path";
+import { SerialAdmission } from "./serial-admission";
 import { workspacePathsOverlap } from "./workspace-path-overlap";
 
 const IGNORED_DIRECTORIES = new Set([
@@ -249,7 +250,7 @@ async function readManifest(path: string): Promise<SnapshotManifest | null> {
 }
 
 export class SnapshotService {
-  private partialCreateTail: Promise<void> = Promise.resolve();
+  private readonly checkpoints = new SerialAdmission();
   private readonly lockedSnapshots = new Set<string>();
   private readonly restoringWorkspaces = new Set<string>();
   private readonly capturingWorkspaces = new Set<string>();
@@ -265,13 +266,13 @@ export class SnapshotService {
 
   getPreferences(): SnapshotPreferences {
     const stored = this.options.settings?.getSetting(SNAPSHOT_PREFERENCES_KEY);
-    return {
-      autoCreate:
-        !stored ||
-        typeof stored !== "object" ||
-        Array.isArray(stored) ||
-        (stored as { autoCreate?: unknown }).autoCreate !== false,
-    };
+    if (stored == null) return { autoCreate: true, managedFilesOnly: true };
+    if (typeof stored !== "object" || Array.isArray(stored)) return { autoCreate: true };
+    const saved = stored as Partial<SnapshotPreferences>;
+    if (saved.autoCreate === false) return { autoCreate: false };
+    if (saved.autoCreate === true && saved.managedFilesOnly === true)
+      return { autoCreate: true, managedFilesOnly: true };
+    return { autoCreate: true };
   }
 
   setPreferences(input: unknown): SnapshotPreferences {
@@ -279,11 +280,16 @@ export class SnapshotService {
       !input ||
       typeof input !== "object" ||
       Array.isArray(input) ||
-      typeof (input as { autoCreate?: unknown }).autoCreate !== "boolean"
+      typeof (input as { autoCreate?: unknown }).autoCreate !== "boolean" ||
+      ("managedFilesOnly" in input && typeof input.managedFilesOnly !== "boolean")
     )
       throw new Error("自动创建快照设置无效。");
     if (!this.options.settings) throw new Error("快照设置不可用。");
-    const preferences = { autoCreate: (input as SnapshotPreferences).autoCreate };
+    const { autoCreate, managedFilesOnly } = input as SnapshotPreferences;
+    const preferences = {
+      autoCreate,
+      ...(autoCreate && managedFilesOnly ? { managedFilesOnly: true } : {}),
+    };
     this.options.settings.setSetting(SNAPSHOT_PREFERENCES_KEY, preferences);
     return preferences;
   }
@@ -420,6 +426,7 @@ export class SnapshotService {
     runId: string;
     workspacePath: string;
     signal?: AbortSignal;
+    onProgress?: (copied: number, total: number) => void;
   }): Promise<SnapshotView> {
     input.signal?.throwIfAborted();
     const id = randomUUID();
@@ -453,24 +460,34 @@ export class SnapshotService {
           "utf8",
         );
         input.signal?.throwIfAborted();
-        copyMayStillBeRunning = true;
-        const copied = await applyGuardedOperations(
-          {
-            root: filesRoot,
-            sourceRoot: workspacePath,
-            operations: files.map((file) => ({
-              kind: "copy" as const,
-              sourcePath: file,
-              targetPath: file,
-              createParents: true,
-            })),
-          },
-          input.signal ? { signal: input.signal } : {},
-        );
+        // Yield the guard to other sessions between batches. The incomplete
+        // marker stays in place until every batch has been acknowledged.
+        input.onProgress?.(0, files.length);
+        for (let offset = 0; offset < files.length; offset += 128) {
+          input.signal?.throwIfAborted();
+          const batch = files.slice(offset, offset + 128);
+          copyMayStillBeRunning = true;
+          const copied = await applyGuardedOperations(
+            {
+              root: filesRoot,
+              sourceRoot: workspacePath,
+              operations: batch.map((file) => ({
+                kind: "copy" as const,
+                sourcePath: file,
+                targetPath: file,
+                createParents: true,
+              })),
+            },
+            input.signal ? { signal: input.signal } : {},
+          );
+          copyMayStillBeRunning = false;
+          input.signal?.throwIfAborted();
+          if (copied.copied !== batch.length) throw new Error("快照复制数量不匹配。");
+          totalBytes += copied.bytes;
+          if (totalBytes > SNAPSHOT_MAX_BYTES) throw new Error("快照期间文件增长超过 1 GiB。");
+          input.onProgress?.(offset + batch.length, files.length);
+        }
         copyMayStillBeRunning = false;
-        input.signal?.throwIfAborted();
-        totalBytes = copied.bytes;
-        if (totalBytes > SNAPSHOT_MAX_BYTES) throw new Error("快照期间文件增长超过 1 GiB。");
       } else {
         for (const file of files) {
           input.signal?.throwIfAborted();
@@ -523,18 +540,9 @@ export class SnapshotService {
     runId: string;
     workspacePath: string;
     paths: string[];
+    signal?: AbortSignal;
   }): Promise<SnapshotView> {
-    const previous = this.partialCreateTail;
-    let release!: () => void;
-    this.partialCreateTail = new Promise<void>((resolvePromise) => {
-      release = resolvePromise;
-    });
-    await previous;
-    try {
-      return await this.createFileCheckpointLocked(input);
-    } finally {
-      release();
-    }
+    return this.checkpoints.run(() => this.createFileCheckpointLocked(input), input.signal);
   }
 
   private async createFileCheckpointLocked(input: {
@@ -542,7 +550,10 @@ export class SnapshotService {
     runId: string;
     workspacePath: string;
     paths: string[];
+    signal?: AbortSignal;
   }): Promise<SnapshotView> {
+    input.signal?.throwIfAborted();
+    const guardOptions = input.signal ? { signal: input.signal } : {};
     const workspacePath = resolve(input.workspacePath);
     assertSnapshotStorageOutsideWorkspace(workspacePath, resolve(this.snapshotRoot));
     const scopedPaths = await resolveCheckpointPaths(workspacePath, input.paths);
@@ -554,6 +565,7 @@ export class SnapshotService {
       const inspections = await inspectGuardedPaths(
         workspacePath,
         scopedPaths.map((path) => path.relativePath),
+        guardOptions,
       );
       for (const inspection of inspections) {
         if (inspection.state === "missing") {
@@ -598,9 +610,10 @@ export class SnapshotService {
       }
     }
 
-    const runCheckpoints = (await this.readAllManifests()).filter(
-      (manifest) => manifest.kind === "partial" && manifest.runId === input.runId,
-    );
+    const runCheckpoints = (
+      await this.readAllManifests(() => Boolean(input.signal?.aborted))
+    ).filter((manifest) => manifest.kind === "partial" && manifest.runId === input.runId);
+    input.signal?.throwIfAborted();
     if (runCheckpoints.length >= MAX_PARTIAL_CHECKPOINTS_PER_RUN) {
       throw new Error(
         `SNAPSHOT_CHECKPOINT_LIMIT: 同一运行最多创建 ${MAX_PARTIAL_CHECKPOINTS_PER_RUN} 个文件检查点，请结束当前轮次后继续。`,
@@ -641,17 +654,23 @@ export class SnapshotService {
           }),
           "utf8",
         );
-        copyMayStillBeRunning = true;
-        const copied = await applyGuardedOperations({
-          root: filesRoot,
-          sourceRoot: workspacePath,
-          operations: files.map((file) => ({
-            kind: "copy" as const,
-            sourcePath: file,
-            targetPath: file,
-            createParents: true,
-          })),
-        });
+        input.signal?.throwIfAborted();
+        copyMayStillBeRunning = files.length > 0;
+        const copied = files.length
+          ? await applyGuardedOperations(
+              {
+                root: filesRoot,
+                sourceRoot: workspacePath,
+                operations: files.map((file) => ({
+                  kind: "copy" as const,
+                  sourcePath: file,
+                  targetPath: file,
+                  createParents: true,
+                })),
+              },
+              guardOptions,
+            )
+          : { copies: [], bytes: 0 };
         copyMayStillBeRunning = false;
         for (const copy of copied.copies) {
           if (copy.bytes > PARTIAL_CHECKPOINT_MAX_FILE_BYTES) {
@@ -690,14 +709,18 @@ export class SnapshotService {
       }
 
       if (process.platform === "win32") {
-        await applyGuardedOperations({
-          root: workspacePath,
-          operations: missingPaths.map((missingPath) => ({
-            kind: "assert" as const,
-            path: missingPath,
-            state: "missing" as const,
-          })),
-        });
+        if (missingPaths.length)
+          await applyGuardedOperations(
+            {
+              root: workspacePath,
+              operations: missingPaths.map((missingPath) => ({
+                kind: "assert" as const,
+                path: missingPath,
+                state: "missing" as const,
+              })),
+            },
+            guardOptions,
+          );
       } else {
         for (const missingPath of missingPaths) {
           try {
@@ -709,6 +732,7 @@ export class SnapshotService {
         }
       }
 
+      input.signal?.throwIfAborted();
       const manifest: PartialSnapshotManifest = {
         id,
         sessionId: input.sessionId,

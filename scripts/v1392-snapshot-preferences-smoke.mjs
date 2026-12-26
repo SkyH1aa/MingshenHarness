@@ -227,26 +227,31 @@ try {
     }
   }
   const setup = await fixture.renderer.evaluate(`(async()=>{
-    const provider=await window.mingshen.createProvider({name:'1.4.01 snapshot local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic snapshot fixture',neverReveal:true});
-    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.01 snapshot fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
+    const provider=await window.mingshen.createProvider({name:'1.4.02 snapshot local acceptance',baseUrl:${q(`${localOrigin}/v1`)},protocol:'openai_responses',authMode:'bearer',apiKey:${q(secret)},keyLabel:'Synthetic snapshot fixture',neverReveal:true});
+    const catalog=await window.mingshen.createModel({providerId:provider.id,modelId:'v1392-desktop-fixture',displayName:'1.4.02 snapshot fixture',contextWindow:128000,maxOutputTokens:2048,inputModalities:['text'],toolCalls:true,parallelToolCalls:true,reasoningLevels:['low','medium','high'],anthropicNoneBehavior:'disabled'});
     const base={providerId:provider.id,modelId:catalog.models[0].id,permissionMode:'full_access',executionMode:'host',agentMode:'code',reasoningLevel:'low'};
     await window.mingshen.setModelRetrySettings({maxRetries:0});
     for(const server of await window.mingshen.listMcpServers())if(server.enabled)await window.mingshen.setMcpServerEnabled(server.id,false);
-    const sessions={};for(const [name,path]of Object.entries(${q(workspaces)})){await window.mingshen.setProjectTrust(path,true);sessions[name]=await window.mingshen.createSession({...base,workspacePath:path,title:'1.4.01 snapshot '+name});await window.mingshen.setProjectMemoryEnabled(sessions[name].id,false)};
+    const sessions={};for(const [name,path]of Object.entries(${q(workspaces)})){await window.mingshen.setProjectTrust(path,true);sessions[name]=await window.mingshen.createSession({...base,workspacePath:path,title:'1.4.02 snapshot '+name});await window.mingshen.setProjectMemoryEnabled(sessions[name].id,false)};
     return{providerId:provider.id,sessions};})()`);
   sessions = setup.sessions; providerId = setup.providerId;
   await fixture.reload("simple");
   await fixture.resize("snapshot-preferences-wide", 1440, 900);
   fixture.setStage("default-auto-on-real-mutation-control");
   await openSnapshots();
-  await assertPreference(true, "fresh-profile-default");
+  const scoped = "document.querySelector('[data-testid=snapshot-managed-files]')";
+  await waitFor(fixture.renderer, 'Boolean(' + scoped + '?.checked)&&!' + scoped + '.disabled');
+  assert.deepEqual(await fixture.renderer.evaluate("window.mingshen.getSnapshotPreferences()"), { autoCreate: true, managedFilesOnly: true });
+  await fixture.click(scoped);
+  await waitFor(fixture.renderer, '!' + scoped + '.checked&&!' + scoped + '.disabled');
+  await assertPreference(true, "explicit-full-before-first-edit");
   await closeSettings();
   assert.equal((await snapshotList(workspaces.on)).length, 0);
   const enabledRun = await mutate(sessions.on, "AUTO_ON");
   const enabled = (await snapshotList(workspaces.on)).filter((snapshot) => snapshot.runId === enabledRun.runId);
   const full = enabled.filter((snapshot) => snapshot.kind === "full");
-  assert.equal(full.length, 1, "Default-on first actual mutation must produce its automatic full snapshot");
-  await diskSnapshot(full[0], sourceFiles, "default-on-pre-mutation-full");
+  assert.equal(full.length, 1, "Explicit full first actual mutation must produce its automatic full snapshot");
+  await diskSnapshot(full[0], sourceFiles, "explicit-pre-mutation-full");
 
   fixture.setStage("disable-through-real-settings-and-reload");
   await openSnapshots();

@@ -1,6 +1,6 @@
 # Mingshen 系统提示词设计
 
-当前文档身份：1.4.01 源码实验候选。
+当前文档身份：1.4.02 源码实验候选。
 
 提示词源文件位于 `apps/desktop/resources/prompts/`。它们是产品行为的一部分，必须版本化、测试并随安装包发布。
 
@@ -35,7 +35,7 @@
 
 ```json
 {
-  "app_version": "1.4.01",
+  "app_version": "1.4.02",
   "agent_depth": 0,
   "locale": "zh-CN",
   "os": "Windows 11",

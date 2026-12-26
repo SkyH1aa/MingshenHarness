@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { GuardedIoProcess } from "./guarded-io-process";
 import { GuardedProtocolLines } from "./guarded-protocol-lines";
+import { SerialAdmission } from "./serial-admission";
 
 const WINDOWS_POWERSHELL = process.env.SystemRoot
   ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -1912,7 +1913,15 @@ class GuardedIoWorker {
       return this.failSend("受保护文件守护进程返回了无效 JSON。");
     }
     if (response.id !== id) await this.failSend("受保护文件守护进程返回了不匹配的请求 id。");
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // The line decoder consumes the entire chunk synchronously. Give queued IO
+    // one turn to report surplus lines. Keep the commit grace period for writes.
+    if (
+      ["read", "stat", "inspect", "list", "listdir", "listdir-page"].includes(
+        String((request as { kind?: unknown }).kind),
+      )
+    )
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    else await new Promise((resolve) => setTimeout(resolve, 25));
     if (this.protocolFailure) {
       await this.stop().catch(() => undefined);
       throw this.protocolFailure;
@@ -2061,7 +2070,7 @@ class GuardedIoWorker {
 }
 
 let worker: GuardedIoWorker | null = null;
-let requestTail: Promise<void> = Promise.resolve();
+const requests = new SerialAdmission();
 
 function abortError(): Error {
   const error = new Error("受保护文件操作已取消。");
@@ -2106,48 +2115,51 @@ async function getWorker(
 async function runRequest<T>(
   request: Omit<Record<string, unknown>, "id">,
   options: GuardedIoOptions = {},
+  onDispatch?: () => void,
 ): Promise<T> {
   const requestEpoch = shutdownEpoch;
   if (shuttingDown) return Promise.reject(new Error("受保护文件服务正在关闭。"));
-  const operation = requestTail.then(async () => {
-    assertRequestActive(requestEpoch);
-    if (guardedIoFailure) throw guardedIoFailure;
-    const signal = options.signal ?? new AbortController().signal;
-    if (signal.aborted) throw abortError();
-    const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-    const deadline = Date.now() + timeoutMs;
-    const active = await getWorker(requestEpoch, signal, timeoutMs);
-    assertRequestActive(requestEpoch);
-    if (signal.aborted) throw abortError();
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      await active.stop();
-      throw new Error("受保护文件操作超过整体期限。");
-    }
-    const id = randomUUID();
-    try {
-      const response = await active.send({ ...request, id }, signal, remaining);
-      return response.result as T;
-    } catch (error) {
-      if (
-        worker === active &&
-        (signal.aborted ||
-          active.isClosed ||
-          active.isStopping ||
-          (error instanceof Error && /超过整体期限|守护进程/.test(error.message)))
-      ) {
-        if (worker === active) worker = null;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  return requests.run(
+    async () => {
+      assertRequestActive(requestEpoch);
+      if (guardedIoFailure) throw guardedIoFailure;
+      const signal = options.signal ?? new AbortController().signal;
+      if (signal.aborted) throw abortError();
+      const budget = deadline - Date.now();
+      if (budget <= 0) throw new Error("受保护文件操作排队超过整体期限，未执行。");
+      const active = await getWorker(requestEpoch, signal, budget);
+      assertRequestActive(requestEpoch);
+      if (signal.aborted) throw abortError();
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        await active.stop();
+        throw new Error("受保护文件操作超过整体期限。");
       }
-      throw error;
-    } finally {
-      active.scheduleIdleStop(options.idleTimeoutMs);
-    }
-  });
-  requestTail = operation.then(
-    () => undefined,
-    () => undefined,
+      const id = randomUUID();
+      try {
+        onDispatch?.();
+        const response = await active.send({ ...request, id }, signal, remaining);
+        return response.result as T;
+      } catch (error) {
+        if (
+          worker === active &&
+          (signal.aborted ||
+            active.isClosed ||
+            active.isStopping ||
+            (error instanceof Error && /超过整体期限|守护进程/.test(error.message)))
+        ) {
+          if (worker === active) worker = null;
+        }
+        throw error;
+      } finally {
+        active.scheduleIdleStop(options.idleTimeoutMs);
+      }
+    },
+    options.signal,
+    timeoutMs,
   );
-  return operation;
 }
 
 export interface GuardedIoOptions {
@@ -2350,6 +2362,7 @@ export async function writeGuardedFile(
   const replacementHash = createHash("sha256").update(content).digest("hex");
   const temporaryPath = join(dirname(relativePath), `.mh-cas-${randomUUID()}.tmp`);
   const backupPath = join(dirname(relativePath), `.mh-cas-${randomUUID()}.bak`);
+  let dispatched = false;
   try {
     return await runRequest<{ size: number; sha256: string }>(
       {
@@ -2365,9 +2378,12 @@ export async function writeGuardedFile(
         holdMilliseconds: Math.min(Math.trunc(holdMilliseconds), 5_000),
       },
       options,
+      () => {
+        dispatched = true;
+      },
     );
   } catch (error) {
-    if (error instanceof GuardedWritePreconditionError) throw error;
+    if (!dispatched || error instanceof GuardedWritePreconditionError) throw error;
     let recoveryState = "unavailable";
     let recoveryDetail = "";
     try {
@@ -2461,7 +2477,7 @@ export async function stopGuardedWorkspaceIo(): Promise<void> {
     }
     // stopOnce rejects protocol waiters before waiting for native closure, so
     // this drain is bounded by the same explicit worker stop timeout.
-    await requestTail;
+    await requests.drain();
     if (stopFailure) throw stopFailure;
   })()
     .then(() => {

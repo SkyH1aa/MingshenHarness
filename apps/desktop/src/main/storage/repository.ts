@@ -70,6 +70,8 @@ import type {
   SessionPageInput,
   SessionQuestionMarker,
 } from "../../shared/session-catalog";
+import type { ExecutionCheckpoint } from "../../shared/workbench";
+import { closeInterruptedTurn } from "../chat/dsh/session";
 import { forkHostContext, hostContextKey } from "../chat/host-context";
 import { ToolDispatchOutbox } from "../chat/tool-dispatch-outbox";
 import { warmStartupIndexes } from "./startup-index-warmup";
@@ -662,16 +664,18 @@ export class Repository {
       const key = asString(row.key);
       if ([...protectedSessionIds].some((sessionId) => key.endsWith(sessionId))) continue;
       try {
-        const checkpoint = JSON.parse(asString(row.value_json)) as {
-          state: string;
-          updatedAt: string;
-        };
+        const checkpoint = JSON.parse(asString(row.value_json)) as ExecutionCheckpoint;
         if (checkpoint.state !== "running") continue;
-        this.setSetting(key, {
-          ...checkpoint,
-          state: "interrupted",
-          updatedAt: new Date().toISOString(),
-        });
+        checkpoint.state = "interrupted";
+        checkpoint.updatedAt = new Date().toISOString();
+        const sessionId = key.slice("workbench.checkpoint.".length);
+        if (
+          checkpoint.agentLoop?.engine === "dsh" &&
+          checkpoint.agentLoop.phase !== "turn/end" &&
+          this.getSession(sessionId)?.agentMode !== "chat"
+        ) {
+          closeInterruptedTurn(this, sessionId, checkpoint);
+        } else this.setSetting(key, checkpoint);
       } catch {
         /* Leave invalid historical metadata available for diagnostics. */
       }

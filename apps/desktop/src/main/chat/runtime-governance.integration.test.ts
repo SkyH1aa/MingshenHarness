@@ -191,7 +191,7 @@ function fixture(options: FixtureOptions = {}) {
       render: vi.fn(() => ""),
     },
     promptDirectory,
-    appVersion: "1.4.01",
+    appVersion: "1.4.02",
     toolRegistry: {
       descriptors: () => [],
       hasRunningCommands: () => false,

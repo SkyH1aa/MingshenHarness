@@ -26,6 +26,7 @@ const modelStream = vi.hoisted(() => vi.fn());
 vi.mock("../providers/model-stream", async (original) => ({
   ...(await original<typeof import("../providers/model-stream")>()),
   streamModelTurn: modelStream,
+  streamModelAttempt: modelStream,
 }));
 
 const cleanups: Array<() => Promise<void>> = [];

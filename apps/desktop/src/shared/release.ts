@@ -1,4 +1,4 @@
-export const APP_VERSION = "1.4.01";
+export const APP_VERSION = "1.4.02";
 export const POLICY_VERSION = "2026-11-04.3";
 export const RELEASE_LINKS = {
   githubClientId: "Ov23liHKDMKPcqU8e7xd",

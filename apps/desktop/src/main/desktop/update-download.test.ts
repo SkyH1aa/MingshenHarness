@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractUpdateInstaller, fetchUpdateArchive } from "./update-package";
 import { parseGitHubRelease, parseRelease, UpdateService } from "./update-service";
 
-const version = "1.4.02";
+const version = "1.4.03";
 const name = `MingshenHarness-${version}-x64.exe`;
 const updateName = `MingshenHarness-${version}-x64.zip`;
 function executable(): Uint8Array {

@@ -1,6 +1,6 @@
 # Supabase 部署与版本发布
 
-当前文档身份：1.4.01 源码实验候选。本地试用安装器、更新 ZIP 和 Magpie ZIP 已生成，尚未上传或发布为 GitHub Release；本版没有发布 SQL。此前安装器、更新 ZIP、Magpie ZIP 与旧客户端过渡 SQL 保持历史原样，且未执行云端 SQL。
+当前文档身份：1.4.02 源码实验候选。本地试用安装器、更新 ZIP 和 Magpie ZIP 已生成，尚未上传或发布为 GitHub Release；本版没有发布 SQL。此前安装器、更新 ZIP、Magpie ZIP 与旧客户端过渡 SQL 保持历史原样，且未执行云端 SQL。
 
 ## 1. 首次部署
 
@@ -51,7 +51,7 @@ select * from public.mingshen_get_latest_release_v2();
 
 从 **1.4.00** 起，桌面更新服务直接读取 `https://api.github.com/repos/SkyH1aa/MingshenHarness/releases/latest`，只接受非草稿、非预发布的版本匹配 Release ZIP，验证 GitHub digest 后再复用下载包的 HTTPS、大小、SHA-256、ZIP CRC 与安装器校验。GitHub API 失败时不会回退到 Supabase。后续 1.4.01 及更高版本只需发布 GitHub Release，不必新增 SQL 行；Supabase 仍保留旧 RPC 供旧客户端读取桥接记录。
 
-1.4.01 的本地试用安装器、版本匹配更新 ZIP 与 Magpie 独立 ZIP 已生成，但尚未上传或发布；本版没有需要执行的发布 SQL。只有在完成相应验收并由维护者决定发布后，才可创建稳定 GitHub Release；1.4.00 及更高客户端不依赖新 SQL 行。本地打包与 SQL 静态核对不等于公开发布或云端执行。尚未创建 Release、上传附件或执行 SQL 时，旧客户端无法通过 1.4.00 过渡记录更新；不要提前执行未上传资产对应的 SQL。
+1.4.02 的本地试用安装器、版本匹配更新 ZIP 与 Magpie 独立 ZIP 已生成，但尚未上传或发布；本版没有需要执行的发布 SQL。只有在完成相应验收并由维护者决定发布后，才可创建稳定 GitHub Release；1.4.00 及更高客户端不依赖新 SQL 行。本地打包与 SQL 静态核对不等于公开发布或云端执行。尚未创建 Release、上传附件或执行 SQL 时，旧客户端无法通过 1.4.00 过渡记录更新；不要提前执行未上传资产对应的 SQL。
 
 **1.3.92 Windows x64 历史正式发布**的旧脚本仍保存在 `supabase/publish-release-1.3.92.sql`。不要把历史 ZIP 元数据用于 1.4.00。
 

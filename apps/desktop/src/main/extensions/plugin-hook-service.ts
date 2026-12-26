@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import type { ApprovalRequest, ExtensionView, SessionView } from "../../shared/domain";
 import type { ManagedCapability } from "../../shared/managed-policy";
 import {
@@ -478,7 +479,16 @@ export function runHookCommand(
         process.env.SystemRoot
           ? `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
           : "powershell.exe",
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          // Windows PowerShell 5 defaults to a legacy console code page. The
+          // host sends JSON and reads both streams as UTF-8, including paths.
+          "[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);\n" +
+            command,
+        ],
         {
           cwd,
           windowsHide: true,
@@ -654,14 +664,17 @@ export function runHookCommand(
       childSpawned = true;
       if (interruption) terminate();
     });
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (output.length < MAX_HOOK_COMMAND_OUTPUT_CHARS)
-        output = (output + chunk.toString("utf8")).slice(0, MAX_HOOK_COMMAND_OUTPUT_CHARS);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (output.length < MAX_HOOK_COMMAND_OUTPUT_CHARS)
-        output = (output + chunk.toString("utf8")).slice(0, MAX_HOOK_COMMAND_OUTPUT_CHARS);
-    });
+    for (const stream of [child.stdout, child.stderr]) {
+      const decoder = new StringDecoder("utf8");
+      const append = (text: string) => {
+        if (output.length < MAX_HOOK_COMMAND_OUTPUT_CHARS)
+          output = (output + text).slice(0, MAX_HOOK_COMMAND_OUTPUT_CHARS);
+      };
+      stream.on("data", (chunk: Buffer) => {
+        if (output.length < MAX_HOOK_COMMAND_OUTPUT_CHARS) append(decoder.write(chunk));
+      });
+      stream.once("end", () => append(decoder.end()));
+    }
     child.stdin.on("error", () => undefined);
     try {
       child.stdin.end(JSON.stringify(stdinPayload));

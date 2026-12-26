@@ -4,6 +4,12 @@ import type { ToolOutcome } from "../../shared/tool-outcome";
 
 type ToolResultPart = Extract<MessagePart, { type: "tool_result" }>;
 type Phase = "queued" | "reading" | "dispatched" | "hook" | "settled";
+type OutstandingCall = {
+  callId: string;
+  seq: number;
+  name: string | null;
+  phase: Phase;
+};
 interface Receipt {
   phase: Phase;
   effect: ToolOutcome["effect"] | null;
@@ -73,6 +79,21 @@ export class ToolDispatchOutbox {
         "delete from chat_tool_dispatch_v1 where session_id = ? and run_id = ? and call_id = ?",
       )
       .run(sessionId, runId, callId);
+  }
+
+  /** Outstanding requests in committed assistant order, including a crash
+   * between enqueuing the assistant message and saving the step checkpoint. */
+  outstandingForTurn(sessionId: string, runId: string): OutstandingCall[] {
+    return this.db
+      .prepare(
+        `select d.call_id as callId, m.seq as seq, d.phase,
+       (select json_extract(p.value, '$.name') from json_each(m.parts_json) p
+         where json_extract(p.value,'$.type') = 'tool_call' and json_extract(p.value,'$.callId') = d.call_id limit 1) as name
+       from chat_tool_dispatch_v1 d
+       join messages m on m.id = d.message_id and m.session_id = d.session_id
+       where d.session_id = ? and d.run_id = ? order by m.seq, d.rowid`,
+      )
+      .all(sessionId, runId) as OutstandingCall[];
   }
 
   recover(sessionId: string, seq: number, callId: string, name: string): ToolResultPart {

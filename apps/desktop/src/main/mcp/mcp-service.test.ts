@@ -34,7 +34,7 @@ describe("McpService", () => {
   it("reads plugin ownership once when listing many MCP servers", async () => {
     const database = openDatabase(":memory:");
     const repository = new Repository(database);
-    const service = new McpService(repository, new SecretStore(database), "1.4.01");
+    const service = new McpService(repository, new SecretStore(database), "1.4.02");
     const listExtensions = vi.spyOn(repository, "listExtensions");
     try {
       expect(service.list().length).toBeGreaterThan(1);

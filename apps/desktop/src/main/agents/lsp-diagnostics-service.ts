@@ -573,7 +573,7 @@ export class LspDiagnosticsService {
     workspacePath: string,
     changedPaths: string[],
     configuredServers: LspServerConfig[] = [],
-    onStart?: () => void,
+    onStart?: () => void | Promise<void>,
   ): Promise<DiagnosticsReport | null> {
     try {
       for (const path of changedPaths) workspaceFile(workspacePath, path);
@@ -602,7 +602,7 @@ export class LspDiagnosticsService {
       if (files.length === 0) {
         continue;
       }
-      if (reports.length === 0) onStart?.();
+      if (reports.length === 0) await onStart?.();
       const client = new LspProcessClient(server, workspacePath);
       let diagnostics: LspDiagnostic[] = [];
       let failure: unknown = null;

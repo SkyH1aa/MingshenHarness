@@ -21,10 +21,10 @@ describe("source-backed release changelog", () => {
     expect(chinese.entries[0]?.version).toBe(APP_VERSION);
     expect(english.entries[0]?.version).toBe(APP_VERSION);
     expect(chinese.introduction).toBe(
-      "当前版本：1.4.01 源码实验候选 · 2026-12-10。已生成本地试用安装器、更新 ZIP 和独立 Magpie ZIP，尚未上传或发布 GitHub Release；本版没有发布 SQL，此前的历史 SQL 保持原样且未执行。",
+      "当前版本：1.4.02 公司内测候选 · 2026-12-26。仅供本地验证，未上传、发布或执行 SQL。",
     );
     expect(english.introduction).toBe(
-      "Current version: 1.4.01 source and experimental candidate · 2026-12-10. A local-trial installer, update ZIP and standalone Magpie ZIP have been generated, but nothing has been uploaded or published as a GitHub Release. There is no 1.4.01 release SQL; historical SQL remains unchanged and unexecuted.",
+      "Current version: 1.4.02 internal test candidate · 2026-12-26. Local validation only. No upload, publication or SQL execution.",
     );
     // Keep the complete preview anchored to the checked-in validation text.
     // The desktop checks in these paragraphs can change between internal builds.

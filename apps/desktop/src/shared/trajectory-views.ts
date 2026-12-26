@@ -24,6 +24,7 @@ function appendEvents(groups: Map<string, TrajectoryView>, events: TrajectoryEve
       event.type !== "assistant_delta" &&
       event.type !== "reasoning_delta" &&
       event.type !== "usage" &&
+      !event.type.startsWith("dsh/") &&
       event.summary !== (run.stepSummaries.at(-1) ?? "")
     )
       run.stepSummaries.push(event.summary);

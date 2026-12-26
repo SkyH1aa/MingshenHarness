@@ -9,7 +9,7 @@ import { deflateSync } from "node:zlib";
 
 export const baselinePath = fileURLToPath(new URL("./fixtures/harness-eval/baseline.json", import.meta.url));
 const BASELINE_SCHEMA_VERSION = 3;
-const REQUIRED_APPLICATION_VERSION = "1.4.01";
+const REQUIRED_APPLICATION_VERSION = "1.4.02";
 const MAX_EVAL_TASKS = 128;
 const EVAL_TIERS = new Set(["L1", "L2", "L3"]);
 const fixtureConfig = {
@@ -172,7 +172,7 @@ export async function prepareTaskWorkspace(root, task) {
   const inputs = { ...task.inputs };
   if (task.id === "file-pagination")
     inputs["input/large.txt"] = Array.from({ length: 750 }, (_, index) =>
-      index === 636 ? "MINGSHEN_RELEASE_1.4.01" : `Evidence row ${index + 1}: ordinary fixture content.`).join("\n") + "\n";
+      index === 636 ? "MINGSHEN_RELEASE_1.4.02" : `Evidence row ${index + 1}: ordinary fixture content.`).join("\n") + "\n";
   if (task.id === "visual-inspection") inputs["input/evidence.png"] = imageFixture();
   if (task.id === "large-log-tail")
     inputs["input/service.log"] = Array.from({ length: 2400 }, (_, index) =>
@@ -185,12 +185,12 @@ export async function prepareTaskWorkspace(root, task) {
   if (task.id === "huge-repo-search")
     Object.assign(inputs, Object.fromEntries(Array.from({ length: 600 }, (_, index) => [
       `large-repo/packages/pkg-${String(index % 30).padStart(2, "0")}/src/file-${String(index).padStart(4, "0")}.ts`,
-      `export const row = ${index};\n${index === 521 ? "export const releaseMarker = 'HUGE_REPO_521_RELEASE_1.4.01';\n" : ""}`,
+      `export const row = ${index};\n${index === 521 ? "export const releaseMarker = 'HUGE_REPO_521_RELEASE_1.4.02';\n" : ""}`,
     ])));
   if (task.id === "imported-long-context")
     inputs["input/imported-history.json"] = JSON.stringify(Array.from({ length: 320 }, (_, index) => ({
       role: index % 2 ? "assistant" : "user",
-      content: `Imported fixture turn ${index + 1}. Preserve tenant alpha, release 1.4.01 and the instruction not to add dependencies.`,
+      content: `Imported fixture turn ${index + 1}. Preserve tenant alpha, release 1.4.02 and the instruction not to add dependencies.`,
     })), null, 2);
   if (task.id === "long-conversation-stress")
     inputs["input/long-conversation.json"] = JSON.stringify(Array.from({ length: 900 }, (_, index) => ({

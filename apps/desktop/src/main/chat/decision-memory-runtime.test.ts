@@ -643,7 +643,13 @@ describe("decision reuse runtime", () => {
     const reads = f.repository
       .getMessages(f.session.id)
       .flatMap((message) => message.parts.filter((part) => part.type === "tool_result"));
-    expect(reads).toHaveLength(3);
+    expect(reads.filter((part) => part.callId !== "too-many")).toHaveLength(3);
+    expect(reads).toHaveLength(4);
+    expect(reads.at(-1)).toMatchObject({
+      callId: "too-many",
+      isError: true,
+      outcome: { effect: "none", codes: ["TOOL_NOT_DISPATCHED"] },
+    });
     expect(count).toBe(2);
     expect(f.events.some((event) => event.type === "run_failed")).toBe(true);
   });

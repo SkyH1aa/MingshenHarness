@@ -1,6 +1,6 @@
 ---
 name: Mingshen Harness
-version: 1.4.01
+version: 1.4.02
 system: Lattice Signal
 description: Paper-and-ink Simple, reflective Orbit, pure white/black Liangyi and solid pink/violet Meizi workbenches.
 colors:

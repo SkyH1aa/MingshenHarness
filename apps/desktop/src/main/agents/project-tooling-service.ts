@@ -389,7 +389,7 @@ export class ProjectToolingService {
   async diagnostics(
     workspacePath: string,
     changedPaths: string[],
-    onStart?: () => void,
+    onStart?: () => void | Promise<void>,
   ): Promise<DiagnosticsReport> {
     const applicablePaths = await this.diagnosticPaths(workspacePath, changedPaths);
     if (applicablePaths.length === 0) {
@@ -421,7 +421,7 @@ export class ProjectToolingService {
       ];
       const compiler = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
       if (compiler !== -1) {
-        onStart?.();
+        await onStart?.();
         const result = await runCommand(
           process.execPath,
           [candidates[compiler] as string, "--noEmit", "--pretty", "false"],
@@ -447,7 +447,7 @@ export class ProjectToolingService {
       applicablePaths.some((path) => extname(path).toLowerCase() === ".rs") &&
       (await exists(join(workspacePath, "Cargo.toml")))
     ) {
-      onStart?.();
+      await onStart?.();
       const result = await runCommand(
         "cargo.exe",
         ["check", "--message-format=short"],
@@ -473,7 +473,7 @@ export class ProjectToolingService {
         await readFile(join(workspacePath, "package.json"), "utf8"),
       ) as { scripts?: Record<string, string> };
       if (packageJson.scripts?.typecheck) {
-        onStart?.();
+        await onStart?.();
         const result = await runCommand("npm.cmd", ["run", "typecheck"], workspacePath);
         const text = [result.stdout, result.stderr].filter(Boolean).join("\n");
         return {

@@ -183,7 +183,7 @@ describe("image studio Drift Wall", () => {
     expect(gate).toContain("active");
     expect(gate).toContain("!currentDocument");
     expect(gate).not.toMatch(/busy|Generation|effectsIdle|backdropIdle/);
-    const studio = appSource.split("<ImageStudio\n")[1]?.split("/>")[0];
+    const studio = appSource.split(/<ImageStudio\r?\n/)[1]?.split("/>")[0];
     expect(studio).toContain('surface === "image-studio"');
     expect(studio).not.toContain('surface === "image-studio" ? ambientStyle');
     expect(studio).toContain('preferences.motion !== "off"');

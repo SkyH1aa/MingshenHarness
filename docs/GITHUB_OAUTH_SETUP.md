@@ -1,6 +1,6 @@
 # GitHub OAuth 申请填写说明
 
-当前文档身份：1.4.01 源码实验候选。Mingshen Harness 使用 GitHub Device Flow，可注册 OAuth App，也可注册启用了 Device Flow 的 GitHub App。无需先公开 GitHub 仓库才可申请或测试；核心条件是有效 Client ID、启用 Device Flow、账号和组织授权。
+当前文档身份：1.4.02 源码实验候选。Mingshen Harness 使用 GitHub Device Flow，可注册 OAuth App，也可注册启用了 Device Flow 的 GitHub App。无需先公开 GitHub 仓库才可申请或测试；核心条件是有效 Client ID、启用 Device Flow、账号和组织授权。
 
 ## 按截图填写
 

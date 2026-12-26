@@ -142,7 +142,7 @@ export interface ToolExecutionContext {
     save(key: string, snapshot: IndexSnapshot): void;
   };
   observeFile?: (path: string, version: string) => void;
-  beforeEffect?: (() => Promise<void>) | undefined;
+  beforeEffect?: ((scope?: "managed-file") => Promise<void>) | undefined;
   beforeFileWrite?: (path: string, version: string) => Promise<void>;
   initialWebDownloadApprovalRevision?: string;
   authorizeWebDownloadDestination?: (
@@ -2119,7 +2119,7 @@ export class ToolRegistry {
       )
         throw new PatchPreconditionError(externalFileChanged(target));
       const version = existed ? createHash("sha256").update(before).digest("hex") : "missing";
-      await context.beforeEffect?.();
+      await context.beforeEffect?.("managed-file");
       await context.beforeFileWrite?.(target, version);
       let current: string | null;
       try {
@@ -2744,7 +2744,7 @@ export class ToolRegistry {
       if (!target) throw new Error("Office 输出未经过路径和权限预检。");
       const { path: outputPath, local, expectedHash } = target;
       const existing = expectedHash !== "missing";
-      await context.beforeEffect?.();
+      await context.beforeEffect?.("managed-file");
       await context.beforeFileWrite?.(outputPath, expectedHash);
       context.signal.throwIfAborted();
       context.onEffectStart?.();
@@ -2923,7 +2923,7 @@ export class ToolRegistry {
     if (content.length > MAX_AUTHORED_DOCUMENT_BYTES) throw new Error("生成文档超过 25 MiB 限制。");
     context.signal.throwIfAborted();
 
-    await context.beforeEffect?.();
+    await context.beforeEffect?.("managed-file");
     await context.beforeFileWrite?.(target, expectedHash);
     context.signal.throwIfAborted();
     context.onEffectStart?.();
@@ -2975,7 +2975,7 @@ export class ToolRegistry {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       existed = false;
     }
-    await context.beforeEffect?.();
+    await context.beforeEffect?.("managed-file");
     await context.beforeFileWrite?.(target, version);
     if (!(await fileMatchesVersion(target, version)))
       return patchPreconditionFailure(externalFileChanged(target), []);
@@ -3024,7 +3024,7 @@ export class ToolRegistry {
     const next =
       current.slice(0, first) + args.new_text + current.slice(first + args.old_text.length);
     const version = createHash("sha256").update(buffer).digest("hex");
-    await context.beforeEffect?.();
+    await context.beforeEffect?.("managed-file");
     await context.beforeFileWrite?.(target, version);
     if (!(await fileMatchesVersion(target, version)))
       return patchPreconditionFailure(externalFileChanged(target), []);
@@ -3067,7 +3067,7 @@ export class ToolRegistry {
     const buffer = await readFile(target);
     const content = isProbablyText(buffer) ? decodeText(buffer) : "";
     const version = createHash("sha256").update(buffer).digest("hex");
-    await context.beforeEffect?.();
+    await context.beforeEffect?.("managed-file");
     await context.beforeFileWrite?.(target, version);
     if (!(await fileMatchesVersion(target, version)))
       return patchPreconditionFailure(externalFileChanged(target), []);
@@ -3153,7 +3153,7 @@ export class ToolRegistry {
             throw error;
           }
         }
-        await context.beforeEffect?.();
+        await context.beforeEffect?.("managed-file");
         await context.beforeFileWrite?.(target, version);
         if (!(await fileMatchesVersion(target, version)))
           return patchPreconditionFailure(externalFileChanged(target), changes);
@@ -3511,7 +3511,7 @@ export class ToolRegistry {
     let authorizationFailure = await ensureCurrentAuthorization();
     if (authorizationFailure) return { output: authorizationFailure, isError: true };
     context.signal.throwIfAborted();
-    await context.beforeEffect?.();
+    await context.beforeEffect?.("managed-file");
     await context.beforeFileWrite?.(target, "missing");
     context.signal.throwIfAborted();
     authorizationFailure = await ensureCurrentAuthorization();

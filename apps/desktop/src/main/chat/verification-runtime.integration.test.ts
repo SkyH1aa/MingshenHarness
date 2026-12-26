@@ -41,6 +41,7 @@ const modelStream = vi.hoisted(() => vi.fn());
 vi.mock("../providers/model-stream", async (original) => ({
   ...(await original<typeof import("../providers/model-stream")>()),
   streamModelTurn: modelStream,
+  streamModelAttempt: modelStream,
 }));
 
 const VERIFY_COMMAND = `node -e "process.stdout.write('verified')"`;

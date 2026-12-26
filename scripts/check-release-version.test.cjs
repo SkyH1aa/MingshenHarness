@@ -31,7 +31,7 @@ for (const [name, file, before, after] of [
   ['update response source', 'apps/desktop/src/main/desktop/update-service.ts', 'currentVersion: APP_VERSION', 'currentVersion: "1.3.90"'],
   ['about page source', 'apps/desktop/src/renderer/src/components/SettingsDrawer.tsx', 'appInfo?.version ?? APP_VERSION', '"1.3.90"'],
   ['current release note', `docs/RELEASE_${CURRENT_RELEASE}.md`, `# Mingshen Harness ${CURRENT_RELEASE}`, '# Mingshen Harness 1.3.90'],
-  ['release connector notice', 'integrations/magpie-agent-mingshen-harness/README.md', `The matching ${CURRENT_RELEASE} connector ZIP is distributed with this release.`, 'The matching connector ZIP is not included.'],
+  ['release connector notice', 'integrations/magpie-agent-mingshen-harness/README.md', `Connector version: **${CURRENT_RELEASE} local trial experimental candidate**.`, 'The matching connector ZIP is not included.'],
 ]) {
   test(`rejects stale ${name}`, () => {
     assert.throws(() => auditReleaseFiles(change(file, before, after)));
@@ -49,7 +49,7 @@ test('rejects stale guide, changelog and handoff versions without rewriting thei
     assert.throws(() => auditReleaseFiles(change(document, CURRENT_RELEASE, '1.3.90')), /version header/);
   }
   assert.throws(
-    () => auditReleaseFiles(change('AGENT.md', `适用工作区版本：${STABLE_RELEASE}`, '适用工作区版本：1.3.8')),
+    () => auditReleaseFiles(change('AGENT.md', `适用工作区版本：${CURRENT_RELEASE}`, '适用工作区版本：1.3.8')),
     /AGENT\.md/,
   );
   assert.throws(
@@ -122,7 +122,7 @@ test('the release README identifies the source candidate and keeps marked histor
       auditReleaseFiles(
         change(
           file,
-          `**${CURRENT_RELEASE} 本版只交付源码实验候选，不生成或发布安装器、更新 ZIP、独立 Magpie 连接插件 ZIP 或发布 SQL。**`,
+          `**${CURRENT_RELEASE} 已生成本地试用安装器、更新 ZIP 和独立 Magpie 连接插件 ZIP，供实验验收；尚未上传、发布或执行 SQL。**`,
           'This source candidate also publishes release artifacts.',
         ),
       ),

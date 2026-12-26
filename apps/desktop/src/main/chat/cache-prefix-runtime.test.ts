@@ -227,7 +227,16 @@ function fixture(protocol: ProviderProtocol) {
   const state = { reverseDiscovery: false };
   const names = (values: string[]) => (state.reverseDiscovery ? [...values].reverse() : values);
   const descriptors = () =>
-    names(["read_file", "list_files"]).map((name) => ({
+    names([
+      "read_file",
+      "list_files",
+      "write_file",
+      "exec_command",
+      "run_command",
+      "write_stdin",
+      "spawn_subagent",
+      "wait_subagents",
+    ]).map((name) => ({
       name,
       description: `Fixture ${name}`,
       parameters: state.reverseDiscovery

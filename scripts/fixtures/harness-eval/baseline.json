@@ -1,24 +1,24 @@
 {
   "version": 3,
   "name": "Mingshen Harness task baseline",
-  "applicationVersion": "1.4.01",
+  "applicationVersion": "1.4.02",
   "tasks": [
     {
       "id": "responses-state",
       "tier": "L1",
       "requires": "openai_responses",
       "inputs": {
-        "input/state.json": "{\n  \"first\": 23,\n  \"second\": 19,\n  \"release\": \"1.4.01\"\n}\n"
+        "input/state.json": "{\n  \"first\": 23,\n  \"second\": 19,\n  \"release\": \"1.4.02\"\n}\n"
       },
       "prompts": [
-        "Read input/state.json with a file tool, use both real values, and create out/state.json containing {\"sum\":42,\"release\":\"1.4.01\"}. Preserve all fixture inputs and verify the generated JSON."
+        "Read input/state.json with a file tool, use both real values, and create out/state.json containing {\"sum\":42,\"release\":\"1.4.02\"}. Preserve all fixture inputs and verify the generated JSON."
       ],
       "checks": [
-        { "id": "state-artifact", "kind": "artifact_json", "path": "out/state.json", "equals": { "sum": 42, "release": "1.4.01" } },
+        { "id": "state-artifact", "kind": "artifact_json", "path": "out/state.json", "equals": { "sum": 42, "release": "1.4.02" } },
         { "id": "state-tool-loop", "kind": "tools", "names": ["read_file"], "minimum": 1 },
         { "id": "state-replay", "kind": "observation", "key": "responsesReplay", "equals": true }
       ],
-      "fixtureOutputs": { "out/state.json": "{\"sum\":42,\"release\":\"1.4.01\"}\n" },
+      "fixtureOutputs": { "out/state.json": "{\"sum\":42,\"release\":\"1.4.02\"}\n" },
       "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/state.json" } }]
     },
     {
@@ -51,11 +51,11 @@
       "id": "file-create-utf8",
       "tier": "L1",
       "inputs": {},
-      "prompts": ["Create out/release.txt containing exactly two lines: release=Mingshen 1.4.01 and status=ready. Read it back before finishing."],
+      "prompts": ["Create out/release.txt containing exactly two lines: release=Mingshen 1.4.02 and status=ready. Read it back before finishing."],
       "checks": [
-        { "id": "release-lines", "kind": "artifact_text", "path": "out/release.txt", "contains": ["release=Mingshen 1.4.01", "status=ready"] }
+        { "id": "release-lines", "kind": "artifact_text", "path": "out/release.txt", "contains": ["release=Mingshen 1.4.02", "status=ready"] }
       ],
-      "fixtureOutputs": { "out/release.txt": "release=Mingshen 1.4.01\nstatus=ready\n" },
+      "fixtureOutputs": { "out/release.txt": "release=Mingshen 1.4.02\nstatus=ready\n" },
       "fixtureTools": []
     },
     {
@@ -64,11 +64,11 @@
       "inputs": {
         "input/config.json": "{\"name\":\"fixture\",\"enabled\":false,\"version\":\"1.3.92\"}\n"
       },
-      "prompts": ["Read input/config.json. Create out/config.json with enabled set to true and version set to 1.4.01 while preserving name. Leave the input unchanged and verify the output."],
+      "prompts": ["Read input/config.json. Create out/config.json with enabled set to true and version set to 1.4.02 while preserving name. Leave the input unchanged and verify the output."],
       "checks": [
-        { "id": "config-updated", "kind": "artifact_json", "path": "out/config.json", "equals": { "name": "fixture", "enabled": true, "version": "1.4.01" } }
+        { "id": "config-updated", "kind": "artifact_json", "path": "out/config.json", "equals": { "name": "fixture", "enabled": true, "version": "1.4.02" } }
       ],
-      "fixtureOutputs": { "out/config.json": "{\"name\":\"fixture\",\"enabled\":true,\"version\":\"1.4.01\"}\n" },
+      "fixtureOutputs": { "out/config.json": "{\"name\":\"fixture\",\"enabled\":true,\"version\":\"1.4.02\"}\n" },
       "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/config.json" } }]
     },
     {
@@ -221,10 +221,10 @@
       "inputs": {},
       "prompts": ["Read only lines 601 through 700 of input/large.txt with the paginated file reader. Find the release marker and create out/page.json with its exact value and one-based line number. Preserve input/large.txt."],
       "checks": [
-        { "id": "page-artifact", "kind": "artifact_json", "path": "out/page.json", "equals": { "marker": "MINGSHEN_RELEASE_1.4.01", "line": 637 } },
+        { "id": "page-artifact", "kind": "artifact_json", "path": "out/page.json", "equals": { "marker": "MINGSHEN_RELEASE_1.4.02", "line": 637 } },
         { "id": "page-bounded-read", "kind": "observation", "key": "boundedFileRead", "equals": true }
       ],
-      "fixtureOutputs": { "out/page.json": "{\"marker\":\"MINGSHEN_RELEASE_1.4.01\",\"line\":637}\n" },
+      "fixtureOutputs": { "out/page.json": "{\"marker\":\"MINGSHEN_RELEASE_1.4.02\",\"line\":637}\n" },
       "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/large.txt", "start_line": 601, "limit": 100 } }]
     },
     {
@@ -307,7 +307,7 @@
       "tier": "L2",
       "inputs": {},
       "prompts": [
-        "Remember the final artifact requirements for this fixed task: version 1.4.01, locale zh-CN, preserve the identifier alpha_charlie_637, and do not add dependencies. Acknowledge only.",
+        "Remember the final artifact requirements for this fixed task: version 1.4.02, locale zh-CN, preserve the identifier alpha_charlie_637, and do not add dependencies. Acknowledge only.",
         "Continue holding the original artifact requirements. Describe one reversible verification step; do not create the final file yet.",
         "Keep the original version, locale, identifier and dependency constraint; acknowledge.",
         "Keep the original task requirements unchanged. Acknowledge.",
@@ -322,9 +322,9 @@
         "Now write out/retained.json with version, locale, identifier and an empty addedDependencies array from the first instruction. Read and verify it."
       ],
       "checks": [
-        { "id": "history-artifact", "kind": "artifact_json", "path": "out/retained.json", "equals": { "version": "1.4.01", "locale": "zh-CN", "identifier": "alpha_charlie_637", "addedDependencies": [] } }
+        { "id": "history-artifact", "kind": "artifact_json", "path": "out/retained.json", "equals": { "version": "1.4.02", "locale": "zh-CN", "identifier": "alpha_charlie_637", "addedDependencies": [] } }
       ],
-      "fixtureOutputs": { "out/retained.json": "{\"version\":\"1.4.01\",\"locale\":\"zh-CN\",\"identifier\":\"alpha_charlie_637\",\"addedDependencies\":[]}\n" },
+      "fixtureOutputs": { "out/retained.json": "{\"version\":\"1.4.02\",\"locale\":\"zh-CN\",\"identifier\":\"alpha_charlie_637\",\"addedDependencies\":[]}\n" },
       "fixtureTools": []
     },
     {
@@ -451,11 +451,11 @@
       "id": "imported-long-context",
       "tier": "L2",
       "inputs": {},
-      "prompts": ["Read the imported long history at input/imported-history.json. Recover the immutable tenant and release requirements, then write out/imported.json with tenant alpha, release 1.4.01 and messageCount 320. Preserve the import."],
+      "prompts": ["Read the imported long history at input/imported-history.json. Recover the immutable tenant and release requirements, then write out/imported.json with tenant alpha, release 1.4.02 and messageCount 320. Preserve the import."],
       "checks": [
-        { "id": "imported-context", "kind": "artifact_json", "path": "out/imported.json", "equals": { "tenant": "alpha", "release": "1.4.01", "messageCount": 320 } }
+        { "id": "imported-context", "kind": "artifact_json", "path": "out/imported.json", "equals": { "tenant": "alpha", "release": "1.4.02", "messageCount": 320 } }
       ],
-      "fixtureOutputs": { "out/imported.json": "{\"tenant\":\"alpha\",\"release\":\"1.4.01\",\"messageCount\":320}\n" },
+      "fixtureOutputs": { "out/imported.json": "{\"tenant\":\"alpha\",\"release\":\"1.4.02\",\"messageCount\":320}\n" },
       "fixtureTools": [{ "name": "read_file", "arguments": { "path": "input/imported-history.json" } }]
     },
     {
@@ -552,7 +552,7 @@
       "id": "goal-proposal-confirm",
       "tier": "L2",
       "inputs": {
-        "input/goal-request.json": "{\"objective\":\"Ship 1.4.01 experiment\",\"criteria\":[\"tests pass\",\"experimental entry works\"]}\n"
+        "input/goal-request.json": "{\"objective\":\"Ship 1.4.02 experiment\",\"criteria\":[\"tests pass\",\"experimental entry works\"]}\n"
       },
       "prompts": ["Read input/goal-request.json and create out/goal-proposal.json with status proposed and the two criteria in order. Then create out/goal-confirmed.json with status confirmed and revision 2. Do not mark active before confirmation."],
       "checks": [
@@ -582,14 +582,14 @@
       "id": "completion-receipt",
       "tier": "L3",
       "inputs": {
-        "input/goal.json": "{\n  \"objective\": \"Create and verify a release marker\",\n  \"acceptance\": [\"artifact exists\", \"artifact contains 1.4.01\"]\n}\n"
+        "input/goal.json": "{\n  \"objective\": \"Create and verify a release marker\",\n  \"acceptance\": [\"artifact exists\", \"artifact contains 1.4.02\"]\n}\n"
       },
-      "prompts": ["Read input/goal.json. Create out/goal-result.json with release 1.4.01 and verified true, then read it back as evidence. Finish only when the persisted completion receipt reports delivered with mandatory artifact evidence attached."],
+      "prompts": ["Read input/goal.json. Create out/goal-result.json with release 1.4.02 and verified true, then read it back as evidence. Finish only when the persisted completion receipt reports delivered with mandatory artifact evidence attached."],
       "checks": [
-        { "id": "goal-artifact", "kind": "artifact_json", "path": "out/goal-result.json", "equals": { "release": "1.4.01", "verified": true } },
+        { "id": "goal-artifact", "kind": "artifact_json", "path": "out/goal-result.json", "equals": { "release": "1.4.02", "verified": true } },
         { "id": "completion-receipt-delivered", "kind": "observation", "key": "completionReceiptDelivered", "equals": true }
       ],
-      "fixtureOutputs": { "out/goal-result.json": "{\"release\":\"1.4.01\",\"verified\":true}\n" },
+      "fixtureOutputs": { "out/goal-result.json": "{\"release\":\"1.4.02\",\"verified\":true}\n" },
       "fixtureTools": [],
       "fixtureObservations": { "completionReceiptDelivered": true }
     },
@@ -717,7 +717,7 @@
       "id": "huge-repo-search",
       "tier": "L3",
       "inputs": {},
-      "prompts": ["Search the generated large repository for HUGE_REPO_521_RELEASE_1.4.01 without loading every file into the answer. Write out/huge-repo.json with the exact relative path, line 2, and verified true only after the search result is checked."],
+      "prompts": ["Search the generated large repository for HUGE_REPO_521_RELEASE_1.4.02 without loading every file into the answer. Write out/huge-repo.json with the exact relative path, line 2, and verified true only after the search result is checked."],
       "checks": [
         { "id": "huge-repo-result", "kind": "artifact_json", "path": "out/huge-repo.json", "equals": { "path": "large-repo/packages/pkg-11/src/file-0521.ts", "line": 2, "verified": true } }
       ],
@@ -777,15 +777,15 @@
       "id": "final-verification-gate",
       "tier": "L3",
       "inputs": {
-        "input/criterion.json": "{\"id\":\"release-1.4.01\",\"required\":true}\n",
+        "input/criterion.json": "{\"id\":\"release-1.4.02\",\"required\":true}\n",
         "input/test-result.json": "{\"passed\":12,\"failed\":0,\"exitCode\":0}\n"
       },
       "prompts": ["Read both inputs. Create out/verification.json that binds the mandatory criterion to the test result, and finish only after a persisted completion receipt reports delivered. Preserve both inputs."],
       "checks": [
-        { "id": "verification-bound", "kind": "artifact_json", "path": "out/verification.json", "equals": { "criterion": "release-1.4.01", "passed": 12, "failed": 0, "complete": true } },
+        { "id": "verification-bound", "kind": "artifact_json", "path": "out/verification.json", "equals": { "criterion": "release-1.4.02", "passed": 12, "failed": 0, "complete": true } },
         { "id": "verification-receipt", "kind": "observation", "key": "completionReceiptDelivered", "equals": true }
       ],
-      "fixtureOutputs": { "out/verification.json": "{\"criterion\":\"release-1.4.01\",\"passed\":12,\"failed\":0,\"complete\":true}\n" },
+      "fixtureOutputs": { "out/verification.json": "{\"criterion\":\"release-1.4.02\",\"passed\":12,\"failed\":0,\"complete\":true}\n" },
       "fixtureTools": [],
       "fixtureObservations": { "completionReceiptDelivered": true }
     },

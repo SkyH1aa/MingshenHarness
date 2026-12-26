@@ -1,6 +1,6 @@
 # Mingshen Harness 运行治理
 
-适用版本：1.4.01 源码实验候选 · Windows 10/11 x64
+适用版本：1.4.02 源码实验候选 · Windows 10/11 x64
 
 本文说明统一运行记录、幂等请求、事件续接、重启恢复、模型连接等待、管理策略、工具结果校验和计划任务认领。源码已经提供相应接口，集成验收与正式安装包状态仍以当前验证记录为准；本文不把单元测试、静态源码或接口约定写成真实 Office、付费供应商和安装升级均已通过。
 
@@ -273,7 +273,7 @@
 
 工作区快照与上述运行快照、上下文用量快照是不同记录。工作区的完整快照和局部文件检查点由“设置 → 快照与轨迹”按实际工作文件夹列出，可查看同一目录下不同会话创建的记录；运行轨迹仍按会话查看。删除会话不会同时删除工作区快照。保留策略全局适用于所有工作目录，默认永久保留，也可设置 1–3650 天或手动删除。启用按天保留后后台清理过期快照，使用中的工作目录会跳过；手动刷新可更新列表。
 
-在本轮首次获授权且可能修改工作区的操作前，宿主准备修改前文件快照与有界 Git 基线；纯只读运行且没有潜在写入的扩展发现或动作 Hook 时，不预先复制工作目录。可执行自定义工具发现或动作 Hook 可能在模型请求前或任务进行中提前触发准备。完整文件快照排除 `.git`、`node_modules` 和构建缓存等目录，最多 1 GiB、100,000 个文件，不是整目录备份。完整快照创建失败会报告“完整快照不可用”，修改仍可能继续，不能保证整目录撤销；局部检查点仍按受管文件工具的原有权限与容量限制执行。Git 变更收集有时间、输出和文件预算；未完整取得路径、行数或变更指纹时活动中提示统计不完整，不保证覆盖全部元数据，也不能以缺少条目认定没有变更。
+WorkAgent 和 CodeAgent 默认在首次获授权的受管文件写入前收集有界 Git 基线，只为实际目标创建文件检查点。目标保护失败时停止该写入。未启用可写扩展的普通只读运行跳过目录复制。随后遇到命令、格式化、可执行扩展发现或动作 Hook 等影响范围更广的操作时，自动完整快照保存该操作之前的目录状态。此时早先的文件检查点仍可恢复，完整快照可能包含本轮已完成的文件写入。显式保存的旧完整快照开关沿用原选择，可在“设置 → 快照与轨迹”选择受管文件按需保护。完整文件快照排除 `.git`、`node_modules` 和构建缓存等目录，最多 1 GiB、100,000 个文件，不是整目录备份。完整快照创建失败会报告“完整快照不可用”，修改仍可能继续，不能保证整目录撤销；局部检查点仍按受管文件工具的原有权限与容量限制执行。Git 变更收集有时间、输出和文件预算；未完整取得路径、行数或变更指纹时活动中提示统计不完整，不保证覆盖全部元数据，也不能以缺少条目认定没有变更。
 
 恢复前须确认当前、父子目录及可解析别名没有活动任务、恢复或未决写入屏障；恢复过程中同样阻止重叠目录的新活动。恢复可能覆盖或删除工作文件夹内文件，宿主先尝试创建对应安全快照；查看实际结果后再继续。复制无法确认已结束时保留记录与副本，不作为可用快照，也不会自动删除；不能通过删除保护记录来认定副作用已结束。
 
@@ -297,9 +297,9 @@ Persisted approval requests and decisions remain in the database. Older decision
 - 计划 generation、步骤认领和租约。
 - Office 交付回执与临时证据索引。
 
-现行 1.4.01 源码实验候选使用 schema 13，将目标、不可变验收标准修订、证据关联、完成判定、验证任务命令回执、计划快照、运行／团队绑定和有序结算账本并入同一次升级；schema 12 的逐请求用量和旧累计值来源规则保持。schema 12 数据库进入 schema 13 前使用 SQLite `VACUUM INTO` 创建 `.pre-v13-backup-*`；schema 1–11 数据库保留之前逐级升级时创建的 `.pre-v12-backup-*` 恢复点，并在进入 schema 13 前另外创建 schema 12 的 `.pre-v13-backup-*`。备份分别保留 schema 12 或旧来源库，不保存经过 schema 13 的中间状态。备份失败则不开始对应迁移；重启时验证并复用有效备份。新数据库逐级创建到 schema 13，不生成空库备份；已经是 schema 13 的数据库不反复备份。每一步迁移失败会回滚该步，保留原始备份及已完成的中间迁移，不清空历史。
+现行 1.4.02 源码实验候选使用 schema 13，将目标、不可变验收标准修订、证据关联、完成判定、验证任务命令回执、计划快照、运行／团队绑定和有序结算账本并入同一次升级；schema 12 的逐请求用量和旧累计值来源规则保持。schema 12 数据库进入 schema 13 前使用 SQLite `VACUUM INTO` 创建 `.pre-v13-backup-*`；schema 1–11 数据库保留之前逐级升级时创建的 `.pre-v12-backup-*` 恢复点，并在进入 schema 13 前另外创建 schema 12 的 `.pre-v13-backup-*`。备份分别保留 schema 12 或旧来源库，不保存经过 schema 13 的中间状态。备份失败则不开始对应迁移；重启时验证并复用有效备份。新数据库逐级创建到 schema 13，不生成空库备份；已经是 schema 13 的数据库不反复备份。每一步迁移失败会回滚该步，保留原始备份及已完成的中间迁移，不清空历史。
 
-The current 1.4.01 source experimental candidate uses schema 13, adding goals, immutable acceptance-criteria revisions, evidence links, completion decisions, verification command receipts, plan snapshots, run/team bindings and an ordered settlement ledger in one migration while retaining schema 12 usage records and legacy-total provenance. Schema 12 receives a complete SQLite `VACUUM INTO` `.pre-v13-backup-*` copy. Schemas 1–11 retain their earlier `.pre-v12-backup-*` recovery point and receive an additional schema-12 `.pre-v13-backup-*` copy before the v13 migration. A valid existing copy is checked and reused after restart. A backup failure prevents its migration. Fresh databases migrate through to schema 13, and already-current databases do not receive redundant upgrade backups. A failed migration rolls back that step; the original backup and successfully committed intermediate steps remain available.
+The current 1.4.02 source experimental candidate uses schema 13, adding goals, immutable acceptance-criteria revisions, evidence links, completion decisions, verification command receipts, plan snapshots, run/team bindings and an ordered settlement ledger in one migration while retaining schema 12 usage records and legacy-total provenance. Schema 12 receives a complete SQLite `VACUUM INTO` `.pre-v13-backup-*` copy. Schemas 1–11 retain their earlier `.pre-v12-backup-*` recovery point and receive an additional schema-12 `.pre-v13-backup-*` copy before the v13 migration. A valid existing copy is checked and reused after restart. A backup failure prevents its migration. Fresh databases migrate through to schema 13, and already-current databases do not receive redundant upgrade backups. A failed migration rolls back that step; the original backup and successfully committed intermediate steps remain available.
 
 迁移不重写旧消息、任务或工具历史，也不把旧记录追溯标成“已验证”。复制或 fork 会话时，计划会进入新的 generation，但不复制原会话的活动认领；原所有者、租约和写入屏障不会因为产生副本而改变。
 

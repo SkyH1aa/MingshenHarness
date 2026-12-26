@@ -7,7 +7,7 @@ const { parse: parseYaml } = desktopRequire('yaml');
 
 // Historical release notes, migration fixtures and third-party dependencies have
 // their own versions. This checks current release surfaces and first-party runtime.
-const CURRENT_RELEASE = '1.4.01';
+const CURRENT_RELEASE = '1.4.02';
 const STABLE_RELEASE = '1.3.92';
 const EXPERIMENTAL_RELEASE = true;
 const PUBLIC_HISTORY_RELEASES = new Set(['1.3.91', STABLE_RELEASE, '1.4.00']);

@@ -28,6 +28,7 @@ import { createWireCacheFingerprint, type WireCacheFingerprint } from "./cache-d
 import { GATEWAY_TURN_STATE_HEADER, GatewayTurnState } from "./gateway-turn-state";
 import { geminiModelPath, geminiThinkingConfig } from "./gemini-format";
 import { decodeGemini } from "./gemini-stream";
+import { ModelAttemptProgress } from "./model-attempt-progress";
 import {
   ModelInputBudgetError,
   ModelOutputLimitError,
@@ -2394,43 +2395,23 @@ async function* decodeOpenAiChat(
   }
 }
 
-// Retried requests start from the beginning. Track sizes, not model content,
-// so replaying a partial response in different chunks cannot renew retries.
-class ModelAttemptProgress {
-  private readonly toolLengths = new Map<number, number>();
-  private readonly lengths = { text_delta: 0, reasoning_delta: 0, tools: 0 };
-
-  constructor(
-    private readonly furthest: { text_delta: number; reasoning_delta: number; tools: number },
-  ) {}
-
-  observe(event: ModelStreamEvent): "empty" | "replay" | "advanced" {
-    let channel: keyof typeof this.lengths;
-    if (event.type === "text_delta" || event.type === "reasoning_delta") {
-      channel = event.type;
-      const added = event.text.replace(/\s+/g, "").length;
-      if (!added) return "empty";
-      this.lengths[channel] += added;
-    } else if (event.type === "tool_call_arguments_delta" || event.type === "tool_call_arguments") {
-      channel = "tools";
-      const previous = this.toolLengths.get(event.index) ?? 0;
-      // Gateways can finish a series of deltas with the complete argument snapshot.
-      const size =
-        event.type === "tool_call_arguments_delta"
-          ? previous + event.delta.replace(/\s+/g, "").length
-          : event.arguments.replace(/\s+/g, "").length;
-      if (size === previous) return "empty";
-      this.toolLengths.set(event.index, size);
-      this.lengths.tools += size - previous;
-      if (!size) return "empty";
-    } else return "empty";
-    if (this.lengths[channel] <= this.furthest[channel]) return "replay";
-    this.furthest[channel] = this.lengths[channel];
-    return "advanced";
+function notifyRequestUsage(input: StreamTurnInput, measured: RequestUsage): void {
+  try {
+    input.onRequestUsage?.(measured);
+  } catch (cause) {
+    recordRuntimeError("tokenSaver.accounting", cause, {
+      providerId: input.provider.id,
+      modelId: input.model.id,
+    });
   }
 }
 
-export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<ModelStreamEvent> {
+/** Shared protocol transport, one wire attempt and one usage receipt. The caller
+ * owns retries and assistant state. A superseded claim sends no request. */
+export async function* streamModelAttempt(
+  input: StreamTurnInput,
+  request = 1,
+): AsyncGenerator<ModelStreamEvent> {
   assertTextRequestProtocol(input.provider.protocol);
   // Resolve the cache domain from the same secret used by Authorization, even
   // for auxiliary callers that do not have the provider service's resolved Key ID.
@@ -2442,8 +2423,159 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
       activeKeyId: modelCredentialCacheId(input.provider.activeKeyId, input.apiKey),
     },
   };
-  const maxRetries = input.retry ? normalizeModelRetrySettings(input.retry).maxRetries : 0;
   const watchdogSettings = normalizeModelWatchdogSettings(input.watchdog);
+  const wireContextLedger = input.wireContextLedger ?? new ModelWireContextLedger();
+  const gatewayTurnState = input.gatewayTurnState ?? new GatewayTurnState();
+  input.signal.throwIfAborted();
+  const attempt = linkedAbortController(input.signal);
+  const watchdog = new ModelRequestWatchdog(watchdogSettings, (error) => {
+    attempt.controller.abort(error);
+  });
+  const measured: RequestUsage = {
+    requestId: randomUUID(),
+    wireStarted: false,
+    inputTokens: null,
+    outputTokens: null,
+    totalTokens: null,
+    cachedInputTokens: null,
+    cacheCreationInputTokens: null,
+    completed: false,
+  };
+  let superseded = false;
+  try {
+    let context: ModelRequestContext | null | undefined = input.requestContext;
+    if ((request === 1 || !input.beforeEachRequest) && input.firstRequestContext !== undefined) {
+      context = input.firstRequestContext;
+    } else if (input.beforeEachRequest) {
+      try {
+        context = await input.beforeEachRequest(input.provider, input.model);
+        input.signal.throwIfAborted();
+      } catch (cause) {
+        input.signal.throwIfAborted();
+        recordRuntimeError("plugin.beforeModelRequest", cause, {
+          providerId: input.provider.id,
+          modelId: input.model.id,
+        });
+        throw new Error(
+          `BeforeModelRequest failed; the next model request was not sent. ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
+    }
+    const effectiveInput = withModelRequestContext(input, context);
+    const stagedContext = wireContextLedger.stage(
+      effectiveInput.messages,
+      effectiveInput.requestContext,
+    );
+    const localInputEstimate = estimateMaterializedModelInputTokens({
+      provider: effectiveInput.provider,
+      model: effectiveInput.model,
+      systemPrompt: effectiveInput.systemPrompt,
+      messages: stagedContext.messages,
+      tools: effectiveInput.tools,
+    });
+    const calibration = effectiveInput.inputBudgetCalibration;
+    const calibrationMatches =
+      calibration &&
+      Number.isFinite(calibration.providerTokens) &&
+      calibration.providerTokens >= 0 &&
+      Number.isFinite(calibration.baselineEstimate) &&
+      calibration.baselineEstimate >= 0 &&
+      calibration.providerId === effectiveInput.provider.id &&
+      calibration.protocol === effectiveInput.provider.protocol &&
+      calibration.baseUrl === effectiveInput.provider.baseUrl &&
+      calibration.modelId === effectiveInput.model.modelId &&
+      calibration.modelConfigId === effectiveInput.model.id &&
+      calibration.credential === (effectiveInput.provider.activeKeyId ?? null) &&
+      calibration.systemPrompt ===
+        createHash("sha256").update(effectiveInput.systemPrompt).digest("hex") &&
+      calibration.tools ===
+        createHash("sha256").update(JSON.stringify(effectiveInput.tools)).digest("hex") &&
+      effectiveInput.messages.some(
+        (message) => message.id === calibration.anchor.id && message.seq === calibration.anchor.seq,
+      );
+    const estimatedInputTokens = calibrationMatches
+      ? calibration.providerTokens + Math.max(0, localInputEstimate - calibration.baselineEstimate)
+      : localInputEstimate;
+    const requestInput = {
+      ...effectiveInput,
+      isRequestCurrent: () => {
+        superseded = input.isRequestCurrent?.() === false;
+        return !superseded;
+      },
+      gatewayTurnState,
+      messages: stagedContext.messages,
+      signal: attempt.controller.signal,
+      baseSystemPrompt: input.baseSystemPrompt ?? input.systemPrompt,
+      maxOutputTokens: Math.min(
+        input.maxOutputTokens ?? input.model.maxOutputTokens,
+        input.model.contextWindow - estimatedInputTokens - 256,
+      ),
+      onWireRequestStarted: () => {
+        stagedContext.commit();
+        measured.wireStarted = true;
+        measured.startedAt ??= new Date().toISOString();
+        watchdog.start();
+        input.onWireRequestStarted?.();
+      },
+    };
+    if (requestInput.maxOutputTokens < 1)
+      throw new ModelInputBudgetError(estimatedInputTokens, input.model.contextWindow);
+    for await (const event of streamModelTurnInternal(requestInput, (fingerprint) => {
+      measured.cacheRequest = fingerprint;
+    })) {
+      if (event.type === "usage") {
+        for (const key of [
+          "inputTokens",
+          "outputTokens",
+          "totalTokens",
+          "cachedInputTokens",
+          "cacheCreationInputTokens",
+        ] as const)
+          if (typeof event[key] === "number") measured[key] = event[key];
+      }
+      if (isMeaningfulModelStreamProgress(event)) {
+        watchdog.progress();
+      }
+      yield event;
+    }
+    if (!superseded) measured.completed = true;
+  } catch (cause) {
+    watchdog.stop();
+    attempt.dispose();
+    if (!input.signal.aborted || input.signal.reason?.name === "TimeoutError")
+      recordRuntimeError(
+        "model.request",
+        cause,
+        {
+          providerId: input.provider.id,
+          modelId: input.model.id,
+          operation: input.provider.protocol,
+          attempt: String(request),
+        },
+        [input.apiKey],
+      );
+    input.signal.throwIfAborted();
+    const timeout =
+      watchdog.timeout ??
+      (isModelWatchdogTimeout(cause) ? cause : null) ??
+      (isModelWatchdogTimeout(attempt.controller.signal.reason)
+        ? attempt.controller.signal.reason
+        : null);
+    const failure = timeout
+      ? new ModelRequestError(timeout.message, true, null, { cause: timeout })
+      : cause;
+    throw failure;
+  } finally {
+    watchdog.stop();
+    attempt.dispose();
+    if (!superseded) notifyRequestUsage(input, measured);
+  }
+}
+
+/** Retry policy for chat and auxiliary requests. Workspace agents drive their own attempts. */
+export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<ModelStreamEvent> {
+  const maxRetries = input.retry ? normalizeModelRetrySettings(input.retry).maxRetries : 0;
   const wireContextLedger = input.wireContextLedger ?? new ModelWireContextLedger();
   const gatewayTurnState = input.gatewayTurnState ?? new GatewayTurnState();
   const furthest = { text_delta: 0, reasoning_delta: 0, tools: 0 };
@@ -2457,117 +2589,20 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
   for (let request = 1; ; request++) {
     input.signal.throwIfAborted();
     const progress = maxRetries > 0 ? new ModelAttemptProgress(furthest) : null;
-    const attempt = linkedAbortController(input.signal);
-    const watchdog = new ModelRequestWatchdog(watchdogSettings, (error) => {
-      attempt.controller.abort(error);
-    });
-    const measured: RequestUsage = {
-      requestId: randomUUID(),
-      wireStarted: false,
-      inputTokens: null,
-      outputTokens: null,
-      totalTokens: null,
-      cachedInputTokens: null,
-      cacheCreationInputTokens: null,
-      completed: false,
-    };
-    let superseded = false;
+    let usage: RequestUsage | undefined;
     try {
-      let context: ModelRequestContext | null | undefined = input.requestContext;
-      if ((request === 1 || !input.beforeEachRequest) && input.firstRequestContext !== undefined) {
-        context = input.firstRequestContext;
-      } else if (input.beforeEachRequest) {
-        try {
-          context = await input.beforeEachRequest(input.provider, input.model);
-          input.signal.throwIfAborted();
-        } catch (cause) {
-          input.signal.throwIfAborted();
-          recordRuntimeError("plugin.beforeModelRequest", cause, {
-            providerId: input.provider.id,
-            modelId: input.model.id,
-          });
-          throw new Error(
-            `BeforeModelRequest failed; the next model request was not sent. ${cause instanceof Error ? cause.message : String(cause)}`,
-            { cause },
-          );
-        }
-      }
-      const effectiveInput = withModelRequestContext(input, context);
-      const stagedContext = wireContextLedger.stage(
-        effectiveInput.messages,
-        effectiveInput.requestContext,
-      );
-      const localInputEstimate = estimateMaterializedModelInputTokens({
-        provider: effectiveInput.provider,
-        model: effectiveInput.model,
-        systemPrompt: effectiveInput.systemPrompt,
-        messages: stagedContext.messages,
-        tools: effectiveInput.tools,
-      });
-      const calibration = effectiveInput.inputBudgetCalibration;
-      const calibrationMatches =
-        calibration &&
-        Number.isFinite(calibration.providerTokens) &&
-        calibration.providerTokens >= 0 &&
-        Number.isFinite(calibration.baselineEstimate) &&
-        calibration.baselineEstimate >= 0 &&
-        calibration.providerId === effectiveInput.provider.id &&
-        calibration.protocol === effectiveInput.provider.protocol &&
-        calibration.baseUrl === effectiveInput.provider.baseUrl &&
-        calibration.modelId === effectiveInput.model.modelId &&
-        calibration.modelConfigId === effectiveInput.model.id &&
-        calibration.credential === (effectiveInput.provider.activeKeyId ?? null) &&
-        calibration.systemPrompt ===
-          createHash("sha256").update(effectiveInput.systemPrompt).digest("hex") &&
-        calibration.tools ===
-          createHash("sha256").update(JSON.stringify(effectiveInput.tools)).digest("hex") &&
-        effectiveInput.messages.some(
-          (message) =>
-            message.id === calibration.anchor.id && message.seq === calibration.anchor.seq,
-        );
-      const estimatedInputTokens = calibrationMatches
-        ? calibration.providerTokens +
-          Math.max(0, localInputEstimate - calibration.baselineEstimate)
-        : localInputEstimate;
-      const requestInput = {
-        ...effectiveInput,
-        isRequestCurrent: () => {
-          superseded = input.isRequestCurrent?.() === false;
-          return !superseded;
+      for await (const event of streamModelAttempt(
+        {
+          ...input,
+          wireContextLedger,
+          gatewayTurnState,
+          onRequestUsage: (measured) => {
+            usage = measured;
+          },
         },
-        gatewayTurnState,
-        messages: stagedContext.messages,
-        signal: attempt.controller.signal,
-        baseSystemPrompt: input.baseSystemPrompt ?? input.systemPrompt,
-        maxOutputTokens: Math.min(
-          input.maxOutputTokens ?? input.model.maxOutputTokens,
-          input.model.contextWindow - estimatedInputTokens - 256,
-        ),
-        onWireRequestStarted: () => {
-          stagedContext.commit();
-          measured.wireStarted = true;
-          measured.startedAt ??= new Date().toISOString();
-          watchdog.start();
-          input.onWireRequestStarted?.();
-        },
-      };
-      if (requestInput.maxOutputTokens < 1)
-        throw new ModelInputBudgetError(estimatedInputTokens, input.model.contextWindow);
-      for await (const event of streamModelTurnInternal(requestInput, (fingerprint) => {
-        measured.cacheRequest = fingerprint;
-      })) {
-        if (event.type === "usage") {
-          for (const key of [
-            "inputTokens",
-            "outputTokens",
-            "totalTokens",
-            "cachedInputTokens",
-            "cacheCreationInputTokens",
-          ] as const)
-            if (typeof event[key] === "number") measured[key] = event[key];
-        }
+        request,
+      )) {
         if (isMeaningfulModelStreamProgress(event)) {
-          watchdog.progress();
           if (progress) {
             const state = progress.observe(event);
             if (state === "advanced") consecutiveRetries = 0;
@@ -2578,35 +2613,10 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
         }
         yield event;
       }
-      if (superseded) return;
-      measured.completed = true;
-      recovered();
+      if (usage?.completed) recovered();
       return;
-    } catch (cause) {
-      watchdog.stop();
-      attempt.dispose();
-      if (!input.signal.aborted || input.signal.reason?.name === "TimeoutError")
-        recordRuntimeError(
-          "model.request",
-          cause,
-          {
-            providerId: input.provider.id,
-            modelId: input.model.id,
-            operation: input.provider.protocol,
-            attempt: String(request),
-          },
-          [input.apiKey],
-        );
+    } catch (failure) {
       input.signal.throwIfAborted();
-      const timeout =
-        watchdog.timeout ??
-        (isModelWatchdogTimeout(cause) ? cause : null) ??
-        (isModelWatchdogTimeout(attempt.controller.signal.reason)
-          ? attempt.controller.signal.reason
-          : null);
-      const failure = timeout
-        ? new ModelRequestError(timeout.message, true, null, { cause: timeout })
-        : cause;
       if (
         !(failure instanceof ModelRequestError) ||
         !failure.retryable ||
@@ -2624,16 +2634,7 @@ export async function* streamModelTurn(input: StreamTurnInput): AsyncGenerator<M
       });
       await waitForRetry(delayMs, input.signal);
     } finally {
-      watchdog.stop();
-      attempt.dispose();
-      try {
-        if (!superseded) input.onRequestUsage?.(measured);
-      } catch (cause) {
-        recordRuntimeError("tokenSaver.accounting", cause, {
-          providerId: input.provider.id,
-          modelId: input.model.id,
-        });
-      }
+      if (usage) notifyRequestUsage(input, usage);
     }
   }
 }

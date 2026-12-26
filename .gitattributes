@@ -1,0 +1,19 @@
+# Vendored source and runtime manifests use upstream Git bytes for integrity checks.
+/third_party/tencentdb-agent-memory/** text eol=lf
+/apps/desktop/resources/tencentdb-memory/** text eol=lf
+
+# Hash-pinned resources are byte-for-byte copies. Do not transcode on Windows.
+/WorkAgentSkill/**/SKILL.md -text
+/apps/desktop/resources/prompts/skills/work-visual-design/references/design-resources/** -text
+/apps/desktop/resources/prompts/skills/work-ppt-master/references/source/** -text
+/apps/desktop/resources/prompts/skills/work-asd-ste100/references/source/** -text
+/ppt-master/skills/ppt-master/** -text
+/asd-ste100-skill-master/** -text
+
+# These archived source entries were distributed with CRLF, unlike the design skeletons.
+/WorkAgentSkill/design-1/*/skills/design/SKILL.md text eol=crlf
+/WorkAgentSkill/documents-1/*/skills/*/SKILL.md text eol=crlf
+/WorkAgentSkill/pdf-1/*/skills/*/SKILL.md text eol=crlf
+/WorkAgentSkill/presentations/*/skills/*/SKILL.md text eol=crlf
+/WorkAgentSkill/spreadsheets/*/skills/*/SKILL.md text eol=crlf
+/WorkAgentSkill/visualize/*/skills/*/SKILL.md text eol=crlf

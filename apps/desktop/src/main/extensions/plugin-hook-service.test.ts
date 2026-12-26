@@ -875,12 +875,13 @@ describe("Tool hook dispatch", () => {
       {
         toolCallId: "call-1",
         toolName: "read_file",
-        toolInput: { path: "notes.txt" },
+        toolInput: { path: "工作区/笔记-🧪.txt" },
       },
     );
     expect(results[0]?.status).toBe("completed");
     expect(results[0]?.detail).toContain('\\"hook_event_name\\":\\"PreToolUse\\"');
     expect(results[0]?.detail).toContain('\\"tool_name\\":\\"read_file\\"');
+    expect(results[0]?.detail).toContain("工作区/笔记-🧪.txt");
     expect(results[0]?.detail).toContain(extension.installedPath.replaceAll("\\", "\\\\"));
     expect(approve).toHaveBeenCalledTimes(1);
   });

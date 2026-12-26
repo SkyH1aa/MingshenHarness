@@ -5,7 +5,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { LEGACY_OPERATIONS_TEXT } from "../../shared/builtin-agents";
 import { openDatabase } from "../storage/database";
 import { Repository } from "../storage/repository";
-import { readGuardedFile, stopGuardedWorkspaceIo } from "../workspace/guarded-workspace-io";
+import {
+  readGuardedFile,
+  stopGuardedWorkspaceIo,
+  writeGuardedFile,
+} from "../workspace/guarded-workspace-io";
 import { AgentProfileService } from "./agent-profile-service";
 
 // Discovery must not read the developer's real user configuration.
@@ -203,6 +207,40 @@ describe("AgentProfileService", () => {
         topP: 0.8,
       });
       expect(reviewer?.instructions).toBe("Review code without editing.");
+    } finally {
+      database.close();
+    }
+  });
+
+  it("cancels workspace discovery behind busy guarded I/O without pruning the previous profiles", async () => {
+    const root = await mkdtemp(join(tmpdir(), "profile-discovery-cancel-"));
+    temporaryDirectories.push(root);
+    const database = openDatabase(":memory:");
+    try {
+      const repository = new Repository(database);
+      repository.setProjectTrusted(root, true);
+      const service = new AgentProfileService(repository);
+      const configPath = join(root, "opencode.json");
+      await writeFile(configPath, JSON.stringify({ agent: { reviewer: { prompt: "local" } } }));
+      await service.syncWorkspace(root);
+      const original = service.list().find((profile) => profile.name === "reviewer");
+      expect(original).toBeDefined();
+      const controller = new AbortController();
+      let finished = false;
+      const hold = writeGuardedFile(root, "busy.txt", Buffer.from("hold"), "missing", {
+        holdMilliseconds: 1200,
+      }).finally(() => {
+        finished = true;
+      });
+      try {
+        const pending = service.syncWorkspace(root, controller.signal);
+        setTimeout(() => controller.abort(), 100);
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        expect(finished).toBe(false);
+        expect(service.list()).toContainEqual(original);
+      } finally {
+        await hold;
+      }
     } finally {
       database.close();
     }

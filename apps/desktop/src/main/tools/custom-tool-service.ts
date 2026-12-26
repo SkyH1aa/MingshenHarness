@@ -70,6 +70,7 @@ interface ManagedPolicyGate {
 
 interface CustomToolPolicyOptions {
   approved?: boolean;
+  declared?: StreamToolDefinition;
 }
 
 function errorText(error: unknown): string {
@@ -272,6 +273,14 @@ function outputText(value: unknown): string {
 
 export class CustomToolService {
   private readonly cache = new Map<string, LoadedToolFile>();
+  private readonly declarations = new WeakMap<
+    StreamToolDefinition,
+    { tool: LoadedCustomTool; hash: string }
+  >();
+
+  declares(definition: StreamToolDefinition): boolean {
+    return this.declarations.has(definition);
+  }
   private readonly toolOutcomes = new ToolOutcomeService();
   private managedPolicy: ManagedPolicyGate | null = null;
 
@@ -323,11 +332,15 @@ export class CustomToolService {
   ): Promise<StreamToolDefinition[]> {
     const loaded = await this.load(workspacePath, true, options);
     return loaded.flatMap((entry) =>
-      entry.tools.map((tool) => ({
-        name: tool.name,
-        description: `[Custom tool] ${tool.description}`,
-        parameters: parametersFor(tool.schema),
-      })),
+      entry.tools.map((tool) => {
+        const definition = {
+          name: tool.name,
+          description: `[Custom tool] ${tool.description}`,
+          parameters: parametersFor(tool.schema),
+        };
+        this.declarations.set(definition, { tool, hash: entry.hash });
+        return definition;
+      }),
     );
   }
 
@@ -365,14 +378,29 @@ export class CustomToolService {
         );
       }
     }
-    const loaded = await this.load(
-      context.session.workspacePath,
-      true,
-      approved === undefined ? {} : { approved },
-    );
-    const tool = loaded
-      .flatMap((entry) => entry.tools)
-      .find((candidate) => candidate.name === name);
+    // A step may use only the export that was approved and declared. Never
+    // import replacement project code while checking that declaration.
+    const declared = options.declared && this.declarations.get(options.declared);
+    let tool: LoadedCustomTool | undefined;
+    if (options.declared) {
+      await this.assertCodeExecutionAllowed(approved);
+      if (
+        declared &&
+        declared.tool.name === name &&
+        (await this.list(context.session.workspacePath)).some(
+          (entry) => entry.sourcePath === declared.tool.sourcePath,
+        ) &&
+        this.cache.get(declared.tool.sourcePath)?.tools.includes(declared.tool)
+      )
+        tool = declared.tool;
+    } else {
+      const loaded = await this.load(
+        context.session.workspacePath,
+        true,
+        approved === undefined ? {} : { approved },
+      );
+      tool = loaded.flatMap((entry) => entry.tools).find((candidate) => candidate.name === name);
+    }
     if (!tool) {
       return await this.toolOutcomes.normalize(
         { output: `自定义工具不存在或不可用：${name}`, isError: true },
@@ -390,6 +418,8 @@ export class CustomToolService {
       const parsed = tool.schema.parse(args);
       context.signal?.throwIfAborted();
       const source = await readFile(tool.sourcePath, "utf8");
+      if (declared && createHash("sha256").update(source).digest("hex") !== declared.hash)
+        throw new Error("UNKNOWN_TOOL: 自定义工具源码在声明后发生变化，本步未执行。");
       const zodUrl = pathToFileURL(runtimeRequire.resolve("zod")).href;
       const transformed = stripTypeScriptTypes(source, {
         mode: "strip",

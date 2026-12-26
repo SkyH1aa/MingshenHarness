@@ -293,6 +293,18 @@ import { AutoDriveService } from "./auto-drive-service";
 import { ContextCompactionService } from "./context-compaction-service";
 import { CoordinationService } from "./coordination-service";
 import { DelegatedTaskRegistry } from "./delegated-task-service";
+import { type PreparedStep, ReactLoopAgent } from "./dsh/agent";
+import { emptyRound, type PendingToolCall, type RoundState } from "./dsh/round";
+import {
+  closeInterruptedTurn,
+  InboxClaim,
+  repairLiveStep,
+  SessionActivity,
+  saveAgentPosition,
+} from "./dsh/session";
+import type { ToolPipeline } from "./dsh/tool-batch";
+import { ToolStep } from "./dsh/tool-step";
+import { WorkspaceSession } from "./dsh/workspace";
 import {
   ExecutionSafetyService,
   LOCAL_EDIT_TOOLS,
@@ -407,30 +419,6 @@ interface RunPlanBindingContext {
   store: SqliteExecutionEvidenceStore;
   owner: SessionView;
   planSessionId: string;
-}
-
-interface PendingToolCall {
-  index: number;
-  callId: string;
-  name: string;
-  arguments: string;
-  preparationPath?: string;
-  preparationAdditions?: number;
-  preparationDeletions?: number;
-  preparationEmitted?: boolean;
-  preparationStartedAt?: string;
-  chainRootCallId?: string;
-}
-
-interface RoundState {
-  text: string;
-  reasoning: string;
-  toolCalls: Map<number, PendingToolCall>;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  totalTokens: number | null;
-  responsesState: Extract<MessagePart, { type: "responses_state" }> | null;
-  providerState: Extract<MessagePart, { type: "provider_state" }> | null;
 }
 
 interface TerminalRunPublication {
@@ -1091,19 +1079,6 @@ function allowedByProfile(profile: AgentProfileView | null, toolName: string): b
   return profile.toolAllowlist.some((pattern) => wildcardMatch(toolName, pattern));
 }
 
-function emptyRound(): RoundState {
-  return {
-    text: "",
-    reasoning: "",
-    toolCalls: new Map(),
-    inputTokens: null,
-    outputTokens: null,
-    totalTokens: null,
-    responsesState: null,
-    providerState: null,
-  };
-}
-
 function fallbackTitle(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   return normalized.length > 34 ? `${normalized.slice(0, 34)}…` : normalized || "新会话";
@@ -1528,12 +1503,15 @@ export class ChatService {
   private readonly activeToolCalls = new Map<string, number>();
   private readonly workspaceLockWaits = new Map<string, number>();
   private readonly runPhases = new RunPhaseTracker();
+  private readonly workspaceSessions = new Map<string, WorkspaceSession>();
   private readonly workspacePreparations = new Map<
     string,
     {
       session: SessionView;
       signal: AbortSignal;
       pending?: Promise<void>;
+      managedOnly?: boolean;
+      fileProtectionRequired?: boolean;
       gitBefore?: Awaited<ReturnType<typeof snapshotWorkspaceChanges>>;
     }
   >();
@@ -3410,11 +3388,16 @@ export class ChatService {
     const capturedTeam = this.options.agentTeamService?.captureSessionConfiguration(
       input.sessionId,
     );
-    const controller = new AbortController();
+    const initial = this.options.repository.getSession(input.sessionId);
+    const controller =
+      initial && !isChatSession(initial)
+        ? new SessionActivity(initial, this.activeRuns, parentSignal)
+        : new AbortController();
     this.preparingControllers.set(input.sessionId, controller);
-    const signal = parentSignal
-      ? AbortSignal.any([controller.signal, parentSignal])
-      : controller.signal;
+    const signal =
+      parentSignal && !(controller instanceof SessionActivity)
+        ? AbortSignal.any([controller.signal, parentSignal])
+        : controller.signal;
     const pending = this.prepareSendWithSlot(
       input,
       signal,
@@ -3756,8 +3739,11 @@ export class ChatService {
     this.beginRunSettlement(sessionId, runId);
     if (runtime && admitted) this.publishRuntime(runtime.getRun(admitted.runId));
     this.acceptedRunIds.set(sessionId, runId);
-    const controller = new AbortController();
-    this.activeRuns.set(sessionId, controller);
+    const controller = isChatSession(session)
+      ? new AbortController()
+      : new SessionActivity(session, this.activeRuns);
+    if (controller instanceof SessionActivity) controller.begin(session, runId, "maintenance");
+    else this.activeRuns.set(sessionId, controller);
     const running = this.options.repository.updateSession(sessionId, { status: "running" });
     this.options.emit({ type: "session_updated", session: running });
     this.options.emit({ type: "run_started", sessionId, runId, kind: "compaction" });
@@ -3818,7 +3804,8 @@ export class ChatService {
           cleanupFailed = true;
           recordRuntimeError("chat.compaction.cleanup", cleanupError, { sessionId, runId });
         } finally {
-          this.activeRuns.delete(sessionId);
+          if (controller instanceof SessionActivity) controller.release(runId);
+          else this.activeRuns.delete(sessionId);
         }
         if (cleanupFailed) outcome = "failed";
         this.forgetAcceptedRun(sessionId, runId);
@@ -4653,11 +4640,27 @@ export class ChatService {
     if (isChatSession(session)) {
       if (session.workspacePath || session.parentSessionId)
         throw new Error("CHAT_POLICY_INVALID: ChatAgent cannot have a workspace or parent Agent.");
-    } else await this.options.agentProfileService.syncWorkspace(session.workspacePath);
+    } else
+      await this.options.agentProfileService.syncWorkspace(
+        session.workspacePath,
+        preparationSignal,
+      );
     if (this.closing) throw new Error("Application is shutting down.");
     preparationSignal.throwIfAborted();
     if (this.activeRuns.has(session.id) || this.autoDrives.has(session.id)) {
       throw new Error("该会话正在运行，请先停止或等待完成。");
+    }
+    if (!isChatSession(session)) {
+      // Startup repairs skip live owners. Retry an unfinished repair here,
+      // before replacing its checkpoint or accepting any new user input.
+      const previous = this.options.repository.getSetting(
+        `workbench.checkpoint.${session.id}`,
+      ) as ExecutionCheckpoint | null;
+      if (previous?.agentLoop?.engine === "dsh" && previous.agentLoop.phase !== "turn/end") {
+        if (!this.knownPlanClaimSnapshot(this.planClaimSnapshot(session, previous.runId)))
+          throw new Error("无法验证上次执行的恢复记录，请先检查中断结算状态。");
+        closeInterruptedTurn(this.options.repository, session.id, previous);
+      }
     }
     await this.repairInterruptedToolResults(session.id, preparationSignal);
     if (!session.providerId || !session.modelId) {
@@ -4981,6 +4984,13 @@ export class ChatService {
     }
     if (this.closing) throw new Error("Application is shutting down.");
     preparationSignal.throwIfAborted();
+    const controller = isChatSession(activeSession)
+      ? new AbortController()
+      : this.preparingControllers.get(activeSession.id);
+    if (!controller || (!isChatSession(activeSession) && !(controller instanceof SessionActivity)))
+      throw new Error("SESSION_CHANGED: 未找到当前运行的会话预留。");
+    if (controller instanceof SessionActivity)
+      controller.assertReserved(this.options.repository.getSession(activeSession.id));
     const userMessageInput = {
       role: "user" as const,
       ...(input.draftRevision !== undefined
@@ -5055,12 +5065,15 @@ export class ChatService {
       this.options.emit({ type: "session_updated", session: titled });
     }
 
-    const controller = new AbortController();
     const running = rewriteStarted
       ? activeSession
       : this.options.repository.updateSession(activeSession.id, { status: "running" });
-    this.activeRuns.set(activeSession.id, controller);
-    const runSignal = AbortSignal.any([controller.signal, preparationSignal]);
+    if (controller instanceof SessionActivity) controller.begin(running, runId, "running");
+    else this.activeRuns.set(activeSession.id, controller);
+    const runSignal =
+      controller instanceof SessionActivity
+        ? controller.signal
+        : AbortSignal.any([controller.signal, preparationSignal]);
     let steeringEnabled = false;
     if (!activeSession.parentSessionId) {
       try {
@@ -5072,7 +5085,8 @@ export class ChatService {
     }
     const releaseFailedStart = () => {
       if (this.activeRuns.get(running.id) !== controller) return false;
-      this.activeRuns.delete(running.id);
+      if (controller instanceof SessionActivity) controller.release(runId);
+      else this.activeRuns.delete(running.id);
       if (steeringEnabled)
         this.closeRunSteering(running.id, runId, "运行启动失败，引导未接入模型请求。");
       return true;
@@ -5959,6 +5973,10 @@ export class ChatService {
   }
 
   decideApproval(input: ApprovalDecision): void {
+    const pendingRequest = this.options.approvalBroker.get(input.approvalId);
+    const owner = pendingRequest && this.workspaceSessions.get(pendingRequest.runId);
+    if (pendingRequest && owner && input.decision !== "deny" && !owner.accepts(pendingRequest))
+      throw new Error("审批或工作区已变化，请重新提交当前操作。");
     if (input.decision === "allow_similar") {
       const request = this.options.approvalBroker.get(input.approvalId);
       const session = request ? this.options.repository.getSession(request.sessionId) : null;
@@ -7374,8 +7392,10 @@ export class ChatService {
     let cleanupFailed = false;
     let finalRound = emptyRound();
     let finalRoundPersisted = false;
-    let deferredFinalAssistantParts: MessagePart[] | null = null;
-    let deferredFinalAssistantText: string | null = null;
+    const deferred: { parts: MessagePart[] | null; text: string | null } = {
+      parts: null,
+      text: null,
+    };
     let finalAssistantMessageId: string | null = null;
     let finalArtifactRevision: string | null = null;
     const runStartedAt = Date.now();
@@ -7443,6 +7463,9 @@ export class ChatService {
       ? null
       : this.options.repository.getAgentProfile(session.agentProfileId);
     const maxToolRounds = toolRoundLimit(activeProfile?.maxSteps);
+    const precedingRun = input.resumePreviousExecution
+      ? this.workbench.state(session.id).checkpoint?.runId
+      : undefined;
     const checkpoint: ExecutionCheckpoint = {
       runId,
       state: "running",
@@ -7506,143 +7529,44 @@ export class ChatService {
       await this.reconcileOldPlanClaims(session, runId);
       checkpointInstalled = true;
       saveCheckpoint();
-      await this.prepareProjectMemory(session, runId, signal);
-      if (session.executionMode === "worktree" && session.workspacePath) {
-        const isolatedPath = await this.options.worktreeService.ensure(
-          session.id,
-          session.workspacePath,
-        );
-        session = { ...session, workspacePath: isolatedPath };
-        if (
-          this.options.snapshotService?.isWorkspaceRestoring?.(isolatedPath) ||
-          this.options.snapshotService?.isWorkspaceSnapshotting?.(isolatedPath)
-        )
-          throw new Error("该工作目录正在创建或恢复快照，请等待完成后再运行。");
-      }
-      this.syncWorkspaceRecoveryBarrier(session, runId);
-
-      if (session.executionMode === "docker" && session.workspacePath) {
-        const config = await this.options.projectConfigService.load(session.workspacePath);
-        const override = this.options.repository.getSetting("docker.settings");
-        const dockerSettings =
-          override && typeof override === "object" && !Array.isArray(override)
-            ? {
-                image:
-                  typeof (override as Record<string, unknown>).image === "string"
-                    ? String((override as Record<string, unknown>).image)
-                    : config.docker.image,
-                dockerfile:
-                  typeof (override as Record<string, unknown>).dockerfile === "string"
-                    ? String((override as Record<string, unknown>).dockerfile)
-                    : config.docker.dockerfile,
-                buildContext:
-                  typeof (override as Record<string, unknown>).buildContext === "string"
-                    ? String((override as Record<string, unknown>).buildContext)
-                    : config.docker.buildContext,
-              }
-            : config.docker;
-        if (dockerSettings.dockerfile && session.permissionMode === "request_approval") {
-          const decision = await this.requestApproval(
-            {
-              id: randomUUID(),
-              sessionId: session.id,
-              runId,
-              toolCallId: randomUUID(),
-              toolName: "docker_build",
-              summary: "构建 Docker 隔离环境",
-              detail: `docker build -f ${dockerSettings.dockerfile} ${dockerSettings.buildContext}`,
-              pathScope: `docker:${session.workspacePath}`,
-              commandPrefix: "docker build",
-              risk: "elevated",
-              createdAt: new Date().toISOString(),
-            },
-            signal,
+      const canStep = (index: number) => index + chainExecuted <= maxToolRounds;
+      const prepareTurn = async () => {
+        const workspace = isChatSession(session)
+          ? null
+          : new WorkspaceSession(session, runId, signal, this.options);
+        if (workspace) this.workspaceSessions.set(runId, workspace);
+        await this.prepareProjectMemory(session, runId, signal);
+        if (workspace) {
+          session = await workspace.open((request, signal) =>
+            this.requestApproval(request, signal),
           );
-          if (decision.decision === "deny") {
-            throw new Error("用户拒绝了 Docker 环境构建。");
-          }
         }
-        await this.options.dockerService.prepare(
-          session.id,
-          session.workspacePath,
-          dockerSettings,
-          signal,
-        );
-      }
+        this.syncWorkspaceRecoveryBarrier(session, runId);
 
-      // Read-only turns must not scan or copy the workspace before reaching the model.
-      this.workspacePreparations.set(runId, { session, signal });
-      let tools = await this.availableTools(session, model, runId, signal);
-      let pluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
-        .sort()
-        .join("\0");
-      let recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
-      const pluginMcpServerIds = this.pluginMcpServerIds();
-      const availablePluginMcpServers = this.availablePluginMcpServerIds(session.id, runId);
-      for (const server of (isChatSession(session) ? [] : this.options.mcpService.list()).filter(
-        (entry) =>
-          entry.enabled &&
-          (!pluginMcpServerIds.has(entry.id) || availablePluginMcpServers.has(entry.id)) &&
-          (!entry.configured || entry.status === "error"),
-      )) {
-        const timestamp = new Date().toISOString();
-        this.emitActivity({
-          id: `${runId}:mcp:${server.id}`,
-          sessionId: session.id,
-          runId,
-          toolName: "mcp_connect",
-          kind: "tool",
-          title: `${server.name} MCP 不可用`,
-          detail: server.lastError || "请在 MCP 设置中补全凭据并测试连接。",
-          status: "failed",
-          startedAt: timestamp,
-          completedAt: timestamp,
-          durationMs: 0,
-          fileChange: null,
-        });
-      }
-      let pluginPrompt = "";
-      if (this.options.pluginHookService && !isChatSession(session) && !session.parentSessionId) {
-        try {
-          if (this.hasActivePlugin(session, runId))
-            await this.authorizeCapabilities(
-              session,
-              runId,
-              signal,
-              ["plugin.use", "plugin.hooks"],
-              "prompt-hooks",
-            );
-          const loaded = await this.options.pluginHookService.loadPromptContext(session, {
-            policyApproved: true,
-          });
-          pluginPrompt = formatPluginPromptContext(loaded.contexts);
-          for (const [index, error] of loaded.errors.entries()) {
-            const timestamp = new Date().toISOString();
-            this.emitActivity({
-              id: `${runId}:plugin-context:${index}`,
-              sessionId: session.id,
-              runId,
-              toolName: "plugin_context",
-              kind: "tool",
-              title: `插件 ${error.extensionName} 的上下文加载失败`,
-              detail: error.message,
-              status: "failed",
-              startedAt: timestamp,
-              completedAt: timestamp,
-              durationMs: 0,
-              fileChange: null,
-            });
-          }
-        } catch (error) {
+        // Read-only turns must not scan or copy the workspace before reaching the model.
+        this.workspacePreparations.set(runId, { session, signal });
+        let tools = await this.availableTools(session, model, runId, signal);
+        let pluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
+          .sort()
+          .join("\0");
+        let recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
+        const pluginMcpServerIds = this.pluginMcpServerIds();
+        const availablePluginMcpServers = this.availablePluginMcpServerIds(session.id, runId);
+        for (const server of (isChatSession(session) ? [] : this.options.mcpService.list()).filter(
+          (entry) =>
+            entry.enabled &&
+            (!pluginMcpServerIds.has(entry.id) || availablePluginMcpServers.has(entry.id)) &&
+            (!entry.configured || entry.status === "error"),
+        )) {
           const timestamp = new Date().toISOString();
           this.emitActivity({
-            id: `${runId}:plugin-context:error`,
+            id: `${runId}:mcp:${server.id}`,
             sessionId: session.id,
             runId,
-            toolName: "plugin_context",
+            toolName: "mcp_connect",
             kind: "tool",
-            title: "插件上下文加载失败",
-            detail: error instanceof Error ? error.message : String(error),
+            title: `${server.name} MCP 不可用`,
+            detail: server.lastError || "请在 MCP 设置中补全凭据并测试连接。",
             status: "failed",
             startedAt: timestamp,
             completedAt: timestamp,
@@ -7650,379 +7574,295 @@ export class ChatService {
             fileChange: null,
           });
         }
-      }
-      const plan = this.workbench.state(session.id).plan;
-      saveCheckpoint();
-      if (input.teamRun)
-        await this.startTeamRun(
-          session,
-          runId,
-          signal,
-          goal,
-          input.teamRun,
-          checkpoint,
-          saveCheckpoint,
-        );
-      if (input.teamRun) toolCount += input.teamRun.snapshot.members.length;
-      const baseSystemPrompt = [
-        await this.buildSystemPrompt(session, model, runId, tools),
-        isChatSession(session)
-          ? ""
-          : "For known paths or exact text, read or search directly; use code_index when cross-file definitions or relationships would help. Use update_todos for complex, dependent or coordinated work, or when the user requests a plan; straightforward work can proceed directly. When an active plan exists, call begin_plan_step before executing a pending step; the host enforces dependencies and breakpoints. Plans can be saved in the project plan library and attached to another session. Verify changes with checks proportional to risk and execute checks the user explicitly requests; avoid repeating successful checks without a relevant change or unresolved concern. Respect user edits and file ownership. Only actual unresolved side effects require recovery. Inspect actual state with read tools, then call resolve_interrupted with a factual summary for human confirmation. The host automatically collects successful inspection IDs; evidence_call_ids may be omitted. Explicit IDs are available in RECOVERY_INSPECTION_EVIDENCE tool footers. The actual recovery panel appears only after resolve_interrupted accepts evidence; do not ask the user whether a nonexistent panel is visible. Current host recovery state supersedes old transcript warnings. Confirmed prior operations are deduplicated; do not replay them.",
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-      const runtimePromptContext = await this.buildRuntimePromptContext(
-        session,
-        model,
-        runId,
-        tools,
-      );
-      const turnGuidanceContext = [
-        input.turnGuidance,
-        input.teamRun ? this.teamLeaderPrompt(input.teamRun) : "",
-      ]
-        .map((value) => value?.trim())
-        .filter((value): value is string => Boolean(value))
-        .join("\n\n");
-      let systemPrompt = baseSystemPrompt;
-      let currentPlan = plan;
-      await this.authorizeModelRequest(session, runId, model, signal);
-      let resolvedApiKeyId: string | null = null;
-      const apiKey = this.options.providerService.getActiveApiKey(provider.id, {
-        approved: true,
-        modelConfigId: model.id,
-        onKeyResolved: (keyId) => {
-          resolvedApiKeyId = keyId;
-        },
-      });
-      // The provider view was captured before later asynchronous preparation.
-      // Keep auth, cache-domain and affinity metadata on the exact key that was
-      // read in one synchronous credential resolution.
-      const requestProvider = {
-        ...provider,
-        activeKeyId: modelCredentialCacheId(resolvedApiKeyId ?? provider.activeKeyId, apiKey),
-      };
-      let pendingDiagnostics = "";
-      const currentQuestion = goal;
-      const hostContext = new HostContextService(this.options.repository);
-      const initialSaverSettings = this.tokenSaver.settings();
-      const codingModule =
-        !isChatSession(session) &&
-        session.agentMode !== "work" &&
-        this.options.promptDirectory &&
-        (!initialSaverSettings.enabled ||
-          !initialSaverSettings.promptModules ||
-          codingPromptNeeded(currentQuestion))
-          ? await readPromptFile(this.options.promptDirectory, "coding")
-          : "";
-      const cacheScope = "agent";
-      const wireContextLedger = this.modelWireContextLedger({
-        sessionId: session.id,
-        providerId: requestProvider.id,
-        baseUrl: requestProvider.baseUrl,
-        protocol: requestProvider.protocol,
-        apiKeyId: requestProvider.activeKeyId ?? "active",
-        modelConfigId: model.id,
-        modelId: model.modelId,
-        cacheScope,
-        promptCaching: requestProvider.promptCaching,
-      });
-      const gatewayTurnState = new GatewayTurnState();
-
-      let steeringContinuation = false;
-      rounds: for (
-        let roundIndex = 0;
-        roundIndex + chainExecuted <= maxToolRounds;
-        roundIndex += 1
-      ) {
-        signal.throwIfAborted();
-        this.syncWorkspaceRecoveryBarrier(session, runId);
-        const nextPluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
-          .sort()
-          .join("\0");
-        if (
-          nextPluginActivationSnapshot !== pluginActivationSnapshot ||
-          recoverySnapshot !== (this.executionSafety.inspect(runId)?.resolved === false)
-        ) {
-          tools = await this.availableTools(session, model, runId, signal);
-          pluginActivationSnapshot = nextPluginActivationSnapshot;
-          recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
-        }
-        this.refreshPermissions(session);
-        currentPlan = this.workbench.state(session.id).plan;
-        if (!isChatSession(session) && currentPlan.paused && !currentPlan.reviewRequired) {
-          this.activeRuns.get(session.id)?.abort();
-          throw new Error("计划已暂停，请从任务面板继续。");
-        }
-        const saverSettings = this.tokenSaver.settings();
-        const runBeforeModelRequestHook = this.beforeModelRequestHook(
-          session,
-          runId,
-          signal,
-          requestProvider,
-          model,
-        );
-        const submittedPluginContext: ModelRequestContext | null = pluginPrompt
-          ? { userSuffix: pluginPrompt }
-          : null;
-        const memoryRoot = this.memoryRoots.get(runId);
-        let requestTools =
-          memoryRoot && this.options.repository.getSetting(this.memoryKey(memoryRoot)) !== false
-            ? tools
-            : tools.filter((tool) => !["memory_search", "memory_write"].includes(tool.name));
-        requestTools = saverSettings.enabled
-          ? requestTools
-          : requestTools.filter((tool) => tool.name !== "recall_context");
-        const round = emptyRound();
-        const roundChangedPaths = new Set<string>();
-        this.syncWorkspaceRecoveryBarrier(session, runId);
-        if (!isChatSession(session))
-          await hostContext.append(
-            session.id,
-            {
-              plan: this.persistedPlanPrompt(session.id, currentPlan),
-              memory: await this.memoryPrompt(session, runId),
-              coding: codingModule,
-              permissions: JSON.stringify({
-                permission_mode: session.permissionMode,
-                execution_isolation:
-                  session.executionMode === "docker"
-                    ? "docker"
-                    : session.permissionMode === "request_approval" || session.parentSessionId
-                      ? "native_windows"
-                      : "host",
-                patch_only: session.patchOnly,
-                available_tools: requestTools.map((tool) => tool.name).sort(),
-                recovery: this.recoveryContext(runId),
-              }),
-              diagnostics: pendingDiagnostics
-                ? [
-                    /^(?:MODEL_CONTINUATION_REQUIRED|COMMAND_|CHAIN_)/.test(pendingDiagnostics)
-                      ? "预先确定的执行链已停止。以下是执行控制反馈，不是文件诊断；请核对结果后决定下一步，未执行步骤不要当作成功。"
-                      : pendingDiagnostics.startsWith("PLAN_REVIEW_REQUIRED")
-                        ? "请先处理当前计划状态。以下是宿主的计划管理提示，不是文件诊断。"
-                        : "最近一次代码编辑的项目检查报告如下。请处理与本任务相关的具体诊断；检查器运行失败不代表文件内容有错，不要凭空修改无关文档。",
-                    pendingDiagnostics,
-                  ].join("\n\n")
-                : "",
-            },
-            signal,
-          );
-        const beforeEachRequest: BeforeModelRequestHook = async (requestProvider, requestModel) => {
-          const pluginContext = await runBeforeModelRequestHook(requestProvider, requestModel);
-          // Hook execution may await user or plugin work. Read the live Goal
-          // after that boundary so a target edit made while waiting is applied
-          // to this request instead of forcing an unnecessary extra round.
-          const liveGoalContext =
-            liveGoalInstruction() ||
-            (!isChatSession(session) &&
-            wireContextLedger.hasSuffixContext("## Current user delivery target (live)")
-              ? [
-                  "## Current user delivery target (live)",
-                  "No active Goal is bound to this run. Treat earlier live Goal sections as stale for this run. Continue with the current user request.",
-                ].join("\n")
-              : "");
-          const saverPrompt = tokenSaverPrompt(saverSettings, currentQuestion);
-          return mergeModelRequestContexts(
-            runtimePromptContext ? { userPrefix: runtimePromptContext } : null,
-            submittedPluginContext,
-            pluginContext,
-            turnGuidanceContext ? { userSuffix: turnGuidanceContext } : null,
-            saverPrompt ? { userSuffix: saverPrompt } : null,
-            liveGoalContext ? { userSuffix: liveGoalContext } : null,
-          );
-        };
-        let firstRequestContext: ModelRequestContext | undefined;
-        try {
-          firstRequestContext = (await beforeEachRequest(requestProvider, model)) ?? "";
-          signal.throwIfAborted();
-        } catch (cause) {
-          signal.throwIfAborted();
-          recordRuntimeError("plugin.beforeModelRequest", cause, {
-            sessionId: session.id,
-            runId,
-            providerId: provider.id,
-            modelId: model.id,
-            operation: "BeforeModelRequest",
-          });
-          throw new Error(
-            `BeforeModelRequest failed; the model request was not sent. ${cause instanceof Error ? cause.message : String(cause)}`,
-            { cause },
-          );
-        }
-        const baseRequestSystemPrompt = baseSystemPrompt;
-        const requestContextInput = withModelRequestContext(
-          { systemPrompt: baseRequestSystemPrompt },
-          firstRequestContext,
-        );
-        systemPrompt = requestContextInput.systemPrompt;
-        // Rebuild only the unsent request. An edit must not consume a tool round,
-        // replay hooks, or change a request already committed for a network retry.
-        let contextInput: Parameters<ContextCompactionService["prepare"]>[0];
-        for (;;) {
-          signal.throwIfAborted();
-          const steeringBatch = input.steeringEnabled
-            ? this.runSteering.capturePending(session.id, runId)
-            : null;
-          const pendingSteering = steeringBatch?.messages ?? [];
-          const pendingCollaboration = this.pendingCollaboration(session.id, runId);
-          // A final reply already exists when the only reason to continue was
-          // guidance that has since been withdrawn. Keep that reply intact.
-          if (steeringContinuation && !pendingSteering.length && !pendingCollaboration.length)
-            break rounds;
-          const lastSeq =
-            pendingSteering.length || pendingCollaboration.length
-              ? this.options.repository.getLastMessageSeq(session.id)
-              : 0;
-          const protectedMessages: SessionMessage[] = [
-            ...pendingSteering,
-            ...pendingCollaboration,
-          ].map((message, index) => ({
-            id: message.id,
-            sessionId: session.id,
-            seq: lastSeq + index + 1,
-            role: "user",
-            parts: [{ type: "text", text: message.text }],
-            createdAt: message.createdAt,
-          }));
-          const protectedIds = new Set(protectedMessages.map((message) => message.id));
-          contextInput = {
-            session,
-            provider: requestProvider,
-            model,
-            systemPrompt,
-            ...(requestContextInput.requestContext
-              ? { requestContext: requestContextInput.requestContext }
-              : {}),
-            wireContextLedger,
-            gatewayTurnState,
-            baseSystemPrompt: baseRequestSystemPrompt,
-            tools: requestTools,
-            runId,
-            signal,
-            extraMessages: protectedMessages,
-            transformMessages: (history: SessionMessage[]) => [
-              ...this.tokenSaver.prepareMessages(
-                session.id,
-                history.filter((message) => !protectedIds.has(message.id)),
-                requestTools.some((tool) => tool.name === "recall_context"),
-              ).messages,
-              ...history.filter((message) => protectedIds.has(message.id)),
-            ],
-            beforeEachRequest,
-          };
-          const checkpointIdentity = this.contextCompaction.checkpointIdentity(session.id);
-          let messages: SessionMessage[];
+        let pluginPrompt = "";
+        if (this.options.pluginHookService && !isChatSession(session) && !session.parentSessionId) {
           try {
-            messages = await this.contextCompaction.prepare(contextInput);
-          } catch (cause) {
-            signal.throwIfAborted();
-            if (cause instanceof ModelInputBudgetError && steeringBatch?.changed()) continue;
-            throw cause;
-          } finally {
-            if (this.contextCompaction.checkpointIdentity(session.id) !== checkpointIdentity)
-              wireContextLedger.reset(session.id);
-          }
-          signal.throwIfAborted();
-          if (steeringBatch?.changed()) continue;
-          const optimized = this.tokenSaver.prepare({
-            sessionId: session.id,
-            runId,
-            provider: requestProvider,
-            model,
-            systemPrompt,
-            ...(requestContextInput.requestContext
-              ? { requestContext: requestContextInput.requestContext }
-              : {}),
-            wireContextLedger,
-            tools: requestTools,
-            messages,
-            protectedMessages,
-          });
-          signal.throwIfAborted();
-          const modelMessages = optimized.messages;
-          if (
-            protectedMessages.some((message, index) => {
-              const projected =
-                modelMessages[modelMessages.length - protectedMessages.length + index];
-              return JSON.stringify(projected) !== JSON.stringify(message);
-            })
-          )
-            throw new Error("运行中引导无法完整加入模型上下文，原文已保留。");
-          modelPlanRevision = currentPlan.revision;
-          const inputBudgetCalibration =
-            this.contextCompaction.requestBudgetCalibration(contextInput);
-
-          const retryActivity: { current: ActivityEvent | null } = { current: null };
-          const english = this.options.repository.getSetting("desktop.locale") === "en";
-          const recordModelUsage = usageRecorder(this.options.repository, session.id, "agent");
-          const markRecovered = () => {
-            if (retryActivity.current?.status !== "running") return;
-            retryActivity.current = {
-              ...retryActivity.current,
-              status: "completed",
-              title: english ? "Connection recovered" : "连接已恢复",
-              detail: "",
-              completedAt: new Date().toISOString(),
-            };
-            this.emitActivity(retryActivity.current);
-          };
-          const discardIncompleteCalls = () => {
-            const timestamp = new Date().toISOString();
-            for (const call of round.toolCalls.values()) {
-              if (!call.preparationEmitted) continue;
+            if (this.hasActivePlugin(session, runId))
+              await this.authorizeCapabilities(
+                session,
+                runId,
+                signal,
+                ["plugin.use", "plugin.hooks"],
+                "prompt-hooks",
+              );
+            const loaded = await this.options.pluginHookService.loadPromptContext(session, {
+              policyApproved: true,
+            });
+            pluginPrompt = formatPluginPromptContext(loaded.contexts);
+            for (const [index, error] of loaded.errors.entries()) {
+              const timestamp = new Date().toISOString();
               this.emitActivity({
-                id: `${runId}:${call.callId}`,
+                id: `${runId}:plugin-context:${index}`,
                 sessionId: session.id,
                 runId,
-                toolName: call.name,
+                toolName: "plugin_context",
                 kind: "tool",
-                title: english ? "Incomplete tool request discarded" : "已丢弃未完成的工具请求",
-                detail: english
-                  ? "Not executed; the model request did not complete."
-                  : "模型请求未完成，该工具尚未执行。",
+                title: `插件 ${error.extensionName} 的上下文加载失败`,
+                detail: error.message,
                 status: "failed",
-                startedAt: call.preparationStartedAt ?? timestamp,
+                startedAt: timestamp,
                 completedAt: timestamp,
-                durationMs: null,
+                durationMs: 0,
                 fileChange: null,
               });
             }
-          };
-          let committed = false;
-          const requestIsCurrent = () => committed || !steeringBatch?.changed();
-          try {
-            for await (const event of streamModelTurn({
-              watchdog: this.getModelWatchdogSettings(),
-              provider: requestProvider,
-              model,
-              cacheScope,
-              apiKey,
-              systemPrompt: baseRequestSystemPrompt,
-              baseSystemPrompt: baseRequestSystemPrompt,
-              firstRequestContext,
-              messages: modelMessages,
-              maxOutputTokens: this.contextCompaction.outputLimit(session.id, model),
-              reasoningLevel: session.reasoningLevel,
-              tools: requestTools,
-              wireContextLedger,
-              gatewayTurnState,
-              ...(inputBudgetCalibration ? { inputBudgetCalibration } : {}),
-              signal,
-              beforeEachRequest,
-              isRequestCurrent: requestIsCurrent,
-              onWireRequestStarted: runPhase.requestStarted,
-              onRequestUsage: (usage) => {
-                recordModelUsage(usage);
+          } catch (error) {
+            const timestamp = new Date().toISOString();
+            this.emitActivity({
+              id: `${runId}:plugin-context:error`,
+              sessionId: session.id,
+              runId,
+              toolName: "plugin_context",
+              kind: "tool",
+              title: "插件上下文加载失败",
+              detail: error instanceof Error ? error.message : String(error),
+              status: "failed",
+              startedAt: timestamp,
+              completedAt: timestamp,
+              durationMs: 0,
+              fileChange: null,
+            });
+          }
+        }
+        const plan = this.workbench.state(session.id).plan;
+        saveCheckpoint();
+        if (input.teamRun)
+          await this.startTeamRun(
+            session,
+            runId,
+            signal,
+            goal,
+            input.teamRun,
+            checkpoint,
+            saveCheckpoint,
+          );
+        if (input.teamRun) toolCount += input.teamRun.snapshot.members.length;
+        const baseSystemPrompt = [
+          await this.buildSystemPrompt(session, model, runId, tools),
+          isChatSession(session)
+            ? ""
+            : "For known paths or exact text, read or search directly; use code_index when cross-file definitions or relationships would help. Use update_todos for complex, dependent or coordinated work, or when the user requests a plan; straightforward work can proceed directly. When an active plan exists, call begin_plan_step before executing a pending step; the host enforces dependencies and breakpoints. Plans can be saved in the project plan library and attached to another session. Verify changes with checks proportional to risk and execute checks the user explicitly requests; avoid repeating successful checks without a relevant change or unresolved concern. Respect user edits and file ownership. Only actual unresolved side effects require recovery. Inspect actual state with read tools, then call resolve_interrupted with a factual summary for human confirmation. The host automatically collects successful inspection IDs; evidence_call_ids may be omitted. Explicit IDs are available in RECOVERY_INSPECTION_EVIDENCE tool footers. The actual recovery panel appears only after resolve_interrupted accepts evidence; do not ask the user whether a nonexistent panel is visible. Current host recovery state supersedes old transcript warnings. Confirmed prior operations are deduplicated; do not replay them.",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        const runtimePromptContext = await this.buildRuntimePromptContext(
+          session,
+          model,
+          runId,
+          tools,
+        );
+        const turnGuidanceContext = [
+          input.turnGuidance,
+          input.teamRun ? this.teamLeaderPrompt(input.teamRun) : "",
+        ]
+          .map((value) => value?.trim())
+          .filter((value): value is string => Boolean(value))
+          .join("\n\n");
+        let systemPrompt = baseSystemPrompt;
+        let currentPlan = plan;
+        await this.authorizeModelRequest(session, runId, model, signal);
+        let resolvedApiKeyId: string | null = null;
+        const apiKey = this.options.providerService.getActiveApiKey(provider.id, {
+          approved: true,
+          modelConfigId: model.id,
+          onKeyResolved: (keyId) => {
+            resolvedApiKeyId = keyId;
+          },
+        });
+        // The provider view was captured before later asynchronous preparation.
+        // Keep auth, cache-domain and affinity metadata on the exact key that was
+        // read in one synchronous credential resolution.
+        const requestProvider = {
+          ...provider,
+          activeKeyId: modelCredentialCacheId(resolvedApiKeyId ?? provider.activeKeyId, apiKey),
+        };
+        let pendingDiagnostics = "";
+        const currentQuestion = goal;
+        const hostContext = new HostContextService(this.options.repository);
+        const initialSaverSettings = this.tokenSaver.settings();
+        const codingModule =
+          !isChatSession(session) &&
+          session.agentMode !== "work" &&
+          this.options.promptDirectory &&
+          (!initialSaverSettings.enabled ||
+            !initialSaverSettings.promptModules ||
+            codingPromptNeeded(currentQuestion))
+            ? await readPromptFile(this.options.promptDirectory, "coding")
+            : "";
+        const cacheScope = "agent";
+        const wireContextLedger = this.modelWireContextLedger({
+          sessionId: session.id,
+          providerId: requestProvider.id,
+          baseUrl: requestProvider.baseUrl,
+          protocol: requestProvider.protocol,
+          apiKeyId: requestProvider.activeKeyId ?? "active",
+          modelConfigId: model.id,
+          modelId: model.modelId,
+          cacheScope,
+          promptCaching: requestProvider.promptCaching,
+        });
+        const gatewayTurnState = new GatewayTurnState();
+
+        let steeringContinuation = false;
+        const preStep = async (roundIndex: number): Promise<PreparedStep> => {
+          signal.throwIfAborted();
+          this.syncWorkspaceRecoveryBarrier(session, runId);
+          const nextPluginActivationSnapshot = [...(this.runActivatedPlugins.get(runId) ?? [])]
+            .sort()
+            .join("\0");
+          if (
+            nextPluginActivationSnapshot !== pluginActivationSnapshot ||
+            recoverySnapshot !== (this.executionSafety.inspect(runId)?.resolved === false)
+          ) {
+            tools = await this.availableTools(session, model, runId, signal);
+            pluginActivationSnapshot = nextPluginActivationSnapshot;
+            recoverySnapshot = this.executionSafety.inspect(runId)?.resolved === false;
+          }
+          this.refreshPermissions(session);
+          currentPlan = this.workbench.state(session.id).plan;
+          if (!isChatSession(session) && currentPlan.paused && !currentPlan.reviewRequired) {
+            this.activeRuns.get(session.id)?.abort();
+            throw new Error("计划已暂停，请从任务面板继续。");
+          }
+          workspace?.assertCurrent();
+          const saverSettings = this.tokenSaver.settings();
+          const runBeforeModelRequestHook = this.beforeModelRequestHook(
+            session,
+            runId,
+            signal,
+            requestProvider,
+            model,
+          );
+          const submittedPluginContext: ModelRequestContext | null = pluginPrompt
+            ? { userSuffix: pluginPrompt }
+            : null;
+          const memoryRoot = this.memoryRoots.get(runId);
+          let requestTools =
+            memoryRoot && this.options.repository.getSetting(this.memoryKey(memoryRoot)) !== false
+              ? tools
+              : tools.filter((tool) => !["memory_search", "memory_write"].includes(tool.name));
+          requestTools = saverSettings.enabled
+            ? requestTools
+            : requestTools.filter((tool) => tool.name !== "recall_context");
+          const toolStep = isChatSession(session) ? undefined : new ToolStep(session, requestTools);
+          if (toolStep) requestTools = toolStep.declarations;
+          const round = emptyRound();
+          const roundChangedPaths = new Set<string>();
+          this.syncWorkspaceRecoveryBarrier(session, runId);
+          if (!isChatSession(session))
+            await hostContext.append(
+              session.id,
+              {
+                plan: this.persistedPlanPrompt(session.id, currentPlan),
+                memory: await this.memoryPrompt(session, runId),
+                coding: codingModule,
+                permissions: JSON.stringify({
+                  permission_mode: session.permissionMode,
+                  execution_isolation:
+                    session.executionMode === "docker"
+                      ? "docker"
+                      : session.permissionMode === "request_approval" || session.parentSessionId
+                        ? "native_windows"
+                        : "host",
+                  patch_only: session.patchOnly,
+                  available_tools: requestTools.map((tool) => tool.name).sort(),
+                  recovery: this.recoveryContext(runId),
+                }),
+                diagnostics: pendingDiagnostics
+                  ? [
+                      /^(?:MODEL_CONTINUATION_REQUIRED|COMMAND_|CHAIN_)/.test(pendingDiagnostics)
+                        ? "预先确定的执行链已停止。以下是执行控制反馈，不是文件诊断；请核对结果后决定下一步，未执行步骤不要当作成功。"
+                        : pendingDiagnostics.startsWith("PLAN_REVIEW_REQUIRED")
+                          ? "请先处理当前计划状态。以下是宿主的计划管理提示，不是文件诊断。"
+                          : "最近一次代码编辑的项目检查报告如下。请处理与本任务相关的具体诊断；检查器运行失败不代表文件内容有错，不要凭空修改无关文档。",
+                      pendingDiagnostics,
+                    ].join("\n\n")
+                  : "",
               },
-              onRequestPrepared: (request) =>
-                this.contextCompaction.rememberRequest(session, request, [
-                  ...messages,
-                  ...protectedMessages,
-                ]),
-              onBeforeRequest: () => {
-                if (committed) return;
+              signal,
+            );
+          const beforeEachRequest: BeforeModelRequestHook = async (
+            requestProvider,
+            requestModel,
+          ) => {
+            const pluginContext = await runBeforeModelRequestHook(requestProvider, requestModel);
+            // Hook execution may await user or plugin work. Read the live Goal
+            // after that boundary so a target edit made while waiting is applied
+            // to this request instead of forcing an unnecessary extra round.
+            const liveGoalContext =
+              liveGoalInstruction() ||
+              (!isChatSession(session) &&
+              wireContextLedger.hasSuffixContext("## Current user delivery target (live)")
+                ? [
+                    "## Current user delivery target (live)",
+                    "No active Goal is bound to this run. Treat earlier live Goal sections as stale for this run. Continue with the current user request.",
+                  ].join("\n")
+                : "");
+            const saverPrompt = tokenSaverPrompt(saverSettings, currentQuestion);
+            return mergeModelRequestContexts(
+              runtimePromptContext ? { userPrefix: runtimePromptContext } : null,
+              submittedPluginContext,
+              pluginContext,
+              turnGuidanceContext ? { userSuffix: turnGuidanceContext } : null,
+              saverPrompt ? { userSuffix: saverPrompt } : null,
+              liveGoalContext ? { userSuffix: liveGoalContext } : null,
+            );
+          };
+          let firstRequestContext: ModelRequestContext | undefined;
+          try {
+            firstRequestContext = (await beforeEachRequest(requestProvider, model)) ?? "";
+            signal.throwIfAborted();
+          } catch (cause) {
+            signal.throwIfAborted();
+            recordRuntimeError("plugin.beforeModelRequest", cause, {
+              sessionId: session.id,
+              runId,
+              providerId: provider.id,
+              modelId: model.id,
+              operation: "BeforeModelRequest",
+            });
+            throw new Error(
+              `BeforeModelRequest failed; the model request was not sent. ${cause instanceof Error ? cause.message : String(cause)}`,
+              { cause },
+            );
+          }
+          const baseRequestSystemPrompt = baseSystemPrompt;
+          const requestContextInput = withModelRequestContext(
+            { systemPrompt: baseRequestSystemPrompt },
+            firstRequestContext,
+          );
+          systemPrompt = requestContextInput.systemPrompt;
+          // Rebuild only the unsent request. An edit must not consume a tool round,
+          // replay hooks, or change a request already committed for a network retry.
+          let contextInput: Parameters<ContextCompactionService["prepare"]>[0];
+          return {
+            round,
+            sink: {
+              sessionId: session.id,
+              runId,
+              deferText: deferFinalAssistantForEvidence,
+              publish: (event) => this.options.emit(event),
+              prepareTool: (call) => {
+                if (FILE_MUTATION_TOOL_NAMES.has(call.name))
+                  this.emitToolPreparationActivity(session, runId, call);
+              },
+            },
+            prepareRequest: async () => {
+              signal.throwIfAborted();
+              const steeringBatch = input.steeringEnabled
+                ? this.runSteering.capturePending(session.id, runId)
+                : null;
+              const pendingSteering = steeringBatch?.messages ?? [];
+              const pendingCollaboration = this.pendingCollaboration(session.id, runId);
+              // A final reply already exists when the only reason to continue was
+              // guidance that has since been withdrawn. Keep that reply intact.
+              if (steeringContinuation && !pendingSteering.length && !pendingCollaboration.length)
+                return "withdrawn";
+              const lastSeq =
+                pendingSteering.length || pendingCollaboration.length
+                  ? this.options.repository.getLastMessageSeq(session.id)
+                  : 0;
+              const deliver = () => {
                 if (pendingSteering.length)
                   this.runSteering.deliver(
                     session.id,
@@ -8039,978 +7879,1146 @@ export class ChatService {
                       message,
                     });
                 }
-                committed = true;
-              },
-              retry: {
-                ...this.getModelRetrySettings(),
-                onRecovered: markRecovered,
-                onRetry: ({ attempt, maxRetries, delayMs, error }) => {
-                  runPhase.retrying();
-                  const timestamp = new Date().toISOString();
-                  discardIncompleteCalls();
-                  Object.assign(round, emptyRound());
-                  this.options.emit({ type: "model_attempt_reset", sessionId: session.id, runId });
-                  retryActivity.current = {
-                    id: `${runId}:retry:${roundIndex}`,
+              };
+              const inbox = toolStep
+                ? new InboxClaim(
+                    session.id,
+                    lastSeq,
+                    [...pendingSteering, ...pendingCollaboration],
+                    () => !!steeringBatch?.changed(),
+                    deliver,
+                  )
+                : undefined;
+              const protectedMessages: SessionMessage[] =
+                inbox?.messages ??
+                [...pendingSteering, ...pendingCollaboration].map((message, index) => ({
+                  id: message.id,
+                  sessionId: session.id,
+                  seq: lastSeq + index + 1,
+                  role: "user",
+                  parts: [{ type: "text", text: message.text }],
+                  createdAt: message.createdAt,
+                }));
+              const protectedIds = new Set(protectedMessages.map((message) => message.id));
+              contextInput = {
+                session,
+                provider: requestProvider,
+                model,
+                systemPrompt,
+                ...(requestContextInput.requestContext
+                  ? { requestContext: requestContextInput.requestContext }
+                  : {}),
+                wireContextLedger,
+                gatewayTurnState,
+                baseSystemPrompt: baseRequestSystemPrompt,
+                tools: requestTools,
+                runId,
+                signal,
+                extraMessages: protectedMessages,
+                transformMessages: (history: SessionMessage[]) => [
+                  ...this.tokenSaver.prepareMessages(
+                    session.id,
+                    history.filter((message) => !protectedIds.has(message.id)),
+                    requestTools.some((tool) => tool.name === "recall_context"),
+                  ).messages,
+                  ...history.filter((message) => protectedIds.has(message.id)),
+                ],
+                beforeEachRequest,
+              };
+              const checkpointIdentity = this.contextCompaction.checkpointIdentity(session.id);
+              let messages: SessionMessage[];
+              try {
+                messages = await this.contextCompaction.prepare(contextInput);
+              } catch (cause) {
+                signal.throwIfAborted();
+                if (cause instanceof ModelInputBudgetError && steeringBatch?.changed())
+                  return "changed";
+                throw cause;
+              } finally {
+                if (this.contextCompaction.checkpointIdentity(session.id) !== checkpointIdentity)
+                  wireContextLedger.reset(session.id);
+              }
+              signal.throwIfAborted();
+              if (steeringBatch?.changed()) return "changed";
+              const optimized = this.tokenSaver.prepare({
+                sessionId: session.id,
+                runId,
+                provider: requestProvider,
+                model,
+                systemPrompt,
+                ...(requestContextInput.requestContext
+                  ? { requestContext: requestContextInput.requestContext }
+                  : {}),
+                wireContextLedger,
+                tools: requestTools,
+                messages,
+                protectedMessages,
+              });
+              signal.throwIfAborted();
+              const modelMessages = optimized.messages;
+              if (inbox) inbox.assertProjected(modelMessages);
+              else if (
+                protectedMessages.some((message, index) => {
+                  const projected =
+                    modelMessages[modelMessages.length - protectedMessages.length + index];
+                  return JSON.stringify(projected) !== JSON.stringify(message);
+                })
+              )
+                throw new Error("运行中引导无法完整加入模型上下文，原文已保留。");
+              modelPlanRevision = currentPlan.revision;
+              const inputBudgetCalibration =
+                this.contextCompaction.requestBudgetCalibration(contextInput);
+
+              const retryActivity: { current: ActivityEvent | null } = { current: null };
+              const english = this.options.repository.getSetting("desktop.locale") === "en";
+              const recordModelUsage = usageRecorder(this.options.repository, session.id, "agent");
+              const markRecovered = () => {
+                if (retryActivity.current?.status !== "running") return;
+                retryActivity.current = {
+                  ...retryActivity.current,
+                  status: "completed",
+                  title: english ? "Connection recovered" : "连接已恢复",
+                  detail: "",
+                  completedAt: new Date().toISOString(),
+                };
+                this.emitActivity(retryActivity.current);
+              };
+              const discardIncompleteCalls = () => {
+                const timestamp = new Date().toISOString();
+                for (const call of round.toolCalls.values()) {
+                  if (!call.preparationEmitted) continue;
+                  this.emitActivity({
+                    id: `${runId}:${call.callId}`,
                     sessionId: session.id,
                     runId,
-                    toolName: "model_retry",
+                    toolName: call.name,
                     kind: "tool",
-                    title: english
-                      ? `Reconnecting (${attempt}/${maxRetries})`
-                      : `正在自动尝试重连（${attempt}/${maxRetries}）`,
-                    detail: `${english ? "Retry in" : "将在"} ${Math.ceil(delayMs / 1000)} ${english ? "seconds" : "秒后重试"}\n${error}`,
+                    title: english ? "Incomplete tool request discarded" : "已丢弃未完成的工具请求",
+                    detail: english
+                      ? "Not executed; the model request did not complete."
+                      : "模型请求未完成，该工具尚未执行。",
+                    status: "failed",
+                    startedAt: call.preparationStartedAt ?? timestamp,
+                    completedAt: timestamp,
+                    durationMs: null,
+                    fileChange: null,
+                  });
+                }
+              };
+              let committed = false;
+              const requestIsCurrent =
+                inbox?.current ?? (() => committed || !steeringBatch?.changed());
+              return {
+                input: {
+                  watchdog: this.getModelWatchdogSettings(),
+                  provider: requestProvider,
+                  model,
+                  cacheScope,
+                  apiKey,
+                  systemPrompt: baseRequestSystemPrompt,
+                  baseSystemPrompt: baseRequestSystemPrompt,
+                  firstRequestContext,
+                  messages: modelMessages,
+                  maxOutputTokens: this.contextCompaction.outputLimit(session.id, model),
+                  reasoningLevel: session.reasoningLevel,
+                  tools: requestTools,
+                  wireContextLedger,
+                  gatewayTurnState,
+                  ...(inputBudgetCalibration ? { inputBudgetCalibration } : {}),
+                  signal,
+                  beforeEachRequest,
+                  isRequestCurrent: requestIsCurrent,
+                  onWireRequestStarted: runPhase.requestStarted,
+                  onRequestUsage: (usage) => {
+                    recordModelUsage(usage);
+                  },
+                  onRequestPrepared: (request) =>
+                    this.contextCompaction.rememberRequest(session, request, [
+                      ...messages,
+                      ...protectedMessages,
+                    ]),
+                  onBeforeRequest:
+                    inbox?.commit ??
+                    (() => {
+                      if (committed) return;
+                      deliver();
+                      committed = true;
+                    }),
+                  retry: {
+                    ...this.getModelRetrySettings(),
+                    onRecovered: markRecovered,
+                    onRetry: ({ attempt, maxRetries, delayMs, error }) => {
+                      runPhase.retrying();
+                      const timestamp = new Date().toISOString();
+                      discardIncompleteCalls();
+                      if (isChatSession(session)) Object.assign(round, emptyRound());
+                      this.options.emit({
+                        type: "model_attempt_reset",
+                        sessionId: session.id,
+                        runId,
+                      });
+                      retryActivity.current = {
+                        id: `${runId}:retry:${roundIndex}`,
+                        sessionId: session.id,
+                        runId,
+                        toolName: "model_retry",
+                        kind: "tool",
+                        title: english
+                          ? `Reconnecting (${attempt}/${maxRetries})`
+                          : `正在自动尝试重连（${attempt}/${maxRetries}）`,
+                        detail: `${english ? "Retry in" : "将在"} ${Math.ceil(delayMs / 1000)} ${english ? "seconds" : "秒后重试"}\n${error}`,
+                        status: "running",
+                        startedAt:
+                          retryActivity.current?.status === "running"
+                            ? retryActivity.current.startedAt
+                            : timestamp,
+                        completedAt: null,
+                        durationMs: null,
+                        fileChange: null,
+                      };
+                      this.emitActivity(retryActivity.current);
+                    },
+                  },
+                  ...(activeProfile?.temperature !== null &&
+                  activeProfile?.temperature !== undefined
+                    ? { temperature: activeProfile.temperature }
+                    : {}),
+                  ...(activeProfile?.topP !== null && activeProfile?.topP !== undefined
+                    ? { topP: activeProfile.topP }
+                    : {}),
+                },
+                progress: (event) => {
+                  if (finalRound !== round) {
+                    finalRound = round;
+                    finalRoundPersisted = false;
+                  }
+                  runPhase.progress(event);
+                },
+                fail: (cause): never => {
+                  discardIncompleteCalls();
+                  if (retryActivity.current?.status === "running")
+                    this.emitActivity({
+                      ...retryActivity.current,
+                      status: "failed",
+                      title: signal.aborted
+                        ? english
+                          ? "Retry cancelled"
+                          : "重试已取消"
+                        : english
+                          ? "Automatic retry stopped"
+                          : "自动重试已停止",
+                      completedAt: new Date().toISOString(),
+                    });
+                  if (!signal.aborted && retryActivity.current) {
+                    const detail = cause instanceof Error ? cause.message : String(cause);
+                    throw new Error(
+                      `${detail}\n\n${
+                        english
+                          ? "The final model response did not complete. No partial assistant response or incomplete tool request was committed. Completed tool calls, file changes, and checkpoints were preserved."
+                          : "最终模型响应未完成。未完成的工具请求和普通 assistant 文本未写入历史；已完成的工具调用、文件修改和检查点均已保留。"
+                      }`,
+                      { cause },
+                    );
+                  }
+                  throw cause;
+                },
+                finish: () => runPhase.requestFinished(),
+              };
+            },
+            commit: (assistantParts) => {
+              steeringContinuation = false;
+              pendingDiagnostics = "";
+              deferred.parts = null;
+              deferred.text = null;
+              if (assistantParts.length > 0) {
+                const commentaryContinuation = Boolean(
+                  round.responsesState && commentaryOnly(round.responsesState.items),
+                );
+                if (
+                  deferFinalAssistantForEvidence &&
+                  round.toolCalls.size === 0 &&
+                  round.text.trim() &&
+                  !commentaryContinuation
+                ) {
+                  deferred.parts = assistantParts;
+                  deferred.text = round.text;
+                } else {
+                  if (deferFinalAssistantForEvidence && round.text) {
+                    this.options.emit({
+                      type: "assistant_delta",
+                      sessionId: session.id,
+                      runId,
+                      text: round.text,
+                    });
+                  }
+                  const assistantMessage = this.commitAssistantTurn(
+                    session.id,
+                    runId,
+                    assistantParts,
+                  );
+                  finalRoundPersisted = true;
+                  if (round.toolCalls.size === 0 && round.text.trim())
+                    finalAssistantMessageId = assistantMessage.id;
+                  this.options.emit({
+                    type: "assistant_message",
+                    sessionId: session.id,
+                    runId,
+                    message: assistantMessage,
+                  });
+                }
+              }
+
+              this.contextCompaction.recordResponse(
+                { ...contextInput, extraMessages: [] },
+                {
+                  inputTokens: round.inputTokens,
+                  outputTokens: round.outputTokens,
+                  totalTokens: round.totalTokens,
+                },
+                deferred.parts ?? [],
+              );
+            },
+            stopping: async () => {
+              if (round.responsesState && commentaryOnly(round.responsesState.items)) {
+                pendingDiagnostics =
+                  "MODEL_CONTINUATION_REQUIRED: the previous assistant message has phase=commentary. Continue the task with tools or a final_answer; a progress update does not complete the task.";
+                if (roundIndex + chainExecuted >= maxToolRounds)
+                  throw new Error(
+                    "模型持续只返回进度说明，未给出最终结果；记录已保留，请继续会话。",
+                  );
+                return "continue";
+              }
+              if (this.hasPendingCommandWork(runId)) {
+                await this.finishRunningCommands(session, runId, signal);
+                const latest = this.workbench.state(session.id).checkpoint;
+                if (latest) Object.assign(checkpoint, latest);
+                if (this.hasPendingCommandWork(runId))
+                  pendingDiagnostics =
+                    "COMMAND_VERIFICATION_PENDING: parent commands remain active. Poll them before waiting for child writers; do not stop peers or request interrupted recovery for ordinary contention.";
+                return "continue";
+              }
+              const pending = this.delegatedTasks.get(runId);
+              if (pending && [...pending.values()].some((task) => !task.delivered)) {
+                const callId = randomUUID();
+                const waitMessage = this.commitAssistantTurn(session.id, runId, [
+                  {
+                    type: "tool_call",
+                    callId,
+                    name: "wait_subagents",
+                    arguments: "{}",
+                    status: "pending",
+                  },
+                ]);
+                this.options.emit({
+                  type: "assistant_message",
+                  sessionId: session.id,
+                  runId,
+                  message: waitMessage,
+                });
+                this.options.repository.toolDispatch.dispatch(session.id, runId, callId, true);
+                let results: { output: string; isError: boolean };
+                try {
+                  results = await this.waitSubagents(runId, {}, session, signal, {
+                    finalJoin: true,
+                  });
+                } catch (error) {
+                  if (!signal.aborted) throw error;
+                  this.persistToolResult(session.id, runId, callId, {
+                    output:
+                      "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
+                    isError: true,
+                    outcome: {
+                      output:
+                        "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
+                      isError: true,
+                      status: "cancelled",
+                      effect: "none",
+                      retryable: false,
+                      codes: ["TOOL_CANCELLED"],
+                      validation: { status: "validated", source: "builtin" },
+                      evidence: [
+                        {
+                          kind: "recovery",
+                          summary:
+                            "The host-owned final child-result join was interrupted by parent cancellation.",
+                        },
+                      ],
+                    },
+                  });
+                  throw error;
+                }
+                const normalized = (
+                  await this.toolOutcomes.normalize(results, {
+                    source: "builtin",
+                    toolName: "wait_subagents",
+                    mayHaveSideEffect: false,
+                    effect: "none",
+                    signal,
+                  })
+                ).outcome;
+                this.persistToolResult(session.id, runId, callId, {
+                  output: normalized.output,
+                  isError: normalized.isError,
+                  outcome: normalized,
+                });
+                await this.drainCoordinationVerification(runId);
+                pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
+                const latest = this.workbench.state(session.id).checkpoint;
+                if (latest) Object.assign(checkpoint, latest);
+                toolCount += 1;
+                verificationRevision += 1;
+                signal.throwIfAborted();
+                if (roundIndex + chainExecuted >= maxToolRounds)
+                  throw new Error(
+                    "工具调用轮次达到上限，子 Agent 结果已保存。请继续会话以完成汇总。",
+                  );
+                return "continue";
+              }
+              if (this.parentVerificationQueue.get(runId)?.length) {
+                verificationRevision += 1;
+                pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
+                const latest = this.workbench.state(session.id).checkpoint;
+                if (latest) Object.assign(checkpoint, latest);
+                if (roundIndex + chainExecuted >= maxToolRounds)
+                  throw new Error("子 Agent 验证已转交，工具轮次达到上限，请继续会话完成汇总。");
+                return "continue";
+              }
+              if (this.hasPendingCommandWork(runId)) {
+                await this.finishRunningCommands(session, runId, signal);
+                const latest = this.workbench.state(session.id).checkpoint;
+                if (latest) Object.assign(checkpoint, latest);
+                if (roundIndex + chainExecuted >= maxToolRounds)
+                  throw new Error("命令结果已保存，工具轮次达到上限，请继续会话完成汇总。");
+                return "continue";
+              }
+              const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
+              let currentWorkspaceSnapshot:
+                | Awaited<ReturnType<typeof snapshotWorkspaceChanges>>
+                | undefined;
+              if (gitBefore) {
+                const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
+                currentWorkspaceSnapshot = gitAfter;
+                if (
+                  verifiedWorkspaceSnapshot &&
+                  (changedFiles(verifiedWorkspaceSnapshot, gitAfter).length > 0 ||
+                    changedFiles(gitAfter, verifiedWorkspaceSnapshot).length > 0)
+                )
+                  verificationRevision += 1;
+                this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
+                for (const change of changedFiles(gitBefore, gitAfter)) {
+                  const previous = fileChanges.get(change.path);
+                  if (!previous) fileChanges.set(change.path, change);
+                  else if (change.countsIncomplete)
+                    fileChanges.set(change.path, { ...previous, countsIncomplete: true });
+                }
+              }
+              if (this.executionSafety.inspect(runId)?.resolved === false)
+                throw new Error("恢复核实尚未完成，任务保持中断；请读取实际状态并确认后继续。");
+              const officeDeliveryService =
+                !isChatSession(session) && this.officeDeliveryHostVerificationAllowed(session)
+                  ? this.options.officeDelivery
+                  : undefined;
+              const officeDeliveryConfigured = Boolean(this.options.officeDelivery);
+              const officeRepairLimit = this.effectiveOfficeDeliverySettings().maxRepairRounds;
+              const officeArtifacts = [...fileChanges.values()].filter(
+                (change) =>
+                  change.changeType !== "deleted" && /\.(?:docx|xlsx|pptx|pdf)$/i.test(change.path),
+              );
+              if (!isChatSession(session) && officeDeliveryService && officeArtifacts.length) {
+                const results: string[] = [];
+                let shouldContinueForOffice = false;
+                for (const change of officeArtifacts) {
+                  const key = this.localToolPath(session, change.path).toLowerCase();
+                  const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
+                  const progress = this.officeDeliveryProgressFor(runId, key);
+                  try {
+                    const receipt = await this.verifyOfficeDeliveryArtifact({
+                      session,
+                      runId,
+                      signal,
+                      path: change.path,
+                    });
+                    const repairProgress = this.advanceOfficeDeliveryRepairProgress(
+                      progress,
+                      receipt,
+                      officeRepairLimit,
+                    );
+
+                    const versions = this.fileVersions.get(runId) ?? new Map<string, string>();
+                    versions.set(key, receipt.sha256);
+                    this.fileVersions.set(runId, versions);
+                    officeVerificationAttempts.set(key, {
+                      version: receipt.sha256,
+                      status: receipt.status,
+                    });
+                    if (this.officeDeliveryHasBlockingSafetyFailure(receipt))
+                      this.assertOfficeDeliveryFinalStatus(receipt);
+                    if (repairProgress.shouldContinue) shouldContinueForOffice = true;
+                    results.push(
+                      [
+                        `Artifact: ${change.path}`,
+                        this.officeDeliveryReceiptDiagnostic(receipt),
+                        `Host guidance: ${repairProgress.guidance}`,
+                      ].join("\n"),
+                    );
+                  } catch (error) {
+                    signal.throwIfAborted();
+                    const code =
+                      error && typeof error === "object" && "code" in error
+                        ? String((error as { code?: unknown }).code ?? "")
+                        : "";
+                    const message = error instanceof Error ? error.message : String(error);
+                    if (
+                      code.startsWith("POLICY_") ||
+                      message.startsWith("POLICY_") ||
+                      message.startsWith("OFFICE_DELIVERY_BLOCKED:")
+                    )
+                      throw error;
+                    const unavailableSha = `unavailable:${version}`;
+                    if (progress.reportedReceiptSha !== unavailableSha) {
+                      recordRuntimeError(
+                        "office.delivery-check",
+                        "Office delivery check failed before a receipt was available.",
+                        { sessionId: session.id, runId, operation: "automatic-check" },
+                      );
+                      progress.reportedReceiptSha = unavailableSha;
+                      shouldContinueForOffice = true;
+                    }
+                    results.push(
+                      [
+                        `Artifact: ${change.path}`,
+                        "UNVERIFIED: no structured delivery receipt could be produced.",
+                        message,
+                      ].join("\n"),
+                    );
+                  }
+                }
+                if (results.length) {
+                  const combined = results.join("\n\n");
+                  pendingDiagnostics = `Office delivery verification results follow. A write success is not delivery approval. ${combined.length > 60_000 ? `${combined.slice(0, 60_000)}\n[Additional receipt details remain available in the task panel.]` : combined}`;
+                  const latest = this.workbench.state(session.id).checkpoint;
+                  if (latest) Object.assign(checkpoint, latest);
+                  if (shouldContinueForOffice && roundIndex + chainExecuted < maxToolRounds)
+                    return "continue";
+                  if (shouldContinueForOffice)
+                    throw new Error(
+                      "Office delivery results were produced, but the tool-round limit was reached before the model could report them.",
+                    );
+                }
+              } else if (!isChatSession(session) && officeArtifacts.length) {
+                const pendingOffice = officeArtifacts.filter((change) => {
+                  const key = this.localToolPath(session, change.path).toLowerCase();
+                  const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
+                  return officeVerificationAttempts.get(key)?.version !== version;
+                });
+                if (pendingOffice.length) {
+                  const results: string[] = [];
+                  for (const change of pendingOffice) {
+                    const key = this.localToolPath(session, change.path).toLowerCase();
+                    const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
+                    if (/\.pdf$/i.test(change.path)) {
+                      officeVerificationAttempts.set(key, {
+                        version,
+                        status: "unavailable",
+                      });
+                      results.push(
+                        `Artifact: ${change.path}\nUNVERIFIED: structured PDF delivery receipts require a main CodeAgent or WorkAgent session in host full-access mode. No host file access was performed.`,
+                      );
+                      continue;
+                    }
+                    const visual =
+                      model.inputModalities.includes("image") &&
+                      session.permissionMode === "full_access" &&
+                      session.executionMode === "host" &&
+                      !session.parentSessionId;
+                    const preview = `${change.path}.preview-${runId.slice(0, 8)}.pdf`;
+                    const checked = await this.runHostTool(
+                      session,
+                      runId,
+                      signal,
+                      "office_document",
+                      {
+                        operation: "verify",
+                        path: change.path,
+                        render: true,
+                        recalculate: /\.xlsx$/i.test(change.path),
+                        ...(visual ? { render_path: preview, overwrite: true } : {}),
+                      },
+                    );
+                    officeVerificationAttempts.set(key, {
+                      version,
+                      status:
+                        checked.officeVerification?.status ??
+                        (checked.isError ? "failed_without_metadata" : "unavailable"),
+                    });
+                    results.push(
+                      [
+                        `Artifact: ${change.path}`,
+                        `Structured verification: ${officeVerificationSummary(checked)}`,
+                        checked.output,
+                      ].join("\n"),
+                    );
+                    if (
+                      visual &&
+                      checked.officeVerification?.render === "verified" &&
+                      checked.fileChanges?.some(
+                        (file) =>
+                          this.localToolPath(session, file.path).toLowerCase() ===
+                          this.localToolPath(session, preview).toLowerCase(),
+                      )
+                    ) {
+                      for (const file of checked.fileChanges) {
+                        const path = displayPath(file.path, session.workspacePath);
+                        fileChanges.set(path, {
+                          ...file,
+                          path,
+                          ...(file.countsIncomplete || fileChanges.get(path)?.countsIncomplete
+                            ? { countsIncomplete: true }
+                            : {}),
+                        });
+                      }
+                      const rendered = await this.runHostTool(
+                        session,
+                        runId,
+                        signal,
+                        "read_document",
+                        {
+                          path: preview,
+                          render: true,
+                        },
+                      );
+                      results.push(rendered.output);
+                    }
+                  }
+                  pendingDiagnostics = `Office delivery verification results follow. ${officeDeliveryConfigured ? "A structured delivery receipt is unavailable because this session is not a main CodeAgent or WorkAgent running in host full-access mode. The isolated tool checks below do not authorize host-side parsing, and this run must not claim a final delivery receipt or visual verification." : "Review returned page images before declaring visual QA, correct content/layout/formula errors, and report every failed, unavailable, or partial check exactly as returned."} A file-write success or tool success without structured verification is not verified delivery.\n${results.join("\n\n")}`;
+                  const latest = this.workbench.state(session.id).checkpoint;
+                  if (latest) Object.assign(checkpoint, latest);
+                  if (roundIndex + chainExecuted < maxToolRounds) return "continue";
+                }
+              }
+              if (
+                (fileChanges.size || executedProjectCommand || goalRequiresCommandVerification) &&
+                (verifiedRevision !== verificationRevision ||
+                  (lastVerificationFailed && verifiedToolCount !== toolCount)) &&
+                verificationAttempts < 3
+              ) {
+                verificationAttempts++;
+                const verification = await this.runVerification(
+                  session,
+                  runId,
+                  [...fileChanges.keys()],
+                  signal,
+                  verificationAttempts,
+                  executedProjectCommand,
+                );
+                const latestCheckpoint = this.workbench.state(session.id).checkpoint;
+                if (latestCheckpoint) Object.assign(checkpoint, latestCheckpoint);
+                verifiedRevision = verificationRevision;
+                verifiedToolCount = toolCount;
+                lastVerificationFailed = Boolean(verification);
+                verifiedWorkspaceSnapshot = currentWorkspaceSnapshot;
+                if (verification) {
+                  pendingDiagnostics =
+                    verificationAttempts >= 3
+                      ? `${verification}\nVerification retry limit reached. Report remaining failures honestly; do not claim success.`
+                      : verification;
+                  if (roundIndex + chainExecuted < maxToolRounds) return "continue";
+                }
+              }
+              if (input.steeringEnabled) {
+                if (
+                  this.runSteering.hasPending(session.id, runId) &&
+                  roundIndex + chainExecuted < maxToolRounds
+                ) {
+                  steeringContinuation = true;
+                  return "continue";
+                }
+                this.closeRunSteering(
+                  session.id,
+                  runId,
+                  "运行已结束或达到轮次上限，引导未接入模型请求。",
+                );
+              }
+              return "completed";
+            },
+            tools: () => {
+              if (roundIndex + chainExecuted >= maxToolRounds)
+                throw new Error("工具调用轮次达到上限，已停止以避免无限循环。");
+
+              checkpoint.uncertainTools.push(
+                ...[...round.toolCalls.values()].map((call) => ({
+                  callId: call.callId,
+                  name: call.name,
+                  state: "pending" as const,
+                })),
+              );
+              saveCheckpoint();
+              const queue: Array<
+                PendingToolCall & {
+                  chainStep?: ToolChainStep;
+                  chainResults?: Map<string, { output: string; isError: boolean }>;
+                }
+              > = [...round.toolCalls.values()];
+              if (!isChatSession(session)) queue.sort((a, b) => a.index - b.index);
+              const executeQueued: ToolPipeline["dispatch"] = async (queueIndex) => {
+                const toolCall = queue[queueIndex];
+                if (!toolCall) return;
+                if (toolStep) toolCall.step = toolStep;
+                signal.throwIfAborted();
+                if (toolCall.chainStep && toolCall.chainResults) {
+                  if (
+                    pendingDiagnostics ||
+                    this.workbench.state(session.id).plan.revision !== modelPlanRevision ||
+                    !chainMayContinue(toolCall.chainStep, toolCall.chainResults)
+                  ) {
+                    pendingDiagnostics =
+                      pendingDiagnostics ||
+                      `CHAIN_STOPPED: step ${toolCall.chainStep.id} was not executed: a previous result failed, a literal guard did not match, or the plan changed. Re-evaluate from actual tool results.`;
+                    return;
+                  }
+                  // The first action uses this model round's budget; each additional
+                  // cached decision consumes another slot. Final prose is still allowed.
+                  const additional = toolCall.index > 0 ? 1 : 0;
+                  if (roundIndex + chainExecuted + additional >= maxToolRounds)
+                    throw new Error("工具调用轮次达到上限，执行链已停止。");
+                  chainExecuted += additional;
+                  const message = this.commitAssistantTurn(session.id, runId, [
+                    {
+                      type: "tool_call",
+                      callId: toolCall.callId,
+                      name: toolCall.name,
+                      arguments: toolCall.arguments,
+                      status: "pending",
+                      ...(toolCall.chainRootCallId
+                        ? { synthetic: true, chainRootCallId: toolCall.chainRootCallId }
+                        : {}),
+                    },
+                  ]);
+                  this.options.emit({
+                    type: "assistant_message",
+                    sessionId: session.id,
+                    runId,
+                    message,
+                  });
+                  checkpoint.uncertainTools.push({
+                    callId: toolCall.callId,
+                    name: toolCall.name,
+                    state: "pending",
+                  });
+                  saveCheckpoint();
+                }
+                if (
+                  this.workbench.state(session.id).plan.paused &&
+                  !this.workbench.state(session.id).plan.reviewRequired
+                ) {
+                  this.activeRuns.get(session.id)?.abort();
+                  throw new Error("计划已暂停。");
+                }
+                const executeAndPersist = async () => {
+                  toolCount += 1;
+                  let verificationEffectStarted = false;
+                  const uncertain = checkpoint.uncertainTools.find(
+                    (tool) => tool.callId === toolCall.callId,
+                  );
+                  const onDispatchStart = () => {
+                    if (uncertain) uncertain.state = "executing";
+                    saveCheckpoint();
+                  };
+                  // Dispatch alone is not evidence that a side effect has started.
+                  const onEffectStart = () => {
+                    verificationEffectStarted = true;
+                    onDispatchStart();
+                  };
+                  const parsedArguments = parseArgumentsForActivity(toolCall.arguments);
+                  const commandBeingPolled =
+                    toolCall.name === "write_stdin" &&
+                    typeof parsedArguments.session_id === "string"
+                      ? this.commandEffects.get(runId)?.get(parsedArguments.session_id)?.callId
+                      : undefined;
+                  const description = activityDescription(
+                    toolCall.name,
+                    parsedArguments,
+                    session.workspacePath,
+                  );
+                  const activityId = `${runId}:${toolCall.callId}`;
+                  const startedAt = new Date();
+                  this.emitActivity({
+                    id: activityId,
+                    sessionId: session.id,
+                    runId,
+                    toolName: toolCall.name,
+                    kind: description.kind,
+                    title: `正在${description.title}`,
+                    detail: description.detail,
                     status: "running",
-                    startedAt:
-                      retryActivity.current?.status === "running"
-                        ? retryActivity.current.startedAt
-                        : timestamp,
+                    startedAt: startedAt.toISOString(),
                     completedAt: null,
                     durationMs: null,
                     fileChange: null,
-                  };
-                  this.emitActivity(retryActivity.current);
-                },
-              },
-              ...(activeProfile?.temperature !== null && activeProfile?.temperature !== undefined
-                ? { temperature: activeProfile.temperature }
-                : {}),
-              ...(activeProfile?.topP !== null && activeProfile?.topP !== undefined
-                ? { topP: activeProfile.topP }
-                : {}),
-            })) {
-              if (finalRound !== round) {
-                finalRound = round;
-                finalRoundPersisted = false;
-              }
-              runPhase.progress(event);
-              this.consumeStreamEvent(session, runId, round, event, deferFinalAssistantForEvidence);
-            }
-          } catch (cause) {
-            discardIncompleteCalls();
-            if (retryActivity.current?.status === "running")
-              this.emitActivity({
-                ...retryActivity.current,
-                status: "failed",
-                title: signal.aborted
-                  ? english
-                    ? "Retry cancelled"
-                    : "重试已取消"
-                  : english
-                    ? "Automatic retry stopped"
-                    : "自动重试已停止",
-                completedAt: new Date().toISOString(),
-              });
-            if (!signal.aborted && retryActivity.current) {
-              const detail = cause instanceof Error ? cause.message : String(cause);
-              throw new Error(
-                `${detail}\n\n${
-                  english
-                    ? "The final model response did not complete. No partial assistant response or incomplete tool request was committed. Completed tool calls, file changes, and checkpoints were preserved."
-                    : "最终模型响应未完成。未完成的工具请求和普通 assistant 文本未写入历史；已完成的工具调用、文件修改和检查点均已保留。"
-                }`,
-                { cause },
-              );
-            }
-            throw cause;
-          } finally {
-            runPhase.requestFinished();
-          }
-          if (requestIsCurrent()) break;
-        }
-        steeringContinuation = false;
-        pendingDiagnostics = "";
-        deferredFinalAssistantParts = null;
-        deferredFinalAssistantText = null;
-
-        if (!round.text.trim() && !round.reasoning.trim() && round.toolCalls.size === 0) {
-          throw new Error("模型没有返回可显示内容或工具调用。");
-        }
-
-        const assistantParts: MessagePart[] = [];
-        if (round.reasoning) {
-          assistantParts.push({ type: "reasoning", text: round.reasoning });
-        }
-        if (round.text) {
-          assistantParts.push({ type: "text", text: round.text });
-        }
-        for (const toolCall of [...round.toolCalls.values()].sort(
-          (left, right) => left.index - right.index,
-        )) {
-          assistantParts.push({
-            type: "tool_call",
-            callId: toolCall.callId,
-            name: toolCall.name,
-            arguments: toolCall.arguments,
-            status: "pending",
-          });
-        }
-
-        if (round.responsesState) assistantParts.push(round.responsesState);
-        if (round.providerState) assistantParts.push(round.providerState);
-        if (assistantParts.length > 0) {
-          const commentaryContinuation = Boolean(
-            round.responsesState && commentaryOnly(round.responsesState.items),
-          );
-          if (
-            deferFinalAssistantForEvidence &&
-            round.toolCalls.size === 0 &&
-            round.text.trim() &&
-            !commentaryContinuation
-          ) {
-            deferredFinalAssistantParts = assistantParts;
-            deferredFinalAssistantText = round.text;
-          } else {
-            if (deferFinalAssistantForEvidence && round.text) {
-              this.options.emit({
-                type: "assistant_delta",
-                sessionId: session.id,
-                runId,
-                text: round.text,
-              });
-            }
-            const assistantMessage = this.commitAssistantTurn(session.id, runId, assistantParts);
-            finalRoundPersisted = true;
-            if (round.toolCalls.size === 0 && round.text.trim())
-              finalAssistantMessageId = assistantMessage.id;
-            this.options.emit({
-              type: "assistant_message",
-              sessionId: session.id,
-              runId,
-              message: assistantMessage,
-            });
-          }
-        }
-
-        this.contextCompaction.recordResponse(
-          { ...contextInput, extraMessages: [] },
-          {
-            inputTokens: round.inputTokens,
-            outputTokens: round.outputTokens,
-            totalTokens: round.totalTokens,
-          },
-          deferredFinalAssistantParts ?? [],
-        );
-
-        if (round.toolCalls.size === 0) {
-          if (round.responsesState && commentaryOnly(round.responsesState.items)) {
-            pendingDiagnostics =
-              "MODEL_CONTINUATION_REQUIRED: the previous assistant message has phase=commentary. Continue the task with tools or a final_answer; a progress update does not complete the task.";
-            if (roundIndex + chainExecuted >= maxToolRounds)
-              throw new Error("模型持续只返回进度说明，未给出最终结果；记录已保留，请继续会话。");
-            continue;
-          }
-          if (this.hasPendingCommandWork(runId)) {
-            await this.finishRunningCommands(session, runId, signal);
-            const latest = this.workbench.state(session.id).checkpoint;
-            if (latest) Object.assign(checkpoint, latest);
-            if (this.hasPendingCommandWork(runId))
-              pendingDiagnostics =
-                "COMMAND_VERIFICATION_PENDING: parent commands remain active. Poll them before waiting for child writers; do not stop peers or request interrupted recovery for ordinary contention.";
-            continue;
-          }
-          const pending = this.delegatedTasks.get(runId);
-          if (pending && [...pending.values()].some((task) => !task.delivered)) {
-            const callId = randomUUID();
-            const waitMessage = this.commitAssistantTurn(session.id, runId, [
-              {
-                type: "tool_call",
-                callId,
-                name: "wait_subagents",
-                arguments: "{}",
-                status: "pending",
-              },
-            ]);
-            this.options.emit({
-              type: "assistant_message",
-              sessionId: session.id,
-              runId,
-              message: waitMessage,
-            });
-            this.options.repository.toolDispatch.dispatch(session.id, runId, callId, true);
-            let results: { output: string; isError: boolean };
-            try {
-              results = await this.waitSubagents(runId, {}, session, signal, {
-                finalJoin: true,
-              });
-            } catch (error) {
-              if (!signal.aborted) throw error;
-              this.persistToolResult(session.id, runId, callId, {
-                output:
-                  "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
-                isError: true,
-                outcome: {
-                  output:
-                    "INTERRUPTED_TOOL: wait_subagents. The final child-result join was cancelled with the parent run. This read-only wait did not cancel or replay child work.",
-                  isError: true,
-                  status: "cancelled",
-                  effect: "none",
-                  retryable: false,
-                  codes: ["TOOL_CANCELLED"],
-                  validation: { status: "validated", source: "builtin" },
-                  evidence: [
-                    {
-                      kind: "recovery",
-                      summary:
-                        "The host-owned final child-result join was interrupted by parent cancellation.",
-                    },
-                  ],
-                },
-              });
-              throw error;
-            }
-            const normalized = (
-              await this.toolOutcomes.normalize(results, {
-                source: "builtin",
-                toolName: "wait_subagents",
-                mayHaveSideEffect: false,
-                effect: "none",
-                signal,
-              })
-            ).outcome;
-            this.persistToolResult(session.id, runId, callId, {
-              output: normalized.output,
-              isError: normalized.isError,
-              outcome: normalized,
-            });
-            await this.drainCoordinationVerification(runId);
-            pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
-            const latest = this.workbench.state(session.id).checkpoint;
-            if (latest) Object.assign(checkpoint, latest);
-            toolCount += 1;
-            verificationRevision += 1;
-            signal.throwIfAborted();
-            if (roundIndex + chainExecuted >= maxToolRounds)
-              throw new Error("工具调用轮次达到上限，子 Agent 结果已保存。请继续会话以完成汇总。");
-            continue;
-          }
-          if (this.parentVerificationQueue.get(runId)?.length) {
-            verificationRevision += 1;
-            pendingDiagnostics = await this.drainParentVerification(session, runId, signal);
-            const latest = this.workbench.state(session.id).checkpoint;
-            if (latest) Object.assign(checkpoint, latest);
-            if (roundIndex + chainExecuted >= maxToolRounds)
-              throw new Error("子 Agent 验证已转交，工具轮次达到上限，请继续会话完成汇总。");
-            continue;
-          }
-          if (this.hasPendingCommandWork(runId)) {
-            await this.finishRunningCommands(session, runId, signal);
-            const latest = this.workbench.state(session.id).checkpoint;
-            if (latest) Object.assign(checkpoint, latest);
-            if (roundIndex + chainExecuted >= maxToolRounds)
-              throw new Error("命令结果已保存，工具轮次达到上限，请继续会话完成汇总。");
-            continue;
-          }
-          const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
-          let currentWorkspaceSnapshot:
-            | Awaited<ReturnType<typeof snapshotWorkspaceChanges>>
-            | undefined;
-          if (gitBefore) {
-            const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
-            currentWorkspaceSnapshot = gitAfter;
-            if (
-              verifiedWorkspaceSnapshot &&
-              (changedFiles(verifiedWorkspaceSnapshot, gitAfter).length > 0 ||
-                changedFiles(gitAfter, verifiedWorkspaceSnapshot).length > 0)
-            )
-              verificationRevision += 1;
-            this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
-            for (const change of changedFiles(gitBefore, gitAfter)) {
-              const previous = fileChanges.get(change.path);
-              if (!previous) fileChanges.set(change.path, change);
-              else if (change.countsIncomplete)
-                fileChanges.set(change.path, { ...previous, countsIncomplete: true });
-            }
-          }
-          if (this.executionSafety.inspect(runId)?.resolved === false)
-            throw new Error("恢复核实尚未完成，任务保持中断；请读取实际状态并确认后继续。");
-          const officeDeliveryService =
-            !isChatSession(session) && this.officeDeliveryHostVerificationAllowed(session)
-              ? this.options.officeDelivery
-              : undefined;
-          const officeDeliveryConfigured = Boolean(this.options.officeDelivery);
-          const officeRepairLimit = this.effectiveOfficeDeliverySettings().maxRepairRounds;
-          const officeArtifacts = [...fileChanges.values()].filter(
-            (change) =>
-              change.changeType !== "deleted" && /\.(?:docx|xlsx|pptx|pdf)$/i.test(change.path),
-          );
-          if (!isChatSession(session) && officeDeliveryService && officeArtifacts.length) {
-            const results: string[] = [];
-            let shouldContinueForOffice = false;
-            for (const change of officeArtifacts) {
-              const key = this.localToolPath(session, change.path).toLowerCase();
-              const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
-              const progress = this.officeDeliveryProgressFor(runId, key);
-              try {
-                const receipt = await this.verifyOfficeDeliveryArtifact({
-                  session,
-                  runId,
-                  signal,
-                  path: change.path,
-                });
-                const repairProgress = this.advanceOfficeDeliveryRepairProgress(
-                  progress,
-                  receipt,
-                  officeRepairLimit,
-                );
-
-                const versions = this.fileVersions.get(runId) ?? new Map<string, string>();
-                versions.set(key, receipt.sha256);
-                this.fileVersions.set(runId, versions);
-                officeVerificationAttempts.set(key, {
-                  version: receipt.sha256,
-                  status: receipt.status,
-                });
-                if (this.officeDeliveryHasBlockingSafetyFailure(receipt))
-                  this.assertOfficeDeliveryFinalStatus(receipt);
-                if (repairProgress.shouldContinue) shouldContinueForOffice = true;
-                results.push(
-                  [
-                    `Artifact: ${change.path}`,
-                    this.officeDeliveryReceiptDiagnostic(receipt),
-                    `Host guidance: ${repairProgress.guidance}`,
-                  ].join("\n"),
-                );
-              } catch (error) {
-                signal.throwIfAborted();
-                const code =
-                  error && typeof error === "object" && "code" in error
-                    ? String((error as { code?: unknown }).code ?? "")
-                    : "";
-                const message = error instanceof Error ? error.message : String(error);
-                if (
-                  code.startsWith("POLICY_") ||
-                  message.startsWith("POLICY_") ||
-                  message.startsWith("OFFICE_DELIVERY_BLOCKED:")
-                )
-                  throw error;
-                const unavailableSha = `unavailable:${version}`;
-                if (progress.reportedReceiptSha !== unavailableSha) {
-                  recordRuntimeError(
-                    "office.delivery-check",
-                    "Office delivery check failed before a receipt was available.",
-                    { sessionId: session.id, runId, operation: "automatic-check" },
-                  );
-                  progress.reportedReceiptSha = unavailableSha;
-                  shouldContinueForOffice = true;
-                }
-                results.push(
-                  [
-                    `Artifact: ${change.path}`,
-                    "UNVERIFIED: no structured delivery receipt could be produced.",
-                    message,
-                  ].join("\n"),
-                );
-              }
-            }
-            if (results.length) {
-              const combined = results.join("\n\n");
-              pendingDiagnostics = `Office delivery verification results follow. A write success is not delivery approval. ${combined.length > 60_000 ? `${combined.slice(0, 60_000)}\n[Additional receipt details remain available in the task panel.]` : combined}`;
-              const latest = this.workbench.state(session.id).checkpoint;
-              if (latest) Object.assign(checkpoint, latest);
-              if (shouldContinueForOffice && roundIndex + chainExecuted < maxToolRounds) continue;
-              if (shouldContinueForOffice)
-                throw new Error(
-                  "Office delivery results were produced, but the tool-round limit was reached before the model could report them.",
-                );
-            }
-          } else if (!isChatSession(session) && officeArtifacts.length) {
-            const pendingOffice = officeArtifacts.filter((change) => {
-              const key = this.localToolPath(session, change.path).toLowerCase();
-              const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
-              return officeVerificationAttempts.get(key)?.version !== version;
-            });
-            if (pendingOffice.length) {
-              const results: string[] = [];
-              for (const change of pendingOffice) {
-                const key = this.localToolPath(session, change.path).toLowerCase();
-                const version = this.fileVersions.get(runId)?.get(key) ?? "unobserved";
-                if (/\.pdf$/i.test(change.path)) {
-                  officeVerificationAttempts.set(key, {
-                    version,
-                    status: "unavailable",
                   });
-                  results.push(
-                    `Artifact: ${change.path}\nUNVERIFIED: structured PDF delivery receipts require a main CodeAgent or WorkAgent session in host full-access mode. No host file access was performed.`,
-                  );
-                  continue;
-                }
-                const visual =
-                  model.inputModalities.includes("image") &&
-                  session.permissionMode === "full_access" &&
-                  session.executionMode === "host" &&
-                  !session.parentSessionId;
-                const preview = `${change.path}.preview-${runId.slice(0, 8)}.pdf`;
-                const checked = await this.runHostTool(session, runId, signal, "office_document", {
-                  operation: "verify",
-                  path: change.path,
-                  render: true,
-                  recalculate: /\.xlsx$/i.test(change.path),
-                  ...(visual ? { render_path: preview, overwrite: true } : {}),
-                });
-                officeVerificationAttempts.set(key, {
-                  version,
-                  status:
-                    checked.officeVerification?.status ??
-                    (checked.isError ? "failed_without_metadata" : "unavailable"),
-                });
-                results.push(
-                  [
-                    `Artifact: ${change.path}`,
-                    `Structured verification: ${officeVerificationSummary(checked)}`,
-                    checked.output,
-                  ].join("\n"),
-                );
-                if (
-                  visual &&
-                  checked.officeVerification?.render === "verified" &&
-                  checked.fileChanges?.some(
-                    (file) =>
-                      this.localToolPath(session, file.path).toLowerCase() ===
-                      this.localToolPath(session, preview).toLowerCase(),
-                  )
-                ) {
-                  for (const file of checked.fileChanges) {
-                    const path = displayPath(file.path, session.workspacePath);
-                    fileChanges.set(path, {
-                      ...file,
-                      path,
-                      ...(file.countsIncomplete || fileChanges.get(path)?.countsIncomplete
-                        ? { countsIncomplete: true }
+                  const result = await this.executeToolCall({
+                    session,
+                    runId,
+                    signal,
+                    onDispatchStart,
+                    onEffectStart,
+                    onPotentialVerificationChange: () => {
+                      verificationEffectStarted = true;
+                    },
+                    onOutcomeSettled: (settled) =>
+                      this.settleToolCheckpoint(
+                        checkpoint,
+                        toolCall.name,
+                        toolCall.callId,
+                        settled,
+                        () => saveCheckpoint(),
+                      ),
+                    toolCall:
+                      toolCall.name === "wait_subagents" && queueIndex < queue.length - 1
+                        ? {
+                            ...toolCall,
+                            arguments: JSON.stringify({
+                              ...parsedArguments,
+                              ...(parsedArguments.timeout_ms === undefined
+                                ? { timeout_ms: 0 }
+                                : {}),
+                            }),
+                          }
+                        : ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name)
+                          ? {
+                              ...toolCall,
+                              arguments: JSON.stringify({
+                                ...parseArgumentsForActivity(toolCall.arguments),
+                                revision: modelPlanRevision,
+                              }),
+                            }
+                          : toolCall,
+                  });
+                  const completedAt = new Date();
+                  return async () => {
+                    if (
+                      COMMAND_TOOLS.has(toolCall.name) &&
+                      !result.isError &&
+                      !cacheableCommand(String(parsedArguments.command ?? "")) &&
+                      !(
+                        toolCall.name === "run_command" &&
+                        result.outcome?.validation.source === "builtin" &&
+                        result.outcome.effect === "none" &&
+                        readonlyCommand(String(parsedArguments.command ?? ""))
+                      )
+                    )
+                      executedProjectCommand = true;
+                    const resultChanges =
+                      result.fileChanges ?? (result.fileChange ? [result.fileChange] : []);
+                    if (
+                      !VERIFICATION_NEUTRAL_READ_TOOLS.has(toolCall.name) ||
+                      verificationEffectStarted ||
+                      result.outcome?.validation.source !== "builtin" ||
+                      result.outcome.validation.status !== "validated" ||
+                      result.outcome.effect !== "none" ||
+                      result.cleanupUnconfirmed ||
+                      result.commandSession ||
+                      result.fileChange ||
+                      resultChanges.length > 0
+                    )
+                      verificationRevision += 1;
+                    const normalizedChanges = resultChanges.map((change) => ({
+                      ...change,
+                      path: displayPath(change.path, session.workspacePath),
+                    }));
+                    for (const normalizedChange of normalizedChanges) {
+                      roundChangedPaths.add(
+                        isAbsolute(normalizedChange.path)
+                          ? normalizedChange.path
+                          : join(session.workspacePath ?? process.cwd(), normalizedChange.path),
+                      );
+                      const previous = fileChanges.get(normalizedChange.path);
+                      fileChanges.set(normalizedChange.path, {
+                        ...normalizedChange,
+                        changeType:
+                          previous?.changeType === "created" &&
+                          normalizedChange.changeType === "modified"
+                            ? "created"
+                            : normalizedChange.changeType,
+                        additions: (previous?.additions ?? 0) + normalizedChange.additions,
+                        deletions: (previous?.deletions ?? 0) + normalizedChange.deletions,
+                        ...(previous?.countsIncomplete || normalizedChange.countsIncomplete
+                          ? { countsIncomplete: true }
+                          : {}),
+                      });
+                    }
+                    const normalizedChange = normalizedChanges.at(-1) ?? null;
+                    this.emitActivity({
+                      id: activityId,
+                      sessionId: session.id,
+                      runId,
+                      toolName: toolCall.name,
+                      kind:
+                        normalizedChange?.changeType === "deleted" ? "delete" : description.kind,
+                      title: normalizedChange
+                        ? `${normalizedChange.changeType === "created" ? "已创建" : normalizedChange.changeType === "deleted" ? "已删除" : "已编辑"} ${basename(normalizedChange.path)}`
+                        : description.title,
+                      detail: normalizedChange
+                        ? fileChangeCountSummary(normalizedChange)
+                        : description.detail,
+                      status: result.isError
+                        ? "failed"
+                        : result.commandSession?.running
+                          ? "running"
+                          : "completed",
+                      startedAt: startedAt.toISOString(),
+                      completedAt: result.commandSession?.running
+                        ? null
+                        : completedAt.toISOString(),
+                      durationMs: result.commandSession?.running
+                        ? null
+                        : completedAt.getTime() - startedAt.getTime(),
+                      fileChange: normalizedChange,
+                    });
+                    this.persistToolResult(session.id, runId, toolCall.callId, result, {
+                      ...(toolCall.chainRootCallId ? { synthetic: true } : {}),
+                      ...(toolCall.chainRootCallId
+                        ? { chainRootCallId: toolCall.chainRootCallId }
                         : {}),
                     });
-                  }
-                  const rendered = await this.runHostTool(session, runId, signal, "read_document", {
-                    path: preview,
-                    render: true,
-                  });
-                  results.push(rendered.output);
-                }
-              }
-              pendingDiagnostics = `Office delivery verification results follow. ${officeDeliveryConfigured ? "A structured delivery receipt is unavailable because this session is not a main CodeAgent or WorkAgent running in host full-access mode. The isolated tool checks below do not authorize host-side parsing, and this run must not claim a final delivery receipt or visual verification." : "Review returned page images before declaring visual QA, correct content/layout/formula errors, and report every failed, unavailable, or partial check exactly as returned."} A file-write success or tool success without structured verification is not verified delivery.\n${results.join("\n\n")}`;
-              const latest = this.workbench.state(session.id).checkpoint;
-              if (latest) Object.assign(checkpoint, latest);
-              if (roundIndex + chainExecuted < maxToolRounds) continue;
-            }
-          }
-          if (
-            (fileChanges.size || executedProjectCommand || goalRequiresCommandVerification) &&
-            (verifiedRevision !== verificationRevision ||
-              (lastVerificationFailed && verifiedToolCount !== toolCount)) &&
-            verificationAttempts < 3
-          ) {
-            verificationAttempts++;
-            const verification = await this.runVerification(
-              session,
-              runId,
-              [...fileChanges.keys()],
-              signal,
-              verificationAttempts,
-              executedProjectCommand,
-            );
-            const latestCheckpoint = this.workbench.state(session.id).checkpoint;
-            if (latestCheckpoint) Object.assign(checkpoint, latestCheckpoint);
-            verifiedRevision = verificationRevision;
-            verifiedToolCount = toolCount;
-            lastVerificationFailed = Boolean(verification);
-            verifiedWorkspaceSnapshot = currentWorkspaceSnapshot;
-            if (verification) {
-              pendingDiagnostics =
-                verificationAttempts >= 3
-                  ? `${verification}\nVerification retry limit reached. Report remaining failures honestly; do not claim success.`
-                  : verification;
-              if (roundIndex + chainExecuted < maxToolRounds) continue;
-            }
-          }
-          if (input.steeringEnabled) {
-            if (
-              this.runSteering.hasPending(session.id, runId) &&
-              roundIndex + chainExecuted < maxToolRounds
-            ) {
-              steeringContinuation = true;
-              continue;
-            }
-            this.closeRunSteering(
-              session.id,
-              runId,
-              "运行已结束或达到轮次上限，引导未接入模型请求。",
-            );
-          }
-          break;
-        }
-
-        if (roundIndex + chainExecuted >= maxToolRounds)
-          throw new Error("工具调用轮次达到上限，已停止以避免无限循环。");
-
-        checkpoint.uncertainTools.push(
-          ...[...round.toolCalls.values()].map((call) => ({
-            callId: call.callId,
-            name: call.name,
-            state: "pending" as const,
-          })),
-        );
-        saveCheckpoint();
-        const queue: Array<
-          PendingToolCall & {
-            chainStep?: ToolChainStep;
-            chainResults?: Map<string, { output: string; isError: boolean }>;
-          }
-        > = [...round.toolCalls.values()];
-        const executeQueued = async (queueIndex: number) => {
-          const toolCall = queue[queueIndex];
-          if (!toolCall) return;
-          signal.throwIfAborted();
-          if (toolCall.chainStep && toolCall.chainResults) {
-            if (
-              pendingDiagnostics ||
-              this.workbench.state(session.id).plan.revision !== modelPlanRevision ||
-              !chainMayContinue(toolCall.chainStep, toolCall.chainResults)
-            ) {
-              pendingDiagnostics =
-                pendingDiagnostics ||
-                `CHAIN_STOPPED: step ${toolCall.chainStep.id} was not executed: a previous result failed, a literal guard did not match, or the plan changed. Re-evaluate from actual tool results.`;
-              return;
-            }
-            // The first action uses this model round's budget; each additional
-            // cached decision consumes another slot. Final prose is still allowed.
-            const additional = toolCall.index > 0 ? 1 : 0;
-            if (roundIndex + chainExecuted + additional >= maxToolRounds)
-              throw new Error("工具调用轮次达到上限，执行链已停止。");
-            chainExecuted += additional;
-            const message = this.commitAssistantTurn(session.id, runId, [
-              {
-                type: "tool_call",
-                callId: toolCall.callId,
-                name: toolCall.name,
-                arguments: toolCall.arguments,
-                status: "pending",
-                ...(toolCall.chainRootCallId
-                  ? { synthetic: true, chainRootCallId: toolCall.chainRootCallId }
-                  : {}),
-              },
-            ]);
-            this.options.emit({ type: "assistant_message", sessionId: session.id, runId, message });
-            checkpoint.uncertainTools.push({
-              callId: toolCall.callId,
-              name: toolCall.name,
-              state: "pending",
-            });
-            saveCheckpoint();
-          }
-          if (
-            this.workbench.state(session.id).plan.paused &&
-            !this.workbench.state(session.id).plan.reviewRequired
-          ) {
-            this.activeRuns.get(session.id)?.abort();
-            throw new Error("计划已暂停。");
-          }
-          const executeAndPersist = async () => {
-            toolCount += 1;
-            let verificationEffectStarted = false;
-            const uncertain = checkpoint.uncertainTools.find(
-              (tool) => tool.callId === toolCall.callId,
-            );
-            const onDispatchStart = () => {
-              if (uncertain) uncertain.state = "executing";
-              saveCheckpoint();
-            };
-            // Dispatch alone is not evidence that a side effect has started.
-            const onEffectStart = () => {
-              verificationEffectStarted = true;
-              onDispatchStart();
-            };
-            const parsedArguments = parseArgumentsForActivity(toolCall.arguments);
-            const commandBeingPolled =
-              toolCall.name === "write_stdin" && typeof parsedArguments.session_id === "string"
-                ? this.commandEffects.get(runId)?.get(parsedArguments.session_id)?.callId
-                : undefined;
-            const description = activityDescription(
-              toolCall.name,
-              parsedArguments,
-              session.workspacePath,
-            );
-            const activityId = `${runId}:${toolCall.callId}`;
-            const startedAt = new Date();
-            this.emitActivity({
-              id: activityId,
-              sessionId: session.id,
-              runId,
-              toolName: toolCall.name,
-              kind: description.kind,
-              title: `正在${description.title}`,
-              detail: description.detail,
-              status: "running",
-              startedAt: startedAt.toISOString(),
-              completedAt: null,
-              durationMs: null,
-              fileChange: null,
-            });
-            const result = await this.executeToolCall({
-              session,
-              runId,
-              signal,
-              onDispatchStart,
-              onEffectStart,
-              onPotentialVerificationChange: () => {
-                verificationEffectStarted = true;
-              },
-              onOutcomeSettled: (settled) =>
-                this.settleToolCheckpoint(checkpoint, toolCall.name, toolCall.callId, settled, () =>
-                  saveCheckpoint(),
-                ),
-              toolCall:
-                toolCall.name === "wait_subagents" && queueIndex < queue.length - 1
-                  ? {
-                      ...toolCall,
-                      arguments: JSON.stringify({
-                        ...parsedArguments,
-                        ...(parsedArguments.timeout_ms === undefined ? { timeout_ms: 0 } : {}),
-                      }),
-                    }
-                  : ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name)
-                    ? {
-                        ...toolCall,
-                        arguments: JSON.stringify({
-                          ...parseArgumentsForActivity(toolCall.arguments),
-                          revision: modelPlanRevision,
-                        }),
+                    if (toolCall.chainStep && toolCall.chainResults) {
+                      toolCall.chainResults.set(toolCall.chainStep.id, result);
+                      if (roundChangedPaths.size && !result.isError) {
+                        const report = await this.runPostEditChecks(
+                          session,
+                          runId,
+                          [...roundChangedPaths],
+                          signal,
+                        );
+                        roundChangedPaths.clear();
+                        if (report)
+                          pendingDiagnostics = [pendingDiagnostics, report]
+                            .filter(Boolean)
+                            .join("\n\n");
                       }
-                    : toolCall,
-            });
-            const completedAt = new Date();
-            if (
-              COMMAND_TOOLS.has(toolCall.name) &&
-              !result.isError &&
-              !cacheableCommand(String(parsedArguments.command ?? "")) &&
-              !(
-                toolCall.name === "run_command" &&
-                result.outcome?.validation.source === "builtin" &&
-                result.outcome.effect === "none" &&
-                readonlyCommand(String(parsedArguments.command ?? ""))
-              )
-            )
-              executedProjectCommand = true;
-            const resultChanges =
-              result.fileChanges ?? (result.fileChange ? [result.fileChange] : []);
-            if (
-              !VERIFICATION_NEUTRAL_READ_TOOLS.has(toolCall.name) ||
-              verificationEffectStarted ||
-              result.outcome?.validation.source !== "builtin" ||
-              result.outcome.validation.status !== "validated" ||
-              result.outcome.effect !== "none" ||
-              result.cleanupUnconfirmed ||
-              result.commandSession ||
-              result.fileChange ||
-              resultChanges.length > 0
-            )
-              verificationRevision += 1;
-            const normalizedChanges = resultChanges.map((change) => ({
-              ...change,
-              path: displayPath(change.path, session.workspacePath),
-            }));
-            for (const normalizedChange of normalizedChanges) {
-              roundChangedPaths.add(
-                isAbsolute(normalizedChange.path)
-                  ? normalizedChange.path
-                  : join(session.workspacePath ?? process.cwd(), normalizedChange.path),
-              );
-              const previous = fileChanges.get(normalizedChange.path);
-              fileChanges.set(normalizedChange.path, {
-                ...normalizedChange,
-                changeType:
-                  previous?.changeType === "created" && normalizedChange.changeType === "modified"
-                    ? "created"
-                    : normalizedChange.changeType,
-                additions: (previous?.additions ?? 0) + normalizedChange.additions,
-                deletions: (previous?.deletions ?? 0) + normalizedChange.deletions,
-                ...(previous?.countsIncomplete || normalizedChange.countsIncomplete
-                  ? { countsIncomplete: true }
-                  : {}),
-              });
-            }
-            const normalizedChange = normalizedChanges.at(-1) ?? null;
-            this.emitActivity({
-              id: activityId,
-              sessionId: session.id,
-              runId,
-              toolName: toolCall.name,
-              kind: normalizedChange?.changeType === "deleted" ? "delete" : description.kind,
-              title: normalizedChange
-                ? `${normalizedChange.changeType === "created" ? "已创建" : normalizedChange.changeType === "deleted" ? "已删除" : "已编辑"} ${basename(normalizedChange.path)}`
-                : description.title,
-              detail: normalizedChange
-                ? fileChangeCountSummary(normalizedChange)
-                : description.detail,
-              status: result.isError
-                ? "failed"
-                : result.commandSession?.running
-                  ? "running"
-                  : "completed",
-              startedAt: startedAt.toISOString(),
-              completedAt: result.commandSession?.running ? null : completedAt.toISOString(),
-              durationMs: result.commandSession?.running
-                ? null
-                : completedAt.getTime() - startedAt.getTime(),
-              fileChange: normalizedChange,
-            });
-            this.persistToolResult(session.id, runId, toolCall.callId, result, {
-              ...(toolCall.chainRootCallId ? { synthetic: true } : {}),
-              ...(toolCall.chainRootCallId ? { chainRootCallId: toolCall.chainRootCallId } : {}),
-            });
-            if (toolCall.chainStep && toolCall.chainResults) {
-              toolCall.chainResults.set(toolCall.chainStep.id, result);
-              if (roundChangedPaths.size && !result.isError) {
-                const report = await this.runPostEditChecks(
-                  session,
-                  runId,
-                  [...roundChangedPaths],
-                  signal,
+                    }
+                    if (toolCall.name === "execute_tool_chain" && !result.isError) {
+                      try {
+                        const steps = compileToolChain(parsedArguments, tools);
+                        const results = new Map<string, { output: string; isError: boolean }>();
+                        queue.splice(
+                          queueIndex + 1,
+                          0,
+                          ...steps.map((step, index) => ({
+                            index,
+                            callId: randomUUID(),
+                            name: step.tool,
+                            arguments: JSON.stringify(step.arguments),
+                            chainStep: step,
+                            chainResults: results,
+                            chainRootCallId: toolCall.callId,
+                          })),
+                        );
+                      } catch (cause) {
+                        pendingDiagnostics = `CHAIN_REJECTED: ${String(cause)}. No chain action was executed.`;
+                      }
+                    }
+                    signal.throwIfAborted();
+                    if (
+                      commandBeingPolled &&
+                      !result.commandSession?.running &&
+                      !unconfirmedToolCleanup(result) &&
+                      result.outcome?.effect !== "uncertain" &&
+                      !["invalid", "unverified"].includes(
+                        result.outcome?.validation.status ?? "unverified",
+                      ) &&
+                      ![...(this.commandEffects.get(runId)?.values() ?? [])].some(
+                        (effect) => effect.callId === commandBeingPolled,
+                      )
+                    )
+                      checkpoint.uncertainTools = checkpoint.uncertainTools.filter(
+                        (tool) => tool.callId !== commandBeingPolled,
+                      );
+                    saveCheckpoint();
+                    if (
+                      ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name) &&
+                      !result.isError
+                    )
+                      modelPlanRevision = this.workbench.state(session.id).plan.revision;
+                  };
+                };
+                return executeAndPersist();
+              };
+              const parallelSafe = async (index: number) => {
+                const call = queue[index];
+                return Boolean(
+                  model.parallelToolCalls &&
+                    call &&
+                    !call.chainStep &&
+                    PARALLEL_READ_TOOLS.has(call.name) &&
+                    (!workspace ||
+                      !this.options.pluginHookService ||
+                      !this.hasActivePlugin(session, runId)) &&
+                    (isChatSession(session) ||
+                      !(await this.options.customToolService.has?.(
+                        call.name,
+                        session.workspacePath,
+                      ))),
                 );
-                roundChangedPaths.clear();
-                if (report)
-                  pendingDiagnostics = [pendingDiagnostics, report].filter(Boolean).join("\n\n");
-              }
-            }
-            if (toolCall.name === "execute_tool_chain" && !result.isError) {
-              try {
-                const steps = compileToolChain(parsedArguments, tools);
-                const results = new Map<string, { output: string; isError: boolean }>();
-                queue.splice(
-                  queueIndex + 1,
-                  0,
-                  ...steps.map((step, index) => ({
-                    index,
-                    callId: randomUUID(),
-                    name: step.tool,
-                    arguments: JSON.stringify(step.arguments),
-                    chainStep: step,
-                    chainResults: results,
-                    chainRootCallId: toolCall.callId,
-                  })),
-                );
-              } catch (cause) {
-                pendingDiagnostics = `CHAIN_REJECTED: ${String(cause)}. No chain action was executed.`;
-              }
-            }
-            signal.throwIfAborted();
-            if (
-              commandBeingPolled &&
-              !result.commandSession?.running &&
-              !unconfirmedToolCleanup(result) &&
-              result.outcome?.effect !== "uncertain" &&
-              !["invalid", "unverified"].includes(
-                result.outcome?.validation.status ?? "unverified",
-              ) &&
-              ![...(this.commandEffects.get(runId)?.values() ?? [])].some(
-                (effect) => effect.callId === commandBeingPolled,
-              )
-            )
-              checkpoint.uncertainTools = checkpoint.uncertainTools.filter(
-                (tool) => tool.callId !== commandBeingPolled,
-              );
-            saveCheckpoint();
-            if (
-              ["update_todos", "begin_plan_step", "review_plan"].includes(toolCall.name) &&
-              !result.isError
-            )
-              modelPlanRevision = this.workbench.state(session.id).plan.revision;
+              };
+              return {
+                length: () => queue.length,
+                dispatch: executeQueued,
+                parallel: parallelSafe,
+                afterBatch: async () => {
+                  if (
+                    this.coordinationVerificationQueue.get(runId)?.length ||
+                    this.parentVerificationQueue.get(runId)?.length
+                  )
+                    verificationRevision += 1;
+                  await this.drainCoordinationVerification(runId);
+                  const delegatedVerification = await this.drainParentVerification(
+                    session,
+                    runId,
+                    signal,
+                  );
+                  if (this.failureGuards.get(runId)?.exhausted)
+                    throw new Error(
+                      "TOOL_FAILURE_LIMIT: 连续工具失败达到上限，已停止当前策略并保留历史与已完成修改。请依据最近错误修正阻塞原因后继续。",
+                    );
+                  if (delegatedVerification)
+                    pendingDiagnostics = [pendingDiagnostics, delegatedVerification]
+                      .filter(Boolean)
+                      .join("\n\n");
+                  const latestCheckpoint = this.workbench.state(session.id).checkpoint;
+                  if (latestCheckpoint) Object.assign(checkpoint, latestCheckpoint);
+
+                  if (roundChangedPaths.size > 0) {
+                    if (
+                      this.workbench.state(session.id).plan.paused &&
+                      !this.workbench.state(session.id).plan.reviewRequired
+                    ) {
+                      this.activeRuns.get(session.id)?.abort();
+                      throw new Error("计划已暂停。");
+                    }
+                    const report = await this.runPostEditChecks(
+                      session,
+                      runId,
+                      [...roundChangedPaths],
+                      signal,
+                    );
+                    if (report)
+                      pendingDiagnostics = [pendingDiagnostics, report]
+                        .filter(Boolean)
+                        .join("\n\n");
+                  }
+                },
+              };
+            },
           };
-
-          await executeAndPersist();
         };
-        const parallelSafe = async (index: number) => {
-          const call = queue[index];
-          return Boolean(
-            model.parallelToolCalls &&
-              call &&
-              !call.chainStep &&
-              PARALLEL_READ_TOOLS.has(call.name) &&
-              (isChatSession(session) ||
-                !(await this.options.customToolService.has?.(call.name, session.workspacePath))),
-          );
-        };
-        for (let queueIndex = 0; queueIndex < queue.length; ) {
-          const batch = [queueIndex++];
-          if (await parallelSafe(batch[0] as number))
-            while (
-              batch.length < 3 &&
-              queueIndex < queue.length &&
-              (await parallelSafe(queueIndex))
-            )
-              batch.push(queueIndex++);
-          const results = await Promise.allSettled(batch.map(executeQueued));
-          const failure = results.find((result) => result.status === "rejected");
-          if (failure?.status === "rejected") throw failure.reason;
-        }
-        if (
-          this.coordinationVerificationQueue.get(runId)?.length ||
-          this.parentVerificationQueue.get(runId)?.length
-        )
-          verificationRevision += 1;
-        await this.drainCoordinationVerification(runId);
-        const delegatedVerification = await this.drainParentVerification(session, runId, signal);
-        if (this.failureGuards.get(runId)?.exhausted)
-          throw new Error(
-            "TOOL_FAILURE_LIMIT: 连续工具失败达到上限，已停止当前策略并保留历史与已完成修改。请依据最近错误修正阻塞原因后继续。",
-          );
-        if (delegatedVerification)
-          pendingDiagnostics = [pendingDiagnostics, delegatedVerification]
-            .filter(Boolean)
-            .join("\n\n");
-        const latestCheckpoint = this.workbench.state(session.id).checkpoint;
-        if (latestCheckpoint) Object.assign(checkpoint, latestCheckpoint);
-
-        if (roundChangedPaths.size > 0) {
-          if (
-            this.workbench.state(session.id).plan.paused &&
-            !this.workbench.state(session.id).plan.reviewRequired
-          ) {
-            this.activeRuns.get(session.id)?.abort();
-            throw new Error("计划已暂停。");
+        return preStep;
+      };
+      const finishTurn = async () => {
+        if (input.steeringEnabled)
+          this.closeRunSteering(session.id, runId, "运行已结束，引导未接入模型请求。");
+        const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
+        if (gitBefore) {
+          const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
+          this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
+          for (const change of changedFiles(gitBefore, gitAfter)) {
+            const previous = fileChanges.get(change.path);
+            if (!previous) fileChanges.set(change.path, change);
+            else if (change.countsIncomplete)
+              fileChanges.set(change.path, { ...previous, countsIncomplete: true });
           }
-          const report = await this.runPostEditChecks(
-            session,
-            runId,
-            [...roundChangedPaths],
-            signal,
+        }
+
+        try {
+          await this.runPluginHooks("Stop", session, runId, signal);
+        } catch (error) {
+          if (!(error instanceof CoordinationLeaseError)) throw error;
+          this.reportUnexecutedCompletionHook("Stop", session, runId, error);
+        }
+        if (this.executionSafety.inspect(runId)?.resolved === false)
+          throw new Error(
+            "RECOVERY_INSPECTION_REQUIRED: an extension operation has an uncertain outcome. Inspect its state before continuing.",
           );
-          if (report)
-            pendingDiagnostics = [pendingDiagnostics, report].filter(Boolean).join("\n\n");
-        }
-      }
 
-      if (input.steeringEnabled)
-        this.closeRunSteering(session.id, runId, "运行已结束，引导未接入模型请求。");
-      const gitBefore = this.workspacePreparations.get(runId)?.gitBefore;
-      if (gitBefore) {
-        const gitAfter = await snapshotWorkspaceChanges(session.workspacePath, signal);
-        this.reportIncompleteWorkspaceChanges(session, runId, gitBefore, gitAfter);
-        for (const change of changedFiles(gitBefore, gitAfter)) {
-          const previous = fileChanges.get(change.path);
-          if (!previous) fileChanges.set(change.path, change);
-          else if (change.countsIncomplete)
-            fileChanges.set(change.path, { ...previous, countsIncomplete: true });
-        }
-      }
-
-      try {
-        await this.runPluginHooks("Stop", session, runId, signal);
-      } catch (error) {
-        if (!(error instanceof CoordinationLeaseError)) throw error;
-        this.reportUnexecutedCompletionHook("Stop", session, runId, error);
-      }
-      if (this.executionSafety.inspect(runId)?.resolved === false)
-        throw new Error(
-          "RECOVERY_INSPECTION_REQUIRED: an extension operation has an uncertain outcome. Inspect its state before continuing.",
-        );
-
-      await this.summarizeProjectMemory(
-        session,
-        provider,
-        model,
-        runId,
-        goal,
-        finalRound.text,
-        signal,
-      );
-      if (fileChanges.size > 0) {
-        const summary: RunSummary = {
-          runId,
-          durationMs: Date.now() - runStartedAt,
-          toolCount,
-          fileChanges: [...fileChanges.values()].sort((left, right) =>
-            left.path.localeCompare(right.path),
-          ),
-        };
-        const summaryMessage = this.options.repository.appendMessage({
-          sessionId: session.id,
-          role: "assistant",
-          parts: [{ type: "run_summary", summary }],
-        });
-        this.options.emit({
-          type: "assistant_message",
-          sessionId: session.id,
-          runId,
-          message: summaryMessage,
-        });
-      }
-
-      if (generateTitle) {
-        await this.maybeGenerateTitle({
+        await this.summarizeProjectMemory(
           session,
           provider,
           model,
-          signal,
-        });
-      }
-
-      await this.finalizeOfficeDeliveryArtifacts({
-        session,
-        runId,
-        signal,
-        changes: [...fileChanges.values()],
-      });
-      if (evaluatesGoal) {
-        const finalWorkspaceSnapshot = session.workspacePath
-          ? await snapshotWorkspaceChanges(session.workspacePath, signal)
-          : undefined;
-        finalArtifactRevision = finalArtifactRevisionForRun(finalWorkspaceSnapshot, runId);
-        const artifactEvidenceService = this.options.artifactEvidenceService;
-        if (artifactEvidenceService)
-          artifactEvidenceService.recordFinalArtifactRevision(runId, finalArtifactRevision);
-        else {
-          const recordedAt = new Date().toISOString();
-          this.options.repository.setSetting(finalArtifactRevisionSettingKey(runId), {
-            schemaVersion: 1,
-            revision: finalArtifactRevision,
-            recordedAt,
-          });
-        }
-        const toolOutcomeResults = this.options.toolOutcomeEvidenceService?.produce({
-          sessionId: session.id,
           runId,
-          artifactRevision: finalArtifactRevision,
+          goal,
+          finalRound.text,
           signal,
-        });
-        if (toolOutcomeResults?.length) {
-          const failed = toolOutcomeResults.filter((result) => result.verdict !== "passed");
-          const startedAt = new Date().toISOString();
-          this.emitActivity({
-            id: `${runId}:tool-outcome-evidence`,
+        );
+        if (fileChanges.size > 0) {
+          const summary: RunSummary = {
+            runId,
+            durationMs: Date.now() - runStartedAt,
+            toolCount,
+            fileChanges: [...fileChanges.values()].sort((left, right) =>
+              left.path.localeCompare(right.path),
+            ),
+          };
+          const summaryMessage = this.options.repository.appendMessage({
+            sessionId: session.id,
+            role: "assistant",
+            parts: [{ type: "run_summary", summary }],
+          });
+          this.options.emit({
+            type: "assistant_message",
             sessionId: session.id,
             runId,
-            toolName: "tool_outcome_evidence",
-            kind: "tool",
-            title: failed.length ? "命令验收证据未通过" : "命令验收证据已生成",
-            detail: toolOutcomeResults
-              .map((result) => `${result.verifierKind}: ${result.verdict}\n${result.summary}`)
-              .join("\n\n"),
-            status: failed.length ? "failed" : "completed",
-            startedAt,
-            completedAt: startedAt,
-            durationMs: 0,
-            fileChange: null,
+            message: summaryMessage,
           });
         }
-        if (artifactEvidenceService && session.workspacePath) {
-          const results = await artifactEvidenceService.produce({
+
+        if (generateTitle) {
+          await this.maybeGenerateTitle({
+            session,
+            provider,
+            model,
+            signal,
+          });
+        }
+
+        await this.finalizeOfficeDeliveryArtifacts({
+          session,
+          runId,
+          signal,
+          changes: [...fileChanges.values()],
+        });
+        if (evaluatesGoal) {
+          const finalWorkspaceSnapshot = session.workspacePath
+            ? await snapshotWorkspaceChanges(session.workspacePath, signal)
+            : undefined;
+          finalArtifactRevision = finalArtifactRevisionForRun(finalWorkspaceSnapshot, runId);
+          const artifactEvidenceService = this.options.artifactEvidenceService;
+          if (artifactEvidenceService)
+            artifactEvidenceService.recordFinalArtifactRevision(runId, finalArtifactRevision);
+          else {
+            const recordedAt = new Date().toISOString();
+            this.options.repository.setSetting(finalArtifactRevisionSettingKey(runId), {
+              schemaVersion: 1,
+              revision: finalArtifactRevision,
+              recordedAt,
+            });
+          }
+          const toolOutcomeResults = this.options.toolOutcomeEvidenceService?.produce({
             sessionId: session.id,
             runId,
-            workspacePath: session.workspacePath,
             artifactRevision: finalArtifactRevision,
             signal,
           });
-          if (results.length) {
-            const failed = results.filter((result) => result.verdict !== "passed");
+          if (toolOutcomeResults?.length) {
+            const failed = toolOutcomeResults.filter((result) => result.verdict !== "passed");
             const startedAt = new Date().toISOString();
             this.emitActivity({
-              id: `${runId}:artifact-evidence`,
+              id: `${runId}:tool-outcome-evidence`,
               sessionId: session.id,
               runId,
-              toolName: "artifact_evidence",
+              toolName: "tool_outcome_evidence",
               kind: "tool",
-              title: failed.length ? "产物验收证据未通过" : "产物验收证据已生成",
-              detail: results
+              title: failed.length ? "命令验收证据未通过" : "命令验收证据已生成",
+              detail: toolOutcomeResults
                 .map((result) => `${result.verifierKind}: ${result.verdict}\n${result.summary}`)
                 .join("\n\n"),
               status: failed.length ? "failed" : "completed",
@@ -9020,35 +9028,101 @@ export class ChatService {
               fileChange: null,
             });
           }
+          if (artifactEvidenceService && session.workspacePath) {
+            const results = await artifactEvidenceService.produce({
+              sessionId: session.id,
+              runId,
+              workspacePath: session.workspacePath,
+              artifactRevision: finalArtifactRevision,
+              signal,
+            });
+            if (results.length) {
+              const failed = results.filter((result) => result.verdict !== "passed");
+              const startedAt = new Date().toISOString();
+              this.emitActivity({
+                id: `${runId}:artifact-evidence`,
+                sessionId: session.id,
+                runId,
+                toolName: "artifact_evidence",
+                kind: "tool",
+                title: failed.length ? "产物验收证据未通过" : "产物验收证据已生成",
+                detail: results
+                  .map((result) => `${result.verifierKind}: ${result.verdict}\n${result.summary}`)
+                  .join("\n\n"),
+                status: failed.length ? "failed" : "completed",
+                startedAt,
+                completedAt: startedAt,
+                durationMs: 0,
+                fileChange: null,
+              });
+            }
+          }
         }
-      }
-      if (deferredFinalAssistantParts) {
-        if (deferredFinalAssistantText) {
+        if (deferred.parts) {
+          if (deferred.text) {
+            this.options.emit({
+              type: "assistant_delta",
+              sessionId: session.id,
+              runId,
+              text: deferred.text,
+            });
+          }
+          const assistantMessage = this.commitAssistantTurn(session.id, runId, deferred.parts);
+          finalRoundPersisted = true;
+          finalAssistantMessageId = assistantMessage.id;
           this.options.emit({
-            type: "assistant_delta",
+            type: "assistant_message",
             sessionId: session.id,
             runId,
-            text: deferredFinalAssistantText,
+            message: assistantMessage,
           });
+          deferred.parts = null;
+          deferred.text = null;
         }
-        const assistantMessage = this.commitAssistantTurn(
-          session.id,
+        await this.options.toolRegistry.cancelRun?.(runId);
+        signal.throwIfAborted();
+      };
+      if (isChatSession(baseSession)) {
+        await this.runChatTurns(
+          session,
           runId,
-          deferredFinalAssistantParts,
+          canStep,
+          await prepareTurn(),
+          deferFinalAssistantForEvidence,
         );
-        finalRoundPersisted = true;
-        finalAssistantMessageId = assistantMessage.id;
-        this.options.emit({
-          type: "assistant_message",
-          sessionId: session.id,
+        await finishTurn();
+      } else {
+        const driver = new ReactLoopAgent({
+          sessionId: baseSession.id,
           runId,
-          message: assistantMessage,
+          modelId: model.id,
+          providerId: provider.id,
+          reasoningLevel: baseSession.reasoningLevel,
+          signal,
+          canStep,
+          prepareTurn,
+          finishTurn,
+          ...(precedingRun ? { previousRunId: precedingRun } : {}),
+          checkpoint: (position) =>
+            saveAgentPosition(this.options.repository, session.id, checkpoint, position),
+          recover: async () => {
+            const repaired = await repairLiveStep(
+              this.options.repository,
+              session.id,
+              checkpoint,
+              this.toolOutcomes,
+            );
+            for (const message of repaired)
+              this.options.emit({
+                type: "assistant_message",
+                sessionId: session.id,
+                runId,
+                message,
+              });
+          },
         });
-        deferredFinalAssistantParts = null;
-        deferredFinalAssistantText = null;
+        await driver.turn();
       }
-      await this.options.toolRegistry.cancelRun?.(runId);
-      signal.throwIfAborted();
       outcome = "completed";
     } catch (error) {
       this.recordManagedPolicyDenial(runId, error, "agent-run");
@@ -9064,7 +9138,7 @@ export class ChatService {
       saveCheckpoint();
 
       if (
-        interrupted &&
+        (interrupted || (!isChatSession(session) && error instanceof ModelOutputLimitError)) &&
         !finalRoundPersisted &&
         !deferFinalAssistantForEvidence &&
         (finalRound.text.trim() || finalRound.reasoning.trim())
@@ -9110,8 +9184,8 @@ export class ChatService {
         });
       }
       if (deferFinalAssistantForEvidence) {
-        deferredFinalAssistantParts = null;
-        deferredFinalAssistantText = null;
+        deferred.parts = null;
+        deferred.text = null;
       }
     } finally {
       this.runActivatedPlugins.delete(runId);
@@ -9189,8 +9263,12 @@ export class ChatService {
         cleanupFailed = true;
         recordRuntimeError("chat.cleanup", cleanupError, { sessionId: session.id, runId });
       } finally {
+        this.workspaceSessions.get(runId)?.close();
+        this.workspaceSessions.delete(runId);
         runPhase.finish();
-        this.activeRuns.delete(session.id);
+        const owner = this.activeRuns.get(session.id);
+        if (owner instanceof SessionActivity) owner.release(runId);
+        else this.activeRuns.delete(session.id);
       }
       if (!cleanupFailed) {
         try {
@@ -9269,6 +9347,86 @@ export class ChatService {
       });
     }
     return outcome;
+  }
+
+  private async runChatTurns(
+    session: SessionView,
+    runId: string,
+    canStep: (index: number) => boolean,
+    preStep: (index: number) => Promise<PreparedStep>,
+    deferFinalAssistantForEvidence: boolean,
+  ): Promise<void> {
+    if (!isChatSession(session)) throw new Error("ChatAgent session required");
+    for (let index = 0; canStep(index); index++) {
+      const step = await preStep(index);
+      const { round } = step;
+      for (;;) {
+        const claim = await step.prepareRequest();
+        if (claim === "withdrawn") return;
+        if (claim === "changed") continue;
+        try {
+          for await (const event of streamModelTurn(claim.input)) {
+            claim.progress(event);
+            this.consumeStreamEvent(session, runId, round, event, deferFinalAssistantForEvidence);
+          }
+        } catch (cause) {
+          claim.fail(cause);
+        } finally {
+          claim.finish();
+        }
+        if (claim.input.isRequestCurrent?.() !== false) break;
+      }
+      if (!round.text.trim() && !round.reasoning.trim() && round.toolCalls.size === 0) {
+        throw new Error("模型没有返回可显示内容或工具调用。");
+      }
+
+      const assistantParts: MessagePart[] = [];
+      if (round.reasoning) {
+        assistantParts.push({ type: "reasoning", text: round.reasoning });
+      }
+      if (round.text) {
+        assistantParts.push({ type: "text", text: round.text });
+      }
+      for (const toolCall of [...round.toolCalls.values()].sort(
+        (left, right) => left.index - right.index,
+      )) {
+        assistantParts.push({
+          type: "tool_call",
+          callId: toolCall.callId,
+          name: toolCall.name,
+          arguments: toolCall.arguments,
+          status: "pending",
+        });
+      }
+
+      if (round.responsesState) assistantParts.push(round.responsesState);
+      if (round.providerState) assistantParts.push(round.providerState);
+      step.commit(assistantParts);
+      if (!round.toolCalls.size) {
+        if ((await step.stopping()) === "completed") break;
+        continue;
+      }
+      const pipeline = step.tools();
+      const executeQueued = async (i: number) => {
+        const commit = await pipeline.dispatch(i);
+        await commit?.();
+      };
+      const parallelSafe = pipeline.parallel;
+      for (let queueIndex = 0; queueIndex < pipeline.length(); ) {
+        const batch = [queueIndex++];
+        if (await parallelSafe(batch[0] as number))
+          while (
+            batch.length < 3 &&
+            queueIndex < pipeline.length() &&
+            (await parallelSafe(queueIndex))
+          )
+            batch.push(queueIndex++);
+        const results = await Promise.allSettled(batch.map(executeQueued));
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
+      }
+      await pipeline.afterBatch();
+    }
   }
 
   private recordCompletionDecision(
@@ -10002,6 +10160,12 @@ export class ChatService {
     };
     const chatDenied = chatToolRejection(input.session, input.toolCall.name);
     if (chatDenied) return await unexecuted(chatDenied, true);
+    const workspace = this.workspaceSessions.get(input.runId);
+    workspace?.assertCurrent();
+    if (input.toolCall.step && !workspace)
+      throw new Error("WORKSPACE_CHANGED: 该操作所属的工作区已关闭。");
+    const unavailable = input.toolCall.step?.rejection(input.session, input.toolCall.name);
+    if (unavailable) return await unexecuted({ output: unavailable, isError: true }, true);
     this.refreshPermissions(input.session);
     const planReviewBlocked = await this.planReviewBlocker(input);
     if (planReviewBlocked) return await unexecuted(planReviewBlocked);
@@ -10052,6 +10216,7 @@ export class ChatService {
       return result;
     }
     input.signal.throwIfAborted();
+    workspace?.assertCurrent();
     const changedPolicyDenied = await this.checkManagedToolPolicy(input);
     if (changedPolicyDenied) return await unexecuted(changedPolicyDenied, true);
     const commandBeforeSettlement =
@@ -10492,18 +10657,27 @@ export class ChatService {
       const executed = await this.executeOwnedToolCall(
         {
           ...input,
-          beforeEffect: async () => {
+          beforeEffect: async (scope) => {
             input.signal.throwIfAborted();
             const planBlocker = await this.planReviewBlocker(input);
             if (planBlocker) throw new Error(planBlocker.output);
             if (mutation) this.assertPlanEffectAllowed(input.session.id);
             const blocker = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
             if (blocker) throw new Error(blocker);
-            if (mutation && !["spawn_subagent", "coordinate_agents"].includes(input.toolCall.name))
-              await this.ensureWorkspaceBaseline(input.session, input.runId, input.signal);
+            if (
+              mutation &&
+              !["spawn_subagent", "coordinate_agents", "propose_goal"].includes(input.toolCall.name)
+            )
+              await this.ensureWorkspaceBaseline(
+                input.session,
+                input.runId,
+                input.signal,
+                scope === "managed-file",
+              );
             input.signal.throwIfAborted();
             const policyDenied = await this.checkManagedToolPolicy(input);
             if (policyDenied) throw new Error(policyDenied.output);
+            this.workspaceSessions.get(input.runId)?.assertCurrent();
             const changed = mutation ? this.workspaceRecoveryBlocker(input.session) : null;
             if (changed) throw new Error(changed);
             this.syncWorkspaceRecoveryBarrier(input.session, input.runId);
@@ -10534,6 +10708,19 @@ export class ChatService {
       const priorCommandEffect = priorCommandId
         ? this.commandEffects.get(input.runId)?.get(priorCommandId)
         : undefined;
+      // An aborted request may already have returned a host-generated failure
+      // before an approved operation started. Validate that receipt during
+      // cleanup, independently of the cancelled execution signal. Never infer
+      // a stopped process from an abort or weaken the settlement observer.
+      const cancelledBeforeEffect =
+        input.signal.aborted &&
+        !isChatSession(input.session) &&
+        !effectStarted &&
+        !priorCommandEffect &&
+        executed.isError &&
+        !executed.commandSession &&
+        !executed.commandTermination &&
+        !unconfirmedToolCleanup(executed);
       const normalized =
         executed.outcome ??
         (
@@ -10544,7 +10731,9 @@ export class ChatService {
             ...(!effectStarted && !priorCommandEffect && executed.isError
               ? { effect: "none" as const }
               : {}),
-            signal: input.signal,
+            ...(cancelledBeforeEffect
+              ? { status: "cancelled" as const, codes: ["TOOL_CANCELLED"] }
+              : { signal: input.signal }),
           })
         ).outcome;
       const result: ToolExecutionResult = {
@@ -10757,6 +10946,7 @@ export class ChatService {
     session: SessionView,
     runId: string,
     signal: AbortSignal,
+    managedFile = false,
   ): Promise<void> {
     const root = this.collaborationRoot(runId);
     const parent = root ? this.workspacePreparations.get(root.runId) : undefined;
@@ -10771,97 +10961,134 @@ export class ChatService {
       this.options.snapshotService?.isWorkspaceSnapshotting?.(state.session.workspacePath)
     )
       throw new Error("该工作目录正在创建或恢复快照，本次修改尚未执行。");
-    state.pending ??= (async () => {
-      const started = Date.now();
-      const autoCreate = this.options.snapshotService?.getPreferences?.().autoCreate !== false;
-      const activity: ActivityEvent = {
-        id: `${state.session.id}:${runId}:workspace-baseline`,
-        sessionId: state.session.id,
-        runId: root?.runId ?? runId,
-        toolName: "workspace_prepare",
-        kind: "tool",
-        title: autoCreate ? "正在准备修改前快照" : "正在准备修改前基线",
-        detail: autoCreate
-          ? "仅首次可能修改工作区时创建快照和有界 Git 基线；只读对话不扫描整个目录。"
-          : "已关闭自动完整快照；仅收集有界 Git 基线，受管文件仍保留局部检查点。",
-        status: "running",
-        startedAt: new Date(started).toISOString(),
-        completedAt: null,
-        durationMs: null,
-        fileChange: null,
-      };
-      this.emitActivity(activity);
-      let snapshotError: string | null = null;
-      try {
+    const preferences = this.options.snapshotService?.getPreferences?.();
+    const autoCreate = preferences?.autoCreate !== false;
+    const scoped =
+      managedFile &&
+      !isChatSession(session) &&
+      autoCreate &&
+      preferences?.managedFilesOnly === true &&
+      !!this.options.snapshotService?.createFileCheckpoint;
+    // An unbounded operation following file-only steps needs a complete baseline
+    // of its own. Keep the original Git baseline and all earlier checkpoints.
+    const upgrade = state.managedOnly && !scoped && autoCreate;
+    const previous = upgrade ? state.pending : undefined;
+    if (!state.pending || upgrade) {
+      state.managedOnly = scoped;
+      if (scoped) state.fileProtectionRequired = true;
+      state.pending = (async () => {
+        if (previous) await previous;
+        state.signal.throwIfAborted();
+        const started = Date.now();
+        const activity: ActivityEvent = {
+          id: `${state.session.id}:${runId}:workspace-baseline`,
+          sessionId: state.session.id,
+          runId: root?.runId ?? runId,
+          toolName: "workspace_prepare",
+          kind: "tool",
+          title: autoCreate && !scoped ? "正在准备修改前快照" : "正在准备修改前基线",
+          detail: scoped
+            ? "仅为本次写入的目标文件创建检查点，其他文件不会复制。"
+            : upgrade
+              ? "即将执行可能修改其他文件的操作，正在保存当前目录。先前的文件检查点仍可恢复。"
+              : autoCreate
+                ? "仅首次可能修改工作区时创建快照和有界 Git 基线；只读对话不扫描整个目录。"
+                : "已关闭自动完整快照；仅收集有界 Git 基线，受管文件仍保留局部检查点。",
+          status: "running",
+          startedAt: new Date(started).toISOString(),
+          completedAt: null,
+          durationMs: null,
+          fileChange: null,
+        };
+        this.emitActivity(activity);
+        let snapshotError: string | null = null;
         try {
-          if (autoCreate)
-            await this.options.snapshotService.create({
+          try {
+            if (autoCreate && !scoped)
+              await this.options.snapshotService.create({
+                sessionId: state.session.id,
+                runId: root?.runId ?? runId,
+                workspacePath: state.session.workspacePath as string,
+                signal: state.signal,
+                onProgress: (copied, total) => {
+                  if (!state.signal.aborted)
+                    this.emitActivity({
+                      ...activity,
+                      detail: `已复制 ${copied} / ${total} 个文件，可停止当前任务。`,
+                    });
+                },
+              });
+          } catch (cause) {
+            state.signal.throwIfAborted();
+            snapshotError = cause instanceof Error ? cause.message : String(cause);
+            recordRuntimeError("workspace.snapshot", cause, {
               sessionId: state.session.id,
               runId: root?.runId ?? runId,
-              workspacePath: state.session.workspacePath as string,
-              signal: state.signal,
+              operation: "before-first-mutation",
             });
-        } catch (cause) {
+          }
           state.signal.throwIfAborted();
-          snapshotError = cause instanceof Error ? cause.message : String(cause);
-          recordRuntimeError("workspace.snapshot", cause, {
-            sessionId: state.session.id,
-            runId: root?.runId ?? runId,
-            operation: "before-first-mutation",
+          state.gitBefore ??= await snapshotWorkspaceChanges(
+            state.session.workspacePath,
+            state.signal,
+          );
+          this.reportIncompleteWorkspaceChanges(
+            state.session,
+            root?.runId ?? runId,
+            state.gitBefore,
+          );
+          this.emitActivity({
+            ...activity,
+            title: snapshotError ? "完整快照不可用" : "修改前准备完成",
+            detail: snapshotError
+              ? `完整快照未创建，不保证整目录撤销；受管文件仍按原规则创建局部检查点。${snapshotError}`
+              : activity.detail,
+            status: snapshotError ? "failed" : "completed",
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - started,
           });
+        } catch (cause) {
+          this.emitActivity({
+            ...activity,
+            title: state.signal.aborted ? "修改前准备已取消" : "修改前准备失败",
+            status: "failed",
+            ...(state.signal.aborted ? { diagnosticStatus: "cancelled" as const } : {}),
+            completedAt: new Date().toISOString(),
+            durationMs: Date.now() - started,
+          });
+          throw cause;
         }
-        state.signal.throwIfAborted();
-        state.gitBefore = await snapshotWorkspaceChanges(state.session.workspacePath, state.signal);
-        this.reportIncompleteWorkspaceChanges(state.session, root?.runId ?? runId, state.gitBefore);
-        this.emitActivity({
-          ...activity,
-          title: snapshotError ? "完整快照不可用" : "修改前准备完成",
-          detail: snapshotError
-            ? `完整快照未创建，不保证整目录撤销；受管文件仍按原规则创建局部检查点。${snapshotError}`
-            : activity.detail,
-          status: snapshotError ? "failed" : "completed",
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - started,
-        });
-      } catch (cause) {
-        this.emitActivity({
-          ...activity,
-          title: state.signal.aborted ? "修改前准备已取消" : "修改前准备失败",
-          status: "failed",
-          ...(state.signal.aborted ? { diagnosticStatus: "cancelled" as const } : {}),
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - started,
-        });
-        throw cause;
-      }
-    })();
+      })();
+    }
     const pending = state.pending;
-    await new Promise<void>((resolveWait, rejectWait) => {
-      let settled = false;
-      const cleanup = () => signal.removeEventListener("abort", onAbort);
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        rejectWait(signal.reason);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      void pending.then(
-        () => {
+    if (state.signal === signal) await pending;
+    else
+      await new Promise<void>((resolveWait, rejectWait) => {
+        let settled = false;
+        const cleanup = () => signal.removeEventListener("abort", onAbort);
+        const onAbort = () => {
           if (settled) return;
           settled = true;
           cleanup();
-          resolveWait();
-        },
-        (error: unknown) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          rejectWait(error);
-        },
-      );
-      if (signal.aborted) onAbort();
-    });
+          rejectWait(signal.reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        void pending.then(
+          () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolveWait();
+          },
+          (error: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            rejectWait(error);
+          },
+        );
+        if (signal.aborted) onAbort();
+      });
     signal.throwIfAborted();
     if (
       this.options.snapshotService?.isWorkspaceRestoring?.(state.session.workspacePath) ||
@@ -11804,7 +12031,7 @@ export class ChatService {
       runId: string;
       signal: AbortSignal;
       toolCall: PendingToolCall;
-      beforeEffect?: () => Promise<void>;
+      beforeEffect?: (scope?: "managed-file") => Promise<void>;
       onEffectStart?: () => void;
     },
     onCommandLease: (release: () => void) => void,
@@ -13546,6 +13773,7 @@ export class ChatService {
       );
       if (
         !definition ||
+        (input.toolCall.step && !input.toolCall.step.matchesMcp(definition)) ||
         (this.pluginMcpServerIds().has(definition.serverId) &&
           (!pluginMcpServers.has(definition.serverId) ||
             !this.options.extensionService?.getPluginMcpServerOwnerExtensionId?.(
@@ -13704,13 +13932,22 @@ export class ChatService {
         output: "Unknown or host custom tool blocked by protected session policy.",
         isError: true,
       };
-    if (
+    const declared = input.toolCall.step?.entry(input.toolCall.name);
+    const declaredCustom = declared && this.options.customToolService.declares?.(declared);
+    const customAllowed =
       !isChatSession(input.session) &&
       !input.session.parentSessionId &&
       input.session.permissionMode !== "request_approval" &&
-      input.session.executionMode !== "docker" &&
-      (await this.options.customToolService.has(input.toolCall.name, input.session.workspacePath))
-    ) {
+      input.session.executionMode !== "docker";
+    const custom =
+      customAllowed &&
+      (await this.options.customToolService.has(input.toolCall.name, input.session.workspacePath));
+    if (declaredCustom !== undefined && declaredCustom !== custom)
+      return {
+        output: "UNKNOWN_TOOL: 本步声明的工具已撤回或被替换，请重新获取工具列表。",
+        isError: true,
+      };
+    if (custom) {
       const execute = async () => {
         await this.authorizeCapabilities(
           input.session,
@@ -13733,7 +13970,7 @@ export class ChatService {
             approved: true,
             effect: "confirmed",
           },
-          { approved: true },
+          { approved: true, ...(declared ? { declared } : {}) },
         );
         delete result.commandExecutionSettled;
         return result;
@@ -13892,12 +14129,20 @@ export class ChatService {
             "EXTERNAL_FILE_CHANGED: this write was not executed. Read the latest file before recomputing the edit.",
           );
         }
+        const parentRun = this.collaborationRoot(input.runId)?.runId;
+        const shared = parentRun ? this.workspacePreparations.get(parentRun) : undefined;
+        const baseline =
+          shared && shared.session.workspacePath === input.session.workspacePath
+            ? shared
+            : this.workspacePreparations.get(input.runId);
+        const required = baseline?.fileProtectionRequired === true;
         if (
           input.session.workspacePath &&
-          !input.session.parentSessionId &&
-          input.session.executionMode === "host" &&
-          input.session.permissionMode === "full_access" &&
-          !this.exhaustedFileCheckpoints.has(input.runId)
+          (required ||
+            (!input.session.parentSessionId &&
+              input.session.executionMode === "host" &&
+              input.session.permissionMode === "full_access" &&
+              !this.exhaustedFileCheckpoints.has(input.runId)))
         ) {
           try {
             await this.options.snapshotService?.createFileCheckpoint?.({
@@ -13905,9 +14150,11 @@ export class ChatService {
               runId: input.runId,
               workspacePath: input.session.workspacePath,
               paths: [path],
+              signal: input.signal,
             });
+            input.signal.throwIfAborted();
           } catch (error) {
-            if (!String(error).includes("SNAPSHOT_CHECKPOINT_LIMIT")) throw error;
+            if (required || !String(error).includes("SNAPSHOT_CHECKPOINT_LIMIT")) throw error;
             this.exhaustedFileCheckpoints.add(input.runId);
             const timestamp = new Date().toISOString();
             this.emitActivity({
@@ -14050,6 +14297,7 @@ export class ChatService {
             signal,
             toolCall: { index: 0, callId: activityId, name: "formatter", arguments: "{}" },
           });
+          if (!denied) await this.ensureWorkspaceBaseline(session, runId, signal);
           formatted = denied
             ? { ok: false, output: `FORMATTER_UNVERIFIED: ${denied.output}` }
             : await this.options.projectToolingService.format(
@@ -14091,7 +14339,9 @@ export class ChatService {
     const startedAt = new Date();
     const activityId = `${runId}:diagnostics:${startedAt.getTime()}`;
     let diagnosticsStarted = false;
-    const onStart = () => {
+    const onStart = async () => {
+      signal.throwIfAborted();
+      await this.ensureWorkspaceBaseline(session, runId, signal);
       signal.throwIfAborted();
       diagnosticsStarted = true;
       this.emitActivity({
@@ -16981,6 +17231,15 @@ export class ChatService {
   }
 
   private async requestApproval(
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ): Promise<ResolvedApproval> {
+    const binding = this.workspaceSessions.get(request.runId);
+    const answer = () => this.resolveApproval(request, signal);
+    return binding ? binding.approve(request, signal, answer) : answer();
+  }
+
+  private async resolveApproval(
     request: ApprovalRequest,
     signal: AbortSignal,
   ): Promise<ResolvedApproval> {

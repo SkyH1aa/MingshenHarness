@@ -91,11 +91,15 @@ function sourceFilePath(sourcePath: string): string {
   return marker >= 0 ? sourcePath.slice(0, marker) : sourcePath;
 }
 
-async function readBoundedUserText(path: string, maxBytes: number): Promise<string | null> {
+async function readBoundedUserText(
+  path: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | null> {
   try {
     const metadata = await stat(path);
     if (!metadata.isFile() || metadata.size > maxBytes) return null;
-    return await readFile(path, "utf8");
+    return await readFile(path, { encoding: "utf8", signal });
   } catch {
     return null;
   }
@@ -105,40 +109,37 @@ async function readBoundedWorkspaceText(
   workspacePath: string,
   path: string,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   try {
     if (!isInsideWorkspace(workspacePath, path)) return null;
     const relativePath = relative(resolve(workspacePath), resolve(path));
     if (!relativePath) return null;
-    const result = await readGuardedFile(workspacePath, relativePath, maxBytes);
+    const result = await readGuardedFile(
+      workspacePath,
+      relativePath,
+      maxBytes,
+      signal ? { signal } : {},
+    );
     return new TextDecoder("utf-8", { fatal: true }).decode(result.buffer);
   } catch {
     return null;
   }
 }
 
-async function exists(path: string): Promise<boolean> {
-  try {
-    await readdir(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function markdownFiles(root: string, output: string[] = []): Promise<string[]> {
-  if (!(await exists(root))) {
-    return output;
-  }
-  const entries = await readdir(root, { withFileTypes: true });
-  for (const entry of entries) {
-    const fullPath = join(root, entry.name);
-    if (entry.isDirectory()) {
-      await markdownFiles(fullPath, output);
-    } else if (entry.isFile() && /\.(?:md|mdx)$/i.test(entry.name)) {
-      output.push(fullPath);
+async function markdownFiles(root: string, signal?: AbortSignal): Promise<string[]> {
+  const output: string[] = [];
+  const visit = async (directory: string): Promise<void> => {
+    signal?.throwIfAborted();
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    signal?.throwIfAborted();
+    for (const entry of entries) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) await visit(path);
+      else if (entry.isFile() && /\.(?:md|mdx)$/i.test(entry.name)) output.push(path);
     }
-  }
+  };
+  await visit(root);
   return output.sort((left, right) => left.localeCompare(right, "en"));
 }
 
@@ -199,11 +200,12 @@ function stripJsonComments(input: string): string {
 async function readJsonConfig(
   path: string,
   workspacePath?: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
   try {
     const content = workspacePath
-      ? await readBoundedWorkspaceText(workspacePath, path, MAX_AGENT_SOURCE_BYTES)
-      : await readBoundedUserText(path, MAX_AGENT_SOURCE_BYTES);
+      ? await readBoundedWorkspaceText(workspacePath, path, MAX_AGENT_SOURCE_BYTES, signal)
+      : await readBoundedUserText(path, MAX_AGENT_SOURCE_BYTES, signal);
     if (content === null) return null;
     const parsed: unknown = JSON.parse(stripJsonComments(content));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
@@ -225,6 +227,7 @@ async function configPrompt(
   value: unknown,
   configPath: string,
   workspacePath?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (typeof value !== "string" || !value.trim()) {
     return "";
@@ -238,8 +241,13 @@ async function configPrompt(
       ? fileMatch[1]
       : resolve(dirname(configPath), fileMatch[1]);
     const content = workspacePath
-      ? await readBoundedWorkspaceText(workspacePath, referencedPath, MAX_AGENT_PROMPT_BYTES)
-      : await readBoundedUserText(referencedPath, MAX_AGENT_PROMPT_BYTES);
+      ? await readBoundedWorkspaceText(
+          workspacePath,
+          referencedPath,
+          MAX_AGENT_PROMPT_BYTES,
+          signal,
+        )
+      : await readBoundedUserText(referencedPath, MAX_AGENT_PROMPT_BYTES, signal);
     return content?.trim().slice(0, 40_000) ?? "";
   } catch {
     return "";
@@ -415,7 +423,8 @@ export class AgentProfileService {
     return settings;
   }
 
-  async syncWorkspace(workspacePath: string | null): Promise<void> {
+  async syncWorkspace(workspacePath: string | null, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (!workspacePath) {
       return;
     }
@@ -431,12 +440,12 @@ export class AgentProfileService {
       join(workspaceRoot, directory),
     );
     const userSources: AgentSource[] = (
-      await Promise.all(userRoots.map((root) => markdownFiles(root)))
+      await Promise.all(userRoots.map((root) => markdownFiles(root, signal)))
     )
       .flat()
       .map((path) => ({ path, workspace: false }));
     const workspaceSources: AgentSource[] = trusted
-      ? (await Promise.all(workspaceRoots.map((root) => markdownFiles(root))))
+      ? (await Promise.all(workspaceRoots.map((root) => markdownFiles(root, signal))))
           .flat()
           .map((path) => ({ path, workspace: true }))
       : [];
@@ -444,9 +453,11 @@ export class AgentProfileService {
     const expectedWorkspaceSources = new Set<string>();
     const models = this.repository.listProviders().flatMap((provider) => provider.models);
     for (const source of files) {
+      signal?.throwIfAborted();
       const content = source.workspace
-        ? await readBoundedWorkspaceText(workspaceRoot, source.path, MAX_AGENT_SOURCE_BYTES)
-        : await readBoundedUserText(source.path, MAX_AGENT_SOURCE_BYTES);
+        ? await readBoundedWorkspaceText(workspaceRoot, source.path, MAX_AGENT_SOURCE_BYTES, signal)
+        : await readBoundedUserText(source.path, MAX_AGENT_SOURCE_BYTES, signal);
+      signal?.throwIfAborted();
       if (content === null) continue;
       if (source.workspace) expectedWorkspaceSources.add(source.path);
       const file = source.path;
@@ -532,13 +543,16 @@ export class AgentProfileService {
       workspaceConfigCandidates.map((candidate) => resolve(candidate)),
     );
     for (const file of [...userConfigCandidates, ...trustedWorkspaceConfigCandidates]) {
+      signal?.throwIfAborted();
       if (!(await fileExists(file))) {
         continue;
       }
       const config = await readJsonConfig(
         file,
         workspaceConfigs.has(resolve(file)) ? workspaceRoot : undefined,
+        signal,
       );
+      signal?.throwIfAborted();
       const agentMap =
         config?.agent && typeof config.agent === "object" && !Array.isArray(config.agent)
           ? (config.agent as Record<string, unknown>)
@@ -579,7 +593,9 @@ export class AgentProfileService {
           entry.prompt,
           file,
           workspaceConfigs.has(resolve(file)) ? workspacePath : undefined,
+          signal,
         );
+        signal?.throwIfAborted();
         const contentHash = createHash("sha256")
           .update(JSON.stringify(entry))
           .update(instructions)
@@ -628,6 +644,7 @@ export class AgentProfileService {
       }
     }
 
+    signal?.throwIfAborted();
     for (const profile of this.repository.listAgentProfiles()) {
       if (profile.builtin || !profile.sourcePath) continue;
       const file = sourceFilePath(profile.sourcePath);

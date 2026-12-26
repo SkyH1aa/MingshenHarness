@@ -57,6 +57,25 @@ export interface SettlePlanStepInput {
 }
 
 export interface ExecutionCheckpoint {
+  /** Optional on existing sessions and ChatAgent. No key, prompt or tool payload. */
+  agentLoop?: {
+    engine: "dsh";
+    step: number;
+    attempt: number;
+    phase:
+      | "turn/start"
+      | "step/start"
+      | "request"
+      | "assistant/attempt"
+      | "retry"
+      | "tools"
+      | "step/end"
+      | "turn/end";
+    reason?: "completed" | "aborted" | "interrupted" | "error" | "max-tokens" | "blocked";
+    providerId?: string;
+    modelId: string;
+    previousRunId?: string;
+  };
   runId: string;
   state: "running" | "interrupted" | "failed" | "completed";
   updatedAt: string;

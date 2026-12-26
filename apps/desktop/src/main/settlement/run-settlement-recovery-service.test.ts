@@ -340,6 +340,27 @@ describe("RunSettlementRecoveryService", () => {
     }
   });
 
+  it("closes the matching interrupted checkpoint once after verifying all effect domains", async () => {
+    const { database, settlements } = await fixture("interrupted");
+    try {
+      settlements.begin({ runId: "run", sessionId: "session" });
+      const recovery = new RunSettlementRecoveryService(database, settlements);
+      const closeInterruptedCheckpoint = vi.fn();
+      const input = {
+        getRun: () => runtimeView("interrupted"),
+        setSessionTerminal: vi.fn(),
+        closeInterruptedCheckpoint,
+        inspectQueue: () => queueEvidence("none"),
+        cleanupAcceptedQueue: () => "none" as const,
+      };
+      expect(recovery.recover(input)).toMatchObject({ settled: 1, needsReconciliation: 0 });
+      recovery.recover(input);
+      expect(closeInterruptedCheckpoint).toHaveBeenCalledExactlyOnceWith("session", "run");
+    } finally {
+      database.close();
+    }
+  });
+
   it("keeps pre-cleanup crashes blocked for explicit reconciliation without replay", async () => {
     const { database, settlements } = await fixture("interrupted", {
       observe: () => ({
@@ -356,12 +377,14 @@ describe("RunSettlementRecoveryService", () => {
       const input = {
         getRun: () => runtimeView("interrupted"),
         setSessionTerminal,
+        closeInterruptedCheckpoint: vi.fn(),
         inspectQueue: () => queueEvidence("none"),
         cleanupAcceptedQueue: () => "none" as const,
       };
 
       const first = recovery.recover(input);
       expect(first).toMatchObject({ needsReconciliation: 1, settled: 0 });
+      expect(input.closeInterruptedCheckpoint).not.toHaveBeenCalled();
       expect(settlements.get("run")).toMatchObject({
         phase: "pending_effects",
         reconciliationState: "needs_reconciliation",

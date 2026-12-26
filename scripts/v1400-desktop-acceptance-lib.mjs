@@ -37,7 +37,7 @@ export function acceptanceMatrix() {
 export function acceptanceStylesForRun(styleFilter, { unfiltered = false } = {}) {
   if (unfiltered) {
     if (typeof styleFilter === "string" && styleFilter.trim())
-      throw new Error("1.4.01 desktop acceptance does not allow a style filter");
+      throw new Error("1.4.02 desktop acceptance does not allow a style filter");
     return [...ACCEPTANCE_STYLES];
   }
   if (styleFilter === undefined || styleFilter === null || styleFilter === "")
@@ -313,7 +313,7 @@ function assertAcceptanceEvidenceInternal(
     if (value.success !== true) throw new Error("Acceptance artifact is not marked successful");
     if (value.status !== "completed") throw new Error("Acceptance artifact is not completed");
   }
-  if (value.version !== "1.4.01") throw new Error("Acceptance artifact has the wrong product version");
+  if (value.version !== "1.4.02") throw new Error("Acceptance artifact has the wrong product version");
 
   const matrixCoverage = assertAcceptanceMatrixCoverage(value.matrix);
   if (

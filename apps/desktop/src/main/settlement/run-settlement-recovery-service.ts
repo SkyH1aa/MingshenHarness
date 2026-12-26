@@ -34,6 +34,7 @@ export interface QueueDispatchNotSentConfirmation {
 
 export interface RunSettlementRecoveryInput {
   getRun(runId: string): RuntimeRunView | null;
+  closeInterruptedCheckpoint?(sessionId: string, runId: string): void;
   setSessionTerminal(sessionId: string, status: "idle" | "interrupted" | "error"): void;
   inspectQueue(sessionId: string): QueueSettlementInspection;
   cleanupAcceptedQueue(sessionId: string, expectedRunId?: string): AcceptedQueueCleanup;
@@ -233,6 +234,8 @@ export class RunSettlementRecoveryService {
 
       try {
         this.settlements.verifyEffectDomains(settlement.runId);
+        if (intent === "interrupted")
+          input.closeInterruptedCheckpoint?.(settlement.sessionId, settlement.runId);
         let current = this.settlements.advanceThrough(settlement.runId, "checkpoint_settled");
         if (phaseBefore(current.phase, "runtime_settled")) {
           if (
